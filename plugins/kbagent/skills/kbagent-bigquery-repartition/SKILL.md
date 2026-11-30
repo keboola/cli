@@ -10,7 +10,8 @@ description: >
   rollback with a second swap, and recovery of a half-moved swap. Triggers:
   partition table, repartition, recluster, clustering, BigQuery partitioning,
   time partitioning, swap tables, convert table layout, partition by date,
-  STRING date to DATE, table over 5 TiB, ranged copy, copy in date ranges.
+  STRING date to DATE, integer range partitioning, partition by id,
+  RANGE_BUCKET, table over 5 TiB, ranged copy, copy in date ranges.
 ---
 
 # Convert a BigQuery table to a partitioned and clustered layout
@@ -58,6 +59,7 @@ Classify the table before anything else. The class decides the path.
 |---|---|---|
 | Cluster only | The table needs clustering columns and no partitioning. | Copy and swap (runbook section 4, path A, without the partitioning flags). |
 | Partition, column ready | The partition column is DATE, DATETIME or TIMESTAMP. | Copy path (runbook section 4, path A). |
+| Partition, integer column | The partition column is INTEGER (INT64), for example an `id`. | Copy path with integer-range partitioning (runbook section 4, path A, range flags). |
 | Partition, column not ready | The date is held in a STRING column, or the table is untyped. | Type-change path (runbook section 4, path B). |
 | Any class, with a column default | At least one column has a default, whatever the partition column is. | Runbook section 4, path B: the copy path cannot set a default. Without a type change when the partition column is ready or the table is cluster only. |
 | Over 5 TiB | `data_size_bytes` is over 5 TiB. | Size check (runbook section 2a): a sample copy is measured and extrapolated. Path A when the copy is estimated under 4 hours, otherwise the ranged copy (runbook section 4, path C: the empty table of path B, filled range by range, each range under 4 hours). A table that needs path B takes path C. Path C refuses a cluster-only table and a table partitioned by ingestion time. |
@@ -74,7 +76,9 @@ Ask the operator for every input before any write. Do not guess one.
 3. Partition column. None for a cluster-only table.
 4. Granularity. The runbook gives the default in section 2 from the data
    (DAY when the table has at most 4,000 day partitions). The owner may
-   choose a coarser one (MONTH, YEAR).
+   choose a coarser one (MONTH, YEAR). For an INTEGER column section 2
+   computes the range start, end and interval from `MIN` and `MAX` of the
+   column; the owner may choose a wider interval.
 5. Clustering columns, at most 4, in order.
 6. Primary key of the table.
 7. The owner who pauses and resumes the writers.
@@ -84,6 +88,15 @@ Ask the operator for every input before any write. Do not guess one.
    dataset for the `bq` steps. Without it the runbook refuses the table.
 
 Then follow [references/runbook.md](references/runbook.md) from section 0.
+
+## Incremental loads after an integer-range conversion
+
+An integer-range layout lets an incremental load read only the partitions
+that its rows touch, but only with partition-aware import: the partition
+column must be in the table's primary key, and the output mapping of the
+writer sets `partition_aware_import: true` (in `storage.output.tables`, not
+in a component's `parameters`). One load may touch at most 4,000 partitions.
+Tell the owner this after the swap; changing the writer is the owner's step.
 
 ## Guardrails
 
