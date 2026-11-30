@@ -760,12 +760,16 @@ active for the project.
 
 ```bash
 kbagent --json storage table-detail --project ALIAS --table-id B.T \
-  | jq '.data | (.definition | if type=="object" then . else {} end) as $d | {is_alias, sql_path, column_details, layout: ($d | {timePartitioning, rangePartitioning, clustering})}'
+  | jq '.data | (.definition | if type=="object" then . else {} end) as $d | {is_alias, typed_columns: ([($d.columns | if type=="array" then .[] else empty end) | select((.definition | type) == "object" and .definition.type != null)] | length), sql_path, column_details, layout: ($d | {timePartitioning, rangePartitioning, clustering})}'
 kbagent --json storage bucket-detail --project ALIAS --bucket-id B
 ```
 
 - `is_alias` is true: stop. An alias has no clustering of its own. Run this
   section on the source table of the alias, in the project that owns it.
+- `typed_columns` is 0: the table is untyped (section 1, "Table"), and
+  `clustering-set` changes typed tables only. Do not change it in place. Use
+  copy and swap: sections 1 to 10, with path B without a type change and
+  without the partitioning flags.
 - `is_linked` of the bucket is true, or the bucket is an external bucket:
   stop. The table belongs to another project or to a dataset outside
   Storage. The owner of the source changes the clustering there.
@@ -796,8 +800,8 @@ kbagent --json storage clustering-set --project ALIAS --table-id B.T \
 - `status` is `unchanged`: the table already had the requested clustering,
   and nothing was written.
 - Exit 2 with `INVALID_ARGUMENT`: Storage refused the change (not a BigQuery
-  table, an alias, an external bucket, an unknown column, a column twice, or
-  more than 4 columns). The table is unchanged. Stop and report the message.
+  table, an untyped table, an alias, an external bucket, an unknown column, a
+  column twice, or more than 4 columns). The table is unchanged. Stop and report the message.
 - Exit 4 with `STORAGE_JOB_TIMEOUT`: the job still runs. Wait for it with
   the `storage job-detail --wait` command of path A below, then verify.
 
@@ -892,7 +896,7 @@ Path B has two variants. Decide which one applies before 4a:
 | Variant | When | What differs |
 |---|---|---|
 | With a type change | `COL` is a STRING, or the table is untyped. | 4a runs. In 4b `COL` becomes `DATE`. The fill parses `COL`. |
-| Without a type change | The table is here only because of a column default: `COL` is already DATE, DATETIME or TIMESTAMP, or the table is cluster only. | Skip 4a. In 4b every column, `COL` included, keeps its type. The fill selects every column unchanged. |
+| Without a type change | The table is here only because of a column default: `COL` is already DATE, DATETIME or TIMESTAMP, or the table is cluster only. An untyped cluster-only table takes this variant too: it has no `COL` to parse. | Skip 4a. In 4b every column, `COL` included, keeps its type. The fill selects every column unchanged. |
 
 #### 4a. Profile the column (variant with a type change only)
 
