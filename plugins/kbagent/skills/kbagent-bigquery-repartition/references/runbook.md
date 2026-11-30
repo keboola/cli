@@ -31,7 +31,7 @@ Placeholders used in every command:
 | `WS_ID` | ID of the helper workspace |
 | `CFG_ID` | ID of the helper transformation (paths B and C) |
 | `PART_OLD`, `PART_NEW` | Partition expression on the old and on the new table (section 5) |
-| `START`, `END` | First partition of a range and first partition after it (sections 2a, 4 path C) |
+| `RANGE_FROM`, `RANGE_TO` | First partition of a range and first partition after it (sections 2a, 4 path C) |
 | `T_sample`, `T_sample_repart` | Scratch tables of the size check (section 2a), in bucket `B` |
 | `JOB_ID` | ID of a Storage job |
 | `GCP_PROJECT` | Google Cloud project of the Keboola project |
@@ -390,6 +390,9 @@ command above):
   (`definition.timePartitioning` without a `field`). Its partition is not a
   column, so neither the range filter nor the per-partition check can read
   it. Hand the table to the owner.
+- The table takes path C and its partition column is INTEGER (integer-range
+  partitioning, section 2). The size check (section 2a) and path C filter
+  and plan the ranges on dates only. Hand the table to the owner.
 
 The only object that this section creates is the helper workspace, so a
 refused table leaves nothing behind once the workspace is deleted.
@@ -562,7 +565,7 @@ dominated by fixed overhead.
 
    ```bash
    kbagent --json transformation create --project ALIAS --component-id keboola.google-bigquery-transformation \
-     --name "repartition T sample" --sql "CREATE TABLE T_sample (PK STRING NOT NULL, COL DATE, C1 STRING, OTHER STRING) AS SELECT PK, COL, C1, OTHER FROM T WHERE PART_OLD >= DATE 'START' AND PART_OLD < DATE 'END'"
+     --name "repartition T sample" --sql "CREATE TABLE T_sample (PK STRING NOT NULL, COL DATE, C1 STRING, OTHER STRING) AS SELECT PK, COL, C1, OTHER FROM T WHERE PART_OLD >= DATE 'RANGE_FROM' AND PART_OLD < DATE 'RANGE_TO'"
    kbagent --json transformation edit --project ALIAS --config-id CFG_ID --change-description "map repartition sample" \
      --storage '{"input": {"tables": [{"source": "B.T", "destination": "T"}]}, "output": {"tables": [{"source": "T_sample", "destination": "B.T_sample", "primary_key": ["PK"]}]}}'
    kbagent --json job run --project ALIAS --component-id keboola.google-bigquery-transformation --config-id CFG_ID
@@ -1005,11 +1008,12 @@ rows were not fetched: run the query again. A row with `p` NULL (an empty
 first field) is the NULL partition.
 
 A range is a run of consecutive partitions from this list, half-open: it
-holds the rows with `START <= PART_OLD < END`. `START` is the first partition of
-the range, and `END` is the first partition of the next range. For the last
-range `END` is one granularity unit after its last partition (the next day,
-month or year). A range never splits a partition, so a failed range can be
-removed without touching its neighbours (step 6). The NULL partition is its
+holds the rows with `RANGE_FROM <= PART_OLD < RANGE_TO`. `RANGE_FROM` is the
+first partition of the range, and `RANGE_TO` is the first partition of the
+next range. For the last range `RANGE_TO` is one granularity unit after its
+last partition (the next day, month or year). A range never splits a
+partition, so a failed range can be removed without touching its neighbours
+(step 6). The NULL partition is its
 own range, with the filter `COL IS NULL`. When section 1 counted
 `out_of_range` above 0, the rows with a date outside 1960-01-01 to 2159-12-31
 are one more range of their own, with the filter
@@ -1025,7 +1029,7 @@ measurement. The estimated size of a range is its rows divided by
 Write the range record and keep it up to date for the whole run:
 
 ```text
-Range | START | END (exclusive) | Source rows | Copy rows | Job ID | Start time | End time | Duration | Status (todo / running / done / failed)
+Range | RANGE_FROM | RANGE_TO (exclusive) | Source rows | Copy rows | Job ID | Start time | End time | Duration | Status (todo / running / done / failed)
 1     |       |                 |             |           |        |            |          |          |
 NULL  | COL IS NULL                |       |           |        |            |          |          |
 OUT   | outside 1960-01-01 to 2159-12-31 |  |           |        |            |          |          |
@@ -1042,7 +1046,7 @@ each range adds rows to the copy instead of replacing it.
 
 ```bash
 kbagent --json transformation create --project ALIAS --component-id keboola.google-bigquery-transformation \
-  --name "repartition T ranges" --sql "CREATE TABLE T_repart (PK STRING NOT NULL, COL DATE, C1 STRING, OTHER STRING) AS SELECT PK, PARSE_DATE('%Y-%m-%d', COL) AS COL, C1, OTHER FROM T WHERE PART_OLD >= DATE 'START' AND PART_OLD < DATE 'END'"
+  --name "repartition T ranges" --sql "CREATE TABLE T_repart (PK STRING NOT NULL, COL DATE, C1 STRING, OTHER STRING) AS SELECT PK, PARSE_DATE('%Y-%m-%d', COL) AS COL, C1, OTHER FROM T WHERE PART_OLD >= DATE 'RANGE_FROM' AND PART_OLD < DATE 'RANGE_TO'"
 kbagent --json transformation edit --project ALIAS --config-id CFG_ID --change-description "map repartition tables" \
   --storage '{"input": {"tables": [{"source": "B.T", "destination": "T"}]}, "output": {"tables": [{"source": "T_repart", "destination": "B.T_repart", "primary_key": ["PK"], "incremental": true}]}}'
 kbagent --json transformation show --project ALIAS --config-id CFG_ID
@@ -1080,7 +1084,7 @@ for hours. Take `JOB_ID` from the output of `job run`, and repeat
 Then count the rows of the range in the copy:
 
 ```bash
-kbagent --json workspace query --project ALIAS --workspace-id WS_ID --sql "SELECT COUNT(*) AS copy_rows FROM T_repart WHERE PART_NEW >= DATE 'START' AND PART_NEW < DATE 'END'"
+kbagent --json workspace query --project ALIAS --workspace-id WS_ID --sql "SELECT COUNT(*) AS copy_rows FROM T_repart WHERE PART_NEW >= DATE 'RANGE_FROM' AND PART_NEW < DATE 'RANGE_TO'"
 ```
 
 The NULL range and the out-of-range range use their filters of step 3, with
@@ -1120,7 +1124,7 @@ copy all of it.
 For each range in order, set the filter of the range and run it:
 
 ```bash
-kbagent --json transformation edit --project ALIAS --config-id CFG_ID --change-description "range START to END" --op-file range.json
+kbagent --json transformation edit --project ALIAS --config-id CFG_ID --change-description "range RANGE_FROM to RANGE_TO" --op-file range.json
 kbagent --json job run --project ALIAS --component-id keboola.google-bigquery-transformation --config-id CFG_ID
 kbagent --json job detail --project ALIAS --job-id JOB_ID | jq '.data | {id, status, isFinished, startTime, endTime, durationSeconds}'
 ```
@@ -1129,7 +1133,7 @@ kbagent --json job detail --project ALIAS --job-id JOB_ID | jq '.data | {id, sta
 the transformation with the statement of step 4 and the filter of this range:
 
 ```json
-[{"op": "set_code", "block_id": "b0", "code_id": "b0.c0", "script": "CREATE TABLE T_repart (PK STRING NOT NULL, COL DATE, C1 STRING, OTHER STRING) AS SELECT PK, PARSE_DATE('%Y-%m-%d', COL) AS COL, C1, OTHER FROM T WHERE PART_OLD >= DATE 'START' AND PART_OLD < DATE 'END'"}]
+[{"op": "set_code", "block_id": "b0", "code_id": "b0.c0", "script": "CREATE TABLE T_repart (PK STRING NOT NULL, COL DATE, C1 STRING, OTHER STRING) AS SELECT PK, PARSE_DATE('%Y-%m-%d', COL) AS COL, C1, OTHER FROM T WHERE PART_OLD >= DATE 'RANGE_FROM' AND PART_OLD < DATE 'RANGE_TO'"}]
 ```
 
 Each `transformation edit` and each `job run` is a write and waits for its
@@ -1162,7 +1166,7 @@ stay `done`. Resume from the first range that is not `done`:
    counts again. A person runs:
 
    ```bash
-   bq --project_id=GCP_PROJECT query --use_legacy_sql=false 'DELETE FROM DATASET.T_repart WHERE PART_NEW >= DATE "START" AND PART_NEW < DATE "END"'
+   bq --project_id=GCP_PROJECT query --use_legacy_sql=false 'DELETE FROM DATASET.T_repart WHERE PART_NEW >= DATE "RANGE_FROM" AND PART_NEW < DATE "RANGE_TO"'
    ```
 
    The NULL range and the out-of-range range use their filters of step 3.
