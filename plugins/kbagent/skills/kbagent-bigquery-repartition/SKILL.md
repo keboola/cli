@@ -79,7 +79,9 @@ Ask the operator for every input before any write. Do not guess one.
 
 1. Project alias.
 2. Table ID.
-3. Partition column. None for a cluster-only table.
+3. Partition column. None for a cluster-only table that is not partitioned;
+   an already partitioned table takes its existing partition column (runbook
+   section 4, in-place path, "Trade-off").
 4. Granularity. The runbook gives the default in section 2 from the data
    (DAY when the table has at most 4,000 day partitions). The owner may
    choose a coarser one (MONTH, YEAR).
@@ -92,8 +94,9 @@ Ask the operator for every input before any write. Do not guess one.
    dataset for the `bq` steps. Without it the runbook refuses the table.
 
 Then follow [references/runbook.md](references/runbook.md) from section 0.
-For a cluster-only table that is converted in place, inputs 6 to 8 are not
-needed, and the runbook goes from section 0 to the in-place path of section 4.
+For a cluster-only table that is converted in place, inputs 6 and 8 are not
+needed (the owner of input 7 still says yes to the change), and the runbook
+goes from section 0 to the in-place path of section 4.
 
 ## Guardrails
 
