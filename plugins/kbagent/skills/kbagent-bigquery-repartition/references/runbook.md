@@ -393,6 +393,10 @@ command above):
   (`definition.timePartitioning` without a `field`). Its partition is not a
   column, so neither the range filter nor the per-partition check can read
   it. Hand the table to the owner.
+- The table is cluster only, goes through copy and swap (section 4,
+  in-place path, "Trade-off"), and has range partitioning or is partitioned
+  by ingestion time. This runbook has no copy for that layout. Hand the
+  table to the owner.
 
 The only object that this section creates is the helper workspace, so a
 refused table leaves nothing behind once the workspace is deleted.
