@@ -30,6 +30,7 @@ from ._storage_jobs import with_job_timeout_hint
 logger = logging.getLogger(__name__)
 
 SANDBOX_COMPONENT = "keboola.sandboxes"
+REACH_REFUSED_API_CODE = "storage.tokens.customRoleReachRefused"
 
 
 def delete_workspace_and_config(
@@ -57,6 +58,8 @@ def delete_workspace_and_config(
     try:
         client.delete_workspace(workspace_id, branch_id=branch_id)
     except KeboolaApiError as exc:
+        if exc.details.get("api_error_code") == REACH_REFUSED_API_CODE:
+            raise _foreign_workspace_error(exc, workspace_id, ws_data) from exc
         if exc.error_code != ErrorCode.STORAGE_JOB_TIMEOUT:
             raise
         raise _drop_timeout_error(client, alias, exc, workspace_id, branch_id, config_id) from exc
@@ -66,6 +69,25 @@ def delete_workspace_and_config(
             _trash_sandbox_config(client, config_id, branch_id)
         except KeboolaApiError:
             logger.debug("Could not delete sandbox config %s", config_id)
+
+
+def _foreign_workspace_error(
+    exc: KeboolaApiError, workspace_id: int, ws_data: dict[str, Any]
+) -> KeboolaApiError:
+    """The Storage 403 for a limited token deleting a workspace another token created."""
+    creator_token_id = (ws_data.get("creatorToken") or {}).get("id")
+    creator = f" (creator token {creator_token_id})" if creator_token_id is not None else ""
+    return KeboolaApiError(
+        message=(
+            f"Workspace {workspace_id} was created by another token{creator}. A token without "
+            "admin rights or canManageBuckets can delete only the workspaces it created: use "
+            f"the token that created it or an admin token. {exc.message}"
+        ),
+        status_code=exc.status_code,
+        error_code=exc.error_code,
+        retryable=False,
+        details={**exc.details, "workspace_id": workspace_id, "creator_token_id": creator_token_id},
+    )
 
 
 def _trash_sandbox_config(client: Any, config_id: str, branch_id: int | None) -> None:
