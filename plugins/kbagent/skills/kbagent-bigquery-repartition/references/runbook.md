@@ -817,8 +817,13 @@ kbagent --json storage clustering-set --project ALIAS --table-id B.T \
 - Exit 2 with `INVALID_ARGUMENT`: Storage refused the change (not a BigQuery
   table, an untyped table, an alias, an external bucket, an unknown column, or
   more than 4 columns). The table is unchanged. Stop and report the message.
-- Any other error: Storage refused the change with another reason, and the
-  error keeps its own code and exit code. Stop and report the message.
+- Any other error: the outcome is unknown. The command may have failed
+  before the change, or Storage may have accepted it and the job failed, still
+  runs or could not be read (`STORAGE_JOB_FAILED`, a connection error, a
+  timeout or a 5xx while waiting; some of these carry `retryable: true`, and
+  none carries a job ID). Never re-run the change. Read the table with the
+  "Verify" command below, then report the error together with the clustering
+  that the table shows.
 - Exit 4 with `STORAGE_JOB_TIMEOUT`: the job still runs. Its ID is
   `error.details.job_id`, and the error message names it too. Pass it as
   `JOB_ID` to the `storage job-detail --wait` command of path A below, then
