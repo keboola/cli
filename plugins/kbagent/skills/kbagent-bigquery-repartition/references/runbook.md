@@ -760,10 +760,13 @@ active for the project.
 
 ```bash
 kbagent --json storage table-detail --project ALIAS --table-id B.T \
-  | jq '.data | (.definition | if type=="object" then . else {} end) as $d | {is_alias, typed_columns: ([($d.columns | if type=="array" then .[] else empty end) | select((.definition | type) == "object" and .definition.type != null)] | length), sql_path, column_details, layout: ($d | {timePartitioning, rangePartitioning, clustering})}'
+  | jq '.data | (.definition | if type=="object" then . else {} end) as $d | {backend, is_alias, typed_columns: ([($d.columns | if type=="array" then .[] else empty end) | select((.definition | type) == "object" and .definition.type != null)] | length), sql_path, column_details, layout: ($d | {timePartitioning, rangePartitioning, clustering})}'
 kbagent --json storage bucket-detail --project ALIAS --bucket-id B
 ```
 
+- `backend` is not `bigquery`: stop. Only a BigQuery table has clustering,
+  and this skill does not apply. The dry run below does not check the
+  backend: it reports `would_change` and only the real run is refused.
 - `is_alias` is true: stop. An alias has no clustering of its own. Run this
   section on the source table of the alias, in the project that owns it.
 - `typed_columns` is 0: the table is untyped (section 1, "Table"), and
