@@ -52,9 +52,11 @@ It does not:
 - Delete the old table before day 7.
 - Run a `bq` command that writes. A person runs it (see Guardrails).
 - Set a policy tag on the BigQuery schema directly. That bypasses Storage.
-- Convert a table that has a row access policy. Tables with row access
-  policies are not converted in v1: the preflight stops, and the table stays
-  as it is (the same rule as for a table created from time travel).
+- Copy and swap a table that has a row access policy. Such a table is not
+  copied in v1: the copy-and-swap preflight stops, and the table stays as it
+  is (the same rule as for a table created from time travel). The in-place
+  clustering change of a cluster-only table is allowed: it keeps the table and
+  its row access policies.
 
 ## Classification
 
