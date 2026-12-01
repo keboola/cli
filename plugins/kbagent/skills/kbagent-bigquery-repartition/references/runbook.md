@@ -805,8 +805,10 @@ kbagent --json storage clustering-set --project ALIAS --table-id B.T \
 - `status` is `unchanged`: the table already had the requested clustering,
   and nothing was written.
 - Exit 2 with `INVALID_ARGUMENT`: Storage refused the change (not a BigQuery
-  table, an untyped table, an alias, an external bucket, an unknown column, a
-  column twice, or more than 4 columns). The table is unchanged. Stop and report the message.
+  table, an untyped table, an alias, an external bucket, an unknown column, or
+  more than 4 columns). The table is unchanged. Stop and report the message.
+- Any other error: Storage refused the change with another reason, and the
+  error keeps its own code and exit code. Stop and report the message.
 - Exit 4 with `STORAGE_JOB_TIMEOUT`: the job still runs. Wait for it with
   the `storage job-detail --wait` command of path A below, then verify.
 
