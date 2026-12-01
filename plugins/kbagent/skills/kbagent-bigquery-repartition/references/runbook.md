@@ -904,7 +904,7 @@ Path B has two variants. Decide which one applies before 4a:
 
 | Variant | When | What differs |
 |---|---|---|
-| With a type change | `COL` is a STRING, or the table is untyped. | 4a runs. In 4b `COL` becomes `DATE`. The fill parses `COL`. |
+| With a type change | `COL` is a STRING, or the table is untyped and not cluster only. | 4a runs. In 4b `COL` becomes `DATE`. The fill parses `COL`. |
 | Without a type change | The table is here only because of a column default: `COL` is already DATE, DATETIME or TIMESTAMP, or the table is cluster only. An untyped cluster-only table takes this variant too: it has no `COL` to parse. | Skip 4a. In 4b every column, `COL` included, keeps its type. The fill selects every column unchanged. |
 
 #### 4a. Profile the column (variant with a type change only)
