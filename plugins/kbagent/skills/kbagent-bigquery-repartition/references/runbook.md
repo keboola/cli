@@ -809,8 +809,10 @@ kbagent --json storage clustering-set --project ALIAS --table-id B.T \
   more than 4 columns). The table is unchanged. Stop and report the message.
 - Any other error: Storage refused the change with another reason, and the
   error keeps its own code and exit code. Stop and report the message.
-- Exit 4 with `STORAGE_JOB_TIMEOUT`: the job still runs. Wait for it with
-  the `storage job-detail --wait` command of path A below, then verify.
+- Exit 4 with `STORAGE_JOB_TIMEOUT`: the job still runs. Its ID is
+  `error.details.job_id`, and the error message names it too. Pass it as
+  `JOB_ID` to the `storage job-detail --wait` command of path A below, then
+  verify. Never re-run the change.
 
 **Verify.**
 
