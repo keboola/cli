@@ -826,9 +826,9 @@ partitioning equals the recorded one. Record the clustering before and
 after.
 
 Run the same command once more after the next full load of the table. The
-table detail must still show the requested clustering: a full load rewrites
-the rows, and this is the first point at which all of them are clustered.
-When the clustering is missing or differs, stop and report it to the owner.
+check confirms that the clustering setting is still there after the load; the
+table detail shows table metadata only, not how the rows are stored. When the
+clustering is missing or differs, stop and report it to the owner.
 
 **Rollback.** Set the recorded previous clustering, with `P1`, `P2` as the
 recorded columns in their order. When the table had no clustering before,
