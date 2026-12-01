@@ -741,8 +741,10 @@ rewritten, for example by a full load. Tell the owner before the change.
 Applying a new clustering also returns a table that is in long-term storage
 to active storage pricing. Tell the owner that as well.
 When the owner wants every existing row reclustered at once, use copy and
-swap instead: sections 1 to 10, with path A without the partitioning flags,
-or with path B without a type change when a column has a default.
+swap instead. This is the copy-and-swap route of a cluster-only table, and
+the rest of the runbook points here: sections 1 to 10 without the
+partitioning flags, through path A, or through path B without a type change
+when a column has a default or the table is untyped.
 
 **Availability.** Check that the installed kbagent has the command:
 
@@ -751,9 +753,8 @@ kbagent storage clustering-set --help
 ```
 
 When this fails (exit 2, no such command), the kbagent is older than the
-release that ships the command. Tell the operator, and fall back to copy and
-swap: sections 1 to 10, with path A without the partitioning flags,
-or with path B without a type change when a column has a default.
+release that ships the command. Tell the operator, and fall back to the
+copy-and-swap route ("Trade-off" above).
 
 **Preflight.** Nothing here writes. Section 0 still applies: no dev branch is
 active for the project.
@@ -770,9 +771,8 @@ kbagent --json storage bucket-detail --project ALIAS --bucket-id B
 - `is_alias` is true: stop. An alias has no clustering of its own. Run this
   section on the source table of the alias, in the project that owns it.
 - `typed_columns` is 0: the table is untyped (section 1, "Table"), and
-  `clustering-set` changes typed tables only. Do not change it in place. Use
-  copy and swap: sections 1 to 10, with path B without a type change and
-  without the partitioning flags.
+  `clustering-set` changes typed tables only. Do not change it in place: use
+  the copy-and-swap route ("Trade-off" above).
 - `is_linked` of the bucket is true: stop. The table belongs to another
   project. The owner of the source changes the clustering there. The
   preflight cannot see an external bucket (a dataset outside Storage):
