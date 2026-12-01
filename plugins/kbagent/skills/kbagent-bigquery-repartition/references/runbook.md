@@ -742,9 +742,20 @@ Applying a new clustering also returns a table that is in long-term storage
 to active storage pricing. Tell the owner that as well.
 When the owner wants every existing row reclustered at once, use copy and
 swap instead. This is the copy-and-swap route of a cluster-only table, and
-the rest of the runbook points here: sections 1 to 10 without the
-partitioning flags, through path A, or through path B without a type change
-when a column has a default or the table is untyped.
+the rest of the runbook points here: sections 1 to 10, through path A, or
+through path B without a type change when a column has a default or the
+table is untyped. The copy keeps the partitioning that the preflight
+recorded:
+
+- Not partitioned: the copy gets no partitioning flags.
+- Partitioned by a column (`timePartitioning` with a `field`): that column is
+  `COL` and its recorded `type` is the granularity, so section 2 is skipped.
+  The copy gets the same `--time-partitioning-type`,
+  `--time-partitioning-field` and, when one is recorded,
+  `--time-partitioning-expiration-ms`, and section 5 checks it per partition.
+- Range partitioning, or partitioned by ingestion time (`timePartitioning`
+  without a `field`): this runbook has no copy-and-swap route for it. Stop
+  and hand the table to the owner.
 
 **Availability.** Check that the installed kbagent has the command:
 
@@ -855,8 +866,9 @@ kbagent --json storage create-table --project ALIAS --bucket-id B --name T_repar
   --clustering-field C1 --clustering-field C2 --primary-key PK --timeout 3600
 ```
 
-Use the granularity of section 2. For a cluster-only table omit both
-`--time-partitioning-*` flags. A cluster-only table takes this path only when
+Use the granularity of section 2. A cluster-only table gets the
+partitioning flags of its copy-and-swap route (in-place path, "Trade-off"):
+none when it is not partitioned. A cluster-only table takes this path only when
 the owner wants the existing rows reclustered at once, or when the installed
 kbagent has no `storage clustering-set` (the in-place path above).
 
@@ -935,7 +947,7 @@ for example `--column NAME:STRING(100)` or `--column AMOUNT:NUMERIC(38,9)`. A
 bare `--column NAME:STRING` creates the column without the length limit of the
 source. On an untyped table every column is `STRING`. With a type change `COL`
 becomes `DATE`; without one it keeps its type and length like every other
-column, and a cluster-only table gets no `--time-partitioning-*` flags. NOT NULL and the primary key are the
+column, and a cluster-only table gets the partitioning flags of its copy-and-swap route (none when it is not partitioned). NOT NULL and the primary key are the
 same as on the source: pass one `--not-null-column` for every column recorded
 with `nullable: false` in section 1. For an untyped table those are the
 columns with mode `REQUIRED`; `COL` is one of them unless the owner mapped
@@ -1416,8 +1428,8 @@ bq --project_id=GCP_PROJECT get-iam-policy --format=prettyjson DATASET.T_repart
 ```
 
 Every partitioned table, on paths A, B and C, also gets a row count per
-partition. A cluster-only table that was copied has no partitions and skips
-it. On every table over 5 TiB, path A or path C, the check is required, like
+partition. A cluster-only table copied without partitioning skips it; one
+that kept its partitioning gets it. On every table over 5 TiB, path A or path C, the check is required, like
 every other check here. A cluster-only table converted in place skips
 sections 4c to 10 (section 4, in-place path).
 
