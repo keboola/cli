@@ -31,11 +31,12 @@ Placeholders used in every command:
 | `COL` | Partition column |
 | `C1`, `C2` | Clustering columns (at most 4) |
 | `PK` | Primary key column |
+| `START`, `END`, `INTERVAL` | Integer-range layout of an INTEGER `COL` (section 2) |
 | `OTHER` | Every remaining column |
 | `WS_ID` | ID of the helper workspace |
 | `CFG_ID` | ID of the helper transformation (paths B and C) |
 | `PART_OLD`, `PART_NEW` | Partition expression on the old and on the new table (section 5) |
-| `START`, `END` | First partition of a range and first partition after it (sections 2a, 4 path C) |
+| `RANGE_FROM`, `RANGE_TO` | First partition of a range and first partition after it (sections 2a, 4 path C) |
 | `T_sample`, `T_sample_repart` | Scratch tables of the size check (section 2a), in bucket `B` |
 | `JOB_ID` | ID of a Storage job |
 | `GCP_PROJECT` | Google Cloud project of the Keboola project |
@@ -141,7 +142,8 @@ Read from the result:
   use the recorded values.
 - `rows_count`, `data_size_bytes`, `primary_key`, `last_import_date`.
 - `column_details[].native_type`: the type of every column. The type of `COL`
-  decides the path. DATE, DATETIME or TIMESTAMP is path A. STRING is path B.
+  decides the path. DATE, DATETIME or TIMESTAMP is path A. INTEGER is path A
+  with integer-range partitioning. STRING is path B.
   On an untyped table every column is STRING, so an untyped table is path B.
 - `column_details[].nullable`: whether each column accepts NULL. Record it
   per column. Section 5 compares it with the copy.
@@ -393,10 +395,12 @@ command above):
   (`definition.timePartitioning` without a `field`). Its partition is not a
   column, so neither the range filter nor the per-partition check can read
   it. Hand the table to the owner.
+- The table takes path C and its partition column is INTEGER (integer-range
+  partitioning, section 2). The size check (section 2a) and path C filter
+  and plan the ranges on dates only. Hand the table to the owner.
 - The table is cluster only, goes through copy and swap (section 4,
-  in-place path, "Trade-off"), and has range partitioning or is partitioned
-  by ingestion time. This runbook has no copy for that layout. Hand the
-  table to the owner.
+  in-place path, "Trade-off"), and is partitioned by ingestion time. This
+  runbook has no copy for that layout. Hand the table to the owner.
 
 The only object that this section creates is the helper workspace, so a
 refused table leaves nothing behind once the workspace is deleted.
@@ -426,6 +430,14 @@ Replace it in every query of this runbook:
 
 For a STRING column run the profile query of section 4a first.
 
+An INTEGER column has no `DAY_EXPR`. Run this query instead of the one above:
+
+```bash
+kbagent --json workspace query --project ALIAS --workspace-id WS_ID --sql "SELECT MIN(COL) AS min_value, MAX(COL) AS max_value, COUNTIF(COL IS NULL) AS null_count FROM T"
+```
+
+Section 2 computes the layout from `min_value` and `max_value`.
+
 `min_value` and `max_value` are dates, also for a STRING column (a `MIN` of
 the strings would be alphabetical). `days`, `months` and `years` count only
 dates from 1960-01-01 to 2159-12-31. BigQuery puts every date outside that
@@ -440,7 +452,7 @@ still loads the view: sections 3 and 5 count rows through it.
 ```text
 Project alias:
 Table ID:
-Class (cluster only / column ready / column not ready):
+Class (cluster only / column ready / integer column / column not ready):
 Path (A / B / C; for C the reason: size check of section 2a or the owner's choice):
 Size check (over 5 TiB): F slot-hours, T_low, T_high, max_slots, measured concurrency:
 rows_count:
@@ -468,6 +480,8 @@ Readers:
 Aliases that point at the table (ID, project, filter, column sync):
 Project feature bigquery-persisted-alias-views (yes / no):
 Distinct days / months / years, out_of_range, min, max, null_count of the partition column:
+INTEGER column: min_value, max_value, null_count; START, END, INTERVAL (section 2):
+Partition column in primary_key (yes / no; partition-aware import needs yes):
 Table IAM policy JSON:
 Row access policies (must be none):
 Search indexes (CREATE statements):
@@ -559,7 +573,7 @@ dominated by fixed overhead.
 
    ```bash
    kbagent --json transformation create --project ALIAS --component-id keboola.google-bigquery-transformation \
-     --name "repartition T sample" --sql "CREATE TABLE T_sample (PK STRING NOT NULL, COL DATE, C1 STRING, OTHER STRING) AS SELECT PK, COL, C1, OTHER FROM T WHERE PART_OLD >= DATE 'START' AND PART_OLD < DATE 'END'"
+     --name "repartition T sample" --sql "CREATE TABLE T_sample (PK STRING NOT NULL, COL DATE, C1 STRING, OTHER STRING) AS SELECT PK, COL, C1, OTHER FROM T WHERE PART_OLD >= DATE 'RANGE_FROM' AND PART_OLD < DATE 'RANGE_TO'"
    kbagent --json transformation edit --project ALIAS --config-id CFG_ID --change-description "map repartition sample" \
      --storage '{"input": {"tables": [{"source": "B.T", "destination": "T"}]}, "output": {"tables": [{"source": "T_sample", "destination": "B.T_sample", "primary_key": ["PK"]}]}}'
    kbagent --json job run --project ALIAS --component-id keboola.google-bigquery-transformation --config-id CFG_ID
@@ -665,6 +679,46 @@ the copy fails because BigQuery stopped it, run the abort step (section
 4d). A new attempt starts again at section 1 and takes path C, with the
 failed copy recorded as the reason.
 
+### INTEGER column: start, end and interval
+
+The layout is `RANGE_BUCKET(COL, GENERATE_ARRAY(START, END, INTERVAL))`:
+partitions `[START, START + INTERVAL)`, `[START + INTERVAL, ...)` up to `END`.
+Rows with NULL go to `__NULL__`, rows below `START` or from `END` up go to
+`__UNPARTITIONED__`. Three rules decide the values:
+
+- The copy writes every existing row in one job, so the existing rows must
+  span at most 4,000 partitions. The query keeps a margin and allows 3,990.
+- A table holds at most 10,000 partitions. `END` is `START + 9,998 *
+  INTERVAL`, which leaves two partitions for `__NULL__` and
+  `__UNPARTITIONED__`. New IDs above `MAX` fill the remaining partitions
+  before they reach `__UNPARTITIONED__`.
+- `INTERVAL` is a round number (1, 2 or 5 times a power of ten), the smallest
+  one that satisfies the first rule.
+
+Run it on the view that section 1 loaded:
+
+```bash
+kbagent --json workspace query --project ALIAS --workspace-id WS_ID --sql "WITH s AS (SELECT MIN(COL) AS mn, MAX(COL) AS mx FROM T), c AS (SELECT m * CAST(POW(10, e) AS INT64) AS i FROM UNNEST([1, 2, 5]) AS m, UNNEST(GENERATE_ARRAY(0, 14)) AS e), k AS (SELECT mn, mx, i, (DIV(mn, i) - IF(mn < 0 AND MOD(mn, i) != 0, 1, 0)) * i AS start FROM s, c) SELECT mn, mx, i AS interval_value, start AS start_value, SAFE_ADD(start, SAFE_MULTIPLY(9998, i)) AS end_value, DIV(mx - start, i) + 1 AS existing_partitions, 9998 - (DIV(mx - start, i) + 1) AS free_partitions FROM k WHERE DIV(mx - start, i) + 1 <= 3990 AND SAFE_ADD(start, SAFE_MULTIPLY(9998, i)) IS NOT NULL ORDER BY i LIMIT 1"
+```
+
+Record `START` = `start_value`, `END` = `end_value`, `INTERVAL` =
+`interval_value`. An empty result (the IDs span more than 5 * 10^14 * 3,990,
+or `END` would overflow INT64) stops the run: ask the owner, and delete the helper workspace.
+
+Show the owner `free_partitions` with `INTERVAL`: the table takes about
+`free_partitions * INTERVAL` more IDs before new rows land in
+`__UNPARTITIONED__`. The owner may choose a wider round interval for more
+headroom; recompute `START` and `END` with it (`START` is `MIN` rounded down
+to a multiple of the interval, also for a negative `MIN`; `END` is
+`START + 9,998 * INTERVAL`). A
+narrower interval than the query gives is never used: the copy would fail on
+the 4,000-partition limit.
+
+Record whether `COL` is in `primary_key`. The conversion does not need it,
+but partition-aware import does (../SKILL.md, "Incremental loads after an
+integer-range conversion"). When it is not, tell the owner that incremental
+loads will still read the whole table.
+
 ## 3. Pause writers (owner)
 
 The owner stops every writer recorded in section 1: loads, Direct Grant
@@ -698,7 +752,10 @@ waiting and has not started yet; `--status processing` would miss it.
 Section 1 read the partition values before the writers were paused. Now
 that they are paused, run the partition-value query of section 1 again, and
 for a STRING column the two queries of section 4a. `bad_values` must be 0,
-and the counts must give the granularity that section 2 chose. When they do
+and the counts must give the granularity that section 2 chose. For an
+INTEGER column `min_value` must still be at least `START`, and `max_value`
+must still give at most 3,990 existing partitions (`DIV(max_value - START,
+INTERVAL) + 1`). When they do
 not, go back to section 2, or stop as section 4a says.
 
 Count the rows of the table right before the copy, with a query on the view
@@ -747,14 +804,14 @@ table is untyped. Which route applies depends on the partitioning that the
 preflight recorded:
 
 - Not partitioned: this route, and the copy gets no partitioning flags.
-- Partitioned by a column (`timePartitioning` with a `field`): not this
-  route. The table takes the path of its partition class in
-  [../SKILL.md](../SKILL.md) ("Partition, column ready" or "not ready"), with
-  that column as `COL`, and section 2 decides the granularity as for any
-  partitioned table.
-- Range partitioning, or partitioned by ingestion time (`timePartitioning`
-  without a `field`): no copy-and-swap route. Section 1 refuses it (refuse
-  rules), so do not start section 1: hand the table to the owner.
+- Partitioned by a column (`timePartitioning` with a `field`, or
+  `rangePartitioning`): not this route. The table takes the path of its
+  partition class in [../SKILL.md](../SKILL.md) ("Partition, column ready",
+  "not ready" or "integer column"), with that column as `COL`, and section 2
+  decides the granularity or the ranges as for any partitioned table.
+- Partitioned by ingestion time (`timePartitioning` without a `field`): no
+  copy-and-swap route. Section 1 refuses it (refuse rules), so do not start
+  section 1: hand the table to the owner.
 
 **Availability.** Check that the installed kbagent has the command:
 
@@ -875,6 +932,17 @@ partitioning flags (an already partitioned table takes the path of its class:
 in-place path, "Trade-off"). A cluster-only table takes this path only when
 the owner wants the existing rows reclustered at once, or when the installed
 kbagent has no `storage clustering-set` (the in-place path above).
+
+For an INTEGER column use the range flags with the values of section 2
+instead of the `--time-partitioning-*` flags:
+
+```bash
+kbagent --json storage create-table --project ALIAS --bucket-id B --name T_repart \
+  --source-table-id B.T --range-partitioning-field COL \
+  --range-partitioning-start START --range-partitioning-end END \
+  --range-partitioning-interval INTERVAL \
+  --clustering-field C1 --primary-key PK --timeout 3600
+```
 
 `--primary-key` takes one column. Repeat it for every column of
 `primary_key` recorded in section 1, in the same order, and omit it when the
@@ -1096,11 +1164,12 @@ rows were not fetched: run the query again. A row with `p` NULL (an empty
 first field) is the NULL partition.
 
 A range is a run of consecutive partitions from this list, half-open: it
-holds the rows with `START <= PART_OLD < END`. `START` is the first partition of
-the range, and `END` is the first partition of the next range. For the last
-range `END` is one granularity unit after its last partition (the next day,
-month or year). A range never splits a partition, so a failed range can be
-removed without touching its neighbours (step 6). The NULL partition is its
+holds the rows with `RANGE_FROM <= PART_OLD < RANGE_TO`. `RANGE_FROM` is the
+first partition of the range, and `RANGE_TO` is the first partition of the
+next range. For the last range `RANGE_TO` is one granularity unit after its
+last partition (the next day, month or year). A range never splits a
+partition, so a failed range can be removed without touching its neighbours
+(step 6). The NULL partition is its
 own range, with the filter `COL IS NULL`. When section 1 counted
 `out_of_range` above 0, the rows with a date outside 1960-01-01 to 2159-12-31
 are one more range of their own, with the filter
@@ -1116,7 +1185,7 @@ measurement. The estimated size of a range is its rows divided by
 Write the range record and keep it up to date for the whole run:
 
 ```text
-Range | START | END (exclusive) | Source rows | Copy rows | Job ID | Start time | End time | Duration | Status (todo / running / done / failed)
+Range | RANGE_FROM | RANGE_TO (exclusive) | Source rows | Copy rows | Job ID | Start time | End time | Duration | Status (todo / running / done / failed)
 1     |       |                 |             |           |        |            |          |          |
 NULL  | COL IS NULL                |       |           |        |            |          |          |
 OUT   | outside 1960-01-01 to 2159-12-31 |  |           |        |            |          |          |
@@ -1133,7 +1202,7 @@ each range adds rows to the copy instead of replacing it.
 
 ```bash
 kbagent --json transformation create --project ALIAS --component-id keboola.google-bigquery-transformation \
-  --name "repartition T ranges" --sql "CREATE TABLE T_repart (PK STRING NOT NULL, COL DATE, C1 STRING, OTHER STRING) AS SELECT PK, PARSE_DATE('%Y-%m-%d', COL) AS COL, C1, OTHER FROM T WHERE PART_OLD >= DATE 'START' AND PART_OLD < DATE 'END'"
+  --name "repartition T ranges" --sql "CREATE TABLE T_repart (PK STRING NOT NULL, COL DATE, C1 STRING, OTHER STRING) AS SELECT PK, PARSE_DATE('%Y-%m-%d', COL) AS COL, C1, OTHER FROM T WHERE PART_OLD >= DATE 'RANGE_FROM' AND PART_OLD < DATE 'RANGE_TO'"
 kbagent --json transformation edit --project ALIAS --config-id CFG_ID --change-description "map repartition tables" \
   --storage '{"input": {"tables": [{"source": "B.T", "destination": "T"}]}, "output": {"tables": [{"source": "T_repart", "destination": "B.T_repart", "primary_key": ["PK"], "incremental": true}]}}'
 kbagent --json transformation show --project ALIAS --config-id CFG_ID
@@ -1171,7 +1240,7 @@ for hours. Take `JOB_ID` from the output of `job run`, and repeat
 Then count the rows of the range in the copy:
 
 ```bash
-kbagent --json workspace query --project ALIAS --workspace-id WS_ID --sql "SELECT COUNT(*) AS copy_rows FROM T_repart WHERE PART_NEW >= DATE 'START' AND PART_NEW < DATE 'END'"
+kbagent --json workspace query --project ALIAS --workspace-id WS_ID --sql "SELECT COUNT(*) AS copy_rows FROM T_repart WHERE PART_NEW >= DATE 'RANGE_FROM' AND PART_NEW < DATE 'RANGE_TO'"
 ```
 
 The NULL range and the out-of-range range use their filters of step 3, with
@@ -1211,7 +1280,7 @@ copy all of it.
 For each range in order, set the filter of the range and run it:
 
 ```bash
-kbagent --json transformation edit --project ALIAS --config-id CFG_ID --change-description "range START to END" --op-file range.json
+kbagent --json transformation edit --project ALIAS --config-id CFG_ID --change-description "range RANGE_FROM to RANGE_TO" --op-file range.json
 kbagent --json job run --project ALIAS --component-id keboola.google-bigquery-transformation --config-id CFG_ID
 kbagent --json job detail --project ALIAS --job-id JOB_ID | jq '.data | {id, status, isFinished, startTime, endTime, durationSeconds}'
 ```
@@ -1220,7 +1289,7 @@ kbagent --json job detail --project ALIAS --job-id JOB_ID | jq '.data | {id, sta
 the transformation with the statement of step 4 and the filter of this range:
 
 ```json
-[{"op": "set_code", "block_id": "b0", "code_id": "b0.c0", "script": "CREATE TABLE T_repart (PK STRING NOT NULL, COL DATE, C1 STRING, OTHER STRING) AS SELECT PK, PARSE_DATE('%Y-%m-%d', COL) AS COL, C1, OTHER FROM T WHERE PART_OLD >= DATE 'START' AND PART_OLD < DATE 'END'"}]
+[{"op": "set_code", "block_id": "b0", "code_id": "b0.c0", "script": "CREATE TABLE T_repart (PK STRING NOT NULL, COL DATE, C1 STRING, OTHER STRING) AS SELECT PK, PARSE_DATE('%Y-%m-%d', COL) AS COL, C1, OTHER FROM T WHERE PART_OLD >= DATE 'RANGE_FROM' AND PART_OLD < DATE 'RANGE_TO'"}]
 ```
 
 Each `transformation edit` and each `job run` is a write and waits for its
@@ -1253,7 +1322,7 @@ stay `done`. Resume from the first range that is not `done`:
    counts again. A person runs:
 
    ```bash
-   bq --project_id=GCP_PROJECT query --use_legacy_sql=false 'DELETE FROM DATASET.T_repart WHERE PART_NEW >= DATE "START" AND PART_NEW < DATE "END"'
+   bq --project_id=GCP_PROJECT query --use_legacy_sql=false 'DELETE FROM DATASET.T_repart WHERE PART_NEW >= DATE "RANGE_FROM" AND PART_NEW < DATE "RANGE_TO"'
    ```
 
    The NULL range and the out-of-range range use their filters of step 3.
@@ -1410,7 +1479,9 @@ helper workspace.
   rows equal its source rows.
 - **Layout.** `definition.timePartitioning` and `definition.clustering` of the
   copy are as requested, `timePartitioning.expirationMs` included when
-  section 1 recorded one.
+  section 1 recorded one. For an INTEGER column
+  `definition.rangePartitioning` holds `COL`, `START`, `END` and `INTERVAL`
+  of section 2.
 - **Policy tags.** The tags of each column, read from BigQuery in section
   4c, equal the tags recorded for the source in section 1. A source column
   with a tag that the copy lacks stops the conversion. `policyTagState` is
@@ -1449,6 +1520,14 @@ the query counts per partition of the new table:
 | DAY | `DAY_EXPR` |
 | MONTH | `DATE_TRUNC(DAY_EXPR, MONTH)` |
 | YEAR | `DATE_TRUNC(DAY_EXPR, YEAR)` |
+
+For an INTEGER column both are the same expression, which puts each row
+into its integer-range partition and keeps the two special partitions
+apart:
+
+```sql
+CASE WHEN COL IS NULL THEN '__NULL__' WHEN COL < START OR COL >= END THEN '__UNPARTITIONED__' ELSE CAST(START + DIV(COL - START, INTERVAL) * INTERVAL AS STRING) END
+```
 
 Build both from `DAY_EXPR` of section 1, with the type that `COL` has on
 that table:
