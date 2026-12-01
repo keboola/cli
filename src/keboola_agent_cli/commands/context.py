@@ -2777,6 +2777,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     --ui is BROKEN on current SaaS stacks (#755): the keboola.sandboxes create job no longer provisions SQL workspaces, so it ends in WORKSPACE_NOT_FOUND -- do not retry, use headless. A failed create (either mode) trashes the sandbox config it created; when the outcome is unknown (5xx / read-write TIMEOUT / RETRY_EXHAUSTED on the create POST, or any error after the --ui job was queued except QUEUE_JOB_FAILED / WORKSPACE_NOT_FOUND) it keeps the config (a workspace may exist -- check 'workspace list', then 'config delete' if nothing appears); --json error.details carries sandbox_config_id / sandbox_config_rolled_back / sandbox_config_kept_reason / job_id.
     Since 0.47.1, Snowflake headless creates return private_key and an empty password field; use key-pair auth.
     --no-read-only: the workspace reads only its own schema and what is loaded into it (readOnlyStorageAccess false). --read-only (the default) keeps the default of the project (BigQuery: read-only access to all Storage; Snowflake: only with the project feature input-mapping-read-only-storage). The result's read_only is what Storage stored. --no-read-only cannot be combined with --ui.
+    A limited token (no admin rights, no canManageBuckets) gets no read-only access on a stack that enforces the workspace rules for limited tokens: Storage refuses readOnlyStorageAccess true with HTTP 403, and the default gives read_only false. kbagent never sends true, so the create succeeds and read_only says false; load the tables the workspace needs with `workspace load`.
 
   workspace list
     List workspaces. Without --branch uses each alias's active branch (`branch use`), else
@@ -2794,7 +2795,11 @@ remain branch-aware because modifying a dev branch is the expected intent.
   workspace delete
     Delete workspace. They also expire automatically. Since 1.0.0 it asks for
     confirmation unless --yes or --json. --dry-run reads the workspace and
-    deletes nothing.
+    deletes nothing. A limited token (no admin rights, no canManageBuckets) can
+    delete only the workspaces it created: another token's workspace is
+    ACCESS_DENIED (HTTP 403, exit 1) on a stack that enforces the workspace
+    rules for limited tokens. The message names the creator token
+    (details.creator_token_id); delete with that token or an admin token.
 
   workspace password
     Reset and return new workspace password.

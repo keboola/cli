@@ -1157,6 +1157,9 @@ kbagent workspace create [--project ALIAS] [--name NAME] [--backend TYPE] [--ui]
 #   nothing: the project default applies (BigQuery read-only; Snowflake read-only only with
 #   input-mapping-read-only-storage). The result's read_only is the stored value, never the requested one.
 #   --no-read-only with --ui is INVALID_ARGUMENT, exit 2. Before, the flag was never sent. Version gate in gotchas.md.
+#   A limited token (no admin, no canManageBuckets) gets read_only false: Storage refuses readOnlyStorageAccess
+#   true with 403 (DMD-3171), kbagent never sends true. Its `workspace delete` of another token's workspace is
+#   ACCESS_DENIED; services/_workspace_delete.py names the creator token. Version gate in gotchas.md.
 # workspace create --governed (AJDA-3460): requests loginType `governed` -- a Snowflake or BigQuery workspace with no login
 #   and no credentials (no private_key, empty password) that only Query Service reads, with the
 #   project's row- and column-level policies applied. Snowflake or BigQuery and headless only (`--governed` with `--ui`
