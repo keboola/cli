@@ -770,9 +770,11 @@ kbagent --json storage bucket-detail --project ALIAS --bucket-id B
   `clustering-set` changes typed tables only. Do not change it in place. Use
   copy and swap: sections 1 to 10, with path B without a type change and
   without the partitioning flags.
-- `is_linked` of the bucket is true, or the bucket is an external bucket:
-  stop. The table belongs to another project or to a dataset outside
-  Storage. The owner of the source changes the clustering there.
+- `is_linked` of the bucket is true: stop. The table belongs to another
+  project. The owner of the source changes the clustering there. The
+  preflight cannot see an external bucket (a dataset outside Storage):
+  `clustering-set` refuses it with `INVALID_ARGUMENT` (exit 2) and writes
+  nothing.
 - `C1`, `C2` must be columns of the table (`column_details[].name`), at most
   4, in the order that the owner confirmed.
 - Record `layout.clustering`: the current clustering columns in order
