@@ -6,8 +6,8 @@ waits for an explicit yes, `--json` on every call, a timeout is never answered
 with a re-run, a person runs every `bq` command that writes.
 
 A cluster-only table that is converted in place is the exception: it runs
-section 0 and then the in-place path of section 4, and skips sections 1 to
-4d and 5 to 10. The in-place path holds its own preflight, verification and
+section 0 and then only the in-place path of section 4, and no other section
+or path. The in-place path holds its own preflight, verification and
 rollback.
 
 Two kinds of people act in this runbook:
@@ -433,9 +433,7 @@ range into one partition, `__UNPARTITIONED__`, and `out_of_range` counts
 those rows.
 
 A cluster-only table that goes through copy and swap skips the query, but it
-still loads the view: sections 3 and 5 count rows through it. A cluster-only
-table converted in place skips sections 1 to 4d and creates no workspace
-(section 4, in-place path).
+still loads the view: sections 3 and 5 count rows through it.
 
 ### Preflight record
 
@@ -719,9 +717,6 @@ command of section 1) and record both, as a second signal only.
 
 ## 4. Copy
 
-A cluster-only table that is converted in place is not copied. It uses the
-in-place path below and skips the rest of this section.
-
 ### In-place path: change the clustering of a cluster-only table
 
 *(since vNEXT)* `kbagent storage clustering-set` changes the clustering of
@@ -859,8 +854,8 @@ Run one of the two, then verify as above. A rollback has the same
 trade-off: rows that were written under the new clustering keep their order
 until they are rewritten.
 
-The run of a cluster-only table converted in place ends here. It skips
-sections 4c to 10.
+The run of a cluster-only table converted in place ends here. No other
+section or path of this runbook runs for it.
 
 ### Path A: the partition column is DATE, DATETIME or TIMESTAMP, or cluster only
 
@@ -1434,8 +1429,7 @@ bq --project_id=GCP_PROJECT get-iam-policy --format=prettyjson DATASET.T_repart
 Every partitioned table, on paths A, B and C, also gets a row count per
 partition. A cluster-only table that was copied has no partitions and skips
 it. On every table over 5 TiB, path A or path C, the check is required, like
-every other check here. A cluster-only table converted in place skips
-sections 4c to 10 (section 4, in-place path).
+every other check here.
 
 ```bash
 kbagent --json workspace query --project ALIAS --workspace-id WS_ID --full --sql "SELECT p, SUM(old_c) AS old_rows, SUM(new_c) AS new_rows FROM (SELECT PART_OLD AS p, COUNT(*) AS old_c, 0 AS new_c FROM T GROUP BY p UNION ALL SELECT PART_NEW AS p, 0 AS old_c, COUNT(*) AS new_c FROM T_repart GROUP BY p) GROUP BY p HAVING SUM(old_c) != SUM(new_c)"
