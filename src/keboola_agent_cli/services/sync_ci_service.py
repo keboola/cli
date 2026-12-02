@@ -17,7 +17,9 @@ Rules:
   then nothing is written. A file with the same content is ``unchanged``, so
   a re-run with the same options succeeds and writes nothing.
 - Each file is written to a temporary file and moved into place, with LF line
-  endings on every OS.
+  endings on every OS. An existing file is compared with CRLF read as LF.
+- ``.github``, ``.github/workflows`` or a workflow file that is a symbolic
+  link is refused (``ConfigError``), also under ``dry_run``.
 """
 
 from __future__ import annotations
@@ -35,10 +37,13 @@ from pydantic import ValidationError
 from .. import __version__
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..sync.ci_templates import (
-    ALLOW_DELETE_LABEL,
+    DELETIONS_WORKFLOW_NAME,
+    PUSH_TOKEN_SECRET,
+    READONLY_TOKEN_SECRET,
     STACK_URL_VARIABLE,
     TOKEN_SECRET,
     WORKFLOWS,
+    WORKFLOWS_DIR,
     CiTemplateParams,
 )
 from ..sync.git_utils import get_git_root
@@ -82,6 +87,7 @@ class CiInitResult:
     kbagent_version: str
     environment: str
     dry_run: bool
+    plan_comment: bool
     files: list[CiInitFile] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     required_settings: dict[str, str] = field(default_factory=dict)
@@ -154,6 +160,28 @@ def _write_atomic(path: Path, text: str) -> None:
         raise
 
 
+def _lf(data: bytes) -> bytes:
+    """Line endings normalised to LF: a checkout with autocrlf is not a change."""
+    return data.replace(b"\r\n", b"\n")
+
+
+def _refuse_symlinks(git_root: Path) -> None:
+    """Refuse when ``.github``, ``.github/workflows`` or a target is a symbolic link.
+
+    A link could point the write outside the repository, or at a file the
+    repository does not own; ``os.replace`` would also replace the link itself.
+    """
+    paths = [git_root / ".github", git_root / WORKFLOWS_DIR]
+    paths += [git_root / t.path for t in WORKFLOWS]
+    links = [p for p in paths if p.is_symlink()]
+    if links:
+        names = ", ".join(p.relative_to(git_root).as_posix() for p in links)
+        raise ConfigError(
+            f"{names} is a symbolic link; sync ci-init writes only real files and folders. "
+            "Replace the link with a folder or file, then run it again."
+        )
+
+
 def ci_init(
     directory: Path,
     *,
@@ -161,6 +189,7 @@ def ci_init(
     environment: str = DEFAULT_ENVIRONMENT,
     force: bool = False,
     dry_run: bool = False,
+    plan_comment: bool = True,
 ) -> CiInitResult:
     """Write (or with ``dry_run`` only plan) the code-first workflows.
 
@@ -199,8 +228,10 @@ def ci_init(
         kbagent_version=version,
         environment=environment,
         project_id=str(manifest.project.id),
+        plan_comment=plan_comment,
     )
 
+    _refuse_symlinks(git_root)
     planned: list[tuple[CiInitFile, Path, str]] = []
     conflicts: list[str] = []
     for template in WORKFLOWS:
@@ -208,7 +239,7 @@ def ci_init(
         text = template.render(params)
         if target.exists():
             try:
-                same = target.is_file() and target.read_bytes() == text.encode("utf-8")
+                same = target.is_file() and _lf(target.read_bytes()) == text.encode("utf-8")
             except OSError as exc:
                 raise ConfigError(f"Cannot read {target}: {exc}") from exc
             if same:
@@ -249,13 +280,16 @@ def ci_init(
         kbagent_version=version,
         environment=environment,
         dry_run=dry_run,
+        plan_comment=plan_comment,
         files=[entry for entry, _, _ in planned],
         conflicts=conflicts if not force else [],
         required_settings={
             "secret": TOKEN_SECRET,
+            "readonly_secret": READONLY_TOKEN_SECRET,
+            "optional_push_secret": PUSH_TOKEN_SECRET,
             "variable": STACK_URL_VARIABLE,
             "variable_value": _stack_url(manifest.project.api_host),
             "environment": environment,
-            "allow_delete_label": ALLOW_DELETE_LABEL,
+            "deletions_workflow": DELETIONS_WORKFLOW_NAME,
         },
     )

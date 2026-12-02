@@ -5,18 +5,33 @@ returns the text of one workflow file. Nothing reads or writes the disk.
 
 The workflows:
 
-- ``kbagent-check.yml`` (``pull_request`` touching the sync directory):
-  ``sync validate --strict`` (the job fails when it fails), then
-  ``sync plan --format markdown``, posted as ONE pull request comment found
-  again by its first line :data:`PLAN_MARKER` and updated in place.
+- ``kbagent-check.yml`` (``pull_request`` touching the sync directory). A
+  pull request from a branch of the repository runs ``sync validate
+  --changed --strict`` and ``sync plan --format markdown`` with the READ-ONLY token
+  (secret ``KBC_TOKEN_READONLY``, set only on those two steps, never on the
+  job; the workflow references no write token) and posts the plan as ONE pull
+  request comment whose first line is :data:`PLAN_MARKER`, updated in place --
+  or, with ``--no-plan-comment``, writes it to the job summary (a comment
+  shows configuration to everyone who can read the repository). A plan over
+  :data:`COMMENT_BYTE_LIMIT` is cut at a UTF-8 character boundary and the full
+  plan is uploaded as the ``kbagent-plan`` artifact, linked from the cut. A
+  pull request from a fork gets no token at all: only ``sync validate
+  --strict --offline``, no plan, no comment.
 - ``kbagent-apply.yml`` (``push`` to the base branch): one ``concurrency``
   group per project, never cancelled in progress; a GitHub Environment so the
   repository can require reviewers; ``sync push --activate-schedules
-  --change-description "PR #N <sha> by <login>: <title>"``, with ``--force``
-  only when the merged pull request has the label ``allow-delete``; then
-  ALWAYS (also after a failed push) commits back the files and manifest the
-  push rewrote (new IDs, ciphertext) with ``[skip ci]``, so the next run on a
-  fresh runner never loses that state and creates configurations twice.
+  --change-description "PR #N <sha> by <login>: <title>"``, NEVER with
+  ``--force``: the deletions it holds back are listed in the job summary.
+- ``kbagent-apply-deletions.yml`` (``workflow_dispatch``, same environment and
+  concurrency group): applies the held-back deletions with ``sync push
+  --force`` on the base branch tip, so a deletion always needs its own run
+  that the environment's reviewers approve. One label on one pull request
+  cannot authorize it, since one apply run can cover several merges.
+
+Both apply workflows ALWAYS (also after a failed or cancelled push) commit
+back the files the push rewrote under the sync directory, plus its
+``.keboola/``, with ``[skip ci]``, so the next run never loses that state and
+creates configurations twice.
 
 Adding a workflow (the drift workflow, ``kbagent-drift.yml``, comes in a
 later slice): write a ``_render_<name>`` function and add a
@@ -24,16 +39,18 @@ later slice): write a ``_render_<name>`` function and add a
 entry of that tuple.
 
 Authentication is kbagent's headless mode: ``KBAGENT_PROJECT_FROM_ENV=1``,
-``KBC_TOKEN`` from the repository secret ``KBC_TOKEN``,
-``KBC_STORAGE_API_URL`` from the repository variable of that name, and
-``--project __env__``. The token is never echoed: it reaches kbagent only as
-an environment variable, and GitHub masks secrets in the log.
+``KBC_TOKEN`` from a repository secret, ``KBC_STORAGE_API_URL`` from the
+repository variable of that name, and ``--project __env__``. The token
+reaches kbagent only as an environment variable; GitHub masks secrets.
 
-Values are interpolated into YAML and shell text, so :mod:`ci_init` checks
-each one against a strict pattern first (directory, branch, version,
+Values are interpolated into YAML and shell text, so the service checks each
+one against a strict pattern first (directory, branch, version,
 environment). Untrusted values (pull request titles, logins) never appear in
 ``${{ }}`` expressions inside ``run:`` scripts: they travel through ``env:``
 and step outputs, which the shell reads as data.
+
+Third-party actions are pinned by full commit SHA (a moved tag cannot change
+what runs next to the production token); ``actions/*`` by major version.
 """
 
 from __future__ import annotations
@@ -45,22 +62,51 @@ from dataclasses import dataclass
 # output with it; the check workflow finds its own earlier comment by it.
 PLAN_MARKER = "<!-- kbagent-sync-plan -->"
 
-# Repository secret and variable the workflows read.
+# Repository secrets and variable the workflows read.
 TOKEN_SECRET = "KBC_TOKEN"
+READONLY_TOKEN_SECRET = "KBC_TOKEN_READONLY"
+PUSH_TOKEN_SECRET = "KBAGENT_PUSH_TOKEN"
 STACK_URL_VARIABLE = "KBC_STORAGE_API_URL"
 
-# The label on a merged pull request that lets the apply workflow delete.
-ALLOW_DELETE_LABEL = "allow-delete"
-
 WORKFLOWS_DIR = ".github/workflows"
-
-# Action majors, the ones the plugin's cicd-migration generator uses.
-_CHECKOUT = "actions/checkout@v5"
-_SETUP_UV = "astral-sh/setup-uv@v7"
-_UPLOAD_ARTIFACT = "actions/upload-artifact@v4"
+CHECK_FILENAME = "kbagent-check.yml"
+APPLY_FILENAME = "kbagent-apply.yml"
+DELETIONS_FILENAME = "kbagent-apply-deletions.yml"
+DELETIONS_WORKFLOW_NAME = "kbagent apply deletions"
 
 # A GitHub comment holds at most 65536 characters; leave room for the note.
-_COMMENT_BYTE_LIMIT = 60000
+COMMENT_BYTE_LIMIT = 60000
+
+_CHECKOUT = "actions/checkout@v5"
+_UPLOAD_ARTIFACT = "actions/upload-artifact@v4"
+# Third-party: full commit SHA, version in the comment.
+_SETUP_UV = "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0"
+
+_STATE_COMMIT_SUBJECT = "kbagent: record sync push state"
+
+_SAME_REPO = "github.event.pull_request.head.repo.full_name == github.repository"
+_FORK = "github.event.pull_request.head.repo.full_name != github.repository"
+
+# Cuts a UTF-8 file to at most LIMIT bytes on a character boundary (never in
+# the middle of a multibyte character) and prints `true` when it cut. Runs as
+# `python3 - SRC DST LIMIT` on the runner; tests run the same text.
+TRUNCATE_PLAN_PY = """\
+import sys
+
+src, dst, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
+with open(src, "rb") as fh:
+    data = fh.read()
+cut = len(data)
+if cut > limit:
+    cut = limit
+    # data[cut] is the first byte left out: a continuation byte (10xxxxxx)
+    # means the character straddles the limit, so leave it out whole.
+    while cut > 0 and data[cut] & 0xC0 == 0x80:
+        cut -= 1
+with open(dst, "wb") as fh:
+    fh.write(data[:cut])
+print("true" if cut < len(data) else "false")
+"""
 
 
 @dataclass(frozen=True)
@@ -72,8 +118,9 @@ class CiTemplateParams:
             ``"."`` when the sync directory is the repository root.
         base_branch: The branch merges land on (``gitBranching.defaultBranch``).
         kbagent_version: The kbagent version the workflows install.
-        environment: The GitHub Environment the apply job runs in.
+        environment: The GitHub Environment the apply jobs run in.
         project_id: The Keboola project ID from the manifest (concurrency key).
+        plan_comment: Post the plan as a PR comment (else the job summary).
     """
 
     directory: str
@@ -81,6 +128,7 @@ class CiTemplateParams:
     kbagent_version: str
     environment: str
     project_id: str
+    plan_comment: bool = True
 
 
 @dataclass(frozen=True)
@@ -106,13 +154,23 @@ def _paths_block(params: CiTemplateParams, indent: str, extra: tuple[str, ...] =
     return "\n".join(lines) + "\n"
 
 
-def _job_env(params: CiTemplateParams) -> str:
-    """Job-level env: headless auth, the sync directory, no self-update."""
+def _indent(text: str, spaces: int) -> str:
+    pad = " " * spaces
+    return "".join(f"{pad}{line}\n" if line else "\n" for line in text.splitlines())
+
+
+def _headless_env(secret: str, indent: str) -> str:
+    """kbagent headless auth from *secret* (``--project __env__``)."""
     return (
-        "    env:\n"
-        '      KBAGENT_PROJECT_FROM_ENV: "1"\n'
-        f"      KBC_TOKEN: ${{{{ secrets.{TOKEN_SECRET} }}}}\n"
-        f"      KBC_STORAGE_API_URL: ${{{{ vars.{STACK_URL_VARIABLE} }}}}\n"
+        f'{indent}KBAGENT_PROJECT_FROM_ENV: "1"\n'
+        f"{indent}KBC_TOKEN: ${{{{ secrets.{secret} }}}}\n"
+        f"{indent}KBC_STORAGE_API_URL: ${{{{ vars.{STACK_URL_VARIABLE} }}}}\n"
+    )
+
+
+def _base_env(params: CiTemplateParams) -> str:
+    """Job-level env every workflow has: the sync directory, no self-update."""
+    return (
         "      # The pinned version must stay: no startup self-update in CI.\n"
         '      KBAGENT_AUTO_UPDATE: "false"\n'
         f"      SYNC_DIR: '{params.directory}'\n"
@@ -144,67 +202,93 @@ def _install_steps(params: CiTemplateParams) -> str:
     )
 
 
-def _render_check(params: CiTemplateParams) -> str:
-    paths = _paths_block(params, "    ", extra=(f"{WORKFLOWS_DIR}/kbagent-check.yml",))
+# --------------------------------------------------------------------------- #
+# kbagent-check.yml
+# --------------------------------------------------------------------------- #
+
+_RUN_URL = "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+_PUBLISH_IF = f"${{{{ !cancelled() && {_SAME_REPO} }}}}"
+
+
+def _prepare_plan_step() -> str:
+    """plan.md -> body.md: the marker first, cut on a UTF-8 boundary when too long."""
     return (
-        "# Generated by `kbagent sync ci-init`. Validates a pull request and posts\n"
-        "# the plan of what merging it changes in Keboola as one PR comment.\n"
-        "name: kbagent check\n"
-        '"on":\n'
-        "  pull_request:\n"
-        f"{paths}"
-        "permissions:\n"
-        "  contents: read\n"
-        "  issues: write\n"
-        "  pull-requests: write\n"
-        "concurrency:\n"
-        "  group: kbagent-check-${{ github.event.pull_request.number }}\n"
-        "  cancel-in-progress: true\n"
-        "jobs:\n"
-        "  check:\n"
-        "    runs-on: ubuntu-latest\n"
-        f"{_job_env(params)}"
-        "    steps:\n"
-        f"      - uses: {_CHECKOUT}\n"
-        f"{_install_steps(params)}"
-        "      # A failed validation fails the job; the plan is still posted.\n"
-        "      - name: Validate\n"
-        '        run: kbagent sync validate --strict --directory "$SYNC_DIR"\n'
-        "      - name: Plan\n"
-        "        id: plan\n"
-        "        if: ${{ always() }}\n"
-        "        run: |\n"
-        '          kbagent sync plan --project __env__ --directory "$SYNC_DIR" '
-        '--format markdown > "$RUNNER_TEMP/plan.md"\n'
-        "      - name: Post the plan comment\n"
-        "        if: ${{ always() }}\n"
+        "      - name: Prepare the plan\n"
+        "        id: body\n"
+        f"        if: {_PUBLISH_IF}\n"
         "        env:\n"
-        "          GH_TOKEN: ${{ github.token }}\n"
-        "          PR_NUMBER: ${{ github.event.pull_request.number }}\n"
-        "          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/"
-        "${{ github.run_id }}\n"
         f"          MARKER: '{PLAN_MARKER}'\n"
+        f"          RUN_URL: {_RUN_URL}\n"
         "        run: |\n"
         '          plan="$RUNNER_TEMP/plan.md"\n'
-        '          body="$RUNNER_TEMP/comment.md"\n'
+        '          body="$RUNNER_TEMP/body.md"\n'
         '          if [ -s "$plan" ] && [ "$(head -n 1 "$plan")" = "$MARKER" ]; then\n'
-        f'            if [ "$(wc -c < "$plan")" -gt {_COMMENT_BYTE_LIMIT} ]; then\n'
-        f'              head -c {_COMMENT_BYTE_LIMIT} "$plan" | iconv -c -f utf-8 -t utf-8 > "$body"\n'
-        '              printf "\\n\\n_Plan truncated. The full plan is in the run log: %s_\\n" '
-        '"$RUN_URL" >> "$body"\n'
-        "            else\n"
-        '              cp "$plan" "$body"\n'
-        "            fi\n"
+        f'            truncated=$(python3 - "$plan" "$body" {COMMENT_BYTE_LIMIT} <<\'PY\'\n'
+        f"{_indent(TRUNCATE_PLAN_PY, 10)}"
+        "          PY\n"
+        "            )\n"
         "          else\n"
         '            printf "%s\\n**kbagent sync plan failed.** See the run log: %s\\n" '
         '"$MARKER" "$RUN_URL" > "$body"\n'
+        "            truncated=false\n"
         "          fi\n"
+        '          echo "truncated=$truncated" >> "$GITHUB_OUTPUT"\n'
+        "      # A cut plan links the whole plan, kept as an artifact.\n"
+        "      - name: Keep the full plan\n"
+        "        id: full_plan\n"
+        f"        if: ${{{{ !cancelled() && {_SAME_REPO} "
+        "&& steps.body.outputs.truncated == 'true' }}\n"
+        f"        uses: {_UPLOAD_ARTIFACT}\n"
+        "        with:\n"
+        "          name: kbagent-plan\n"
+        "          path: ${{ runner.temp }}/plan.md\n"
+    )
+
+
+def _truncation_note() -> str:
+    return (
+        '          if [ "$TRUNCATED" = "true" ]; then\n'
+        '            printf "\\n\\n_Plan truncated. The full plan: %s_\\n" '
+        '"${ARTIFACT_URL:-$RUN_URL}" >> "$body"\n'
+        "          fi\n"
+    )
+
+
+def _publish_plan_step(params: CiTemplateParams) -> str:
+    """One PR comment found by its first line, or the job summary."""
+    env = (
+        "        env:\n"
+        f"          MARKER: '{PLAN_MARKER}'\n"
+        f"          RUN_URL: {_RUN_URL}\n"
+        "          TRUNCATED: ${{ steps.body.outputs.truncated }}\n"
+        "          ARTIFACT_URL: ${{ steps.full_plan.outputs.artifact-url }}\n"
+    )
+    if not params.plan_comment:
+        return (
+            "      - name: Write the plan to the job summary\n"
+            f"        if: {_PUBLISH_IF}\n"
+            f"{env}"
+            "        run: |\n"
+            '          body="$RUNNER_TEMP/body.md"\n'
+            f"{_truncation_note()}"
+            '          cat "$body" >> "$GITHUB_STEP_SUMMARY"\n'
+        )
+    return (
+        "      - name: Post the plan comment\n"
+        f"        if: {_PUBLISH_IF}\n"
+        f"{env}"
+        "          GH_TOKEN: ${{ github.token }}\n"
+        "          PR_NUMBER: ${{ github.event.pull_request.number }}\n"
+        "        run: |\n"
+        '          body="$RUNNER_TEMP/body.md"\n'
+        f"{_truncation_note()}"
         '          jq -Rs "{body: .}" "$body" > "$RUNNER_TEMP/payload.json"\n'
-        "          # Only our own comment: another user's comment with the marker\n"
-        "          # cannot be edited with this token.\n"
+        "          # Only our own comment whose FIRST LINE is the marker: another\n"
+        "          # user's comment cannot be edited with this token.\n"
         '          id=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \\\n'
         '            --jq \'.[] | select(.user.login == "github-actions[bot]") '
-        "| select(.body | startswith(env.MARKER)) | .id' | head -n 1)\n"
+        '| select((.body | split("\\n")[0] | rtrimstr("\\r")) == env.MARKER) '
+        "| .id' | head -n 1)\n"
         '          if [ -n "$id" ]; then\n'
         '            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" \\\n'
         '              --input "$RUNNER_TEMP/payload.json" > /dev/null\n'
@@ -215,23 +299,73 @@ def _render_check(params: CiTemplateParams) -> str:
     )
 
 
-def _render_apply(params: CiTemplateParams) -> str:
-    paths = _paths_block(params, "    ")
+def _render_check(params: CiTemplateParams) -> str:
+    paths = _paths_block(params, "    ", extra=(f"{WORKFLOWS_DIR}/{CHECK_FILENAME}",))
+    permissions = "  contents: read\n"
+    if params.plan_comment:
+        permissions += "  issues: write\n  pull-requests: write\n"
+    publish = "one PR comment" if params.plan_comment else "the job summary"
     return (
-        "# Generated by `kbagent sync ci-init`. Applies a merged pull request to\n"
-        "# Keboola with `sync push`, then commits back what the push rewrote.\n"
-        "name: kbagent apply\n"
+        "# Generated by `kbagent sync ci-init`. Validates a pull request and writes\n"
+        f"# the plan of what merging it changes in Keboola to {publish}.\n"
+        "name: kbagent check\n"
         '"on":\n'
-        "  push:\n"
-        "    branches:\n"
-        f"      - '{params.base_branch}'\n"
+        "  pull_request:\n"
         f"{paths}"
+        "permissions:\n"
+        f"{permissions}"
+        "concurrency:\n"
+        "  group: kbagent-check-${{ github.event.pull_request.number }}\n"
+        "  cancel-in-progress: true\n"
+        "jobs:\n"
+        "  check:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    # No token at job level: only the two steps that need Keboola get the\n"
+        f"    # READ-ONLY token ({READONLY_TOKEN_SECRET}); a fork pull request gets none.\n"
+        "    env:\n"
+        f"{_base_env(params)}"
+        "    steps:\n"
+        f"      - uses: {_CHECKOUT}\n"
+        f"{_install_steps(params)}"
+        "      # A failed validation fails the job; the plan is still written.\n"
+        "      - name: Validate\n"
+        f"        if: ${{{{ {_SAME_REPO} }}}}\n"
+        "        env:\n"
+        f"{_headless_env(READONLY_TOKEN_SECRET, '          ')}"
+        '        run: kbagent sync validate --changed --strict --project __env__ --directory "$SYNC_DIR"\n'
+        "      # A fork gets no secrets: local checks only, no plan, no comment.\n"
+        "      - name: Validate offline (fork)\n"
+        f"        if: ${{{{ {_FORK} }}}}\n"
+        '        run: kbagent sync validate --changed --offline --directory "$SYNC_DIR"\n'
+        "      - name: Plan\n"
+        f"        if: {_PUBLISH_IF}\n"
+        "        env:\n"
+        f"{_headless_env(READONLY_TOKEN_SECRET, '          ')}"
+        "        run: |\n"
+        '          kbagent sync plan --project __env__ --directory "$SYNC_DIR" '
+        '--format markdown > "$RUNNER_TEMP/plan.md"\n'
+        f"{_prepare_plan_step()}"
+        f"{_publish_plan_step(params)}"
+    )
+
+
+# --------------------------------------------------------------------------- #
+# kbagent-apply.yml / kbagent-apply-deletions.yml
+# --------------------------------------------------------------------------- #
+
+
+def _apply_header(params: CiTemplateParams, name: str, trigger: str, comment: str) -> str:
+    return (
+        f"{comment}"
+        f"name: {name}\n"
+        '"on":\n'
+        f"{trigger}"
         "permissions:\n"
         "  contents: write\n"
         "  pull-requests: read\n"
-        "# One apply at a time per project, never cancelled half-way. GitHub keeps\n"
-        "# only the newest waiting run; it checks out the branch tip, so it applies\n"
-        "# every merge before it too.\n"
+        "# One apply at a time per project (both apply workflows share the group),\n"
+        "# never cancelled half-way. GitHub keeps only the newest waiting run; it\n"
+        "# checks out the branch tip, so it applies every merge before it too.\n"
         "concurrency:\n"
         f"  group: kbagent-apply-{params.project_id}\n"
         "  cancel-in-progress: false\n"
@@ -240,7 +374,9 @@ def _render_apply(params: CiTemplateParams) -> str:
         "    runs-on: ubuntu-latest\n"
         "    # Require reviewers on this environment to gate every apply.\n"
         f"    environment: '{params.environment}'\n"
-        f"{_job_env(params)}"
+        "    env:\n"
+        f"{_headless_env(TOKEN_SECRET, '      ')}"
+        f"{_base_env(params)}"
         f"      BASE_BRANCH: '{params.base_branch}'\n"
         "    steps:\n"
         f"      - uses: {_CHECKOUT}\n"
@@ -248,64 +384,81 @@ def _render_apply(params: CiTemplateParams) -> str:
         "          # The branch tip, not the triggering commit: it holds the state\n"
         "          # the previous apply committed back.\n"
         f"          ref: '{params.base_branch}'\n"
+        f"          # Optional {PUSH_TOKEN_SECRET}: a token branch protection lets push.\n"
+        f"          token: ${{{{ secrets.{PUSH_TOKEN_SECRET} || github.token }}}}\n"
         f"{_install_steps(params)}"
-        "      - name: Find the merged pull request\n"
-        "        id: pr\n"
-        "        env:\n"
-        "          GH_TOKEN: ${{ github.token }}\n"
+        "      - name: Record the tree before the push\n"
         "        run: |\n"
-        '          short="${GITHUB_SHA::7}"\n'
-        '          pr=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" \\\n'
-        "            --jq '[.[] | select(.merged_at != null)][0] // empty')\n"
-        '          if [ -n "$pr" ]; then\n'
-        '            description=$(jq -r --arg short "$short" '
-        '\'"PR #\\(.number) \\($short) by \\(.user.login): \\(.title[0:200])"\' <<< "$pr")\n'
-        f"            allow_delete=$(jq -r 'any(.labels[]; .name == \"{ALLOW_DELETE_LABEL}\")' "
-        '<<< "$pr")\n'
-        "          else\n"
-        '            subject=$(git log -1 --format=%s "$GITHUB_SHA" 2>/dev/null | cut -c1-200)\n'
-        '            description="Commit ${short} by ${GITHUB_ACTOR}: ${subject}"\n'
-        "            allow_delete=false\n"
-        "          fi\n"
-        "          {\n"
-        '            echo "description<<KBAGENT_EOF"\n'
-        '            echo "$description"\n'
-        '            echo "KBAGENT_EOF"\n'
-        '            echo "allow_delete=$allow_delete"\n'
-        '          } >> "$GITHUB_OUTPUT"\n'
+        "          export LC_ALL=C\n"
+        '          git ls-files -m -o -d --exclude-standard -z -- "$SYNC_DIR" '
+        '| sort -zu > "$RUNNER_TEMP/kbagent-dirty-before"\n'
+    )
+
+
+def _push_step(force: bool) -> str:
+    """``sync push`` with its JSON result kept for the summary; exits like the push."""
+    flag = " --force" if force else ""
+    return (
         "      - name: Push to Keboola\n"
         "        id: push\n"
         "        env:\n"
         "          CHANGE_DESCRIPTION: ${{ steps.pr.outputs.description }}\n"
-        "          ALLOW_DELETE: ${{ steps.pr.outputs.allow_delete }}\n"
         "        run: |\n"
-        '          args=(sync push --project __env__ --directory "$SYNC_DIR" --activate-schedules\n'
-        '                --change-description "$CHANGE_DESCRIPTION")\n'
-        f"          # Deletes only with the `{ALLOW_DELETE_LABEL}` label on the merged PR.\n"
-        '          if [ "$ALLOW_DELETE" = "true" ]; then args+=(--force); fi\n'
-        '          kbagent "${args[@]}"\n'
-        "      # ALWAYS, also after a failed push: a partial push already created\n"
-        "      # configurations, and their IDs must reach git, or the next run\n"
-        "      # creates them again.\n"
+        "          set +e\n"
+        f'          kbagent --json sync push --project __env__ --directory "$SYNC_DIR"{flag} '
+        '--activate-schedules --change-description "$CHANGE_DESCRIPTION" '
+        '> "$RUNNER_TEMP/push.json"\n'
+        "          status=$?\n"
+        "          set -e\n"
+        '          cat "$RUNNER_TEMP/push.json"\n'
+        '          exit "$status"\n'
+    )
+
+
+def _commit_back_steps() -> str:
+    """Stage only what the push rewrote under the sync directory, plus its .keboola/."""
+    script = (
+        "export LC_ALL=C\n"
+        'before="$RUNNER_TEMP/kbagent-dirty-before"\n'
+        'after="$RUNNER_TEMP/kbagent-dirty-after"\n'
+        'rewritten="$RUNNER_TEMP/kbagent-rewritten"\n'
+        '[ -f "$before" ] || : > "$before"\n'
+        'git ls-files -m -o -d --exclude-standard -z -- "$SYNC_DIR" | sort -zu > "$after"\n'
+        'comm -z -13 "$before" "$after" > "$rewritten"\n'
+        'if [ ! -s "$rewritten" ]; then\n'
+        '  echo "Nothing to commit back."\n'
+        "  exit 0\n"
+        "fi\n"
+        'git config user.name "github-actions[bot]"\n'
+        'git config user.email "41898282+github-actions[bot]@users.noreply.github.com"\n'
+        'xargs -0 git add -A -- < "$rewritten"\n'
+        'git add -A -- "$SYNC_DIR/.keboola"\n'
+        "if git diff --cached --quiet; then\n"
+        '  echo "Nothing to commit back."\n'
+        "  exit 0\n"
+        "fi\n"
+        f'git commit -m "{_STATE_COMMIT_SUBJECT} for ${{GITHUB_SHA::7}} [skip ci]"\n'
+        "for attempt in 1 2 3; do\n"
+        '  if git push origin "HEAD:${BASE_BRANCH}"; then exit 0; fi\n'
+        '  git pull --rebase origin "$BASE_BRANCH" || { git rebase --abort 2>/dev/null || true; break; }\n'
+        "done\n"
+        'git format-patch -1 HEAD -o "$RUNNER_TEMP/kbagent-state"\n'
+        'echo "::error::Could not push the sync state (new IDs, ciphertext, manifest) back to '
+        "${BASE_BRANCH}. Most likely branch protection blocks this workflow: allow "
+        f"github-actions[bot] to push to ${{BASE_BRANCH}}, or set the {PUSH_TOKEN_SECRET} "
+        "secret to a GitHub App or fine-grained token that may push. Until then, apply the "
+        "patch in the kbagent-state artifact by hand BEFORE the next merge, or the next "
+        'apply creates the same configurations again."\n'
+        "exit 1\n"
+    )
+    return (
+        "      # always(), not !cancelled(): a push that failed or was cancelled may\n"
+        "      # already have created configurations, and their IDs must reach git,\n"
+        "      # or the next run creates them again.\n"
         "      - name: Commit back the pushed state\n"
         "        if: ${{ always() }}\n"
         "        run: |\n"
-        '          git config user.name "github-actions[bot]"\n'
-        '          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"\n'
-        '          git add -A -- "$SYNC_DIR"\n'
-        "          if git diff --cached --quiet; then\n"
-        '            echo "Nothing to commit back."\n'
-        "            exit 0\n"
-        "          fi\n"
-        '          git commit -m "kbagent: record sync push state for ${GITHUB_SHA::7} [skip ci]"\n'
-        "          for attempt in 1 2 3; do\n"
-        '            if git push origin "HEAD:${BASE_BRANCH}"; then exit 0; fi\n'
-        '            git pull --rebase origin "$BASE_BRANCH" || { git rebase --abort 2>/dev/null || true; break; }\n'
-        "          done\n"
-        '          git format-patch -1 HEAD -o "$RUNNER_TEMP/kbagent-state"\n'
-        '          echo "::error::Could not push the sync state back to ${BASE_BRANCH}. '
-        'Apply the patch in the kbagent-state artifact by hand."\n'
-        "          exit 1\n"
+        f"{_indent(script, 10)}"
         "      - name: Keep the state that could not be pushed\n"
         "        if: ${{ failure() }}\n"
         f"        uses: {_UPLOAD_ARTIFACT}\n"
@@ -316,9 +469,95 @@ def _render_apply(params: CiTemplateParams) -> str:
     )
 
 
+def _render_apply(params: CiTemplateParams) -> str:
+    trigger = (
+        f"  push:\n    branches:\n      - '{params.base_branch}'\n{_paths_block(params, '    ')}"
+    )
+    find_pr = (
+        '          short="${GITHUB_SHA::7}"\n'
+        '          pr=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" \\\n'
+        "            --jq '[.[] | select(.merged_at != null)][0] // empty')\n"
+        '          if [ -n "$pr" ]; then\n'
+        '            description=$(jq -r --arg short "$short" '
+        '\'"PR #\\(.number) \\($short) by \\(.user.login): \\(.title[0:200])"\' <<< "$pr")\n'
+        "          else\n"
+        '            subject=$(git log -1 --format=%s "$GITHUB_SHA" 2>/dev/null | cut -c1-200)\n'
+        '            description="Commit ${short} by ${GITHUB_ACTOR}: ${subject}"\n'
+        "          fi\n"
+    )
+    skipped = (
+        'f="$RUNNER_TEMP/push.json"\n'
+        '[ -s "$f" ] || exit 0\n'
+        "n=$(jq '.data.skipped_deletions // [] | length' \"$f\" 2>/dev/null || echo 0)\n"
+        '[ "$n" -gt 0 ] || exit 0\n'
+        "{\n"
+        '  echo "### ${n} deletion(s) not applied"\n'
+        "  echo\n"
+        f'  echo "This workflow never deletes. Run **{DELETIONS_WORKFLOW_NAME}** '
+        f'({DELETIONS_FILENAME}); the environment reviewers approve it."\n'
+        "  echo\n"
+        '  jq -r \'.data.skipped_deletions[] | "- `\\(.component_id)/\\(.config_id)`" '
+        '+ (if .is_row then " (row)" else "" end) + " \\(.config_name // "")"\' "$f"\n'
+        '} >> "$GITHUB_STEP_SUMMARY"\n'
+    )
+    return (
+        _apply_header(
+            params,
+            "kbagent apply",
+            trigger,
+            "# Generated by `kbagent sync ci-init`. Applies merged pull requests to\n"
+            "# Keboola with `sync push` (never deletes), then commits back what the\n"
+            f"# push rewrote. Deletions: {DELETIONS_FILENAME}.\n",
+        )
+        + "      - name: Find the merged pull request\n"
+        "        id: pr\n"
+        "        env:\n"
+        "          GH_TOKEN: ${{ github.token }}\n"
+        "        run: |\n"
+        f"{find_pr}"
+        "          {\n"
+        '            echo "description<<KBAGENT_EOF"\n'
+        '            echo "$description"\n'
+        '            echo "KBAGENT_EOF"\n'
+        '          } >> "$GITHUB_OUTPUT"\n'
+        f"{_push_step(force=False)}"
+        "      - name: List the deletions not applied\n"
+        "        if: ${{ !cancelled() }}\n"
+        "        run: |\n"
+        f"{_indent(skipped, 10)}"
+        f"{_commit_back_steps()}"
+    )
+
+
+def _render_deletions(params: CiTemplateParams) -> str:
+    return (
+        _apply_header(
+            params,
+            DELETIONS_WORKFLOW_NAME,
+            "  workflow_dispatch:\n",
+            "# Generated by `kbagent sync ci-init`. Applies the deletions that\n"
+            "# kbagent-apply.yml held back: `sync push --force` on the base branch tip.\n"
+            "# Run it by hand; the environment's required reviewers approve it.\n",
+        )
+        + "      - name: Describe the approval\n"
+        "        id: pr\n"
+        "        env:\n"
+        f"          RUN_URL: {_RUN_URL}\n"
+        "        run: |\n"
+        "          {\n"
+        '            echo "description<<KBAGENT_EOF"\n'
+        '            echo "deletions approved by ${GITHUB_ACTOR} in run ${RUN_URL}"\n'
+        '            echo "KBAGENT_EOF"\n'
+        '          } >> "$GITHUB_OUTPUT"\n'
+        f"{_push_step(force=True)}"
+        f"{_commit_back_steps()}"
+    )
+
+
 # Every workflow `ci-init` writes, in the order it writes them. A later slice
 # adds the drift workflow (kbagent-drift.yml) here.
 WORKFLOWS: tuple[WorkflowTemplate, ...] = (
-    WorkflowTemplate(name="check", filename="kbagent-check.yml", render=_render_check),
-    WorkflowTemplate(name="apply", filename="kbagent-apply.yml", render=_render_apply),
+    WorkflowTemplate(name="check", filename=CHECK_FILENAME, render=_render_check),
+    WorkflowTemplate(name="apply", filename=APPLY_FILENAME, render=_render_apply),
+    WorkflowTemplate(name="apply-deletions", filename=DELETIONS_FILENAME, render=_render_deletions),
 )

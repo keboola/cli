@@ -51,16 +51,25 @@ def sync_ci_init(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Show the files that would be written without writing them"
     ),
+    no_plan_comment: bool = typer.Option(
+        False,
+        "--no-plan-comment",
+        help="Write the plan to the job summary instead of a PR comment "
+        "(a comment shows configuration to everyone who can read the repository)",
+    ),
 ) -> None:
     """Write GitHub Actions workflows that check pull requests and apply merges.
 
     Writes .github/workflows/kbagent-check.yml (pull requests: sync validate
-    --strict and sync plan posted as one PR comment) and kbagent-apply.yml
-    (push to the base branch from gitBranching.defaultBranch: sync push
-    --activate-schedules in a GitHub Environment, --force only with the
-    allow-delete label, then commits back the state the push rewrote) into the
-    git repository that holds the sync directory. Only local files are written.
-    Existing files with other content need --force.
+    --strict and sync plan with a read-only token, posted as one PR comment or,
+    with --no-plan-comment, the job summary; a fork PR gets offline validation
+    only) and kbagent-apply.yml (push to the base branch from
+    gitBranching.defaultBranch: sync push --activate-schedules in a GitHub
+    Environment, never deleting; then commits back the state the push rewrote)
+    and kbagent-apply-deletions.yml (run by hand: sync push --force, approved
+    by the environment's reviewers) into the git repository that holds the sync
+    directory. Only local files are written. Existing files with other content
+    need --force.
     """
     formatter = get_formatter(ctx)
     with sync_errors(formatter):
@@ -70,6 +79,7 @@ def sync_ci_init(
             environment=environment,
             force=force,
             dry_run=dry_run,
+            plan_comment=not no_plan_comment,
         ).to_dict()
 
     if formatter.json_mode:
@@ -89,17 +99,22 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         f"sync directory '{result['directory']}'."
     )
     formatter.console.print("Set up in the GitHub repository before the first run:")
-    formatter.console.print(f"  - secret {s['secret']}: a Storage API token of the project")
+    formatter.console.print(f"  - secret {s['secret']}: a Storage API token of the project (apply)")
+    formatter.console.print(
+        f"  - secret {s['readonly_secret']}: a READ-ONLY Storage token (pull request checks)"
+    )
     formatter.console.print(f"  - variable {s['variable']}: {s['variable_value']}")
     formatter.console.print(
         f"  - environment {s['environment']} (add required reviewers to gate every apply)"
     )
     formatter.console.print(
-        f"  - label {s['allow_delete_label']}: put it on a PR that should delete configurations"
+        f"  - deletions: the apply never deletes; run the '{s['deletions_workflow']}' "
+        "workflow by hand, the environment reviewers approve it"
     )
     formatter.console.print(
         f"  - branch protection: let github-actions[bot] push to '{result['base_branch']}' "
-        "(the apply job commits back the pushed state)"
+        "(the apply job commits back the pushed state), or set the optional secret "
+        f"{s['optional_push_secret']} to a token that may push"
     )
     if result["dry_run"]:
         if result["conflicts"]:

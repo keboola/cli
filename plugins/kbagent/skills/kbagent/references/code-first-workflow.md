@@ -19,48 +19,64 @@ commit them in a pull request like any other change.
 kbagent sync ci-init --directory ./my-project --dry-run
 
 # Write them (pins the running kbagent version unless --kbagent-version is given).
-kbagent sync ci-init --directory ./my-project [--kbagent-version 1.5.0] [--environment keboola-production]
+kbagent sync ci-init --directory ./my-project [--kbagent-version 1.5.0] \
+  [--environment keboola-production] [--no-plan-comment]
 ```
 
 What it writes (into `<git root>/.github/workflows/`):
 
 | File | Trigger | What it does |
 |------|---------|--------------|
-| `kbagent-check.yml` | `pull_request` touching the sync directory | `sync validate --strict` (a failure fails the check), then `sync plan --format markdown`, posted as ONE PR comment that starts with `<!-- kbagent-sync-plan -->` and is updated on every push to the PR (via `gh api`, no third-party action). A plan longer than ~60 kB is cut, with a link to the run log. |
-| `kbagent-apply.yml` | `push` to the base branch (`gitBranching.defaultBranch` from the manifest, default `main`) touching the sync directory | Runs in the GitHub Environment `--environment` (default `keboola-production`), one at a time per project (`concurrency: kbagent-apply-<project id>`, never cancelled in progress). Finds the merged PR of the commit and runs `sync push --activate-schedules --change-description "PR #N <sha> by <login>: <title>"`; `--force` (deletes) only when the merged PR carries the label `allow-delete`. Then ALWAYS -- also after a failed push -- commits back what the push rewrote (new IDs, ciphertext, manifest) with `[skip ci]` and pushes it to the base branch. |
+| `kbagent-check.yml` | `pull_request` touching the sync directory | `sync validate --changed --strict` (a failure fails the check), then `sync plan --format markdown`. Both steps get the READ-ONLY token `KBC_TOKEN_READONLY`; no other step and no job-level setting has a token. The plan becomes ONE PR comment whose first line is `<!-- kbagent-sync-plan -->`, updated on every push to the PR (via `gh api`, no third-party action), or with `--no-plan-comment` the job summary. A plan over 60 kB is cut on a UTF-8 character boundary and the full plan is uploaded as the `kbagent-plan` artifact, linked from the cut. A PR from a fork gets no token: `sync validate --changed --offline` only, no plan, no comment. |
+| `kbagent-apply.yml` | `push` to the base branch (`gitBranching.defaultBranch` from the manifest, default `main`) touching the sync directory | Runs in the GitHub Environment `--environment` (default `keboola-production`), one at a time per project (`concurrency: kbagent-apply-<project id>`, never cancelled in progress). Finds the merged PR of the commit and runs `sync push --activate-schedules --change-description "PR #N <sha> by <login>: <title>"`. It NEVER passes `--force`: the deletions push holds back are listed in the job summary. |
+| `kbagent-apply-deletions.yml` | `workflow_dispatch` (run by hand) | Same environment and concurrency group. Runs `sync push --force --activate-schedules --change-description "deletions approved by <actor> in run <url>"` on the base branch tip, so each deletion run waits for the environment's required reviewers. |
+
+Both apply workflows then ALWAYS -- also after a failed or cancelled push -- commit
+back what the push rewrote (new IDs, ciphertext, manifest): only the files that
+changed under the sync directory during the push, plus its `.keboola/`, never
+the rest of the repository. The commit carries `[skip ci]`.
 
 Set up in the GitHub repository before the first run (the command prints these):
 
-- secret `KBC_TOKEN`: a Storage API token of the project (the workflows run kbagent headless:
-  `KBAGENT_PROJECT_FROM_ENV=1`, `--project __env__`; the token is never written to a file or echoed);
+- secret `KBC_TOKEN`: a Storage API token of the project, used only by the two apply workflows;
+- secret `KBC_TOKEN_READONLY`: a READ-ONLY Storage token of the same project, used by the PR check;
 - variable `KBC_STORAGE_API_URL`: the stack URL (the manifest's `apiHost`);
-- environment `keboola-production` (or your `--environment`): add **required reviewers** so every apply waits for an approval;
-- label `allow-delete`: put it on a PR that should delete configurations or rows in Keboola;
-- branch protection: the apply job pushes its state commit to the base branch as
-  `github-actions[bot]`; allow that actor to push (or the commit-back fails, see below).
+- environment `keboola-production` (or your `--environment`): add **required reviewers** so every
+  apply, and every deletion run, waits for an approval;
+- branch protection: the apply jobs push their state commit to the base branch. Allow
+  `github-actions[bot]` to push, or set the optional secret `KBAGENT_PUSH_TOKEN` to a GitHub App
+  or fine-grained token that may push (the checkout then uses it).
+
+The workflows run kbagent headless (`KBAGENT_PROJECT_FROM_ENV=1`, `--project __env__`); a token is
+never written to a file or echoed.
 
 Rules and pitfalls:
 
+- **Plan comments are visible to every reader of the repository.** In a public repository pass
+  `--no-plan-comment`: the plan then goes to the job summary of the run.
+- **Deletions need their own approved run.** The apply on merge never deletes, because one apply
+  run can cover several merges (GitHub keeps only the newest waiting run of a concurrency group),
+  so no single pull request can authorize a deletion. Read the job summary, then run
+  **kbagent apply deletions**.
 - **Existing files are kept.** A workflow file that exists with other content is refused
   (`ALREADY_EXISTS`, exit 1, `details.files`, nothing written) unless `--force`. A re-run with
-  the same options reports `unchanged`. `--dry-run` marks such a file `conflict`.
+  the same options reports `unchanged` (a CRLF checkout of the same content too). `--dry-run`
+  marks a differing file `conflict`.
 - **Refusals:** no `.keboola/manifest.json` = `NOT_INITIALIZED` (exit 1); the sync directory not
-  inside a git repository = `CONFIG_ERROR` (exit 5, run `git init` or clone first); a
-  `--kbagent-version` that is not a release (`1.5.0`, `1.5.0b1`, `1.5.0.post1`) or a bad
-  `--environment` = `INVALID_ARGUMENT` (exit 2). On a development build pass `--kbagent-version`.
+  inside a git repository, or `.github`, `.github/workflows` or a workflow file that is a
+  symbolic link = `CONFIG_ERROR` (exit 5); a `--kbagent-version` that is not a release (`1.5.0`,
+  `1.5.0b1`, `1.5.0.post1`) or a bad `--environment` = `INVALID_ARGUMENT` (exit 2). On a
+  development build pass `--kbagent-version`.
 - **The version is pinned and stays pinned.** The workflows install the release wheel of that
   version (PyPI as the fallback) and set `KBAGENT_AUTO_UPDATE=false`. Raise it by running
-  `sync ci-init --kbagent-version X --force` in a PR.
-- **The apply job checks out the branch tip**, not the merged commit, so it sees the state the
-  previous apply committed back. GitHub keeps only the newest waiting run of a concurrency
-  group: when several PRs merge while an apply runs, the last waiting run applies all of them,
-  and its change description names only its own PR.
-- **A commit-back that cannot be pushed** (branch protection, a conflicting commit) fails the
-  job and uploads the state as the `kbagent-state` artifact (a `git format-patch` file): apply
-  it to the base branch by hand before the next merge, or the next apply creates the new
-  configurations again.
-- **Fork PRs get no secrets**: the check fails on a PR from a fork. Run code-first changes from
-  branches of the repository.
-- One sync directory per repository: the file names and the `KBC_TOKEN` secret are fixed.
+  `sync ci-init --kbagent-version X --force` in a PR. Third-party actions are pinned by commit SHA.
+- **The apply jobs check out the branch tip**, not the merged commit, so they see the state the
+  previous apply committed back. When several PRs merge while an apply runs, the last waiting run
+  applies all of them, and its change description names only its own PR.
+- **A commit-back that cannot be pushed** (branch protection, a conflicting commit) fails the job
+  with a message that names the fix and uploads the state as the `kbagent-state` artifact (a
+  `git format-patch` file): apply it to the base branch by hand before the next merge, or the next
+  apply creates the new configurations again.
+- One sync directory per repository: the file names and secret names are fixed.
 - There is no drift workflow yet (changes made in the Keboola UI); a later version adds
   `kbagent-drift.yml`.

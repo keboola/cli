@@ -2490,16 +2490,21 @@ remain branch-aware because modifying a dev branch is the expected intent.
     copy configs between projects, use sync clone.
 
   sync ci-init
-    (code-first, #1065) Writes .github/workflows/kbagent-check.yml (PR: sync validate
-    --strict + sync plan --format markdown as ONE PR comment marked
-    <!-- kbagent-sync-plan -->) and kbagent-apply.yml (push to gitBranching.defaultBranch:
-    sync push --activate-schedules --change-description "PR #N <sha> by <login>: <title>" in
-    GitHub Environment --environment, --force only with the allow-delete PR label, then always
-    commits back the rewritten state with [skip ci]) into the git repo holding the sync dir.
-    Local files only. Existing files with other content: ALREADY_EXISTS (exit 1) unless
-    --force; no git repo: CONFIG_ERROR (exit 5). --dry-run lists the files. Tell the user to
-    set secret KBC_TOKEN, variable KBC_STORAGE_API_URL, the environment's required reviewers
-    and to let github-actions[bot] push to the base branch.
+    (code-first, #1065) Writes three GitHub Actions workflows into the git repo holding the
+    sync dir. kbagent-check.yml (PR): sync validate --changed --strict + sync plan --format
+    markdown with the READ-ONLY secret KBC_TOKEN_READONLY on those two steps only; the plan
+    is ONE PR comment marked <!-- kbagent-sync-plan --> (or the job summary with
+    --no-plan-comment: a comment shows configuration to every reader of the repository).
+    Fork PRs: validate --changed --offline only. kbagent-apply.yml (push to
+    gitBranching.defaultBranch): sync push --activate-schedules --change-description "PR #N
+    <sha> by <login>: <title>" in GitHub Environment --environment, NEVER --force (skipped
+    deletions listed in the job summary), then commits back what the push rewrote.
+    kbagent-apply-deletions.yml (run by hand, approved by the environment reviewers): sync
+    push --force. Local files only. Existing files with other content: ALREADY_EXISTS (exit
+    1) unless --force; no git repo or a symlinked .github: CONFIG_ERROR (exit 5). Tell the
+    user to set secrets KBC_TOKEN + KBC_TOKEN_READONLY, variable KBC_STORAGE_API_URL, the
+    environment's required reviewers, and to let github-actions[bot] push to the base
+    branch (or set secret KBAGENT_PUSH_TOKEN).
 
   sync status
     Show local changes since last pull (SHA256-based). LOCAL check only --
