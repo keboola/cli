@@ -65,6 +65,8 @@ kbagent change finish                                  # encrypt secrets, commit
   warning naming the command and object. Tell the user the write skipped review.
 - A dev-branch target (`--branch ID`, `branch use`) is not governed: it writes
   to that branch as before.
+- Only the CLI is governed. `kbagent serve` REST routes always write to Keboola
+  (no sink, no `NOT_GOVERNED`), whatever directory the server runs in.
 - A change commits only the sync tree. Uncommitted files elsewhere in the repo
   make `start`, `finish` and `abort` refuse with `CHANGE_REFUSED`.
 - Plaintext secrets sit in the working tree until `change finish` encrypts them;

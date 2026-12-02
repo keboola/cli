@@ -49,6 +49,7 @@ from .commands._project_ref import ProjectRefGroup, add_project_ref_callbacks, u
 from .errors import ErrorCode
 from .output import OutputFormatter
 from .permissions import OPERATION_REGISTRY
+from .sync.code_first import cli_invocation
 
 # The vendored Click of Typer >= 0.25 (`typer._click`), else the `click` package.
 _click: Any = getattr(typer.core, "_click", None) or getattr(typer.core, "click")  # noqa: B009
@@ -136,6 +137,16 @@ def protected_args(ctx: Any) -> list[str]:
     return list(ctx.protected_args)
 
 
+def is_governed_invocation(operation: str) -> bool:
+    """Whether code-first mode governs the run of *operation* (#1065).
+
+    Every CLI command but ``serve``: the server runs its routes inside the
+    ``serve`` command, and REST routes are never governed (D1) -- they write
+    to the API whatever the server's working directory is.
+    """
+    return operation != "serve"
+
+
 class LeafCommand(TyperCommand):
     """The class of every command: reports a repeated single-value option (A6).
 
@@ -187,7 +198,10 @@ class LeafCommand(TyperCommand):
                 formatter.command_category,
                 ctx.params,
             )
-        return super().invoke(ctx)
+        if not is_governed_invocation(self.operation):
+            return super().invoke(ctx)
+        with cli_invocation():
+            return super().invoke(ctx)
 
 
 class CommandGroup(TyperGroup):

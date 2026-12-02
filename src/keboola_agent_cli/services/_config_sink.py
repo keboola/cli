@@ -13,7 +13,9 @@ edit``. Their services read and write configurations through a *sink*:
   unchanged; the change reaches Keboola through ``kbagent change finish``, a
   reviewed pull request and ``sync push``.
 
-:func:`choose_sink` makes the choice once per command: the working directory
+:func:`choose_sink` makes the choice once per command. Only a CLI invocation
+(:func:`..sync.code_first.cli_invocation`, set by the CLI's command class) is
+governed: a ``kbagent serve`` route always gets the remote sink. Then the working directory
 must be inside a code-first tree of the command's project and the target
 branch must be production. Inside such a tree a write needs an open change
 (``kbagent change start``); ``--direct --reason`` writes to the API instead
@@ -38,6 +40,7 @@ from ..sync.code_first import (
     CodeFirstTree,
     append_break_glass,
     find_code_first_tree,
+    is_cli_invocation,
     tree_matches_project,
 )
 from ..sync.config_format import api_config_to_local, dump_config_yaml, local_config_to_api
@@ -312,6 +315,9 @@ def choose_sink(
             status_code=400,
             error_code=ErrorCode.USAGE_ERROR,
         )
+    if not is_cli_invocation():
+        # `kbagent serve` (and an SDK caller) is not governed (D1): the API.
+        return SinkChoice(sink=client)
     tree = find_code_first_tree(start or Path.cwd())
     if tree is None or not _is_production(tree, branch_id):
         return SinkChoice(sink=client)

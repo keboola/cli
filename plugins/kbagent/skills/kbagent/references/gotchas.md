@@ -191,6 +191,7 @@ These lists keep `error`, because their entries are not failed items with an err
 - **On the base branch they are refused** with `USAGE_ERROR` (exit 2) naming `kbagent change start`. Start a change instead of retrying with `--direct`; `--direct --reason TEXT` is the break-glass write to production (logged to `.keboola/break-glass.log`, `BREAK_GLASS_WRITE` warning) for an explicit user request only.
 - **Every other write or destructive command inside such a tree writes to Keboola as before** and adds a top-level `NOT_GOVERNED` warning (`operation`, `object`, `directory`). Tell the user it skipped review.
 - **A dev-branch target is not governed:** `--branch ID` / `branch use` writes to the dev branch as before.
+- **`kbagent serve` is not governed:** its REST routes always write to Keboola, whatever directory the server runs in.
 - **Plaintext `#` secrets stay in the working tree until `change finish`**, which encrypts them before it commits. Never commit the sync tree by hand in code-first mode.
 - A tree without `gitops: true` (the default) behaves exactly as before. See `code-first-workflow.md`.
 

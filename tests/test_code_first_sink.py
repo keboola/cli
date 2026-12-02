@@ -7,6 +7,7 @@ contract that a project without ``gitops`` behaves exactly as before.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -28,7 +29,7 @@ from keboola_agent_cli.services.config_service import ConfigService
 from keboola_agent_cli.services.flow_service import FlowSchemaFetch, FlowService
 from keboola_agent_cli.services.transformation_service import TransformationService
 from keboola_agent_cli.sync import git_change
-from keboola_agent_cli.sync.code_first import find_code_first_tree
+from keboola_agent_cli.sync.code_first import cli_invocation, find_code_first_tree
 
 API_FLOW = {
     "id": "555",
@@ -36,6 +37,13 @@ API_FLOW = {
     "description": "",
     "configuration": {"phases": [], "tasks": []},
 }
+
+
+@pytest.fixture(autouse=True)
+def _as_cli_command() -> Iterator[None]:
+    """These tests call the services the way a CLI command runs them (governed)."""
+    with cli_invocation():
+        yield
 
 
 @pytest.fixture
@@ -329,6 +337,32 @@ class TestGovernedServices:
         written = (repo / TRANSFORMATION_DIR).rglob("*")
         text = "".join(p.read_text("utf-8") for p in written if p.is_file())
         assert "orders_active" in text
+
+
+class TestNotACliInvocation:
+    """`kbagent serve` routes and SDK callers are never governed (D1)."""
+
+    def test_service_call_outside_a_cli_command_goes_to_api(
+        self, repo: Path, store: Any, client: MagicMock
+    ) -> None:
+        from keboola_agent_cli.sync import code_first
+
+        start_change(repo)
+        token = code_first._CLI_INVOCATION.set(False)
+        try:
+            service = ConfigService(config_store=store, client_factory=lambda u, t: client)
+            result = service.update_config("demo", "keboola.flow", "555", name="X")
+        finally:
+            code_first._CLI_INVOCATION.reset(token)
+        client.update_config.assert_called_once()
+        assert "sink" not in result
+        assert not (repo / ".keboola" / "break-glass.log").exists()
+
+    def test_serve_is_not_a_governed_invocation(self) -> None:
+        from keboola_agent_cli.root_command import is_governed_invocation
+
+        assert is_governed_invocation("serve") is False
+        assert is_governed_invocation("config.update") is True
 
 
 class TestWithoutGitops:

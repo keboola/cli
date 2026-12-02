@@ -1476,6 +1476,8 @@ kbagent sync branch-status [--directory DIR]
 #   .keboola/break-glass.log and adds a BREAK_GLASS_WRITE warning. Every other write/destructive
 #   command there writes to the API and adds a top-level NOT_GOVERNED warning
 #   (commands/_code_first.py, hooked in LeafCommand.invoke). A dev-branch target is not governed.
+#   Only CLI invocations are governed (D1): `kbagent serve` routes always write to the API and add
+#   no NOT_GOVERNED, whatever the server's working directory (sync/code_first.cli_invocation).
 #   TODO: `sync push` defaults to --activate-schedules in a gitops tree once that flag lands.
 #   Version gate lives in gotchas.md.
 kbagent change start TITLE [--directory DIR] [--with-dev-branch] [--project ALIAS]

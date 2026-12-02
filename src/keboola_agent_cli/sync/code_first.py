@@ -9,7 +9,10 @@ break-glass log; it never talks to the API.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+from collections.abc import Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +25,27 @@ BREAK_GLASS_LOG = "break-glass.log"
 BREAK_GLASS_CODE = "BREAK_GLASS_WRITE"
 # The `warnings[]` code of any other write command run inside a code-first tree.
 NOT_GOVERNED_CODE = "NOT_GOVERNED"
+
+
+# Code-first mode governs CLI invocations only (D1): `kbagent serve` routes
+# always write to the API, whatever the server's working directory is. The
+# CLI's command class sets this for the run of one command; serve never does.
+_CLI_INVOCATION: ContextVar[bool] = ContextVar("kbagent_code_first_cli", default=False)
+
+
+@contextlib.contextmanager
+def cli_invocation() -> Iterator[None]:
+    """Mark the code inside as one CLI command run, which code-first mode governs."""
+    token = _CLI_INVOCATION.set(True)
+    try:
+        yield
+    finally:
+        _CLI_INVOCATION.reset(token)
+
+
+def is_cli_invocation() -> bool:
+    """True inside :func:`cli_invocation`; False for serve routes and direct service calls."""
+    return _CLI_INVOCATION.get()
 
 
 @dataclass(frozen=True)
