@@ -5233,7 +5233,8 @@ class TestE2ESyncWorkflow:
             "1.4.0",
             "--dry-run",
         )["data"]
-        assert [f["status"] for f in data["files"]] == ["would_create", "would_create"]
+        assert {f["status"] for f in data["files"]} == {"would_create"}
+        assert len(data["files"]) == 3
         assert not (self.project_dir / ".github").exists()
 
         _step(3, "sync ci-init writes both workflows")
