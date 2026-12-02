@@ -58,8 +58,12 @@ NOT_A_TARGET_COMMANDS: frozenset[tuple[str, ...]] = frozenset(
 #   project they work offline (the bundled schema, the semantic checks).
 # - `project invite`: with --file the projects come from the file, and
 #   --project is refused; without it, the body uses the T1 chain.
+# - `change start` / `change finish`: they need a project only for a dev
+#   branch or to encrypt secrets; then the sync tree's registered project.
 OWN_PROJECT_DEFAULT_COMMANDS: frozenset[tuple[str, ...]] = frozenset(
     {
+        ("change", "finish"),
+        ("change", "start"),
         ("flow", "schema"),
         ("flow", "validate"),
         ("project", "invite"),

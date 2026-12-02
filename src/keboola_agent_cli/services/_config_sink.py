@@ -1,0 +1,349 @@
+"""Where a governed write lands: the API or the code-first tree (#1065).
+
+Four commands are *governed* in a code-first sync tree (``gitops: true``):
+``flow schedule``, ``flow update``, ``config update`` and ``transformation
+edit``. Their services read and write configurations through a *sink*:
+
+- the remote sink is the :class:`~..client.KeboolaClient` itself, exactly as
+  before -- nothing changes for a project that is not code-first;
+- :class:`LocalTreeSink` has the same four methods (``get_config_detail``,
+  ``list_component_configs``, ``update_config``, ``create_config``) but reads
+  and writes ``_config.yml`` (and its companion files) in the production tree
+  of the sync directory, the way ``sync pull`` writes them. Production stays
+  unchanged; the change reaches Keboola through ``kbagent change finish``, a
+  reviewed pull request and ``sync push``.
+
+:func:`choose_sink` makes the choice once per command: the working directory
+must be inside a code-first tree of the command's project and the target
+branch must be production. Inside such a tree a write needs an open change
+(``kbagent change start``); ``--direct --reason`` writes to the API instead
+and appends a line to ``.keboola/break-glass.log``.
+"""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import yaml
+
+from ..constants import CONFIG_FILENAME
+from ..errors import ErrorCode, KeboolaApiError
+from ..sync import git_change
+from ..sync.branch_scope import branch_tree_path, is_production
+from ..sync.code_extraction import merge_code_files, owned_companions, render_code_files
+from ..sync.code_first import (
+    CodeFirstTree,
+    append_break_glass,
+    find_code_first_tree,
+    tree_matches_project,
+)
+from ..sync.config_format import api_config_to_local, dump_config_yaml, local_config_to_api
+from ..sync.dir_lock import REFUSE, sync_dir_lock
+from ..sync.naming import config_path
+
+if TYPE_CHECKING:
+    from .base import BaseService
+
+# The id of a config this change created in the tree: it has no Keboola id
+# until `sync push` creates it, so it is named by its directory.
+LOCAL_ID_PREFIX = "local:"
+
+
+@dataclass
+class LocalTreeSink:
+    """Reads and writes configurations in the production tree of a code-first sync dir."""
+
+    tree: CodeFirstTree
+    repo: Path
+    change: git_change.OpenChange | None
+    files_changed: list[str] = field(default_factory=list)
+
+    @property
+    def tree_dir(self) -> Path:
+        return self.tree.root / branch_tree_path(self.tree.manifest, None)
+
+    # ---- the client interface the governed services use -------------
+
+    def get_config_detail(
+        self, component_id: str, config_id: str, branch_id: int | None = None
+    ) -> dict[str, Any]:
+        config_dir = self._config_dir(component_id, config_id)
+        return self._detail(component_id, config_dir, self._read(config_dir))
+
+    def list_component_configs(
+        self, component_id: str, branch_id: int | None = None
+    ) -> list[dict[str, Any]]:
+        return [
+            self._detail(component_id, config_dir, data)
+            for config_dir, data in self._scan(component_id)
+        ]
+
+    def update_config(
+        self,
+        component_id: str,
+        config_id: str,
+        name: str | None = None,
+        configuration: dict[str, Any] | None = None,
+        description: str | None = None,
+        change_description: str = "",
+        branch_id: int | None = None,
+        **_ignored: Any,
+    ) -> dict[str, Any]:
+        with sync_dir_lock(self.tree.root, outside=REFUSE):
+            config_dir = self._config_dir(component_id, config_id)
+            existing = self._read(config_dir)
+            current = self._detail(component_id, config_dir, existing)
+            body = {
+                "name": current["name"] if name is None else name,
+                "description": current["description"] if description is None else description,
+                "configuration": current["configuration"]
+                if configuration is None
+                else configuration,
+                "isDisabled": current["isDisabled"],
+            }
+            local = api_config_to_local(component_id, body, str(current["id"]))
+            # Keep the footer as it is: the config id (none for a config this
+            # change created) and the adopt baseline (#792 E).
+            local["_keboola"] = existing.get("_keboola") or local["_keboola"]
+            self._write(component_id, config_dir, local)
+            return self._detail(component_id, config_dir, self._read(config_dir))
+
+    def create_config(
+        self,
+        component_id: str,
+        name: str,
+        configuration: dict[str, Any],
+        description: str = "",
+        branch_id: int | None = None,
+        **_ignored: Any,
+    ) -> dict[str, Any]:
+        """Scaffold a new config directory with no id; ``sync push`` creates it.
+
+        The directory is named like ``sync pull`` names it, under the
+        ``other`` component type (schedules); a taken name gets ``-2``, ``-3``.
+        """
+        with sync_dir_lock(self.tree.root, outside=REFUSE):
+            base = config_path(self.tree.manifest.naming.config, "other", component_id, name)
+            rel = base
+            suffix = 2
+            while (self.tree_dir / rel).exists():
+                rel = f"{base}-{suffix}"
+                suffix += 1
+            config_dir = self.tree_dir / rel
+            body = {"name": name, "description": description, "configuration": configuration}
+            local = api_config_to_local(component_id, body, "")
+            local["_keboola"] = {"component_id": component_id}
+            self._write(component_id, config_dir, local)
+            return self._detail(component_id, config_dir, self._read(config_dir))
+
+    def close(self) -> None:
+        """Nothing to release; present so a service can close any sink."""
+
+    # ---- helpers -------------------------------------------------------
+
+    def _rel(self, path: Path) -> str:
+        return path.relative_to(self.tree_dir).as_posix()
+
+    def _read(self, config_dir: Path) -> dict[str, Any]:
+        path = config_dir / CONFIG_FILENAME
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            raise KeboolaApiError(
+                message=f"Cannot read {path}: {exc}",
+                status_code=0,
+                error_code=ErrorCode.SYNC_LOCAL_FILE_INVALID,
+                details={"path": str(path)},
+            ) from exc
+        if not isinstance(data, dict):
+            raise KeboolaApiError(
+                message=f"{path} is not a mapping.",
+                status_code=0,
+                error_code=ErrorCode.SYNC_LOCAL_FILE_INVALID,
+                details={"path": str(path)},
+            )
+        return data
+
+    def _detail(self, component_id: str, config_dir: Path, data: dict[str, Any]) -> dict[str, Any]:
+        """The API-shaped config (``id``, ``name``, ``description``, ``configuration``)."""
+        merged = merge_code_files(component_id, copy.deepcopy(data), config_dir)
+        name, description, configuration = local_config_to_api(merged)
+        config_id = str((data.get("_keboola") or {}).get("config_id") or "")
+        return {
+            "id": config_id or f"{LOCAL_ID_PREFIX}{self._rel(config_dir)}",
+            "name": name,
+            "description": description,
+            "configuration": configuration,
+            "isDisabled": bool(merged.get("is_disabled")),
+            "path": self._rel(config_dir),
+        }
+
+    def _scan(self, component_id: str) -> list[tuple[Path, dict[str, Any]]]:
+        """Every config of *component_id* in the production tree (rows excluded)."""
+        found: list[tuple[Path, dict[str, Any]]] = []
+        if not self.tree_dir.is_dir():
+            return found
+        for config_file in sorted(self.tree_dir.rglob(CONFIG_FILENAME)):
+            config_dir = config_file.parent
+            if config_dir == self.tree_dir or "rows" in config_dir.relative_to(self.tree_dir).parts:
+                continue
+            try:
+                data = self._read(config_dir)
+            except KeboolaApiError:
+                continue  # `sync diff` reports a broken file; a scan skips it
+            if (data.get("_keboola") or {}).get("component_id") == component_id:
+                found.append((config_dir, data))
+        return found
+
+    def _config_dir(self, component_id: str, config_id: str) -> Path:
+        if config_id.startswith(LOCAL_ID_PREFIX):
+            rel = config_id[len(LOCAL_ID_PREFIX) :]
+            candidate = (self.tree_dir / rel).resolve()
+            if (
+                candidate.is_relative_to(self.tree_dir.resolve())
+                and (candidate / CONFIG_FILENAME).is_file()
+            ):
+                return self.tree_dir / rel
+        else:
+            for config_dir, data in self._scan(component_id):
+                if str((data.get("_keboola") or {}).get("config_id") or "") == str(config_id):
+                    return config_dir
+        raise KeboolaApiError(
+            message=(
+                f"Configuration '{config_id}' of {component_id} is not in the code-first "
+                f"tree {self.tree_dir}. Run 'kbagent sync pull' on the base branch first, "
+                "or check the id."
+            ),
+            status_code=404,
+            error_code=ErrorCode.NOT_FOUND,
+        )
+
+    def _write(self, component_id: str, config_dir: Path, local: dict[str, Any]) -> None:
+        """Write ``_config.yml`` and its companions; record every file whose bytes changed."""
+        companions = render_code_files(component_id, local)  # strips them from `local`
+        desired = {CONFIG_FILENAME: dump_config_yaml(local), **companions}
+        config_dir.mkdir(parents=True, exist_ok=True)
+        for filename in owned_companions(component_id):
+            stale = config_dir / filename
+            if filename not in desired and stale.is_file():
+                stale.unlink()
+                self._record(stale)
+        for filename, content in desired.items():
+            path = config_dir / filename
+            if path.is_file() and path.read_bytes() == content.encode("utf-8"):
+                continue
+            path.write_text(content, encoding="utf-8", newline="")
+            self._record(path)
+
+    def _record(self, path: Path) -> None:
+        try:
+            rel = path.resolve().relative_to(self.repo).as_posix()
+        except ValueError:
+            rel = path.as_posix()
+        if rel not in self.files_changed:
+            self.files_changed.append(rel)
+
+
+@dataclass
+class SinkChoice:
+    """The sink of one governed command and what the result must say about it."""
+
+    sink: Any
+    local: LocalTreeSink | None = None
+    break_glass: dict[str, Any] | None = None
+
+    def annotate(self, result: dict[str, Any]) -> dict[str, Any]:
+        """Add the code-first keys to *result*; a remote write outside a tree gets none."""
+        if self.local is not None:
+            change = self.local.change
+            count = len(self.local.files_changed)
+            title = change.title if change else ""
+            result["sink"] = "local"
+            result["production_unchanged"] = True
+            result["change"] = {"title": title, "branch": change.branch} if change else None
+            result["files_changed"] = list(self.local.files_changed)
+            result["message"] = (
+                f"production unchanged; {count} file(s) changed in change '{title}'"
+                if change
+                else "production unchanged; dry run read the code-first tree"
+            )
+        elif self.break_glass is not None:
+            result["break_glass"] = self.break_glass
+        return result
+
+
+def _is_production(tree: CodeFirstTree, branch_id: int | None) -> bool:
+    return branch_id in (None, 0) or is_production(tree.manifest, branch_id)
+
+
+def _same_project(service: BaseService, alias: str, tree: CodeFirstTree) -> bool:
+    project = service.resolve_projects([alias])[alias]
+    matches = tree_matches_project(tree, project)
+    if matches is None:  # no stored project id: ask the token
+        with service._client_factory(project.stack_url, project.token) as client:
+            matches = client.verify_token().project_id == tree.manifest.project.id
+    return matches
+
+
+def choose_sink(
+    service: BaseService,
+    alias: str,
+    client: Any,
+    branch_id: int | None,
+    *,
+    command: str,
+    direct_reason: str | None = None,
+    dry_run: bool = False,
+    start: Path | None = None,
+) -> SinkChoice:
+    """Pick the sink of a governed command (see the module docstring).
+
+    Raises:
+        KeboolaApiError: ``USAGE_ERROR`` when the tree is code-first but no
+            change is open (base branch, detached HEAD, a plain branch), or
+            ``--direct`` came without a reason.
+    """
+    if direct_reason is not None and not direct_reason.strip():
+        raise KeboolaApiError(
+            message="--direct needs --reason TEXT: say why this write skips review.",
+            status_code=400,
+            error_code=ErrorCode.USAGE_ERROR,
+        )
+    tree = find_code_first_tree(start or Path.cwd())
+    if tree is None or not _is_production(tree, branch_id):
+        return SinkChoice(sink=client)
+    if not _same_project(service, alias, tree):
+        return SinkChoice(sink=client)
+    repo = git_change.toplevel(tree.root)
+    if direct_reason is not None:
+        if dry_run:  # a preview writes nothing, so nothing is logged
+            return SinkChoice(sink=client)
+        user = git_change.user_name(repo)
+        log = append_break_glass(tree.root, command=command, reason=direct_reason, user=user)
+        return SinkChoice(
+            sink=client,
+            break_glass={
+                "reason": direct_reason.strip(),
+                "log": str(log),
+                "user": user,
+                "command": command,
+            },
+        )
+    change = git_change.open_change(repo)
+    if change is None and not dry_run:
+        raise KeboolaApiError(
+            message=(
+                f"{tree.root} is a code-first tree: '{command}' writes the files of an "
+                "open change, and none is open here. Start one with "
+                "'kbagent change start \"<title>\"', or pass --direct --reason TEXT to "
+                "write to production without review."
+            ),
+            status_code=400,
+            error_code=ErrorCode.USAGE_ERROR,
+            details={"directory": str(tree.root)},
+        )
+    local = LocalTreeSink(tree=tree, repo=repo, change=change)
+    return SinkChoice(sink=local, local=local)

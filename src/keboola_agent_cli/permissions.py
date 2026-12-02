@@ -429,6 +429,11 @@ OPERATION_REGISTRY: dict[str, str] = {
     "sync.branch-link": "write",
     "sync.branch-unlink": "write",
     "sync.branch-status": "read",
+    # Code-first changes (#1065): local git only (finish pushes to git, not Keboola).
+    "change.start": "write",
+    "change.status": "read",
+    "change.finish": "write",
+    "change.abort": "write",
     # Flow operations
     "flow.list": "read",
     "flow.detail": "read",

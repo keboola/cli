@@ -50,6 +50,12 @@ ENV_VARS: tuple[EnvVar, ...] = (
         added_in="0.22.0",
     ),
     EnvVar(
+        "KBAGENT_CHANGE",
+        "Title of the change `kbagent change start` opens; wins over the TITLE argument.",
+        secret=False,
+        added_in="vNEXT",
+    ),
+    EnvVar(
         "KBAGENT_PROJECT_FROM_ENV",
         "1 adds the project '__env__' from KBC_TOKEN and KBC_STORAGE_API_URL, "
         "without writing it to config.json.",

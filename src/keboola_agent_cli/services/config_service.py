@@ -32,6 +32,7 @@ from ..sync.naming import sanitize_name
 from ._config_clone import clone_config_method
 from ._config_folder import set_config_folder_method
 from ._config_set_guard import validate_set_paths
+from ._config_sink import choose_sink
 from ._encryption import collect_secrets, encrypt_secrets_in_config, find_plaintext_secret_keys
 from ._flow_config_check import check_flow_configuration
 from ._sync_moves import SKIPPED_OTHER_BRANCH, rename_entries
@@ -669,6 +670,7 @@ class ConfigService(BaseService):
         change_description: str | None = None,
         branch_id: int | None = None,
         allow_plaintext_fallback: bool = False,
+        direct_reason: str | None = None,
     ) -> dict[str, Any]:
         """Update a configuration's metadata and/or content.
 
@@ -693,6 +695,10 @@ class ConfigService(BaseService):
             allow_plaintext_fallback: If True, write ``#``-secrets as plaintext
                 when the Encryption API fails instead of raising. DANGEROUS --
                 see :meth:`_encrypt_secrets_before_write`.
+            direct_reason: ``--direct --reason``: in a code-first tree, write
+                to the API anyway and log it (:func:`._config_sink.choose_sink`).
+                In a code-first tree without it, the update is written to the
+                local ``_config.yml`` of the open change instead.
 
         Returns:
             Dict with the updated configuration from the API.
@@ -722,12 +728,17 @@ class ConfigService(BaseService):
 
         client = self._client_factory(project.stack_url, project.token)
         try:
+            choice = choose_sink(
+                self, alias, client, effective_branch_id, command="config update",
+                direct_reason=direct_reason, dry_run=dry_run,
+            )  # fmt: skip
+            sink = choice.sink
             final_config: dict[str, Any] | None = None
             normalizations: list[dict[str, Any]] = []
 
             if has_content:
                 final_config = self._resolve_configuration(
-                    client=client,
+                    client=sink,
                     component_id=component_id,
                     config_id=config_id,
                     configuration=configuration,
@@ -751,13 +762,13 @@ class ConfigService(BaseService):
             )
 
             if dry_run:
-                current = client.get_config_detail(
+                current = sink.get_config_detail(
                     component_id, config_id, branch_id=effective_branch_id
                 )
                 old_cfg = current.get("configuration", {})
                 new_cfg = final_config if final_config is not None else old_cfg
                 changes = compute_diff(old_cfg, new_cfg)
-                return {
+                return choice.annotate({
                     "dry_run": True,
                     "project_alias": alias,
                     "component_id": component_id,
@@ -768,12 +779,13 @@ class ConfigService(BaseService):
                     "old_configuration": old_cfg,
                     "new_configuration": new_cfg,
                     "normalizations": normalizations,
-                }
+                })  # fmt: skip
 
             # Encrypt #-prefixed secrets before they reach Storage (issue #378).
             # Only on a real write -- dry-run keeps plaintext so the diff stays
             # readable and deterministic (ciphertext is non-deterministic).
-            if final_config is not None:
+            # A code-first write keeps them plaintext until `change finish`.
+            if final_config is not None and choice.local is None:
                 final_config = self._encrypt_secrets_before_write(
                     client,
                     project,
@@ -782,7 +794,7 @@ class ConfigService(BaseService):
                     allow_plaintext_fallback=allow_plaintext_fallback,
                 )
 
-            result = client.update_config(
+            result = sink.update_config(
                 component_id=component_id,
                 config_id=config_id,
                 name=name,
@@ -794,6 +806,7 @@ class ConfigService(BaseService):
         finally:
             client.close()
 
+        choice.annotate(result)
         result["project_alias"] = alias
         result["branch_id"] = effective_branch_id
         result["normalizations"] = normalizations
@@ -801,7 +814,7 @@ class ConfigService(BaseService):
         # via the stderr warning) so --json consumers see the leaked key-paths.
         # find_plaintext_secret_keys returns [] when encryption succeeded.
         result["plaintext_written"] = (
-            find_plaintext_secret_keys(final_config) if final_config else []
+            find_plaintext_secret_keys(final_config) if final_config and not choice.local else []
         )
         return result
 

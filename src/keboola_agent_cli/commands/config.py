@@ -35,6 +35,7 @@ from ._all_projects import (
     fanout_projects,
     finish_fanout,
 )
+from ._code_first import DIRECT_HELP, REASON_HELP, direct_reason, report_code_first
 from ._config_variables_render import (
     format_variables_clear,
     format_variables_dry_run,
@@ -665,8 +666,14 @@ def config_update(
         "--allow-plaintext-on-encrypt-failure",
         help="Allow write even if secret encryption fails (DANGEROUS: secrets stored as plaintext)",
     ),
+    direct: bool = typer.Option(False, "--direct", help=DIRECT_HELP),
+    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP),
 ) -> None:
     """Update a configuration's metadata and/or content.
+
+    In a code-first sync tree (manifest `gitops: true`) the update goes to the
+    config's local files in the open change (`kbagent change start`), not to
+    Keboola; --direct --reason writes to Keboola instead.
 
     \b
     Metadata options (--name, --description) update display info.
@@ -743,12 +750,16 @@ def config_update(
             change_description=change_description,
             branch_id=branch,
             allow_plaintext_fallback=allow_plaintext,
+            direct_reason=direct_reason(direct, reason),
         )
     except (ConfigError, KeboolaApiError) as exc:
         _handle_config_service_error(formatter, exc)
 
     # --- Output ---------------------------------------------------------------
     normalizations = result.get("normalizations") or []
+    if report_code_first(formatter, result):
+        _emit_normalizations_warning(formatter, normalizations)
+        return
 
     if result.get("dry_run"):
         changes = result.get("changes", [])

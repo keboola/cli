@@ -43,6 +43,7 @@ import typer
 from typer.core import TyperCommand, TyperGroup
 
 from . import telemetry
+from .commands._code_first import warn_not_governed
 from .commands._helpers import removed_argument, removed_form
 from .commands._project_ref import ProjectRefGroup, add_project_ref_callbacks, use_active_project
 from .errors import ErrorCode
@@ -178,6 +179,14 @@ class LeafCommand(TyperCommand):
         if formatter is not None:
             formatter.command_category = OPERATION_REGISTRY.get(self.operation, "write")
             use_active_project(ctx, self)
+            # Code-first mode (#1065): a write that bypasses the change is visible.
+            warn_not_governed(
+                formatter,
+                root_obj.get("config_store"),
+                self.operation,
+                formatter.command_category,
+                ctx.params,
+            )
         return super().invoke(ctx)
 
 
@@ -313,6 +322,7 @@ COMMANDS: dict[str, tuple[str, str, dict[str, Any]]] = {
     "mr": ("merge_request:merge_request_app", _DEV, {"hidden": True}),
     "workspace": ("workspace:workspace_app", _DEV, {}),
     "sync": ("sync:sync_app", _DEV, {}),
+    "change": ("change:change_app", _DEV, {}),
     "encrypt": ("encrypt:encrypt_app", _DEV, {}),
     "semantic-layer": ("semantic_layer:semantic_layer_app", _DEV, {}),
     "sl": ("semantic_layer:semantic_layer_app", _DEV, {"hidden": True}),

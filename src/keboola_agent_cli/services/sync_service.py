@@ -358,6 +358,7 @@ class SyncService(BaseService):
         git_branching: bool = False,
         adopt_existing: bool = False,
         sync_workspaces: bool = False,
+        gitops: bool = False,
     ) -> dict[str, Any]:
         """Initialize a sync working directory for a project.
 
@@ -374,6 +375,9 @@ class SyncService(BaseService):
             sync_workspaces: Set the manifest key ``syncWorkspaces`` (CLI-25),
                 so pull/diff/push/clone also handle shared SQL workspaces. On
                 ``adopt_existing`` it only turns the key on, never off.
+            gitops: Set the manifest key ``gitops`` (code-first mode, #1065)
+                and enable git-branching. On ``adopt_existing`` it only turns
+                them on, never off.
 
         Returns:
             Dict with initialization stats and created file paths.
@@ -392,7 +396,9 @@ class SyncService(BaseService):
         manifest_path = keboola_dir / "manifest.json"
         if manifest_path.exists():
             if adopt_existing:
-                return adopt_existing_manifest(self, alias, project_root, project, sync_workspaces)
+                return adopt_existing_manifest(
+                    self, alias, project_root, project, sync_workspaces, gitops
+                )
             raise FileExistsError(
                 f"Manifest already exists at {manifest_path}. "
                 "Use 'sync pull' to update, 'sync init --adopt-existing' to adopt a "
@@ -412,7 +418,8 @@ class SyncService(BaseService):
         default_branch_id = find_default_branch_id(branches)
         default_branch_name = "main"
 
-        # Git branching setup
+        # Git branching setup (code-first mode needs it)
+        git_branching = git_branching or gitops
         git_branching_config = ManifestGitBranching(enabled=False)
         if git_branching:
             if not is_git_repo(project_root):
@@ -431,6 +438,7 @@ class SyncService(BaseService):
             gitBranching=git_branching_config,
             naming=ManifestNaming(),
             syncWorkspaces=sync_workspaces,
+            gitops=gitops,
             branches=[
                 ManifestBranch(
                     id=default_branch_id,
@@ -473,6 +481,7 @@ class SyncService(BaseService):
             "git_branching": git_branching,
             "default_branch": default_branch_name,
             "sync_workspaces": sync_workspaces,
+            "gitops": gitops,
             "files_created": created_files,
         }
 

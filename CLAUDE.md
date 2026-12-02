@@ -624,7 +624,7 @@ kbagent project member-set-role [--project ALIAS] --email EMAIL --role admin|gue
 kbagent config list [--project NAME | --all-projects] [--component-type TYPE] [--component-id ID] [--branch ID] [--include-rows]
 kbagent config detail [--project NAME] [--project NAME ...] --component-id ID [--config-id ID] [--branch ID] [--with-state]
 kbagent config search --query PATTERN [--project NAME | --all-projects] [--component-type TYPE] [--ignore-case] [--regex] [--branch ID]
-kbagent config update [--project NAME] --component-id ID --config-id ID [--name N] [--description D] [--configuration JSON | --configuration-file PATH] [--set PATH=VALUE ...] [--merge] [--change-description TEXT] [--dry-run] [--branch ID] [--allow-plaintext-on-encrypt-failure]
+kbagent config update [--project NAME] --component-id ID --config-id ID [--name N] [--description D] [--configuration JSON | --configuration-file PATH] [--set PATH=VALUE ...] [--merge] [--change-description TEXT] [--dry-run] [--branch ID] [--allow-plaintext-on-encrypt-failure] [--direct --reason TEXT]
 kbagent config set-default-bucket [--project NAME] --component-id ID --config-id ID (--bucket BUCKET_ID | --clear) [--dry-run] [--branch ID]
 # set-default-bucket / state-set (since 1.2.0, spec R6): `status` is "updated" after a write, or
 #   "unchanged" when the value or state already matches (no write, exit 0). The older boolean
@@ -1334,7 +1334,7 @@ kbagent config new --component-id ID [--name NAME] [--project NAME] [--output-di
 #   Version gate in gotchas.md.
 
 # sync: GitOps -- configs as local files. init/pull/push/diff are filesystem-local (no serve REST surface).
-kbagent sync init [--project ALIAS] [--directory DIR] [--git-branching] [--adopt-existing] [--with-workspaces]
+kbagent sync init [--project ALIAS] [--directory DIR] [--git-branching] [--adopt-existing] [--with-workspaces] [--gitops]
 # `sync init --with-workspaces` (CLI-25) sets the manifest key `syncWorkspaces`: pull/diff/push/clone then also sync shared SQL workspaces (keboola.sandboxes with no parameters.id and runtime.shared true; Python/R and legacy SQL sandboxes stay skipped), config only (services/_sync_workspace.py). A `push --force` delete removes the workspace's SQL editor sessions (Editor service, client/editor.py) before the config, `push --dry-run --force` lists them, and a plain push holds the delete back under skipped_deletions; clone warns about workspace input tables missing in the target. With --adopt-existing it turns the key on in an existing manifest. Version gate for this entry lives in gotchas.md.
 kbagent sync pull [--project ALIAS] [--all-projects] [--force] [--theirs] [--dry-run] [--with-samples] [--no-storage] [--no-jobs] [--job-limit N] [--branch ID]
 # `sync pull` auto-inits: if the target directory has no `.keboola/manifest.json`, pull runs `init` first, so a separate `sync init` is NOT needed for a first checkout. `sync pull --project X -d ./dir` on an empty dir writes the manifest and fetches the configs in one step.
@@ -1451,6 +1451,37 @@ kbagent sync clone --source DIR --target ALIAS --target-dir DIR [--bucket-map FI
 kbagent sync branch-link [--project ALIAS] (--branch-id ID | --branch-name NAME) [--directory DIR]
 kbagent sync branch-unlink [--directory DIR]
 kbagent sync branch-status [--directory DIR]
+
+# change (#1065, code-first mode): a sync tree whose manifest has `gitops: true` (set by
+#   `sync init --gitops`, which implies --git-branching; `--adopt-existing --gitops` turns both on
+#   in an existing manifest) takes changes only through git. A change is a git branch: `change
+#   start TITLE` creates it from gitBranching.defaultBranch (default main), named after the title
+#   (-2, -3 on a collision), and records the title and base commit in the branch's git config
+#   (branch.<name>.kbagentChange / kbagentChangeBase). KBAGENT_CHANGE wins over TITLE at start.
+#   `--with-dev-branch` also links a Keboola dev branch like `sync branch-link` (failure = warning).
+#   `change finish` encrypts every plaintext # value in the changed _config.yml files (written
+#   back), commits ONLY .keboola/ and the manifest branch folders with the title, pushes to origin
+#   and opens the PR with gh (title, body = changed configs; --draft; --no-pr). Without gh: the
+#   compare URL as a warning, exit 0. Idempotent: commit, pushed branch and open PR are reused.
+#   `change abort` (confirmation, --yes) resets the tree, returns to the base branch and deletes
+#   the change branch (a pushed branch stays). start/finish/abort refuse (CHANGE_REFUSED, exit 1)
+#   on a detached HEAD, inside another change / without one, or with uncommitted files outside the
+#   sync tree; a failed git/gh call is GIT_COMMAND_FAILED. All four are local git: no serve route.
+#   Governed commands (the sink, services/_config_sink.py): `flow schedule`, `flow update`,
+#   `config update`, `transformation edit` run inside such a tree of their project, on production,
+#   read and write the local files (a new schedule = a folder without an id, schedule_id
+#   local:<path>, nothing activated) and return sink "local", production_unchanged, change,
+#   files_changed; on the base branch they are USAGE_ERROR naming `kbagent change start`.
+#   `--direct --reason TEXT` writes to the API as before, appends a line to
+#   .keboola/break-glass.log and adds a BREAK_GLASS_WRITE warning. Every other write/destructive
+#   command there writes to the API and adds a top-level NOT_GOVERNED warning
+#   (commands/_code_first.py, hooked in LeafCommand.invoke). A dev-branch target is not governed.
+#   TODO: `sync push` defaults to --activate-schedules in a gitops tree once that flag lands.
+#   Version gate lives in gotchas.md.
+kbagent change start TITLE [--directory DIR] [--with-dev-branch] [--project ALIAS]
+kbagent change status [--directory DIR]
+kbagent change finish [--directory DIR] [--draft] [--no-pr] [--project ALIAS]
+kbagent change abort [--directory DIR] [--yes]
 
 kbagent dev-portal identity add --alias A --username U [--password P | --password-stdin]
                                 [--role-hint vendor|admin] [--vendor V] [--portal-url URL]
@@ -1716,7 +1747,7 @@ kbagent kai history [--project NAME] [--limit N]
 
 kbagent transformation create [--project NAME] --name NAME (--sql 'SELECT ...' | --sql-file PATH) [--created-table NAME ...] [--component-id ID] [--description D] [--branch ID] [--dry-run]
 kbagent transformation show [--project NAME] --config-id ID [--component-id ID] [--branch ID]
-kbagent transformation edit [--project NAME] --config-id ID --change-description TEXT (--op JSON ... | --op-file ops.json) [--storage JSON | --storage-file PATH] [--component-id ID] [--branch ID] [--dry-run]
+kbagent transformation edit [--project NAME] --config-id ID --change-description TEXT (--op JSON ... | --op-file ops.json) [--storage JSON | --storage-file PATH] [--component-id ID] [--branch ID] [--dry-run] [--direct --reason TEXT]
 # transformation (0.73.0+): native SQL-transformation editing (port of MCP create/update_sql_transformation, #396).
 #   create: component derived from the project default_backend (snowflake|bigquery; other backends need
 #   --component-id); SQL split one-statement-per-script[] element; single block "Blocks"/code "Code";
@@ -1745,12 +1776,12 @@ kbagent flow schema [--full [--project NAME]]
 kbagent flow examples [--component-id keboola.flow|keboola.orchestrator]
 kbagent flow validate (--definition YAML | --definition-file PATH) [--project NAME]
 kbagent flow new [--project NAME] --name NAME [--description D] [--definition YAML | --definition-file PATH] [--branch ID]
-kbagent flow update [--project NAME] --flow-id ID [--name N] [--description D] [--definition YAML | --definition-file PATH] [--branch ID]
+kbagent flow update [--project NAME] --flow-id ID [--name N] [--description D] [--definition YAML | --definition-file PATH] [--branch ID] [--direct --reason TEXT]
 kbagent flow delete [--project NAME] --flow-id ID [--branch ID] [--yes]
 # flow delete: the same locate-first soft delete as `config delete` -- a flow already in the trash
 #   answers status "already_in_trash", exit 0, and no second DELETE (it would purge). Version gate
 #   lives in gotchas.md.
-kbagent flow schedule [--project NAME] --flow-id ID --cron "0 6 * * *" [--timezone TZ] [--disabled] [--branch ID]
+kbagent flow schedule [--project NAME] --flow-id ID --cron "0 6 * * *" [--timezone TZ] [--disabled] [--branch ID] [--direct --reason TEXT]
 kbagent flow schedule-remove [--project NAME] --flow-id ID [--branch ID] [--yes]
 kbagent flow triggers [--project NAME] --flow-id ID [--branch ID]
 kbagent flow run [--project NAME] --flow-id ID [--task-id T ...] [--from-phase-id P] [--variable-values-id ID | --no-variables] [--branch ID] [--wait] [--timeout N] [--dry-run]

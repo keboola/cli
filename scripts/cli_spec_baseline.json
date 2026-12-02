@@ -521,6 +521,10 @@
       "auth login": "terminal-only: signs this kbagent install in or out on the host; a browser login completes only there, and a password grant must not sit behind the serve token",
       "auth login-password": "terminal-only: signs this kbagent install in or out on the host; a browser login completes only there, and a password grant must not sit behind the serve token",
       "auth logout": "terminal-only: signs this kbagent install in or out on the host; a browser login completes only there, and a password grant must not sit behind the serve token",
+      "change abort": "terminal-only: works on a local directory tree of the caller",
+      "change finish": "terminal-only: works on a local directory tree of the caller",
+      "change start": "terminal-only: works on a local directory tree of the caller",
+      "change status": "terminal-only: works on a local directory tree of the caller",
       "context": "terminal-only: prints the agent instructions of this kbagent install; no Keboola object",
       "init": "terminal-only: manages kbagent itself, not Keboola",
       "repl": "terminal-only: manages kbagent itself, not Keboola",
@@ -554,6 +558,12 @@
     },
     "serve.dry-run-parity": {
       "POST /components/{component_id}/scaffold": "returns a config template and writes nothing to Keboola; --dry-run applies to config new --push, which POST /configs/{project}/{component_id} serves"
+    },
+    "input.content-option-refuses-at-file": {
+      "config update --reason": "a one-line audit note written to .keboola/break-glass.log (whitespace collapsed); no file input exists for it, and @text is kept as typed",
+      "flow schedule --reason": "a one-line audit note written to .keboola/break-glass.log (whitespace collapsed); no file input exists for it, and @text is kept as typed",
+      "flow update --reason": "a one-line audit note written to .keboola/break-glass.log (whitespace collapsed); no file input exists for it, and @text is kept as typed",
+      "transformation edit --reason": "a one-line audit note written to .keboola/break-glass.log (whitespace collapsed); no file input exists for it, and @text is kept as typed"
     }
   }
 }

@@ -1,0 +1,162 @@
+"""Command-side pieces of code-first mode (#1065).
+
+- the ``--direct`` / ``--reason`` options of the four governed commands
+  (``flow schedule``, ``flow update``, ``config update``, ``transformation
+  edit``) and the output of a write that landed in the local tree;
+- the ``NOT_GOVERNED`` warning every other write command gets when it runs
+  inside a code-first tree: it still writes to the API, and the warning makes
+  that visible.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from rich.markup import escape
+
+from ..errors import ConfigError, ErrorCode, KeboolaApiError
+from ..sync.code_first import (
+    BREAK_GLASS_CODE,
+    NOT_GOVERNED_CODE,
+    find_code_first_tree,
+    tree_matches_project,
+)
+
+DIRECT_HELP = (
+    "In a code-first sync tree: write to the API now instead of the open change's "
+    "files (break-glass). Needs --reason; logged to .keboola/break-glass.log."
+)
+REASON_HELP = "Why this write skips review (with --direct)."
+
+# The commands that write the tree in code-first mode, and the groups and
+# commands whose writes are not Keboola project changes (kbagent's own
+# configuration, the sync tree itself, local git).
+GOVERNED_OPERATIONS = frozenset(
+    {"flow.schedule", "flow.update", "config.update", "transformation.edit"}
+)
+_UNGOVERNED_EXEMPT_PREFIXES = (
+    "change.",
+    "sync.",
+    "auth.",
+    "permissions.",
+    "agent.",
+    "dev-portal.",
+    "http.",
+    "encrypt.",
+)
+_UNGOVERNED_EXEMPT = frozenset(
+    {
+        "init",
+        "update",
+        "serve",
+        "project.add",
+        "project.create",
+        "project.edit",
+        "project.remove",
+        "project.use",
+        "project.refresh",
+        "branch.use",
+        "branch.reset",
+    }
+)
+
+
+def direct_reason(direct: bool, reason: str | None) -> str | None:
+    """The ``direct_reason`` a governed service takes: ``None`` unless ``--direct``.
+
+    Raises:
+        KeboolaApiError: ``USAGE_ERROR`` for ``--reason`` without ``--direct``.
+    """
+    if not direct:
+        if reason is not None:
+            raise KeboolaApiError(
+                message="--reason goes with --direct.",
+                status_code=400,
+                error_code=ErrorCode.USAGE_ERROR,
+            )
+        return None
+    return reason or ""
+
+
+def report_code_first(formatter: Any, result: dict[str, Any]) -> bool:
+    """Output a governed command's code-first result; ``False`` when the caller renders it.
+
+    A break-glass write adds its ``BREAK_GLASS_WRITE`` warning and returns
+    ``False``: the API result is rendered as usual, and so is a dry run. A
+    local write is rendered here: the message ("production unchanged; N file(s) changed ...") and
+    the changed files.
+    """
+    glass = result.get("break_glass")
+    if glass:
+        formatter.warning(
+            f"Wrote to production directly (break-glass): {escape(glass['reason'])}. "
+            f"Logged to {escape(glass['log'])}.",
+            code=BREAK_GLASS_CODE,
+            log=glass["log"],
+        )
+    if result.get("sink") != "local" or result.get("dry_run"):
+        return False
+    if formatter.json_mode:
+        formatter.output(result)
+        return True
+    formatter.success(escape(result["message"]))
+    for path in result.get("files_changed", []):
+        formatter.console.print(f"  {escape(path)}")
+    for warning in result.get("warnings", []):
+        if isinstance(warning, str):
+            formatter.warning(escape(warning))
+    return True
+
+
+def _exempt(operation: str) -> bool:
+    return (
+        operation in GOVERNED_OPERATIONS
+        or operation in _UNGOVERNED_EXEMPT
+        or operation.startswith(_UNGOVERNED_EXEMPT_PREFIXES)
+    )
+
+
+def _object_label(params: dict[str, Any]) -> str:
+    """The object a command acts on, from its ``*_id`` / ``*-id`` options."""
+    parts: list[str] = []
+    for key, value in params.items():
+        if not key.endswith("_id") or value in (None, (), []):
+            continue
+        shown = ",".join(map(str, value)) if isinstance(value, list | tuple) else str(value)
+        parts.append(f"{key.removesuffix('_id').replace('_', '-')} {shown}")
+    return ", ".join(parts)
+
+
+def warn_not_governed(
+    formatter: Any, config_store: Any, operation: str, category: str, params: dict[str, Any]
+) -> None:
+    """Add ``NOT_GOVERNED`` when a write runs inside a code-first tree of its project.
+
+    Never raises: a broken config or manifest is left to the command, which
+    reports it itself.
+    """
+    if category not in ("write", "destructive") or _exempt(operation):
+        return
+    tree = find_code_first_tree(Path.cwd())
+    if tree is None:
+        return
+    alias = params.get("project")
+    if isinstance(alias, str) and alias:
+        try:
+            project = config_store.load().projects.get(alias)
+        except ConfigError:
+            return
+        if project is not None and tree_matches_project(tree, project) is False:
+            return
+    command = operation.replace(".", " ")
+    target = _object_label(params)
+    formatter.warning(
+        f"'kbagent {escape(command)}'{' on ' + escape(target) if target else ''} writes "
+        f"to Keboola directly: {escape(str(tree.root))} is a code-first tree, and this "
+        "write is not reviewed in a pull request.",
+        code=NOT_GOVERNED_CODE,
+        operation=operation,
+        object=target or None,
+        directory=str(tree.root),
+    )

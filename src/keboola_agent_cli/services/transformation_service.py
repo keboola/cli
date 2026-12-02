@@ -34,6 +34,7 @@ from ..sync.code_extraction import (
 from ..sync.sql_select_skip import skipped_select_warnings
 from ..sync.sql_split import join_statements, split_statements
 from . import _transformation_ops as tf_ops
+from ._config_sink import choose_sink
 from .base import BaseService
 
 # Backend (verify_token owner.defaultBackend) -> SQL transformation component.
@@ -245,6 +246,7 @@ class TransformationService(BaseService):
         storage: dict[str, Any] | None = None,
         branch_id: int | None = None,
         dry_run: bool = False,
+        direct_reason: str | None = None,
     ) -> dict[str, Any]:
         """Apply a batch of block/code operations to a SQL transformation.
 
@@ -265,6 +267,10 @@ class TransformationService(BaseService):
             storage: Full replacement for ``configuration.storage``.
             branch_id: Optional dev-branch ID.
             dry_run: When True, compute and return the result without PUT.
+            direct_reason: ``--direct --reason`` in a code-first tree (#1065).
+                Without it, a code-first tree reads the transformation from,
+                and writes it to, the local files of the open change
+                (:func:`._config_sink.choose_sink`).
 
         Returns:
             Result dict with ``operations_applied`` messages, the resulting
@@ -281,7 +287,11 @@ class TransformationService(BaseService):
         project = self.resolve_projects([alias])[alias]
         client = self._client_factory(project.stack_url, project.token)
         try:
-            resolved = self._fetch_config(client, config_id, component_id, branch_id)
+            choice = choose_sink(
+                self, alias, client, branch_id, command="transformation edit",
+                direct_reason=direct_reason, dry_run=dry_run,
+            )  # fmt: skip
+            resolved = self._fetch_config(choice.sink, config_id, component_id, branch_id)
 
             configuration = copy.deepcopy(resolved.detail.get("configuration") or {})
             messages: list[str] = []
@@ -323,9 +333,9 @@ class TransformationService(BaseService):
                 ),
             }
             if dry_run:
-                return result
+                return choice.annotate(result)
 
-            updated = client.update_config(
+            updated = choice.sink.update_config(
                 component_id=resolved.component_id,
                 config_id=config_id,
                 configuration=configuration,
@@ -333,7 +343,7 @@ class TransformationService(BaseService):
                 branch_id=branch_id,
             )
             result["version"] = updated.get("version")
-            return result
+            return choice.annotate(result)
         finally:
             client.close()
 
@@ -355,7 +365,7 @@ class TransformationService(BaseService):
 
     def _fetch_config(
         self,
-        client: KeboolaClient,
+        client: Any,
         config_id: str,
         component_id: str | None,
         branch_id: int | None,

@@ -138,6 +138,29 @@ Manage development branches
   kbagent branch use [--project PROJECT] --branch BRANCH
     Set an existing development branch as active.
 """,
+    "change": """\
+### change
+
+Work on a code-first sync tree through reviewed changes (git branch + pull
+request).
+
+  kbagent change abort [--directory PATH] [--yes]
+    Abort the open change: return to the base branch and delete the change
+    branch.
+
+  kbagent change finish [--directory PATH] [--draft] [--no-pr]
+      [--project PROJECT]
+    Finish the change: encrypt secrets, commit the sync tree, push, open the
+    PR.
+
+  kbagent change start TITLE [--directory PATH] [--with-dev-branch]
+      [--project PROJECT]
+    Start a change: create and check out a git branch from the base branch.
+
+  kbagent change status [--directory PATH]
+    Show the open change: title, branch, base and the files changed under the
+    sync tree.
+""",
     "changelog": """\
 ### changelog
 
@@ -310,7 +333,8 @@ Browse and inspect configurations
       [--name NAME] [--description DESCRIPTION]
       [--configuration CONFIGURATION] [--configuration-file PATH]
       [--set SET ...] [--merge] [--change-description DESCRIPTION] [--dry-run]
-      [--branch N] [--allow-plaintext-on-encrypt-failure]
+      [--branch N] [--allow-plaintext-on-encrypt-failure] [--direct]
+      [--reason REASON]
     Update a configuration's metadata and/or content.
 
   kbagent config variables-clear [--project PROJECT] --component-id ID
@@ -568,6 +592,7 @@ Manage conditional flows (keboola.flow)
 
   kbagent flow schedule [--project PROJECT] --flow-id ID --cron CRON
       [--timezone TIMEZONE] [--enabled/--disabled] [--name NAME] [--branch N]
+      [--direct] [--reason REASON]
     Bind a cron schedule to a flow (upsert: creates or updates).
 
   kbagent flow schedule-remove [--project PROJECT] --flow-id ID [--branch N]
@@ -582,7 +607,7 @@ Manage conditional flows (keboola.flow)
 
   kbagent flow update [--project PROJECT] --flow-id ID [--name NAME]
       [--description DESCRIPTION] [--definition DEFINITION]
-      [--definition-file PATH] [--branch N]
+      [--definition-file PATH] [--branch N] [--direct] [--reason REASON]
     Update a flow's name, description, or phases/tasks.
 
   kbagent flow validate [--definition DEFINITION] [--definition-file PATH]
@@ -1404,7 +1429,7 @@ Sync project configurations with local filesystem
     Show detailed diff between local and remote configurations.
 
   kbagent sync init [--project PROJECT] [--directory PATH] [--git-branching]
-      [--adopt-existing] [--with-workspaces]
+      [--adopt-existing] [--with-workspaces] [--gitops]
     Initialize a sync working directory for a Keboola project.
 
   kbagent sync pull [--project PROJECT] [--all-projects] [--directory PATH]
@@ -1457,7 +1482,7 @@ SQL transformations - create, inspect, and edit blocks/codes
   kbagent transformation edit [--project PROJECT] --config-id ID
       [--component-id ID] [--branch N] --change-description DESCRIPTION
       [--op OP ...] [--op-file PATH] [--storage STORAGE] [--storage-file PATH]
-      [--dry-run]
+      [--dry-run] [--direct] [--reason REASON]
     Edit a SQL transformation's blocks/codes with positional operations.
 
   kbagent transformation show [--project PROJECT] --config-id ID

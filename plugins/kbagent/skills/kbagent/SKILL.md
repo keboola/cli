@@ -4,6 +4,7 @@ description: >
   Use for Keboola projects via the kbagent CLI.
   Covers: searching configurations, job history, data
   lineage, dev branches, merge requests, workspace SQL debugging, GitOps sync,
+  code-first changes (kbagent change, gitops),
   bucket sharing/linking, encrypting secrets,
   Storage tables/files/snapshots, 200 GB file uploads, data apps,
   flows/schedules, invitations,
@@ -292,6 +293,10 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Link the current git branch to a Keboola development branch | `kbagent sync branch-link --project PROJECT` |
 | Remove the branch mapping for the current git branch | `kbagent sync branch-unlink` |
 | Show the branch mapping status for the current git branch | `kbagent sync branch-status` |
+| Start a change: create and check out a git branch from the base branch | `kbagent change start <TITLE> --project PROJECT` |
+| Show the open change: title, branch, base and the files changed under the sync tree | `kbagent change status` |
+| Finish the change: encrypt secrets, commit the sync tree, push, open the PR | `kbagent change finish --project PROJECT` |
+| Abort the open change: return to the base branch and delete the change branch | `kbagent change abort` |
 | Encrypt #-prefixed secret values for a Keboola component | `kbagent encrypt values --project PROJECT --component-id COMPONENT-ID` |
 | Encrypt the project's storage token for transformation `user_properties` | `kbagent semantic-layer token --project PROJECT --component-id COMPONENT-ID` |
 | Build a semantic-layer model from a list of storage tables (non-interactive) | `kbagent semantic-layer build --project PROJECT` |
@@ -483,6 +488,7 @@ For detailed response parsing rules and common pitfalls, see [gotchas](reference
 | Encrypting secrets before a config write | [encrypt-workflow](references/encrypt-workflow.md) |
 | **Authorizing an OAuth component** (`config oauth-url`; no browser under `--json`, always echo the URL in a fenced block, verify by the config `version` bump) | [oauth-workflow](references/oauth-workflow.md) |
 | Sync & Git-branching (GitOps) | [sync-workflow](references/sync-workflow.md) |
+| **Code-first changes** (`gitops: true`; `change start` -> governed writes go to files -> `change finish` opens the PR; `NOT_GOVERNED`, `--direct --reason`) | [code-first-workflow](references/code-first-workflow.md) |
 | Sync row-level internals (manifest v3, hoist, encryption) | [sync-rows-workflow](references/sync-rows-workflow.md) |
 | **GitOps / CI/CD deploy pipeline** (headless `__env__`, `--branch` everywhere, pinned version, reading results, per-version pitfalls and workarounds) | [gitops-cicd-workflow](references/gitops-cicd-workflow.md) |
 | **Promote configs source -> destination project** (from-scratch GitHub Actions pull -> validate -> push pipeline built on `sync`; PR-gated, cross-project dry-run diff) -- a **separate skill**, not a reference doc | [kbagent-promotion-pipeline](../kbagent-promotion-pipeline/SKILL.md) |
