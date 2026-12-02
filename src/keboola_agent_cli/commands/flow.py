@@ -766,7 +766,7 @@ def flow_update(
             phases=phases,
             tasks=tasks,
             branch_id=branch,
-            direct_reason=direct_reason(direct, reason),
+            direct_reason=direct_reason(ctx, "flow.update", direct, reason),
         )
     except ConfigError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
@@ -913,7 +913,7 @@ def flow_schedule(
             enabled=enabled,
             schedule_name=schedule_name,
             branch_id=branch,
-            direct_reason=direct_reason(direct, reason),
+            direct_reason=direct_reason(ctx, "flow.schedule", direct, reason),
         )
     except ConfigError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)

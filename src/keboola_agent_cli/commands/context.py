@@ -2443,8 +2443,9 @@ remain branch-aware because modifying a dev branch is the expected intent.
   logged in .keboola/break-glass.log, BREAK_GLASS_WRITE warning): only on the user's explicit ask.
   Every other write inside such a tree still writes to Keboola and adds a NOT_GOVERNED warning:
   tell the user it skipped review. A dev-branch target (--branch, branch use) is not governed.
-  KBAGENT_CHANGE overrides the title of `change start`. `change finish` without gh prints the
-  compare URL (warning, exit 0) and is safe to re-run. `change abort` discards the change.
+  `change start -` reads the title from KBAGENT_CHANGE. `change finish` without gh prints the
+  compare URL (warning, exit 0) and is safe to re-run; it refuses a plaintext # value in any
+  commit of the change (squash first). `change abort` (destructive, --dry-run) discards it.
   Git state refusals are CHANGE_REFUSED (exit 1); a failed git/gh call is GIT_COMMAND_FAILED.
 """,
     "sync": """\

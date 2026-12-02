@@ -34,7 +34,7 @@ from ..sync.code_extraction import (
 from ..sync.sql_select_skip import skipped_select_warnings
 from ..sync.sql_split import join_statements, split_statements
 from . import _transformation_ops as tf_ops
-from ._config_sink import choose_sink
+from ._config_sink import SinkChoice, choose_sink, close_sink
 from .base import BaseService
 
 # Backend (verify_token owner.defaultBackend) -> SQL transformation component.
@@ -208,13 +208,24 @@ class TransformationService(BaseService):
             (each block ``{id, name, codes:[{id, name, script, script_text}]}``
             with synthetic positional IDs ``b{i}`` / ``b{i}.c{j}``) and
             ``storage``.
+
+        In a code-first tree (#1065) the transformation is read from the local
+        files, so the block ids match what ``edit`` then applies there;
+        ``source`` is ``"local"`` then.
         """
         branch_id = resolve_branch(self._config_store, alias, branch_id)
         project = self.resolve_projects([alias])[alias]
         client = self._client_factory(project.stack_url, project.token)
+        choice: SinkChoice | None = None
         try:
-            resolved = self._fetch_config(client, config_id, component_id, branch_id)
+            # A read: dry_run=True needs no open change and writes nothing.
+            choice = choose_sink(
+                self, alias, client, branch_id, command="transformation show", dry_run=True
+            )
+            resolved = self._fetch_config(choice.sink, config_id, component_id, branch_id)
+            source = "local" if choice.local is not None else "remote"
         finally:
+            close_sink(choice)
             client.close()
 
         configuration = copy.deepcopy(resolved.detail.get("configuration") or {})
@@ -222,7 +233,7 @@ class TransformationService(BaseService):
         # contract: script is always a statement array) is stable.
         configuration, _ = normalize_blocks_codes_script(resolved.component_id, configuration)
 
-        return {
+        shown = {
             "project_alias": alias,
             "config_id": config_id,
             "component_id": resolved.component_id,
@@ -232,6 +243,9 @@ class TransformationService(BaseService):
             "blocks": _blocks_view(configuration.get("parameters") or {}),
             "storage": configuration.get("storage") or {},
         }
+        if source == "local":
+            shown["source"] = "local"
+        return shown
 
     # ---- edit -------------------------------------------------------
 
@@ -286,6 +300,7 @@ class TransformationService(BaseService):
 
         project = self.resolve_projects([alias])[alias]
         client = self._client_factory(project.stack_url, project.token)
+        choice: SinkChoice | None = None
         try:
             choice = choose_sink(
                 self, alias, client, branch_id, command="transformation edit",
@@ -345,6 +360,7 @@ class TransformationService(BaseService):
             result["version"] = updated.get("version")
             return choice.annotate(result)
         finally:
+            close_sink(choice)
             client.close()
 
     # ---- private helpers ---------------------------------------------

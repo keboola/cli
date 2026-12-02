@@ -24,6 +24,7 @@ and appends a line to ``.keboola/break-glass.log``.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,18 +35,32 @@ import yaml
 from ..constants import CONFIG_FILENAME
 from ..errors import ErrorCode, KeboolaApiError
 from ..sync import git_change
-from ..sync.branch_scope import branch_tree_path, is_production
-from ..sync.code_extraction import merge_code_files, owned_companions, render_code_files
+from ..sync.branch_scope import (
+    branch_tree_path,
+    find_untracked_configs,
+    is_production,
+    same_branch,
+)
+from ..sync.code_extraction import (
+    PYPROJECT_FILENAME,
+    declared_dependencies,
+    merge_code_files,
+    owned_companions,
+    render_code_files,
+)
 from ..sync.code_first import (
     CodeFirstTree,
     append_break_glass,
-    find_code_first_tree,
+    cached_code_first_tree,
+    current_dir,
     is_cli_invocation,
     tree_matches_project,
 )
 from ..sync.config_format import api_config_to_local, dump_config_yaml, local_config_to_api
 from ..sync.dir_lock import REFUSE, sync_dir_lock
+from ..sync.manifest import ManifestConfiguration
 from ..sync.naming import config_path
+from ..sync.pyproject_identity import refresh_pyproject
 
 if TYPE_CHECKING:
     from .base import BaseService
@@ -53,11 +68,20 @@ if TYPE_CHECKING:
 # The id of a config this change created in the tree: it has no Keboola id
 # until `sync push` creates it, so it is named by its directory.
 LOCAL_ID_PREFIX = "local:"
+# What a write result shows for a plaintext `#` value (the API returns ciphertext).
+MASK = "***"
 
 
 @dataclass
 class LocalTreeSink:
-    """Reads and writes configurations in the production tree of a code-first sync dir."""
+    """Reads and writes configurations in the production tree of a code-first sync dir.
+
+    A config is found through its manifest entry (production) or, for a
+    config this change created, its ``local:<path>`` id -- never by a file
+    that happens to carry the id. The caller holds the sync directory lock
+    for the whole command (:func:`choose_sink`), so a read-modify-write
+    cannot interleave with another kbagent run in the tree.
+    """
 
     tree: CodeFirstTree
     repo: Path
@@ -80,8 +104,8 @@ class LocalTreeSink:
         self, component_id: str, branch_id: int | None = None
     ) -> list[dict[str, Any]]:
         return [
-            self._detail(component_id, config_dir, data)
-            for config_dir, data in self._scan(component_id)
+            self._detail(component_id, config_dir, self._read(config_dir))
+            for config_dir in self._config_dirs(component_id)
         ]
 
     def update_config(
@@ -93,26 +117,23 @@ class LocalTreeSink:
         description: str | None = None,
         change_description: str = "",
         branch_id: int | None = None,
-        **_ignored: Any,
     ) -> dict[str, Any]:
-        with sync_dir_lock(self.tree.root, outside=REFUSE):
-            config_dir = self._config_dir(component_id, config_id)
-            existing = self._read(config_dir)
-            current = self._detail(component_id, config_dir, existing)
-            body = {
-                "name": current["name"] if name is None else name,
-                "description": current["description"] if description is None else description,
-                "configuration": current["configuration"]
-                if configuration is None
-                else configuration,
-                "isDisabled": current["isDisabled"],
-            }
-            local = api_config_to_local(component_id, body, str(current["id"]))
-            # Keep the footer as it is: the config id (none for a config this
-            # change created) and the adopt baseline (#792 E).
-            local["_keboola"] = existing.get("_keboola") or local["_keboola"]
-            self._write(component_id, config_dir, local)
-            return self._detail(component_id, config_dir, self._read(config_dir))
+        """Write the config's local files; the result masks plaintext secrets."""
+        config_dir = self._config_dir(component_id, config_id)
+        existing = self._read(config_dir)
+        current = self._detail(component_id, config_dir, existing)
+        body = {
+            "name": current["name"] if name is None else name,
+            "description": current["description"] if description is None else description,
+            "configuration": current["configuration"] if configuration is None else configuration,
+            "isDisabled": current["isDisabled"],
+        }
+        local = api_config_to_local(component_id, body, str(current["id"]))
+        # Keep the footer as it is: the config id (none for a config this
+        # change created) and the adopt baseline (#792 E).
+        local["_keboola"] = existing.get("_keboola") or local["_keboola"]
+        self._write(component_id, config_dir, local, config_id=str(current["id"]))
+        return _masked(self._detail(component_id, config_dir, self._read(config_dir)))
 
     def create_config(
         self,
@@ -121,34 +142,32 @@ class LocalTreeSink:
         configuration: dict[str, Any],
         description: str = "",
         branch_id: int | None = None,
-        **_ignored: Any,
     ) -> dict[str, Any]:
         """Scaffold a new config directory with no id; ``sync push`` creates it.
 
         The directory is named like ``sync pull`` names it, under the
         ``other`` component type (schedules); a taken name gets ``-2``, ``-3``.
         """
-        with sync_dir_lock(self.tree.root, outside=REFUSE):
-            base = config_path(self.tree.manifest.naming.config, "other", component_id, name)
-            rel = base
-            suffix = 2
-            while (self.tree_dir / rel).exists():
-                rel = f"{base}-{suffix}"
-                suffix += 1
-            config_dir = self.tree_dir / rel
-            body = {"name": name, "description": description, "configuration": configuration}
-            local = api_config_to_local(component_id, body, "")
-            local["_keboola"] = {"component_id": component_id}
-            self._write(component_id, config_dir, local)
-            return self._detail(component_id, config_dir, self._read(config_dir))
-
-    def close(self) -> None:
-        """Nothing to release; present so a service can close any sink."""
+        base = config_path(self.tree.manifest.naming.config, "other", component_id, name)
+        rel = base
+        suffix = 2
+        while (self.tree_dir / rel).exists():
+            rel = f"{base}-{suffix}"
+            suffix += 1
+        config_dir = self.tree_dir / rel
+        body = {"name": name, "description": description, "configuration": configuration}
+        local = api_config_to_local(component_id, body, "")
+        local["_keboola"] = {"component_id": component_id}
+        self._write(component_id, config_dir, local, config_id="")
+        return _masked(self._detail(component_id, config_dir, self._read(config_dir)))
 
     # ---- helpers -------------------------------------------------------
 
     def _rel(self, path: Path) -> str:
-        return path.relative_to(self.tree_dir).as_posix()
+        try:
+            return path.relative_to(self.tree_dir).as_posix()
+        except ValueError:
+            return path.as_posix()
 
     def _read(self, config_dir: Path) -> dict[str, Any]:
         path = config_dir / CONFIG_FILENAME
@@ -170,6 +189,12 @@ class LocalTreeSink:
             )
         return data
 
+    def _read_or_none(self, config_dir: Path) -> dict[str, Any] | None:
+        try:
+            return self._read(config_dir)
+        except KeboolaApiError:
+            return None  # `sync diff` reports a broken file; discovery skips it
+
     def _detail(self, component_id: str, config_dir: Path, data: dict[str, Any]) -> dict[str, Any]:
         """The API-shaped config (``id``, ``name``, ``description``, ``configuration``)."""
         merged = merge_code_files(component_id, copy.deepcopy(data), config_dir)
@@ -184,54 +209,84 @@ class LocalTreeSink:
             "path": self._rel(config_dir),
         }
 
-    def _scan(self, component_id: str) -> list[tuple[Path, dict[str, Any]]]:
-        """Every config of *component_id* in the production tree (rows excluded)."""
-        found: list[tuple[Path, dict[str, Any]]] = []
-        if not self.tree_dir.is_dir():
-            return found
-        for config_file in sorted(self.tree_dir.rglob(CONFIG_FILENAME)):
-            config_dir = config_file.parent
-            if config_dir == self.tree_dir or "rows" in config_dir.relative_to(self.tree_dir).parts:
-                continue
-            try:
-                data = self._read(config_dir)
-            except KeboolaApiError:
-                continue  # `sync diff` reports a broken file; a scan skips it
-            if (data.get("_keboola") or {}).get("component_id") == component_id:
-                found.append((config_dir, data))
-        return found
+    def _tracked(self) -> list[ManifestConfiguration]:
+        """The manifest entries of the production tree."""
+        manifest = self.tree.manifest
+        return [c for c in manifest.configurations if same_branch(manifest, c.branch_id, None)]
+
+    def _config_dirs(self, component_id: str) -> list[Path]:
+        """Every config of *component_id*: tracked ones, then the ones this change created.
+
+        The untracked ones come from the sync engine's own discovery
+        (``find_untracked_configs``), the same set `sync push` would create.
+        """
+        dirs = [self.tree_dir / c.path for c in self._tracked() if c.component_id == component_id]
+        untracked = find_untracked_configs(
+            self.tree.root,
+            self.tree.manifest,
+            self._read_or_none,
+            only_branch_path=branch_tree_path(self.tree.manifest, None),
+        )
+        dirs += [
+            self.tree_dir / entry["path"]
+            for entry in untracked
+            if entry["component_id"] == component_id and not entry["config_id"]
+        ]
+        return [d for d in dirs if (d / CONFIG_FILENAME).is_file()]
 
     def _config_dir(self, component_id: str, config_id: str) -> Path:
+        candidate: Path | None = None
         if config_id.startswith(LOCAL_ID_PREFIX):
             rel = config_id[len(LOCAL_ID_PREFIX) :]
-            candidate = (self.tree_dir / rel).resolve()
-            if (
-                candidate.is_relative_to(self.tree_dir.resolve())
-                and (candidate / CONFIG_FILENAME).is_file()
-            ):
-                return self.tree_dir / rel
+            resolved = (self.tree_dir / rel).resolve()
+            if resolved.is_relative_to(self.tree_dir.resolve()):
+                candidate = self.tree_dir / rel
         else:
-            for config_dir, data in self._scan(component_id):
-                if str((data.get("_keboola") or {}).get("config_id") or "") == str(config_id):
-                    return config_dir
+            entry = next(
+                (
+                    c
+                    for c in self._tracked()
+                    if c.component_id == component_id and str(c.id) == str(config_id)
+                ),
+                None,
+            )
+            candidate = self.tree_dir / entry.path if entry is not None else None
+        if candidate is not None and (candidate / CONFIG_FILENAME).is_file():
+            return candidate
         raise KeboolaApiError(
             message=(
-                f"Configuration '{config_id}' of {component_id} is not in the code-first "
-                f"tree {self.tree_dir}. Run 'kbagent sync pull' on the base branch first, "
-                "or check the id."
+                f"Configuration '{config_id}' of {component_id} is not tracked in the "
+                f"code-first tree {self.tree_dir}. Run 'kbagent sync pull' on the base branch "
+                "first, or check the id."
             ),
             status_code=404,
             error_code=ErrorCode.NOT_FOUND,
         )
 
-    def _write(self, component_id: str, config_dir: Path, local: dict[str, Any]) -> None:
-        """Write ``_config.yml`` and its companions; record every file whose bytes changed."""
+    def _write(
+        self, component_id: str, config_dir: Path, local: dict[str, Any], *, config_id: str
+    ) -> None:
+        """Write ``_config.yml`` and its companions; record every file whose bytes changed.
+
+        An existing ``pyproject.toml`` whose dependencies did not change keeps
+        every other setting (``requires-python``, ``[tool.*]``): only its name
+        and id are pointed at the config, as `sync pull` does.
+        """
+        name = str(local.get("name") or "")
         companions = render_code_files(component_id, local)  # strips them from `local`
         desired = {CONFIG_FILENAME: dump_config_yaml(local), **companions}
         config_dir.mkdir(parents=True, exist_ok=True)
+        pyproject = config_dir / PYPROJECT_FILENAME
+        if PYPROJECT_FILENAME in desired and pyproject.is_file():
+            current = pyproject.read_text(encoding="utf-8")
+            if declared_dependencies(current) == declared_dependencies(desired[PYPROJECT_FILENAME]):
+                del desired[PYPROJECT_FILENAME]
+                refresh_pyproject(component_id, config_dir, name=name, config_id=config_id)
+                if pyproject.read_text(encoding="utf-8") != current:
+                    self._record(pyproject)
         for filename in owned_companions(component_id):
             stale = config_dir / filename
-            if filename not in desired and stale.is_file():
+            if filename not in desired and filename != PYPROJECT_FILENAME and stale.is_file():
                 stale.unlink()
                 self._record(stale)
         for filename, content in desired.items():
@@ -250,13 +305,42 @@ class LocalTreeSink:
             self.files_changed.append(rel)
 
 
+def _masked(detail: dict[str, Any]) -> dict[str, Any]:
+    """*detail* with every plaintext ``#`` value replaced, as the API never returns one."""
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {
+                key: MASK
+                if isinstance(key, str)
+                and key.startswith("#")
+                and not (isinstance(value, str) and value.startswith("KBC::"))
+                and not isinstance(value, dict | list)
+                else walk(value)
+                for key, value in node.items()
+            }
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        return node
+
+    return walk(detail)
+
+
 @dataclass
 class SinkChoice:
-    """The sink of one governed command and what the result must say about it."""
+    """The sink of one governed command and what the result must say about it.
+
+    :meth:`close` releases the sync directory lock a local sink holds.
+    """
 
     sink: Any
     local: LocalTreeSink | None = None
     break_glass: dict[str, Any] | None = None
+    not_governed: dict[str, Any] | None = None
+    _hold: contextlib.ExitStack = field(default_factory=contextlib.ExitStack)
+
+    def close(self) -> None:
+        self._hold.close()
 
     def annotate(self, result: dict[str, Any]) -> dict[str, Any]:
         """Add the code-first keys to *result*; a remote write outside a tree gets none."""
@@ -275,7 +359,15 @@ class SinkChoice:
             )
         elif self.break_glass is not None:
             result["break_glass"] = self.break_glass
+        elif self.not_governed is not None:
+            result["not_governed"] = self.not_governed
         return result
+
+
+def close_sink(choice: SinkChoice | None) -> None:
+    """Release *choice* when a service got one (a ``finally`` helper)."""
+    if choice is not None:
+        choice.close()
 
 
 def _is_production(tree: CodeFirstTree, branch_id: int | None) -> bool:
@@ -304,6 +396,9 @@ def choose_sink(
 ) -> SinkChoice:
     """Pick the sink of a governed command (see the module docstring).
 
+    The caller must :func:`close_sink` the result (it holds the sync
+    directory lock while a local sink reads and writes).
+
     Raises:
         KeboolaApiError: ``USAGE_ERROR`` when the tree is code-first but no
             change is open (base branch, detached HEAD, a plain branch), or
@@ -318,11 +413,16 @@ def choose_sink(
     if not is_cli_invocation():
         # `kbagent serve` (and an SDK caller) is not governed (D1): the API.
         return SinkChoice(sink=client)
-    tree = find_code_first_tree(start or Path.cwd())
-    if tree is None or not _is_production(tree, branch_id):
+    where = start or current_dir()
+    tree = cached_code_first_tree(where) if where is not None else None
+    if tree is None or not _same_project(service, alias, tree):
         return SinkChoice(sink=client)
-    if not _same_project(service, alias, tree):
-        return SinkChoice(sink=client)
+    if not _is_production(tree, branch_id):
+        # A dev-branch write is not reviewed either: say so (NOT_GOVERNED).
+        return SinkChoice(
+            sink=client,
+            not_governed={"directory": str(tree.root), "branch_id": branch_id},
+        )
     repo = git_change.toplevel(tree.root)
     if direct_reason is not None:
         if dry_run:  # a preview writes nothing, so nothing is logged
@@ -352,4 +452,6 @@ def choose_sink(
             details={"directory": str(tree.root)},
         )
     local = LocalTreeSink(tree=tree, repo=repo, change=change)
-    return SinkChoice(sink=local, local=local)
+    choice = SinkChoice(sink=local, local=local)
+    choice._hold.enter_context(sync_dir_lock(tree.root, outside=REFUSE))
+    return choice

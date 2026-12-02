@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from rich.markup import escape
@@ -19,7 +18,8 @@ from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..sync.code_first import (
     BREAK_GLASS_CODE,
     NOT_GOVERNED_CODE,
-    find_code_first_tree,
+    cached_code_first_tree,
+    current_dir,
     tree_matches_project,
 )
 
@@ -58,16 +58,27 @@ _UNGOVERNED_EXEMPT = frozenset(
         "project.refresh",
         "branch.use",
         "branch.reset",
+        # Runs start jobs; they change no configuration a PR could review.
+        "job.run",
+        "flow.run",
     }
 )
 
 
-def direct_reason(direct: bool, reason: str | None) -> str | None:
+def direct_reason(ctx: Any, operation: str, direct: bool, reason: str | None) -> str | None:
     """The ``direct_reason`` a governed service takes: ``None`` unless ``--direct``.
+
+    ``--direct`` bypasses review, so it is destructive-class
+    (``<operation> --direct`` in ``FLAG_ESCALATIONS``) and checked against
+    the permission policy here.
 
     Raises:
         KeboolaApiError: ``USAGE_ERROR`` for ``--reason`` without ``--direct``.
     """
+    if direct:
+        from ._helpers import check_cli_operation
+
+        check_cli_operation(ctx, f"{operation} --direct")
     if not direct:
         if reason is not None:
             raise KeboolaApiError(
@@ -87,6 +98,16 @@ def report_code_first(formatter: Any, result: dict[str, Any]) -> bool:
     local write is rendered here: the message ("production unchanged; N file(s) changed ...") and
     the changed files.
     """
+    ungoverned = result.get("not_governed")
+    if ungoverned:
+        formatter.warning(
+            f"Wrote to dev branch {ungoverned.get('branch_id')} directly: "
+            f"{escape(ungoverned['directory'])} is a code-first tree, and this write is not "
+            "reviewed in a pull request.",
+            code=NOT_GOVERNED_CODE,
+            directory=ungoverned["directory"],
+            branch_id=ungoverned.get("branch_id"),
+        )
     glass = result.get("break_glass")
     if glass:
         formatter.warning(
@@ -133,12 +154,18 @@ def warn_not_governed(
 ) -> None:
     """Add ``NOT_GOVERNED`` when a write runs inside a code-first tree of its project.
 
+    Only for write and destructive commands, not for a ``--dry-run``; the tree
+    lookup is cached for the command, so the sink does not read it again.
+
     Never raises: a broken config or manifest is left to the command, which
     reports it itself.
     """
     if category not in ("write", "destructive") or _exempt(operation):
         return
-    tree = find_code_first_tree(Path.cwd())
+    if params.get("dry_run"):
+        return  # a preview writes nothing
+    cwd = current_dir()
+    tree = cached_code_first_tree(cwd) if cwd is not None else None
     if tree is None:
         return
     alias = params.get("project")

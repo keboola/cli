@@ -69,6 +69,27 @@ class TestChangeCommands:
         assert "CONFIRMATION_REQUIRED" in result.output
         assert git(repo, "branch", "--show-current") == "my-change"
 
+    def test_abort_dry_run_changes_nothing(self, repo: Path, config_dir: Path) -> None:
+        start_change(repo)
+        result = _run(config_dir, "--json", "change", "abort", "--dry-run")
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["data"]["status"] == "dry_run"
+        assert git(repo, "branch", "--show-current") == "my-change"
+
+    def test_with_dev_branch_checks_branch_link_permission(
+        self, repo: Path, config_dir: Path
+    ) -> None:
+        import typer
+
+        def deny(_ctx: Any, operation: str) -> None:
+            assert operation == "sync.branch-link"
+            raise typer.Exit(code=6)
+
+        with patch("keboola_agent_cli.commands.change.check_cli_operation", side_effect=deny):
+            result = _run(config_dir, "change", "start", "X", "--with-dev-branch")
+        assert result.exit_code == 6
+        assert git(repo, "branch", "--show-current") == "main"
+
     def test_start_refused_inside_change_exits_1(self, repo: Path, config_dir: Path) -> None:
         start_change(repo)
         result = _run(config_dir, "--json", "change", "start", "Again")
@@ -140,6 +161,25 @@ class TestGovernedCommands:
         assert "production unchanged; 1 file(s) changed in change 'My change'" in result.stdout
         mock_client.update_config.assert_not_called()
 
+    def test_json_local_write_is_one_document(self, repo: Path, config_dir: Path) -> None:
+        start_change(repo)
+        mock_client = MagicMock()
+        with _config_service(mock_client):
+            result = _run(
+                config_dir, "--json", "config", "update", "--project", "demo",
+                "--component-id", "keboola.transformation-x", "--config-id", "555",
+                "--name", "X",
+            )  # fmt: skip
+        # Not tracked under that component: NOT_FOUND, still one JSON document.
+        json.loads(result.stdout)
+        with _config_service(mock_client):
+            result = _run(
+                config_dir, "--json", "config", "update", "--project", "demo",
+                "--component-id", "keboola.flow", "--config-id", "555", "--name", "X",
+            )  # fmt: skip
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["data"]["sink"] == "local"
+
     def test_reason_without_direct_is_usage_error(self, repo: Path, config_dir: Path) -> None:
         result = _run(
             config_dir,
@@ -202,6 +242,47 @@ class TestNotGoverned:
     def test_read_command_does_not_warn(self, repo: Path, config_dir: Path) -> None:
         result = _run(config_dir, "--json", "change", "status")
         assert "NOT_GOVERNED" not in result.stdout
+
+
+class TestNotGovernedRules:
+    """The rules of the NOT_GOVERNED check, without a command run."""
+
+    def _warnings(self, operation: str, params: dict[str, Any], tmp_path: Path) -> list[Any]:
+        from keboola_agent_cli.commands._code_first import warn_not_governed
+
+        formatter = MagicMock()
+        store = register_project(tmp_path / "cfg-rules")
+        warn_not_governed(formatter, store, operation, "write", params)
+        return formatter.warning.call_args_list
+
+    def test_dry_run_and_runs_are_exempt(self, repo: Path, tmp_path: Path) -> None:
+        assert self._warnings("config.delete", {"project": "demo", "dry_run": True}, tmp_path) == []
+        assert self._warnings("job.run", {"project": "demo"}, tmp_path) == []
+        assert self._warnings("flow.run", {"project": "demo"}, tmp_path) == []
+        assert len(self._warnings("config.delete", {"project": "demo"}, tmp_path)) == 1
+
+    def test_deleted_cwd_does_not_crash(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from keboola_agent_cli.commands import _code_first
+
+        monkeypatch.setattr(_code_first, "current_dir", lambda: None)
+        assert self._warnings("config.delete", {"project": "demo"}, tmp_path) == []
+
+    def test_direct_is_destructive_class(self) -> None:
+        from keboola_agent_cli.permissions import FLAG_ESCALATIONS, OPERATION_REGISTRY
+
+        for operation in ("config.update", "flow.update", "flow.schedule", "transformation.edit"):
+            assert FLAG_ESCALATIONS[f"{operation} --direct"] == "destructive"
+        assert OPERATION_REGISTRY["change.abort"] == "destructive"
+
+    def test_dev_branch_write_reports_not_governed(self) -> None:
+        from keboola_agent_cli.commands._code_first import report_code_first
+
+        formatter = MagicMock()
+        result = {"not_governed": {"directory": "/tree", "branch_id": 7}}
+        assert report_code_first(formatter, result) is False
+        assert formatter.warning.call_args.kwargs["code"] == "NOT_GOVERNED"
 
 
 class TestSyncInitGitops:

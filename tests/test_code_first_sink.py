@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -67,6 +68,10 @@ def store(tmp_path: Path) -> Any:
     return register_project(tmp_path / "cfg")
 
 
+def _raise_file_not_found() -> Path:
+    raise FileNotFoundError("cwd deleted")
+
+
 def _read(repo: Path, rel: str) -> dict[str, Any]:
     return yaml.safe_load((repo / rel / "_config.yml").read_text(encoding="utf-8"))
 
@@ -115,12 +120,35 @@ class TestChooseSink:
         assert choice.local is not None
         assert choice.local.change is not None and choice.local.change.title == "My change"
 
-    def test_dev_branch_target_stays_remote(
+    def test_dev_branch_target_stays_remote_and_is_not_governed(
         self, repo: Path, store: Any, client: MagicMock
     ) -> None:
         start_change(repo)
         service = ConfigService(config_store=store, client_factory=lambda u, t: client)
-        assert choose_sink(service, "demo", client, 999, command="x").sink is client
+        choice = choose_sink(service, "demo", client, 999, command="x")
+        assert choice.sink is client
+        assert choice.annotate({})["not_governed"]["branch_id"] == 999
+
+    def test_local_sink_holds_the_directory_lock_until_closed(
+        self, repo: Path, store: Any, client: MagicMock
+    ) -> None:
+        from keboola_agent_cli.sync import dir_lock
+
+        start_change(repo)
+        service = ConfigService(config_store=store, client_factory=lambda u, t: client)
+        choice = choose_sink(service, "demo", client, None, command="x")
+        assert repo.resolve() in dir_lock._holds()
+        choice.close()
+        assert repo.resolve() not in dir_lock._holds()
+
+    def test_deleted_cwd_is_not_a_tree(
+        self, store: Any, client: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from keboola_agent_cli.sync import code_first
+
+        monkeypatch.setattr(code_first, "Path", SimpleNamespace(cwd=_raise_file_not_found))
+        service = ConfigService(config_store=store, client_factory=lambda u, t: client)
+        assert choose_sink(service, "demo", client, None, command="x").sink is client
 
     def test_other_project_stays_remote(
         self, tmp_path: Path, repo: Path, client: MagicMock
@@ -207,6 +235,76 @@ class TestLocalTreeSink:
         sink.update_config("keboola.scheduler", first["id"], configuration={"a": 3})
         assert _read(repo, "main/" + first["path"])["_configuration_extra"] == {"a": 3}
 
+    def test_lookup_uses_the_manifest_entry_not_a_copy(self, repo: Path) -> None:
+        copy_dir = repo / "main" / "other" / "keboola.flow" / "aaa-copy"
+        copy_dir.mkdir(parents=True)
+        (copy_dir / "_config.yml").write_text(
+            (repo / FLOW_DIR / "_config.yml").read_text("utf-8").replace("My flow", "Copy"),
+            encoding="utf-8",
+        )
+        assert self._sink(repo).get_config_detail("keboola.flow", "555")["name"] == "My flow"
+
+    def test_untracked_id_is_not_found(self, repo: Path) -> None:
+        stray = repo / "main" / "other" / "keboola.flow" / "stray"
+        stray.mkdir(parents=True)
+        (stray / "_config.yml").write_text(
+            "version: 2\nname: Stray\n_keboola:\n  component_id: keboola.flow\n"
+            "  config_id: '999'\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(KeboolaApiError) as exc:
+            self._sink(repo).get_config_detail("keboola.flow", "999")
+        assert exc.value.error_code == ErrorCode.NOT_FOUND
+
+    def test_tracked_path_with_a_rows_segment_is_found(self, repo: Path) -> None:
+        import json
+
+        target = repo / "main" / "other" / "rows" / "flow"
+        target.mkdir(parents=True)
+        (target / "_config.yml").write_text(
+            (repo / FLOW_DIR / "_config.yml").read_text("utf-8").replace("'555'", "'556'"),
+            encoding="utf-8",
+        )
+        manifest_path = repo / ".keboola" / "manifest.json"
+        manifest = json.loads(manifest_path.read_text("utf-8"))
+        manifest["configurations"].append(
+            {"branchId": 1, "componentId": "keboola.flow", "id": "556", "path": "other/rows/flow"}
+        )
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        assert (
+            self._sink(repo).get_config_detail("keboola.flow", "556")["path"] == "other/rows/flow"
+        )
+
+    def test_rename_keeps_pyproject_settings(self, repo: Path) -> None:
+        component = "keboola.python-transformation-v2"
+        config_dir = repo / "main" / "transformation" / component / "py"
+        config_dir.mkdir(parents=True)
+        (config_dir / "_config.yml").write_text(
+            "version: 2\nname: Py\ndescription: ''\nparameters:\n  blocks: []\n"
+            f"_keboola:\n  component_id: {component}\n  config_id: '888'\n",
+            encoding="utf-8",
+        )
+        pyproject = (
+            '[project]\nname = "py"\nrequires-python = ">=3.11"\n'
+            'dependencies = ["pandas"]\n\n[tool.ruff]\nline-length = 100\n'
+        )
+        (config_dir / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+        import json
+
+        manifest_path = repo / ".keboola" / "manifest.json"
+        manifest = json.loads(manifest_path.read_text("utf-8"))
+        manifest["configurations"].append(
+            {"branchId": 1, "componentId": component, "id": "888",
+             "path": f"transformation/{component}/py"}
+        )  # fmt: skip
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        self._sink(repo).update_config(component, "888", name="Renamed py")
+        text = (config_dir / "pyproject.toml").read_text("utf-8")
+        assert 'requires-python = ">=3.11"' in text
+        assert "[tool.ruff]" in text
+        assert "pandas" in text
+
     def test_local_id_cannot_escape_the_tree(self, repo: Path) -> None:
         with pytest.raises(KeboolaApiError):
             self._sink(repo).get_config_detail("keboola.flow", "local:../../.keboola")
@@ -249,7 +347,11 @@ class TestGovernedServices:
             "demo", "keboola.flow", "555", set_paths=[("parameters.#token", "secret")]
         )
         client.encrypt_values.assert_not_called()
-        assert result["plaintext_written"] == []
+        # The key path is reported; the value is masked in the result, as the
+        # API never returns plaintext.
+        assert result["plaintext_written"] == ["#parameters.#token"]
+        assert result["configuration"]["parameters"]["#token"] == "***"
+        assert "secret" not in str(result)
 
     def test_config_update_refused_on_base_branch_writes_nothing(
         self, repo: Path, store: Any, client: MagicMock
@@ -337,6 +439,17 @@ class TestGovernedServices:
         written = (repo / TRANSFORMATION_DIR).rglob("*")
         text = "".join(p.read_text("utf-8") for p in written if p.is_file())
         assert "orders_active" in text
+
+
+class TestTransformationShowReadsLocal:
+    def test_show_numbers_blocks_from_the_local_file(
+        self, repo: Path, store: Any, client: MagicMock
+    ) -> None:
+        service = TransformationService(config_store=store, client_factory=lambda u, t: client)
+        shown = service.show("demo", config_id="777")
+        _assert_api_untouched(client)
+        assert shown["source"] == "local"
+        assert shown["blocks"][0]["id"] == "b0"
 
 
 class TestNotACliInvocation:

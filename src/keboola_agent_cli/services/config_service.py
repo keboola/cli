@@ -32,7 +32,7 @@ from ..sync.naming import sanitize_name
 from ._config_clone import clone_config_method
 from ._config_folder import set_config_folder_method
 from ._config_set_guard import validate_set_paths
-from ._config_sink import choose_sink
+from ._config_sink import SinkChoice, choose_sink, close_sink
 from ._encryption import collect_secrets, encrypt_secrets_in_config, find_plaintext_secret_keys
 from ._flow_config_check import check_flow_configuration
 from ._sync_moves import SKIPPED_OTHER_BRANCH, rename_entries
@@ -727,6 +727,7 @@ class ConfigService(BaseService):
         effective_branch_id = resolve_branch(self._config_store, alias, branch_id)
 
         client = self._client_factory(project.stack_url, project.token)
+        choice: SinkChoice | None = None
         try:
             choice = choose_sink(
                 self, alias, client, effective_branch_id, command="config update",
@@ -804,6 +805,7 @@ class ConfigService(BaseService):
                 branch_id=effective_branch_id,
             )
         finally:
+            close_sink(choice)
             client.close()
 
         choice.annotate(result)
@@ -814,7 +816,7 @@ class ConfigService(BaseService):
         # via the stderr warning) so --json consumers see the leaked key-paths.
         # find_plaintext_secret_keys returns [] when encryption succeeded.
         result["plaintext_written"] = (
-            find_plaintext_secret_keys(final_config) if final_config and not choice.local else []
+            find_plaintext_secret_keys(final_config) if final_config else []
         )
         return result
 

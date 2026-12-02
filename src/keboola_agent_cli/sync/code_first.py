@@ -27,33 +27,48 @@ BREAK_GLASS_CODE = "BREAK_GLASS_WRITE"
 NOT_GOVERNED_CODE = "NOT_GOVERNED"
 
 
-# Code-first mode governs CLI invocations only (D1): `kbagent serve` routes
-# always write to the API, whatever the server's working directory is. The
-# CLI's command class sets this for the run of one command; serve never does.
-_CLI_INVOCATION: ContextVar[bool] = ContextVar("kbagent_code_first_cli", default=False)
-
-
-@contextlib.contextmanager
-def cli_invocation() -> Iterator[None]:
-    """Mark the code inside as one CLI command run, which code-first mode governs."""
-    token = _CLI_INVOCATION.set(True)
-    try:
-        yield
-    finally:
-        _CLI_INVOCATION.reset(token)
-
-
-def is_cli_invocation() -> bool:
-    """True inside :func:`cli_invocation`; False for serve routes and direct service calls."""
-    return _CLI_INVOCATION.get()
-
-
 @dataclass(frozen=True)
 class CodeFirstTree:
     """A sync tree with ``gitops: true``: its root and its manifest."""
 
     root: Path
     manifest: Manifest
+
+
+def current_dir() -> Path | None:
+    """The working directory, or ``None`` when it was deleted under the process."""
+    try:
+        return Path.cwd()
+    except OSError:
+        return None
+
+
+# Code-first mode governs CLI invocations only (D1): `kbagent serve` routes
+# always write to the API, whatever the server's working directory is. The
+# CLI's command class sets this for the run of one command; serve never does.
+_CLI_INVOCATION: ContextVar[bool] = ContextVar("kbagent_code_first_cli", default=False)
+# The trees looked up during one CLI command, by start directory: the
+# NOT_GOVERNED check and the sink share one manifest read per command.
+_TREE_CACHE: ContextVar[dict[str, CodeFirstTree | None] | None] = ContextVar(
+    "kbagent_code_first_trees", default=None
+)
+
+
+@contextlib.contextmanager
+def cli_invocation() -> Iterator[None]:
+    """Mark the code inside as one CLI command run, which code-first mode governs."""
+    token = _CLI_INVOCATION.set(True)
+    cache_token = _TREE_CACHE.set({})
+    try:
+        yield
+    finally:
+        _TREE_CACHE.reset(cache_token)
+        _CLI_INVOCATION.reset(token)
+
+
+def is_cli_invocation() -> bool:
+    """True inside :func:`cli_invocation`; False for serve routes and direct service calls."""
+    return _CLI_INVOCATION.get()
 
 
 def find_sync_root(start: Path) -> Path | None:
@@ -83,6 +98,17 @@ def find_code_first_tree(start: Path) -> CodeFirstTree | None:
     except (OSError, ValueError):
         return None
     return CodeFirstTree(root=root, manifest=manifest) if manifest.gitops else None
+
+
+def cached_code_first_tree(start: Path) -> CodeFirstTree | None:
+    """:func:`find_code_first_tree`, looked up once per CLI command and start directory."""
+    cache = _TREE_CACHE.get()
+    if cache is None:
+        return find_code_first_tree(start)
+    key = str(start)
+    if key not in cache:
+        cache[key] = find_code_first_tree(start)
+    return cache[key]
 
 
 def _host(url: str) -> str:

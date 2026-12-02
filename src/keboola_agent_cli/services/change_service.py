@@ -31,9 +31,14 @@ from typing import Any
 import yaml
 
 from ..constants import CONFIG_FILENAME, KEBOOLA_DIR_NAME
-from ..errors import ErrorCode, KeboolaApiError
+from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..sync import git_change
-from ..sync.code_first import CodeFirstTree, find_code_first_tree, tree_matches_project
+from ..sync.code_first import (
+    BREAK_GLASS_LOG,
+    CodeFirstTree,
+    find_code_first_tree,
+    tree_matches_project,
+)
 from ..sync.config_format import dump_config_yaml
 from ..sync.dir_lock import REFUSE, sync_dir_lock
 from ._encryption import collect_secrets, encrypt_secrets_in_config
@@ -120,10 +125,12 @@ class ChangeService(BaseService):
                 ``GIT_COMMAND_FAILED``.
         """
         ctx = self._context(directory)
-        title = (os.environ.get(ENV_CHANGE_TITLE) or title or "").strip()
+        if title.strip() == "-":  # the title comes from the environment
+            title = os.environ.get(ENV_CHANGE_TITLE) or ""
+        title = title.strip()
         if not title:
             raise KeboolaApiError(
-                message="The change needs a title: pass TITLE or set KBAGENT_CHANGE.",
+                message="The change needs a title: pass TITLE, or '-' with KBAGENT_CHANGE set.",
                 status_code=400,
                 error_code=ErrorCode.INVALID_ARGUMENT,
             )
@@ -149,10 +156,16 @@ class ChangeService(BaseService):
             )
         base_commit = git_change.output(repo, "rev-parse", base_ref)
         branch = git_change.free_branch_name(repo, title)
-        # Uncommitted files of the sync tree come along into the change.
+        # Uncommitted files of the sync tree come along into the change; they
+        # are recorded so `change abort` never discards them.
+        carried = [p for p in git_change.status_paths(repo) if ctx.holds(p)]
         git_change.run(repo, "checkout", "-b", branch, ctx.base_branch)
         git_change.run(repo, "config", f"branch.{branch}.{git_change.CHANGE_TITLE_KEY}", title)
         git_change.run(repo, "config", f"branch.{branch}.{git_change.CHANGE_BASE_KEY}", base_commit)
+        for path in carried:
+            git_change.run(
+                repo, "config", "--add", f"branch.{branch}.{git_change.CHANGE_CARRIED_KEY}", path
+            )
         result: dict[str, Any] = {
             "status": "started",
             "title": title,
@@ -161,6 +174,7 @@ class ChangeService(BaseService):
             "base_commit": base_commit,
             "directory": str(ctx.tree.root),
             "dev_branch": None,
+            "carried_files": carried,
             "warnings": [],
         }
         if with_dev_branch:
@@ -239,6 +253,7 @@ class ChangeService(BaseService):
                 f"Nothing to finish: no file under {ctx.tree.root} changed since change "
                 f"'{change.title}' started."
             )
+        self._refuse_plaintext_history(ctx, change)
         remote_url = git_change.run(repo, "remote", "get-url", REMOTE, check=False)
         if remote_url.returncode != 0:
             raise git_change.refused(
@@ -277,14 +292,34 @@ class ChangeService(BaseService):
         remote_url: str,
         warnings: list[str],
     ) -> dict[str, Any]:
-        """Reuse the open pull request of the branch, or create one; without ``gh`` a compare URL."""
+        """Reuse the open pull request of the branch, or create one; without ``gh`` a compare URL.
+
+        The branch is already pushed, so a failing ``gh`` is a warning that
+        names the compare URL, never an error: a re-run reuses everything.
+        """
+        url = compare_url(remote_url, ctx.base_branch, change.branch)
+        where = f"Open it at {url}" if url else "Open it in your git host."
         if not _gh_available():
-            url = compare_url(remote_url, ctx.base_branch, change.branch)
             warnings.append(
-                "gh (GitHub CLI) is not installed, so no pull request was opened. "
-                + (f"Open it at {url}" if url else "Open it in your git host.")
+                f"gh (GitHub CLI) is not installed, so no pull request was opened. {where}"
             )
             return {"status": "not_created", "url": url, "number": None}
+        try:
+            return self._gh_pull_request(ctx, change, configs, draft)
+        except (KeboolaApiError, ValueError, KeyError, IndexError, TypeError) as exc:
+            message = getattr(exc, "message", None) or str(exc)
+            warnings.append(
+                f"The branch is pushed, but gh could not open the pull request ({message}). {where}"
+            )
+            return {"status": "not_created", "url": url, "number": None}
+
+    def _gh_pull_request(
+        self,
+        ctx: ChangeContext,
+        change: git_change.OpenChange,
+        configs: list[dict[str, Any]],
+        draft: bool,
+    ) -> dict[str, Any]:
         listed = _run_gh(
             ctx.repo, "pr", "list", "--head", change.branch, "--state", "open",
             "--json", "number,url",
@@ -298,13 +333,37 @@ class ChangeService(BaseService):
         ]  # fmt: skip
         if draft:
             args.append("--draft")
-        url = _run_gh(ctx.repo, *args).splitlines()[-1].strip()
+        lines = _run_gh(ctx.repo, *args).splitlines()
+        url = lines[-1].strip() if lines else ""
+        if not url.startswith("http"):
+            raise ValueError(f"gh pr create printed no pull request URL: {url!r}")
         number = url.rstrip("/").rsplit("/", 1)[-1]
         return {
             "status": "created",
             "url": url,
             "number": int(number) if number.isdigit() else None,
         }
+
+    def _refuse_plaintext_history(self, ctx: ChangeContext, change: git_change.OpenChange) -> None:
+        """Refuse to push a change whose commits hold a plaintext ``#`` value.
+
+        `finish` encrypts the working tree, but a commit made by hand during
+        the change keeps the plaintext in history, and a push publishes it.
+        Names the commit, file and key path, never the value.
+        """
+        findings = plaintext_secrets_in_history(ctx.repo, change.base_commit, ctx.pathspecs)
+        if not findings:
+            return
+        shown = "; ".join(
+            f"commit {f['commit']} {f['file']} ({', '.join(f['keys'])})" for f in findings[:5]
+        )
+        base = change.base_commit[:12]
+        raise git_change.refused(
+            f"Plaintext secrets are in the change's history: {shown}. Nothing was pushed. "
+            f"Squash the change so they never reach the remote: 'git reset --soft {base}', "
+            "then 'kbagent change finish' (it encrypts before it commits).",
+            findings=findings,
+        )
 
     def _encrypt_changed(
         self, ctx: ChangeContext, files: list[str], alias: str | None
@@ -315,7 +374,15 @@ class ChangeService(BaseService):
             path = ctx.repo / rel
             if path.name != CONFIG_FILENAME or not path.is_file():
                 continue
-            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            data = _load_yaml(path)
+            nonstring = sorted(set(secret_paths(data)) - _string_secret_paths(data))
+            if nonstring:
+                raise git_change.refused(
+                    f"{rel} has non-string values under '#' keys: {', '.join(nonstring)}. The "
+                    "Encryption API takes strings only; quote them (e.g. '#port': '5432').",
+                    file=rel,
+                    keys=nonstring,
+                )
             found: dict[str, str] = {}
             collect_secrets(data, "", found)
             if found and isinstance(data, dict):
@@ -332,45 +399,89 @@ class ChangeService(BaseService):
 
     # ---- abort -----------------------------------------------------------
 
-    def abort(self, directory: Path) -> dict[str, Any]:
-        """Discard the change: back to the base branch, delete the change branch."""
+    def abort(self, directory: Path, *, dry_run: bool = False) -> dict[str, Any]:
+        """Discard the change: back to the base branch, delete the change branch.
+
+        Only the change's own work goes: its commits and the sync-tree files it
+        changed. Refused when files outside the sync tree are uncommitted, or
+        when a file that was already uncommitted at `change start` is still
+        uncommitted (it is not the change's to discard). The break-glass log
+        is always kept as it is on disk.
+        """
         ctx = self._context(directory)
         repo = ctx.repo
         change = self._require_change(ctx)
         self._refuse_dirty_outside(ctx)
-        with sync_dir_lock(ctx.tree.root, outside=REFUSE):
-            git_change.run(repo, "reset", "--hard", "--quiet")
-            git_change.run(repo, "clean", "-fd", "--quiet", "--", *ctx.live_pathspecs())
-            git_change.run(repo, "checkout", "--quiet", ctx.base_branch)
-            git_change.run(repo, "branch", "-D", change.branch)
-        return {
-            "status": "aborted",
+        dirty = [p for p in git_change.status_paths(repo) if ctx.holds(p)]
+        carried = set(
+            git_change.branch_config_all(repo, change.branch, git_change.CHANGE_CARRIED_KEY)
+        )
+        kept = sorted(p for p in dirty if p in carried)
+        if kept:
+            raise git_change.refused(
+                f"Uncommitted files that predate change '{change.title}': {', '.join(kept[:10])}. "
+                "Commit or stash them first; abort discards only the change's own work.",
+                paths=kept,
+            )
+        log = ctx.tree.root / KEBOOLA_DIR_NAME / BREAK_GLASS_LOG
+        log_rel = log.resolve().relative_to(repo).as_posix() if log.exists() else None
+        result: dict[str, Any] = {
+            "status": "dry_run" if dry_run else "aborted",
             "title": change.title,
             "branch": change.branch,
             "base_branch": ctx.base_branch,
+            "commits_discarded": int(
+                git_change.output(repo, "rev-list", "--count", f"{change.base_commit}..HEAD")
+            ),
+            "files_discarded": [p for p in dirty if p != log_rel],
             "remote_branch_kept": git_change.ref_exists(
                 repo, f"refs/remotes/{REMOTE}/{change.branch}"
             ),
         }
+        if dry_run:
+            return result
+        saved = log.read_bytes() if log.is_file() else None
+        with sync_dir_lock(ctx.tree.root, outside=REFUSE):
+            git_change.run(repo, "reset", "--hard", "--quiet")
+            git_change.run(repo, "clean", "-fd", "--quiet", "--", *ctx.live_pathspecs())
+            git_change.run(repo, "checkout", "--quiet", ctx.base_branch)
+            if saved is not None:
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_bytes(saved)
+            try:
+                git_change.run(repo, "branch", "-D", change.branch)
+            except KeboolaApiError as exc:
+                exc.message += (
+                    f" The change is abandoned and you are on {ctx.base_branch}; delete the "
+                    f"leftover branch with 'git branch -D {change.branch}'."
+                )
+                raise
+        return result
 
     # ---- helpers ---------------------------------------------------------
 
     def _context(self, directory: Path) -> ChangeContext:
         tree = find_code_first_tree(directory)
         if tree is None:
-            from ..errors import ConfigError
-
             raise ConfigError(
                 f"{directory.resolve()} is not inside a code-first sync tree. Turn it on "
                 "with 'kbagent sync init --gitops' (or 'sync init --adopt-existing --gitops')."
             )
         repo = git_change.toplevel(tree.root)
-        rel = tree.root.resolve().relative_to(repo).as_posix()
+        try:
+            rel = tree.root.resolve().relative_to(repo).as_posix()
+        except ValueError:
+            raise git_change.refused(
+                f"The sync tree {tree.root} is not inside its git repository {repo}."
+            ) from None
+        base = tree.manifest.git_branching.default_branch or "main"
+        if not git_change.valid_branch_name(repo, base):
+            raise ConfigError(
+                f"gitBranching.defaultBranch {base!r} in .keboola/manifest.json is not a "
+                "valid git branch name."
+            )
         return ChangeContext(
-            tree=tree,
-            repo=repo,
-            sync_rel="" if rel == "." else rel,
-            base_branch=tree.manifest.git_branching.default_branch or "main",
+            tree=tree, repo=repo, sync_rel="" if rel == "." else rel, base_branch=base
         )
 
     def _require_change(self, ctx: ChangeContext) -> git_change.OpenChange:
@@ -417,8 +528,9 @@ class ChangeService(BaseService):
                 break
             candidate = parent / CONFIG_FILENAME
             if candidate.is_file():
-                footer = (yaml.safe_load(candidate.read_text(encoding="utf-8")) or {}).get(
-                    "_keboola"
+                parent_data = _load_yaml(candidate)
+                footer = (
+                    parent_data.get("_keboola") if isinstance(parent_data, dict) else None
                 ) or {}
                 if footer.get("component_id"):
                     return str(footer["component_id"])
@@ -454,6 +566,103 @@ class ChangeService(BaseService):
                     }
                 break
         return list(seen.values())
+
+
+def plaintext_secrets_in_history(
+    repo: Path, base: str, pathspecs: list[str]
+) -> list[dict[str, Any]]:
+    """Each ``_config.yml`` a commit in ``base..HEAD`` wrote with plaintext ``#`` values.
+
+    Returns ``{commit, file, keys}`` per file: key paths only, never values.
+    A value of any type under a ``#`` key counts (see :func:`secret_paths`).
+    """
+    findings: list[dict[str, Any]] = []
+    for sha in git_change.output(repo, "rev-list", "--reverse", f"{base}..HEAD").split():
+        names = git_change.run(
+            repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", sha, "--", *pathspecs
+        ).stdout.split("\0")
+        for name in names:
+            if not name or Path(name).name != CONFIG_FILENAME:
+                continue
+            shown = git_change.run(repo, "show", f"{sha}:{name}", check=False)
+            if shown.returncode != 0:
+                continue  # the commit deleted the file
+            try:
+                data = yaml.safe_load(shown.stdout)
+            except yaml.YAMLError:
+                findings.append({"commit": sha[:12], "file": name, "keys": ["(unreadable YAML)"]})
+                continue
+            keys = secret_paths(data)
+            if keys:
+                findings.append({"commit": sha[:12], "file": name, "keys": keys})
+    return findings
+
+
+def _load_yaml(path: Path) -> Any:
+    """A ``_config.yml`` of the change; an unreadable one is ``SYNC_LOCAL_FILE_INVALID``."""
+    try:
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise KeboolaApiError(
+            message=f"Cannot read {path}: {exc}. Fix the file, then run 'kbagent change finish'.",
+            status_code=0,
+            error_code=ErrorCode.SYNC_LOCAL_FILE_INVALID,
+            details={"path": str(path)},
+        ) from exc
+
+
+def _string_secret_paths(data: Any) -> set[str]:
+    """The secret paths :func:`secret_paths` reports whose value is a plaintext string."""
+    found: set[str] = set()
+
+    def walk(node: Any, prefix: str) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                path = f"{prefix}{key}"
+                if isinstance(key, str) and key.startswith("#") and isinstance(value, str):
+                    found.add(path)
+                elif isinstance(value, dict | list):
+                    walk(value, f"{path}.")
+        elif isinstance(node, list):
+            for index, item in enumerate(node):
+                if isinstance(item, dict) and isinstance(item.get("value"), str):
+                    name = item.get("name")
+                    if isinstance(name, str) and name.startswith("#"):
+                        found.add(f"{prefix}[{index}].{name}")
+                        continue
+                walk(item, f"{prefix}[{index}].")
+
+    walk(data, "")
+    return found
+
+
+def secret_paths(data: Any, prefix: str = "") -> list[str]:
+    """Key paths of every ``#`` key whose value is not ``KBC::`` ciphertext, any type.
+
+    A number, boolean or null under a ``#`` key is a secret too: the
+    Encryption API takes strings only, so such a value would stay plaintext.
+    """
+    found: list[str] = []
+    if isinstance(data, dict):
+        for key, value in data.items():
+            path = f"{prefix}{key}"
+            encrypted = isinstance(value, str) and value.startswith("KBC::")
+            nested = isinstance(value, dict | list)
+            if isinstance(key, str) and key.startswith("#") and not encrypted and not nested:
+                found.append(path)
+                continue
+            if nested:
+                found.extend(secret_paths(value, f"{path}."))
+    elif isinstance(data, list):
+        for index, item in enumerate(data):
+            name = item.get("name") if isinstance(item, dict) else None
+            value = item.get("value") if isinstance(item, dict) else None
+            ciphertext = isinstance(value, str) and value.startswith("KBC::")
+            if isinstance(name, str) and name.startswith("#") and not ciphertext:
+                found.append(f"{prefix}[{index}].{name}")
+            else:
+                found.extend(secret_paths(item, f"{prefix}[{index}]."))
+    return sorted(found)
 
 
 def _pr_body(title: str, configs: list[dict[str, Any]]) -> str:

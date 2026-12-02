@@ -394,7 +394,7 @@ def transformation_edit(
             storage=storage_payload,
             branch_id=branch_id,
             dry_run=dry_run,
-            direct_reason=direct_reason(direct, reason),
+            direct_reason=direct_reason(ctx, "transformation.edit", direct, reason),
         )
     except ValueError as exc:
         formatter.error(message=str(exc), error_code=ErrorCode.VALIDATION_ERROR)

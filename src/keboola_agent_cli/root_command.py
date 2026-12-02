@@ -184,24 +184,28 @@ class LeafCommand(TyperCommand):
             ) from None
 
     def invoke(self, ctx: Any) -> Any:
+        # Code-first mode (#1065) governs every CLI command but `serve` (D1).
+        if not is_governed_invocation(self.operation):
+            return self._invoke(ctx, governed=False)
+        with cli_invocation():
+            return self._invoke(ctx, governed=True)
+
+    def _invoke(self, ctx: Any, *, governed: bool) -> Any:
         # The formatter needs the category for the T12 warning in --json.
         root_obj = ctx.find_root().obj
         formatter = root_obj.get("formatter") if isinstance(root_obj, dict) else None
         if formatter is not None:
             formatter.command_category = OPERATION_REGISTRY.get(self.operation, "write")
             use_active_project(ctx, self)
-            # Code-first mode (#1065): a write that bypasses the change is visible.
-            warn_not_governed(
-                formatter,
-                root_obj.get("config_store"),
-                self.operation,
-                formatter.command_category,
-                ctx.params,
-            )
-        if not is_governed_invocation(self.operation):
-            return super().invoke(ctx)
-        with cli_invocation():
-            return super().invoke(ctx)
+            if governed:  # a write that bypasses the change is visible
+                warn_not_governed(
+                    formatter,
+                    root_obj.get("config_store"),
+                    self.operation,
+                    formatter.command_category,
+                    ctx.params,
+                )
+        return super().invoke(ctx)
 
 
 class CommandGroup(TyperGroup):

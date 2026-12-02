@@ -750,7 +750,7 @@ def config_update(
             change_description=change_description,
             branch_id=branch,
             allow_plaintext_fallback=allow_plaintext,
-            direct_reason=direct_reason(direct, reason),
+            direct_reason=direct_reason(ctx, "config.update", direct, reason),
         )
     except (ConfigError, KeboolaApiError) as exc:
         _handle_config_service_error(formatter, exc)
@@ -758,7 +758,8 @@ def config_update(
     # --- Output ---------------------------------------------------------------
     normalizations = result.get("normalizations") or []
     if report_code_first(formatter, result):
-        _emit_normalizations_warning(formatter, normalizations)
+        if not formatter.json_mode:  # nothing may follow the JSON envelope
+            _emit_normalizations_warning(formatter, normalizations)
         return
 
     if result.get("dry_run"):

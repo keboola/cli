@@ -31,7 +31,7 @@ from ..effective_branch import resolve_branch
 from ..errors import ErrorCode, KeboolaApiError
 from ..models import ComponentDetail, ProjectConfig
 from ..scheduler_client import SchedulerClient
-from ._config_sink import choose_sink
+from ._config_sink import SinkChoice, choose_sink, close_sink
 from .base import (
     BaseService,
     ClientFactory,
@@ -636,6 +636,7 @@ class FlowService(BaseService):
 
         warnings: list[str] = []
         client = self._client_factory(project.stack_url, project.token)
+        choice: SinkChoice | None = None
         try:
             choice = choose_sink(
                 self, alias, client, effective_branch, command="flow update",
@@ -684,6 +685,7 @@ class FlowService(BaseService):
                 branch_id=effective_branch,
             )
         finally:
+            close_sink(choice)
             client.close()
 
         choice.annotate(result)
@@ -1042,6 +1044,7 @@ class FlowService(BaseService):
         effective_branch = resolve_branch(self._config_store, alias, branch_id)
 
         client = self._client_factory(project.stack_url, project.token)
+        choice: SinkChoice | None = None
         try:
             choice = choose_sink(
                 self, alias, client, effective_branch, command="flow schedule",
@@ -1102,6 +1105,7 @@ class FlowService(BaseService):
                 )
                 status = "created"
         finally:
+            close_sink(choice)
             client.close()
 
         schedule_id = str(result.get("id", existing_id or ""))

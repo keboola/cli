@@ -433,7 +433,7 @@ OPERATION_REGISTRY: dict[str, str] = {
     "change.start": "write",
     "change.status": "read",
     "change.finish": "write",
-    "change.abort": "write",
+    "change.abort": "destructive",
     # Flow operations
     "flow.list": "read",
     "flow.detail": "read",
@@ -517,6 +517,11 @@ FLAG_ESCALATIONS: dict[str, str] = {
     "cls.create --scope organization": "destructive",
     # Deletes every orphaned policy binding it finds.
     "rls.bindings-sweep --yes": "destructive",
+    # Code-first mode (#1065): `--direct` writes to production without review.
+    "config.update --direct": "destructive",
+    "flow.update --direct": "destructive",
+    "flow.schedule --direct": "destructive",
+    "transformation.edit --direct": "destructive",
 }
 
 # Operations that also need ANOTHER operation's permission, because they do

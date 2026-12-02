@@ -400,11 +400,12 @@
       "path": "change abort",
       "kind": "command",
       "hidden": false,
-      "category": "write",
-      "help": "Abort the open change: return to the base branch and delete the change branch.\n\nUncommitted and committed work of the change is discarded. A branch that\nwas already pushed stays on the remote (and so does its pull request).",
+      "category": "destructive",
+      "help": "Abort the open change: return to the base branch and delete the change branch.\n\nThe change's own commits and the sync-tree files it changed are discarded.\nRefused when files outside the sync tree are uncommitted, or when a file\nthat was already uncommitted at 'change start' still is. The break-glass\nlog is kept. A branch that was already pushed stays on the remote (and so\ndoes its pull request).",
       "params": [
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "A directory inside the code-first sync tree (default: the current one)."},
-        {"kind": "option", "name": "yes", "opts": ["--yes", "-y"], "type": "boolean", "is_flag": true, "default": false, "help": "Skip the confirmation prompt."}
+        {"kind": "option", "name": "yes", "opts": ["--yes", "-y"], "type": "boolean", "is_flag": true, "default": false, "help": "Skip the confirmation prompt."},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Show what abort would discard; change nothing."}
       ]
     },
     {
@@ -425,9 +426,9 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Start a change: create and check out a git branch from the base branch.\n\nThe branch is named after the title and starts at the base branch\n(gitBranching.defaultBranch of the manifest, default main). Uncommitted\nfiles of the sync tree come along. KBAGENT_CHANGE, when set, wins over\nTITLE. Refused on a detached HEAD, inside another change, or with\nuncommitted files outside the sync tree.\n\n\b\nExamples:\n  kbagent change start \"Run the orders flow hourly\"\n  kbagent change start \"New SQL filter\" --with-dev-branch --project prod",
+      "help": "Start a change: create and check out a git branch from the base branch.\n\nThe branch is named after the title and starts at the base branch\n(gitBranching.defaultBranch of the manifest, default main). Uncommitted\nfiles of the sync tree come along (abort never discards them). A TITLE of\n'-' takes the title from KBAGENT_CHANGE. Refused on a detached HEAD, inside\nanother change, or with uncommitted files outside the sync tree.\n\n\b\nExamples:\n  kbagent change start \"Run the orders flow hourly\"\n  kbagent change start \"New SQL filter\" --with-dev-branch --project prod",
       "params": [
-        {"kind": "argument", "name": "title", "opts": ["title"], "type": "text", "required": true, "default": null, "help": "Title of the change (also the commit and PR title)."},
+        {"kind": "argument", "name": "title", "opts": ["title"], "type": "text", "required": true, "default": null, "help": "Title of the change (also the commit and PR title); '-' reads it from KBAGENT_CHANGE."},
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "A directory inside the code-first sync tree (default: the current one)."},
         {"kind": "option", "name": "with_dev_branch", "opts": ["--with-dev-branch"], "type": "boolean", "is_flag": true, "default": false, "help": "Also link a Keboola dev branch to the change branch (like 'sync branch-link')."},
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID; used only with --with-dev-branch (default: the registered project of the sync tree, then KBAGENT_PROJECT and the active project)."}

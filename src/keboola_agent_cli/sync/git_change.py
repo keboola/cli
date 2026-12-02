@@ -20,6 +20,9 @@ from ..errors import ErrorCode, KeboolaApiError
 
 CHANGE_TITLE_KEY = "kbagentChange"
 CHANGE_BASE_KEY = "kbagentChangeBase"
+# Sync-tree paths that were already uncommitted when the change started: they
+# are not the change's own work, so `change abort` never discards them.
+CHANGE_CARRIED_KEY = "kbagentChangeCarried"
 # A slug longer than this is cut: git refs have no hard limit, but GitHub
 # shows a branch name in one line.
 BRANCH_SLUG_MAX_LENGTH = 60
@@ -38,9 +41,26 @@ class OpenChange:
     base_commit: str
 
 
-def _git_env() -> dict[str, str]:
-    # Never prompt: an agent's shell has no one to answer a credential prompt.
-    return {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+# Variables that would point git at another repository than the cwd's.
+_REPO_OVERRIDES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+
+
+def git_env() -> dict[str, str]:
+    """The environment of every git / gh call: never prompt, always the cwd's repository.
+
+    An agent's shell has no one to answer a credential prompt, a host-key
+    question or a gh prompt, so each one fails instead of hanging. A
+    repository override the caller exported would make git act on another
+    repository than the sync tree's, so those variables are removed.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in _REPO_OVERRIDES}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GH_PROMPT_DISABLED"] = "1"
+    ssh = env.get("GIT_SSH_COMMAND") or "ssh"
+    if "BatchMode" not in ssh:
+        ssh = f"{ssh} -o BatchMode=yes"
+    env["GIT_SSH_COMMAND"] = ssh
+    return env
 
 
 def run(
@@ -62,7 +82,7 @@ def run(
             errors="replace",
             check=False,
             timeout=timeout,
-            env=_git_env(),
+            env=git_env(),
         )
     except FileNotFoundError as exc:
         raise KeboolaApiError(
@@ -145,6 +165,19 @@ def open_change(repo: Path) -> OpenChange | None:
     return OpenChange(title=title, branch=branch, base_commit=base)
 
 
+def branch_config_all(repo: Path, branch: str, key: str) -> list[str]:
+    """Every value of a multi-valued ``branch.<branch>.<key>``."""
+    result = run(repo, "config", "--get-all", f"branch.{branch}.{key}", check=False)
+    return [line for line in result.stdout.splitlines() if line] if result.returncode == 0 else []
+
+
+def valid_branch_name(repo: Path, name: str) -> bool:
+    """``git check-ref-format --branch``; also rejects a name git would read as an option."""
+    if not name or name.startswith("-"):
+        return False
+    return run(repo, "check-ref-format", "--branch", name, check=False).returncode == 0
+
+
 def ref_exists(repo: Path, ref: str) -> bool:
     return run(repo, "rev-parse", "--verify", "--quiet", ref, check=False).returncode == 0
 
@@ -181,8 +214,12 @@ def status_paths(repo: Path) -> list[str]:
         if len(entry) < 4:
             continue
         paths.append(entry[3:])
-        if entry[0] in "RC":
-            index += 1  # the rename's source path follows as its own entry
+        if entry[0] in "RC" and index < len(entries):
+            # A rename's source follows as its own entry: a file moved INTO the
+            # sync tree from outside it is dirty outside it too.
+            if entries[index]:
+                paths.append(entries[index])
+            index += 1
     return paths
 
 

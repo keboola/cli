@@ -29,8 +29,8 @@ kbagent change finish                                  # encrypt secrets, commit
 ```
 
 - `change start TITLE [--with-dev-branch] [--project ALIAS]` creates and checks
-  out a branch from the base branch. `KBAGENT_CHANGE`, when set, wins over
-  TITLE (useful for an agent harness). `--with-dev-branch` also links a Keboola
+  out a branch from the base branch. A TITLE of `-` reads it from
+  `KBAGENT_CHANGE` (useful for an agent harness); an explicit TITLE always wins. `--with-dev-branch` also links a Keboola
   dev branch (like `sync branch-link`); a failed link is a warning, the change
   stays started.
 - **Governed commands** -- `flow schedule`, `flow update`, `config update`,
@@ -46,8 +46,14 @@ kbagent change finish                                  # encrypt secrets, commit
   `gh` (title = change title, body lists the changed configs). Without `gh` it
   prints the GitHub compare URL as a warning and exits 0. Re-running it reuses
   the commit, the pushed branch and an open PR.
-- `change abort [--yes]` discards the change: back to the base branch, the
-  change branch deleted. A pushed branch and its PR stay on the remote.
+- `change abort [--dry-run] [--yes]` (destructive) discards the change's own work: back to
+  the base branch, the change branch deleted. Files that were already uncommitted at
+  `change start` make it refuse; `.keboola/break-glass.log` is kept. A pushed branch and
+  its PR stay on the remote.
+- `change finish` refuses to push when a commit of the change holds a plaintext `#`
+  value (a commit made by hand) or a `#` key has a non-string value; it names the
+  commit, file and key path, never the value. Squash with `git reset --soft <base>`
+  and run `change finish` again.
 
 ## Rules an agent must know
 
@@ -63,8 +69,11 @@ kbagent change finish                                  # encrypt secrets, commit
 - **Every other write or destructive command** run inside a code-first tree of
   its project still writes to Keboola and adds a top-level `NOT_GOVERNED`
   warning naming the command and object. Tell the user the write skipped review.
-- A dev-branch target (`--branch ID`, `branch use`) is not governed: it writes
-  to that branch as before.
+- A dev-branch target (`--branch ID`, `branch use`) writes to that branch as before,
+  with a `NOT_GOVERNED` warning. `--direct` is destructive-class (blocked by
+  `--deny-destructive`). Write results mask plaintext `#` values (`***`) and list them
+  in `plaintext_written`. `transformation show` reads the local files, so its block
+  ids match what `transformation edit` applies.
 - Only the CLI is governed. `kbagent serve` REST routes always write to Keboola
   (no sink, no `NOT_GOVERNED`), whatever directory the server runs in.
 - A change commits only the sync tree. Uncommitted files elsewhere in the repo

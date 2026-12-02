@@ -1457,13 +1457,17 @@ kbagent sync branch-status [--directory DIR]
 #   in an existing manifest) takes changes only through git. A change is a git branch: `change
 #   start TITLE` creates it from gitBranching.defaultBranch (default main), named after the title
 #   (-2, -3 on a collision), and records the title and base commit in the branch's git config
-#   (branch.<name>.kbagentChange / kbagentChangeBase). KBAGENT_CHANGE wins over TITLE at start.
+#   (branch.<name>.kbagentChange / kbagentChangeBase / kbagentChangeCarried = sync files already
+#   uncommitted at start). TITLE '-' reads KBAGENT_CHANGE. --with-dev-branch checks sync.branch-link.
 #   `--with-dev-branch` also links a Keboola dev branch like `sync branch-link` (failure = warning).
 #   `change finish` encrypts every plaintext # value in the changed _config.yml files (written
 #   back), commits ONLY .keboola/ and the manifest branch folders with the title, pushes to origin
 #   and opens the PR with gh (title, body = changed configs; --draft; --no-pr). Without gh: the
 #   compare URL as a warning, exit 0. Idempotent: commit, pushed branch and open PR are reused.
-#   `change abort` (confirmation, --yes) resets the tree, returns to the base branch and deletes
+#   Before the push, finish refuses (CHANGE_REFUSED, key paths, never values) when a commit in
+#   base..HEAD holds a plaintext # value (squash: git reset --soft <base>), and a non-string value
+#   under a # key. `change abort` (destructive; --dry-run, --yes) refuses while a carried file is
+#   uncommitted, keeps .keboola/break-glass.log, resets the tree, returns to the base branch and deletes
 #   the change branch (a pushed branch stays). start/finish/abort refuse (CHANGE_REFUSED, exit 1)
 #   on a detached HEAD, inside another change / without one, or with uncommitted files outside the
 #   sync tree; a failed git/gh call is GIT_COMMAND_FAILED. All four are local git: no serve route.
@@ -1473,9 +1477,11 @@ kbagent sync branch-status [--directory DIR]
 #   local:<path>, nothing activated) and return sink "local", production_unchanged, change,
 #   files_changed; on the base branch they are USAGE_ERROR naming `kbagent change start`.
 #   `--direct --reason TEXT` writes to the API as before, appends a line to
-#   .keboola/break-glass.log and adds a BREAK_GLASS_WRITE warning. Every other write/destructive
+#   .keboola/break-glass.log and adds a BREAK_GLASS_WRITE warning (`<cmd> --direct` is destructive
+#   in FLAG_ESCALATIONS). A dev-branch target writes to the API with NOT_GOVERNED. Results mask
+#   plaintext # values (`***`); `transformation show` reads the local tree. Every other write/destructive
 #   command there writes to the API and adds a top-level NOT_GOVERNED warning
-#   (commands/_code_first.py, hooked in LeafCommand.invoke). A dev-branch target is not governed.
+#   (commands/_code_first.py, hooked in LeafCommand.invoke; not for --dry-run, job run, flow run).
 #   Only CLI invocations are governed (D1): `kbagent serve` routes always write to the API and add
 #   no NOT_GOVERNED, whatever the server's working directory (sync/code_first.cli_invocation).
 #   TODO: `sync push` defaults to --activate-schedules in a gitops tree once that flag lands.
@@ -1483,7 +1489,7 @@ kbagent sync branch-status [--directory DIR]
 kbagent change start TITLE [--directory DIR] [--with-dev-branch] [--project ALIAS]
 kbagent change status [--directory DIR]
 kbagent change finish [--directory DIR] [--draft] [--no-pr] [--project ALIAS]
-kbagent change abort [--directory DIR] [--yes]
+kbagent change abort [--directory DIR] [--dry-run] [--yes]
 
 kbagent dev-portal identity add --alias A --username U [--password P | --password-stdin]
                                 [--role-hint vendor|admin] [--vendor V] [--portal-url URL]

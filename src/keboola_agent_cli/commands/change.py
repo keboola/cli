@@ -12,6 +12,7 @@ from rich.markup import escape
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ._helpers import (
     _confirm_or_abort,
+    check_cli_operation,
     check_cli_permission,
     emit_api_error,
     get_formatter,
@@ -53,7 +54,11 @@ def _warn(formatter: Any, result: dict[str, Any]) -> None:
 @change_app.command("start")
 def change_start(
     ctx: typer.Context,
-    title: str = typer.Argument(..., help="Title of the change (also the commit and PR title)."),
+    title: str = typer.Argument(
+        ...,
+        help="Title of the change (also the commit and PR title); '-' reads it from "
+        "KBAGENT_CHANGE.",
+    ),
     directory: Path = typer.Option(Path("."), "--directory", "-d", help=DIRECTORY_HELP),
     with_dev_branch: bool = typer.Option(
         False,
@@ -72,9 +77,9 @@ def change_start(
 
     The branch is named after the title and starts at the base branch
     (gitBranching.defaultBranch of the manifest, default main). Uncommitted
-    files of the sync tree come along. KBAGENT_CHANGE, when set, wins over
-    TITLE. Refused on a detached HEAD, inside another change, or with
-    uncommitted files outside the sync tree.
+    files of the sync tree come along (abort never discards them). A TITLE of
+    '-' takes the title from KBAGENT_CHANGE. Refused on a detached HEAD, inside
+    another change, or with uncommitted files outside the sync tree.
 
     \b
     Examples:
@@ -83,6 +88,8 @@ def change_start(
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "change_service")
+    if with_dev_branch:  # it creates a Keboola dev branch, like `sync branch-link`
+        check_cli_operation(ctx, "sync.branch-link")
     result = _call(
         formatter,
         service.start,
@@ -187,22 +194,38 @@ def change_abort(
     ctx: typer.Context,
     directory: Path = typer.Option(Path("."), "--directory", "-d", help=DIRECTORY_HELP),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip the confirmation prompt."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show what abort would discard; change nothing."
+    ),
 ) -> None:
     """Abort the open change: return to the base branch and delete the change branch.
 
-    Uncommitted and committed work of the change is discarded. A branch that
-    was already pushed stays on the remote (and so does its pull request).
+    The change's own commits and the sync-tree files it changed are discarded.
+    Refused when files outside the sync tree are uncommitted, or when a file
+    that was already uncommitted at 'change start' still is. The break-glass
+    log is kept. A branch that was already pushed stays on the remote (and so
+    does its pull request).
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "change_service")
-    status = _call(formatter, service.status, directory)
-    if not status["open"]:
-        # Let the service raise the same CHANGE_REFUSED a direct call gets.
-        _call(formatter, service.abort, directory)
+    plan = _call(formatter, service.abort, directory, dry_run=True)
+    if dry_run:
+        if formatter.json_mode:
+            formatter.output(plan)
+            return
+        formatter.console.print(
+            f"Dry run: abort would discard {plan['commits_discarded']} commit(s) and "
+            f"{len(plan['files_discarded'])} file change(s) of change '{escape(plan['title'])}', "
+            f"and delete branch {escape(plan['branch'])}."
+        )
+        for path in plan["files_discarded"]:
+            formatter.console.print(f"  {escape(path)}")
+        return
     _confirm_or_abort(
         formatter,
         yes,
-        f"Discard change '{status.get('title')}' and delete branch {status.get('branch')}?",
+        f"Discard change '{plan['title']}' ({plan['commits_discarded']} commit(s), "
+        f"{len(plan['files_discarded'])} file change(s)) and delete branch {plan['branch']}?",
     )
     result = _call(formatter, service.abort, directory)
     if formatter.json_mode:

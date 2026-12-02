@@ -144,7 +144,7 @@ Manage development branches
 Work on a code-first sync tree through reviewed changes (git branch + pull
 request).
 
-  kbagent change abort [--directory PATH] [--yes]
+  kbagent change abort [--directory PATH] [--yes] [--dry-run]
     Abort the open change: return to the base branch and delete the change
     branch.
 

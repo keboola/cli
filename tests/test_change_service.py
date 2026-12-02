@@ -63,13 +63,45 @@ class TestStart:
         assert change.title == "Run the orders flow hourly"
         assert change.base_commit == base
 
-    def test_env_var_overrides_title(
+    def test_dash_title_reads_env_var(
         self, service: ChangeService, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("KBAGENT_CHANGE", "From the environment")
-        result = service.start(repo, "From the argument")
+        result = service.start(repo, "-")
         assert result["title"] == "From the environment"
         assert result["branch"] == "from-the-environment"
+
+    def test_explicit_title_wins_over_env_var(
+        self, service: ChangeService, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("KBAGENT_CHANGE", "From the environment")
+        assert service.start(repo, "From the argument")["title"] == "From the argument"
+
+    def test_dash_title_without_env_var_is_invalid(
+        self, service: ChangeService, repo: Path
+    ) -> None:
+        with pytest.raises(KeboolaApiError) as exc:
+            service.start(repo, "-")
+        assert exc.value.error_code == ErrorCode.INVALID_ARGUMENT
+
+    def test_invalid_base_branch_name_is_config_error(
+        self, service: ChangeService, repo: Path
+    ) -> None:
+        path = repo / ".keboola" / "manifest.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["gitBranching"]["defaultBranch"] = "--upload-pack=x"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        with pytest.raises(ConfigError, match="not a valid git branch name"):
+            service.start(repo, "X")
+
+    def test_rename_from_outside_the_tree_is_dirty_outside(
+        self, service: ChangeService, repo: Path
+    ) -> None:
+        git(repo, "mv", "README.md", "main/README.md")
+        with pytest.raises(KeboolaApiError) as exc:
+            service.start(repo, "X")
+        assert exc.value.error_code == ErrorCode.CHANGE_REFUSED
+        assert "README.md" in exc.value.details["paths"]
 
     def test_branch_name_collision_gets_suffix(self, service: ChangeService, repo: Path) -> None:
         git(repo, "branch", "fix-it")
@@ -239,6 +271,79 @@ class TestFinish:
         assert "plain-value" not in committed
         assert "KBC::ProjectSecure::abc" in committed
 
+    def test_manual_commit_with_plaintext_is_refused_before_push(
+        self, service: ChangeService, repo: Path, client: MagicMock
+    ) -> None:
+        client.encrypt_values.return_value = {"#parameters.#token": "KBC::ProjectSecure::abc"}
+        service.start(repo, "Secret")
+        path = repo / FLOW_DIR / "_config.yml"
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data["parameters"] = {"#token": "plain-value"}
+        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "by hand")
+
+        with pytest.raises(KeboolaApiError) as exc:
+            service.finish(repo, no_pr=True)
+
+        assert exc.value.error_code == ErrorCode.CHANGE_REFUSED
+        assert "plain-value" not in exc.value.message
+        assert "git reset --soft" in exc.value.message
+        finding = exc.value.details["findings"][0]
+        assert finding["file"] == f"{FLOW_DIR}/_config.yml"
+        assert finding["keys"] == ["parameters.#token"]
+        assert git(repo, "ls-remote", "origin") == ""
+
+        # The documented way out: squash, then finish again.
+        change = git_change.open_change(repo)
+        assert change is not None
+        git(repo, "reset", "--soft", change.base_commit)
+        assert service.finish(repo, no_pr=True)["pushed"] is True
+
+    def test_non_string_secret_is_refused(self, service: ChangeService, repo: Path) -> None:
+        service.start(repo, "Port")
+        path = repo / FLOW_DIR / "_config.yml"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                "parameters: {}", "parameters:\n  '#port': 5432"
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(KeboolaApiError) as exc:
+            service.finish(repo, no_pr=True)
+        assert exc.value.error_code == ErrorCode.CHANGE_REFUSED
+        assert exc.value.details["keys"] == ["parameters.#port"]
+        assert "5432" not in exc.value.message
+
+    def test_unparseable_config_is_a_structured_error(
+        self, service: ChangeService, repo: Path
+    ) -> None:
+        service.start(repo, "Broken")
+        (repo / FLOW_DIR / "_config.yml").write_text("a: [unclosed\n", encoding="utf-8")
+        with pytest.raises(KeboolaApiError) as exc:
+            service.finish(repo, no_pr=True)
+        assert exc.value.error_code == ErrorCode.SYNC_LOCAL_FILE_INVALID
+
+    def test_gh_failure_after_push_is_a_warning(
+        self, service: ChangeService, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(change_module, "_gh_available", lambda: True)
+
+        def failing_gh(_repo: Path, *args: str) -> str:
+            if args[:2] == ("pr", "list"):
+                return "[]"
+            return ""  # gh printed nothing
+
+        monkeypatch.setattr(change_module, "_run_gh", failing_gh)
+        git(repo, "remote", "set-url", "origin", "https://github.com/acme/data.git")
+        git(repo, "remote", "set-url", "--push", "origin", str(repo.parent / "origin.git"))
+        service.start(repo, "Rename flow")
+        _edit_flow(repo)
+        result = service.finish(repo)
+        assert result["pushed"] is True
+        assert result["pull_request"]["status"] == "not_created"
+        assert "compare/main...rename-flow" in result["warnings"][0]
+
     def test_encryption_failure_commits_nothing(
         self, service: ChangeService, repo: Path, client: MagicMock
     ) -> None:
@@ -267,6 +372,50 @@ class TestAbort:
         assert git(repo, "branch", "--list", "throw-away") == ""
         assert git(repo, "status", "--porcelain") == ""
         assert result["remote_branch_kept"] is False
+
+    def test_keeps_work_that_predates_the_change(self, service: ChangeService, repo: Path) -> None:
+        _edit_flow(repo, "Edited before the change")
+        service.start(repo, "Throw away")
+        with pytest.raises(KeboolaApiError) as exc:
+            service.abort(repo)
+        assert exc.value.error_code == ErrorCode.CHANGE_REFUSED
+        assert exc.value.details["paths"] == [f"{FLOW_DIR}/_config.yml"]
+        assert "Edited before" in (repo / FLOW_DIR / "_config.yml").read_text("utf-8")
+
+    def test_keeps_break_glass_log(self, service: ChangeService, repo: Path) -> None:
+        service.start(repo, "Throw away")
+        log = repo / ".keboola" / "break-glass.log"
+        log.write_text("2026-12-03T00:00:00Z\tconfig update\tincident\tTester\n", "utf-8")
+        _edit_flow(repo)
+        result = service.abort(repo)
+        assert log.read_text("utf-8").startswith("2026-12-03")
+        assert ".keboola/break-glass.log" not in result["files_discarded"]
+
+    def test_dry_run_changes_nothing(self, service: ChangeService, repo: Path) -> None:
+        service.start(repo, "Throw away")
+        _edit_flow(repo)
+        plan = service.abort(repo, dry_run=True)
+        assert plan["status"] == "dry_run"
+        assert plan["files_discarded"] == [f"{FLOW_DIR}/_config.yml"]
+        assert git_change.current_branch(repo) == "throw-away"
+        assert "Renamed" in (repo / FLOW_DIR / "_config.yml").read_text("utf-8")
+
+    def test_branch_delete_failure_names_the_leftover_branch(
+        self, service: ChangeService, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        service.start(repo, "Throw away")
+        real_run = git_change.run
+
+        def run(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if args[:2] == ("branch", "-D"):
+                raise KeboolaApiError("boom", error_code=ErrorCode.GIT_COMMAND_FAILED)
+            return real_run(cwd, *args, **kwargs)
+
+        monkeypatch.setattr(git_change, "run", run)
+        with pytest.raises(KeboolaApiError) as exc:
+            service.abort(repo)
+        assert "git branch -D throw-away" in exc.value.message
+        assert git_change.current_branch(repo) == "main"
 
     def test_keeps_unrelated_work(self, service: ChangeService, repo: Path) -> None:
         service.start(repo, "Throw away")
@@ -301,6 +450,31 @@ class TestGitHelpers:
         assert compare_url(remote, "main", "x") == (
             "https://github.com/acme/data/compare/main...x?expand=1"
         )
+
+    def test_git_env_never_prompts_and_ignores_repo_overrides(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GIT_DIR", "/elsewhere/.git")
+        monkeypatch.setenv("GIT_WORK_TREE", "/elsewhere")
+        monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+        env = git_change.git_env()
+        assert "GIT_DIR" not in env and "GIT_WORK_TREE" not in env
+        assert env["GIT_TERMINAL_PROMPT"] == "0"
+        assert env["GH_PROMPT_DISABLED"] == "1"
+        assert env["GIT_SSH_COMMAND"] == "ssh -o BatchMode=yes"
+
+    @pytest.mark.parametrize(
+        ("data", "keys"),
+        [
+            ({"#a": "x", "b": {"#c": 1, "#d": "KBC::ProjectSecure::y"}}, ["#a", "b.#c"]),
+            ({"values": [{"name": "#v", "value": True}]}, ["values.[0].#v"]),
+            ({"#e": None}, ["#e"]),
+        ],
+    )
+    def test_secret_paths_cover_every_type(self, data: Any, keys: list[str]) -> None:
+        from keboola_agent_cli.services.change_service import secret_paths
+
+        assert secret_paths(data) == keys
 
     def test_compare_url_unknown_host(self) -> None:
         assert compare_url("https://gitlab.com/acme/data.git", "main", "x") is None
