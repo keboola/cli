@@ -1,0 +1,535 @@
+"""Tests for ``kbagent sync report`` (#1065, code-first mode).
+
+The git sections run against a real temporary repository with crafted
+history (dates, authors, merge and squash commits); Keboola is a mocked
+client; ``gh`` is a fake runner, so no test needs the network or GitHub.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+from typer.testing import CliRunner
+
+from keboola_agent_cli.cli import app
+from keboola_agent_cli.config_store import ConfigStore
+from keboola_agent_cli.errors import ConfigError, ErrorCode, KeboolaApiError
+from keboola_agent_cli.models import ProjectConfig
+from keboola_agent_cli.services._sync_report_sources import (
+    read_break_glass,
+    read_drift_prs,
+    read_git_history,
+)
+from keboola_agent_cli.services.sync_report_service import ReportOptions, SyncReportService
+
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+
+NOW = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+TOKEN = "901-report-fakeTestToken"
+PROJECT_ID = 258
+TREE = "main"
+FLOW_A = "extractor/keboola.flow/flow-a"  # stale, no description, no trigger
+FLOW_B = "other/keboola.flow/flow-b"  # has a description
+FLOW_C = "other/keboola.flow/flow-c"  # committed recently
+EXTRACTOR = "extractor/keboola.ex-db/orders"
+
+runner = CliRunner()
+
+
+def _git(repo: Path, *args: str, when: datetime | None = None, author: str = "Alice") -> None:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": author,
+        "GIT_AUTHOR_EMAIL": f"{author.lower()}@example.com",
+        "GIT_COMMITTER_NAME": author,
+        "GIT_COMMITTER_EMAIL": f"{author.lower()}@example.com",
+    }
+    if when is not None:
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = when.isoformat()
+    subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+
+
+def _commit(
+    repo: Path, files: dict[str, str], message: str, when: datetime, author: str = "Alice"
+) -> None:
+    for name, text in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message, when=when, author=author)
+
+
+def _manifest(project_id: int = PROJECT_ID) -> dict[str, Any]:
+    configs = [
+        {"branchId": 1, "componentId": "keboola.flow", "id": "101", "path": FLOW_A},
+        {"branchId": 1, "componentId": "keboola.flow", "id": "102", "path": FLOW_B},
+        {"branchId": 1, "componentId": "keboola.flow", "id": "103", "path": FLOW_C},
+        {"branchId": 1, "componentId": "keboola.ex-db", "id": "201", "path": EXTRACTOR},
+    ]
+    return {
+        "version": 2,
+        "project": {"id": project_id, "apiHost": "connection.keboola.com"},
+        "naming": {},
+        "branches": [{"id": 1, "path": TREE}],
+        "configurations": configs,
+    }
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """A git repo whose sync tree is the subdirectory ``kbc/``, with crafted history."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    tree = "kbc"
+    old = NOW - timedelta(days=200)
+    _commit(
+        repo,
+        {
+            f"{tree}/.keboola/manifest.json": json.dumps(_manifest()),
+            f"{tree}/{TREE}/{FLOW_A}/_config.yml": "name: Flow A\n",
+            f"{tree}/{TREE}/{FLOW_B}/_config.yml": "name: Flow B\ndescription: Owned\n",
+            f"{tree}/{TREE}/{FLOW_C}/_config.yml": "name: Flow C\n",
+            f"{tree}/{TREE}/{EXTRACTOR}/_config.yml": "name: Orders\n",
+        },
+        "initial pull",
+        old,
+    )
+    _commit(repo, {"README.md": "outside the sync tree\n"}, "docs", NOW - timedelta(days=1))
+    _commit(
+        repo,
+        {f"{tree}/{TREE}/{EXTRACTOR}/_config.yml": "name: Orders v2\n"},
+        "Tune orders extractor (#12)",
+        NOW - timedelta(days=2),
+        author="Bob",
+    )
+    _commit(
+        repo,
+        {f"{tree}/{TREE}/{FLOW_C}/_config.yml": "name: Flow C v2\n"},
+        "edit flow c",
+        NOW - timedelta(days=3),
+    )
+    # A Drift PR merged with a merge commit.
+    _git(repo, "checkout", "-q", "-b", "kbagent-drift/orders")
+    _commit(
+        repo,
+        {f"{tree}/{TREE}/{EXTRACTOR}/rows/r1/_config.yml": "name: r1\n"},
+        "drift: orders changed in the UI",
+        NOW - timedelta(days=1, hours=2),
+        author="kbagent-bot",
+    )
+    _git(repo, "checkout", "-q", "main")
+    _git(
+        repo,
+        "merge",
+        "-q",
+        "--no-ff",
+        "kbagent-drift/orders",
+        "-m",
+        "Merge pull request #13 from acme/kbagent-drift/orders",
+        when=NOW - timedelta(days=1, hours=1),
+        author="Carol",
+    )
+    return repo / tree
+
+
+def _no_gh(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+    if args[0] == "gh":
+        raise FileNotFoundError("gh")
+    return subprocess.run(args, **kwargs)  # noqa: PLW1510 -- check comes in kwargs
+
+
+def _gh_answers(prs: list[dict[str, Any]]):
+    def run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        if args[0] == "gh":
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(prs), stderr="")
+        return subprocess.run(args, **kwargs)  # noqa: PLW1510 -- check comes in kwargs
+
+    return run
+
+
+def _store(tmp_path: Path, project_id: int = PROJECT_ID) -> ConfigStore:
+    store = ConfigStore(config_dir=tmp_path / "config")
+    store.add_project(
+        "prod",
+        ProjectConfig(
+            stack_url="https://connection.keboola.com",
+            token=TOKEN,
+            project_name="Prod",
+            project_id=project_id,
+        ),
+    )
+    return store
+
+
+def _client(jobs: list[dict[str, Any]] | None = None) -> MagicMock:
+    client = MagicMock()
+    client.list_jobs.return_value = jobs or []
+    client.list_component_configs.return_value = [
+        {
+            "id": "s1",
+            "configuration": {"target": {"componentId": "keboola.flow", "configurationId": "102"}},
+        }
+    ]
+    client.list_triggers.return_value = [{"id": "t1", "configurationId": "103"}]
+    client.list_config_versions.return_value = []
+    return client
+
+
+def _service(store: ConfigStore, client: MagicMock, run: Any = _no_gh) -> SyncReportService:
+    return SyncReportService(
+        config_store=store, client_factory=lambda url, token: client, runner=run, now=lambda: NOW
+    )
+
+
+def _options(root: Path, alias: str | None = "prod", since: int = 7) -> ReportOptions:
+    return ReportOptions(project_root=root, alias=alias, since_days=since, stale_days=90)
+
+
+class TestGitSections:
+    def test_activity_per_author_folder_and_config(self, repo: Path, tmp_path: Path) -> None:
+        report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+        activity = report["activity"]
+        # The README commit is outside the sync tree; the 200-day-old pull is outside the window.
+        assert activity["commits"] == 3
+        assert {(a["author"], a["commits"]) for a in activity["authors"]} == {
+            ("Alice", 1),
+            ("Bob", 1),
+            ("kbagent-bot", 1),
+        }
+        assert {f["folder"]: f["commits"] for f in activity["folders"]} == {
+            "extractor": 2,
+            "other": 1,
+        }
+        touched = {c["config_id"]: c["commits"] for c in activity["configs_touched"]}
+        assert touched == {"201": 2, "103": 1}
+        assert "not productivity" in activity["note"]
+
+    def test_merged_prs_from_merge_and_squash_commits(self, repo: Path, tmp_path: Path) -> None:
+        report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+        prs = {pr["number"]: pr for pr in report["activity"]["merged_prs"]}
+        assert set(prs) == {12, 13}
+        assert prs[13]["drift"] is True
+        assert prs[12]["drift"] is False
+        assert report["drift"]["commits"] == 1
+        assert report["drift"]["merged_prs"] == [13]
+
+    def test_window_excludes_older_commits(self, repo: Path, tmp_path: Path) -> None:
+        history = read_git_history(repo, NOW - timedelta(days=1, hours=12))
+        subjects = {c.subject for c in history.commits}
+        assert subjects == {"drift: orders changed in the UI"}
+        assert [m.pr_number for m in history.merges] == [13]
+
+    def test_not_a_git_repo_degrades_with_warning(self, tmp_path: Path) -> None:
+        root = tmp_path / "plain"
+        (root / ".keboola").mkdir(parents=True)
+        (root / ".keboola" / "manifest.json").write_text(json.dumps(_manifest()))
+        report = _service(_store(tmp_path), _client()).build_report(_options(root))
+        codes = {w["code"] for w in report["warnings"]}
+        assert "GIT_HISTORY_UNAVAILABLE" in codes
+        assert report["activity"]["git_available"] is False
+        assert report["activity"]["commits"] == 0
+        assert report["unowned"]["stale_flows_checked"] is False
+
+    def test_stale_flows_need_no_commit_and_no_description(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+        stale = report["unowned"]["stale_flows"]
+        # B has a description, C was committed 3 days ago; only A is unowned.
+        assert [(f["config_id"], f["name"]) for f in stale] == [("101", "Flow A")]
+        assert stale[0]["last_commit"].startswith("2026-05")
+
+    def test_description_file_counts_as_description(self, repo: Path, tmp_path: Path) -> None:
+        (repo / TREE / FLOW_A / "_description.md").write_text("Owner: data team\n")
+        report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+        assert report["unowned"]["stale_flows"] == []
+
+
+class TestDriftPrs:
+    def test_missing_gh_is_a_warning(self, repo: Path, tmp_path: Path) -> None:
+        report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+        assert report["drift"]["github"] == {"checked": False, "reason": "gh is not installed"}
+        assert "GH_UNAVAILABLE" in {w["code"] for w in report["warnings"]}
+
+    def test_gh_failure_is_a_warning(self, tmp_path: Path) -> None:
+        def run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+            return subprocess.CompletedProcess(
+                args, 4, stdout="", stderr="gh auth login required\n"
+            )
+
+        counts = read_drift_prs(tmp_path, NOW, run)
+        assert counts.checked is False
+        assert counts.unavailable_reason == "gh auth login required"
+
+    def test_counts_by_state_in_window(self, tmp_path: Path) -> None:
+        recent = (NOW - timedelta(days=2)).isoformat()
+        old = (NOW - timedelta(days=30)).isoformat()
+        prs = [
+            {"number": 1, "state": "OPEN", "createdAt": recent, "closedAt": None, "mergedAt": None},
+            {
+                "number": 2,
+                "state": "MERGED",
+                "createdAt": old,
+                "closedAt": recent,
+                "mergedAt": recent,
+            },
+            {
+                "number": 3,
+                "state": "CLOSED",
+                "createdAt": recent,
+                "closedAt": recent,
+                "mergedAt": None,
+            },
+            {"number": 4, "state": "CLOSED", "createdAt": old, "closedAt": old, "mergedAt": None},
+        ]
+        counts = read_drift_prs(tmp_path, NOW - timedelta(days=7), _gh_answers(prs))
+        assert (counts.open, counts.opened_in_window) == (1, 2)
+        assert (counts.merged_in_window, counts.closed_unmerged_in_window) == (1, 1)
+
+
+class TestBreakGlass:
+    def test_missing_log_is_empty(self, tmp_path: Path) -> None:
+        log = read_break_glass(tmp_path, NOW)
+        assert (log.present, log.entries, log.invalid_lines) == (False, [], 0)
+
+    def test_window_and_invalid_lines(self, tmp_path: Path) -> None:
+        (tmp_path / ".keboola").mkdir()
+        lines = [
+            json.dumps(
+                {
+                    "time": "2026-12-01T10:00:00Z",
+                    "command": "config update",
+                    "reason": "outage",
+                    "user": "ann",
+                }
+            ),
+            json.dumps(
+                {
+                    "time": "2026-12-02T10:00:00",
+                    "command": "sync push",
+                    "reason": "fix",
+                    "user": "bo",
+                }
+            ),
+            json.dumps(
+                {"time": "2026-10-01T10:00:00Z", "command": "old", "reason": "x", "user": "c"}
+            ),
+            "not json",
+            json.dumps({"command": "no time"}),
+            "",
+        ]
+        (tmp_path / ".keboola" / "break-glass.log").write_text("\n".join(lines))
+        log = read_break_glass(tmp_path, NOW - timedelta(days=7))
+        assert [e["user"] for e in log.entries] == ["ann", "bo"]
+        assert log.invalid_lines == 2
+
+    def test_invalid_lines_warn_in_report(self, repo: Path, tmp_path: Path) -> None:
+        (repo / ".keboola" / "break-glass.log").write_text("{broken\n")
+        report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+        assert "BREAK_GLASS_LOG_INVALID_LINES" in {w["code"] for w in report["warnings"]}
+        assert report["break_glass"]["log_present"] is True
+
+
+def _job(job_id: str, version: Any, days_ago: float, config: str = "201") -> dict[str, Any]:
+    return {
+        "id": job_id,
+        "status": "error",
+        "component": "keboola.ex-db",
+        "config": config,
+        "configVersion": version,
+        "branchId": 1,
+        "createdTime": (NOW - timedelta(days=days_ago)).isoformat(),
+        "result": {"message": "boom"},
+    }
+
+
+class TestFailures:
+    def test_failed_job_joined_to_pr(self, repo: Path, tmp_path: Path) -> None:
+        client = _client([_job("j1", "5", 1), _job("j2", 4, 2), _job("j-old", 3, 30)])
+        client.list_config_versions.return_value = [
+            {
+                "version": 5,
+                "changeDescription": "PR #42 abc1234 by alice: Tune",
+                "creatorToken": {"description": "ci"},
+            },
+            {
+                "version": 4,
+                "changeDescription": "Edited in the UI",
+                "creatorToken": {"description": "bob@x"},
+            },
+        ]
+        report = _service(_store(tmp_path), client).build_report(_options(repo))
+        jobs = {j["job_id"]: j for j in report["failures"]["jobs"]}
+        assert set(jobs) == {"j1", "j2"}
+        assert (jobs["j1"]["pr"], jobs["j1"]["pr_commit"], jobs["j1"]["pr_author"]) == (
+            42,
+            "abc1234",
+            "alice",
+        )
+        assert jobs["j2"]["pr"] is None
+        assert "names no PR" in jobs["j2"]["pr_reason"]
+        assert jobs["j2"]["version_author"] == "bob@x"
+        # One listing per configuration, on the job's branch.
+        client.list_config_versions.assert_called_once()
+        assert client.list_config_versions.call_args.kwargs["branch_id"] == 1
+        assert report["errors"] == []
+
+    def test_versions_unreadable_reports_reason(self, repo: Path, tmp_path: Path) -> None:
+        client = _client([_job("j1", 5, 1)])
+        client.list_config_versions.side_effect = KeboolaApiError(
+            message="Configuration not found", status_code=404, error_code=ErrorCode.NOT_FOUND
+        )
+        report = _service(_store(tmp_path), client).build_report(_options(repo))
+        job = report["failures"]["jobs"][0]
+        assert job["pr"] is None
+        assert "could not be read" in job["pr_reason"]
+
+    def test_job_without_config_or_version(self, repo: Path, tmp_path: Path) -> None:
+        no_config = {**_job("j1", 5, 1), "config": None}
+        no_version = _job("j2", None, 1)
+        report = _service(_store(tmp_path), _client([no_config, no_version])).build_report(
+            _options(repo)
+        )
+        reasons = {j["job_id"]: j["pr_reason"] for j in report["failures"]["jobs"]}
+        assert reasons == {
+            "j1": "the job ran no stored configuration",
+            "j2": "the job records no configuration version",
+        }
+
+    def test_version_beyond_pages_read(self, repo: Path, tmp_path: Path) -> None:
+        client = _client([_job("j1", 1, 1)])
+        client.list_config_versions.side_effect = lambda *a, offset, **k: [
+            {"version": 1000 - offset - i} for i in range(100)
+        ]
+        report = _service(_store(tmp_path), client).build_report(_options(repo))
+        assert "older than the 500 newest" in report["failures"]["jobs"][0]["pr_reason"]
+        assert client.list_config_versions.call_count == 5
+
+    def test_job_listing_failure_is_a_report_error(self, repo: Path, tmp_path: Path) -> None:
+        client = _client()
+        client.list_jobs.side_effect = KeboolaApiError(
+            message="Invalid token", status_code=401, error_code=ErrorCode.INVALID_TOKEN
+        )
+        report = _service(_store(tmp_path), client).build_report(_options(repo))
+        assert report["failures"]["checked"] is False
+        assert report["errors"][0]["section"] == "failures"
+
+
+class TestUntriggeredFlows:
+    def test_flows_without_schedule_or_trigger(self, repo: Path, tmp_path: Path) -> None:
+        report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+        unowned = report["unowned"]
+        # 102 has a schedule, 103 a table trigger.
+        assert [f["config_id"] for f in unowned["untriggered_flows"]] == ["101"]
+        assert unowned["triggers_checked"] is True
+        assert unowned["cross_project_triggers_checked"] is False
+
+    def test_trigger_listing_failure_is_a_report_error(self, repo: Path, tmp_path: Path) -> None:
+        client = _client()
+        client.list_triggers.side_effect = KeboolaApiError(
+            message="Forbidden", status_code=403, error_code=ErrorCode.ACCESS_DENIED
+        )
+        report = _service(_store(tmp_path), client).build_report(_options(repo))
+        assert report["unowned"]["triggers_checked"] is False
+        assert report["errors"][0]["section"] == "untriggered_flows"
+
+
+class TestProject:
+    def test_no_project_skips_keboola_sections(self, repo: Path, tmp_path: Path) -> None:
+        client = _client()
+        report = _service(_store(tmp_path), client).build_report(_options(repo, alias=None))
+        assert "NO_PROJECT" in {w["code"] for w in report["warnings"]}
+        assert report["failures"]["checked"] is False
+        client.list_jobs.assert_not_called()
+
+    def test_tree_of_another_project_is_refused(self, repo: Path, tmp_path: Path) -> None:
+        with pytest.raises(ConfigError):
+            _service(_store(tmp_path, project_id=999), _client()).build_report(_options(repo))
+
+
+class TestCli:
+    def _invoke(self, tmp_path: Path, *args: str) -> Any:
+        config_dir = tmp_path / "empty-config"
+        config_dir.mkdir(exist_ok=True)
+        return runner.invoke(
+            app, ["--config-dir", str(config_dir), *args], env={"KBAGENT_PROJECT": None}
+        )
+
+    def test_json_without_project(self, repo: Path, tmp_path: Path) -> None:
+        result = self._invoke(
+            tmp_path, "--json", "sync", "report", "-d", str(repo), "--since", "400"
+        )
+        assert result.exit_code == 0, result.output
+        envelope = json.loads(result.stdout)
+        codes = {w["code"] for w in envelope["warnings"]}
+        assert "NO_PROJECT" in codes
+        assert envelope["data"]["activity"]["commits"] >= 4
+        assert "markdown" not in envelope["data"]
+
+    def test_markdown_digest(self, repo: Path, tmp_path: Path) -> None:
+        result = self._invoke(tmp_path, "sync", "report", "-d", str(repo), "--format", "markdown")
+        assert result.exit_code == 0, result.output
+        assert result.stdout.startswith("# Sync report: last 7 day(s)")
+        assert "## Unowned production" in result.stdout
+        # Warnings go to stderr, so the digest on stdout stays committable.
+        assert "Warning" not in result.stdout
+
+    def test_json_markdown_carries_digest(self, repo: Path, tmp_path: Path) -> None:
+        result = self._invoke(
+            tmp_path, "--json", "sync", "report", "-d", str(repo), "--format", "markdown"
+        )
+        assert json.loads(result.stdout)["data"]["markdown"].startswith("# Sync report")
+
+    def test_missing_manifest(self, tmp_path: Path) -> None:
+        result = self._invoke(tmp_path, "--json", "sync", "report", "-d", str(tmp_path))
+        assert result.exit_code == 1
+        assert json.loads(result.stdout)["error"]["code"] == "NOT_INITIALIZED"
+
+    def test_since_must_be_positive(self, repo: Path, tmp_path: Path) -> None:
+        result = self._invoke(tmp_path, "sync", "report", "-d", str(repo), "--since", "0")
+        assert result.exit_code == 2
+
+    def test_since_has_an_upper_bound(self, repo: Path, tmp_path: Path) -> None:
+        result = self._invoke(tmp_path, "sync", "report", "-d", str(repo), "--since", "99999")
+        assert result.exit_code == 2
+
+    def test_report_errors_exit_1_after_output(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = _store(tmp_path)
+        client = _client()
+        client.list_jobs.side_effect = KeboolaApiError(
+            message="Invalid token", status_code=401, error_code=ErrorCode.INVALID_TOKEN
+        )
+        service = _service(store, client)
+        monkeypatch.setattr(
+            "keboola_agent_cli.cli.SyncReportService", lambda **_: service, raising=False
+        )
+        result = runner.invoke(
+            app,
+            [
+                "--config-dir",
+                str(store.config_dir),
+                "--json",
+                "sync",
+                "report",
+                "-d",
+                str(repo),
+                "-p",
+                "prod",
+            ],
+        )
+        assert result.exit_code == 1, result.output
+        envelope = json.loads(result.stdout)
+        assert envelope["exit_code"] == 1
+        assert envelope["data"]["errors"][0]["section"] == "failures"

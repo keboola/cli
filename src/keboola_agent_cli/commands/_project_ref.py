@@ -58,11 +58,14 @@ NOT_A_TARGET_COMMANDS: frozenset[tuple[str, ...]] = frozenset(
 #   project they work offline (the bundled schema, the semantic checks).
 # - `project invite`: with --file the projects come from the file, and
 #   --project is refused; without it, the body uses the T1 chain.
+# - `sync report`: the T1 chain, but when it finds no project only its git
+#   sections run (the Keboola sections are skipped with a warning).
 OWN_PROJECT_DEFAULT_COMMANDS: frozenset[tuple[str, ...]] = frozenset(
     {
         ("flow", "schema"),
         ("flow", "validate"),
         ("project", "invite"),
+        ("sync", "report"),
     }
 )
 

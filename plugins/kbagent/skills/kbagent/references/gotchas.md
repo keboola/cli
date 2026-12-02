@@ -8045,3 +8045,19 @@ request and revision history; the result shape is the same; `serve`'s
   re-read with `semantic-layer show` before repeating an edit.
 - `import --overwrite` and `promote` still use a whole-record `PUT`: they make the
   target equal to the source, so do not run them while someone edits the target.
+
+## `sync report`: activity counts, partial answers and what it does not see
+
+*(since vNEXT)*
+
+- Commit and PR counts are **activity, not productivity**. Never rank people by them.
+- `failures[].pr` comes from the change description of the configuration version the job ran
+  (`PR #N <sha> by <login>: <title>`, written by the code-first apply workflow). `pr: null` with
+  `pr_reason` means the version was made outside git, the job recorded no version, or the
+  versions could not be read -- not that no PR exists.
+- `unowned.untriggered_flows` sees cron schedules and table triggers of production only; a
+  trigger-queue config in another project is not checked. Confirm a flow with `flow triggers`.
+- It reads the git history of `HEAD`: run it on the base branch.
+- Without a project, a missing `gh`, or a tree that is not a git repository, the report degrades
+  with a warning (`NO_PROJECT`, `GH_UNAVAILABLE`, `GIT_HISTORY_UNAVAILABLE`) and exits 0. A failed
+  Keboola read is an `errors[]` entry and exits 1 after the full report.

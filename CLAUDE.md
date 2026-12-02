@@ -1451,6 +1451,21 @@ kbagent sync clone --source DIR --target ALIAS --target-dir DIR [--bucket-map FI
 kbagent sync branch-link [--project ALIAS] (--branch-id ID | --branch-name NAME) [--directory DIR]
 kbagent sync branch-unlink [--directory DIR]
 kbagent sync branch-status [--directory DIR]
+kbagent sync report [--directory DIR] [--project ALIAS] [--since DAYS] [--stale-days N] [--format text|markdown]
+# sync report (#1065, code-first mode): read-class, filesystem-local (no serve route), takes no
+#   directory lock. "Who changes what, how often, what breaks": git history of the sync directory
+#   in the window (--since days, default 7): commits per author / top-level folder / config,
+#   merged PRs (merge "Merge pull request #N" or squash "... (#N)"); Drift commits ("drift:")
+#   and Drift PRs (branch kbagent-drift/...), plus `gh pr list --label kbagent-drift` counts when
+#   gh works (else warnings[] GH_UNAVAILABLE); .keboola/break-glass.log entries (JSON lines
+#   time/command/reason/user; missing file = none); jobs in error joined to the configuration
+#   version that ran (new client list_config_versions) and to `PR #N` in its changeDescription
+#   (else pr_reason); production keboola.flow configs with no commit for --stale-days (90) and no
+#   description, and flows with no cron schedule and no table trigger (cross-project not checked).
+#   --project follows the T1 chain; with no project the Keboola sections are skipped (NO_PROJECT
+#   warning) -- OWN_PROJECT_DEFAULT_COMMANDS. A failed Keboola read goes to errors[] and exits 1
+#   after the full report. --format markdown prints a weekly digest (under --json: data.markdown).
+#   Counts are labelled activity, never productivity. Version gate lives in gotchas.md.
 
 kbagent dev-portal identity add --alias A --username U [--password P | --password-stdin]
                                 [--role-hint vendor|admin] [--vendor V] [--portal-url URL]

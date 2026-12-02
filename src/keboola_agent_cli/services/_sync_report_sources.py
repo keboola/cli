@@ -1,0 +1,279 @@
+"""Local sources of ``kbagent sync report``: git history, GitHub Drift PRs, break-glass log.
+
+Everything here reads the working tree or runs a local program (``git``,
+``gh``); nothing calls Keboola. Each reader degrades instead of failing: a
+tree that is not a git repository, a missing ``gh`` binary or a missing log
+file yields an empty answer plus a reason the caller turns into a warning.
+
+Conventions read here (built by other code-first slices, #1065):
+
+- A Drift PR branch is named ``kbagent-drift/...`` and its commits start with
+  ``drift:``; on GitHub the PR carries the label ``kbagent-drift``.
+- ``.keboola/break-glass.log`` holds one JSON object per line with the keys
+  ``time``, ``command``, ``reason`` and ``user``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from ..constants import KEBOOLA_DIR_NAME
+
+BREAK_GLASS_LOG = "break-glass.log"
+DRIFT_LABEL = "kbagent-drift"
+DRIFT_BRANCH_PREFIX = "kbagent-drift/"
+DRIFT_COMMIT_PREFIX = "drift:"
+# A local program that hangs (a credential prompt, a slow remote) must not
+# hang the report: every call gets this budget in seconds.
+LOCAL_COMMAND_TIMEOUT = 60
+GH_PR_LIMIT = 500
+
+_RECORD = "\x1e"
+_FIELD = "\x1f"
+_FORMAT = f"--format={_RECORD}%H{_FIELD}%an{_FIELD}%ae{_FIELD}%cI{_FIELD}%s"
+_MERGE_PR = re.compile(r"^Merge pull request #(\d+)\b")
+_SQUASH_PR = re.compile(r"\(#(\d+)\)\s*$")
+
+Runner = Callable[..., subprocess.CompletedProcess]
+
+
+@dataclass(frozen=True)
+class Commit:
+    """One commit of the report window.
+
+    Attributes:
+        sha: Full commit hash.
+        author: Author name.
+        email: Author email.
+        date: Committer date (ISO 8601, as git prints it).
+        subject: First line of the message.
+        files: Paths the commit changed, relative to the sync directory.
+        merge: True for a merge commit (files are its first-parent diff).
+    """
+
+    sha: str
+    author: str
+    email: str
+    date: str
+    subject: str
+    files: tuple[str, ...] = ()
+    merge: bool = False
+
+    @property
+    def pr_number(self) -> int | None:
+        """The PR a merge commit (``Merge pull request #N``) or squash commit (``... (#N)``) lands."""
+        match = (_MERGE_PR if self.merge else _SQUASH_PR).search(self.subject)
+        return int(match.group(1)) if match else None
+
+    @property
+    def is_drift(self) -> bool:
+        """True for a drift commit (``drift:``) or the merge of a ``kbagent-drift/`` branch."""
+        if self.subject.strip().lower().startswith(DRIFT_COMMIT_PREFIX):
+            return True
+        return self.merge and f"/{DRIFT_BRANCH_PREFIX}" in self.subject
+
+
+@dataclass
+class GitHistory:
+    """Commits of the window, or why there are none.
+
+    Attributes:
+        commits: Non-merge commits that touched the sync directory.
+        merges: First-parent merge commits whose diff touched the sync directory.
+        unavailable_reason: Set when git could not be read (no git, not a repository).
+    """
+
+    commits: list[Commit] = field(default_factory=list)
+    merges: list[Commit] = field(default_factory=list)
+    unavailable_reason: str | None = None
+
+
+def _run(runner: Runner, args: list[str], cwd: Path) -> subprocess.CompletedProcess:
+    env = {**os.environ, "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"}
+    return runner(
+        args,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=LOCAL_COMMAND_TIMEOUT,
+        env=env,
+    )
+
+
+def _parse_log(stdout: str, *, merge: bool) -> list[Commit]:
+    """Parse ``git log`` output written with :data:`_FORMAT` and ``--name-only``."""
+    commits: list[Commit] = []
+    for record in stdout.split(_RECORD):
+        if not record.strip():
+            continue
+        header, _, body = record.partition("\n")
+        parts = header.split(_FIELD)
+        if len(parts) != 5:
+            continue
+        sha, author, email, date, subject = parts
+        files = tuple(dict.fromkeys(line.strip() for line in body.splitlines() if line.strip()))
+        commits.append(Commit(sha, author, email, date, subject, files, merge))
+    return commits
+
+
+def read_git_history(root: Path, since: datetime, runner: Runner = subprocess.run) -> GitHistory:
+    """Read the commits since ``since`` that changed something under ``root``.
+
+    Two ``git log`` calls, because a pathspec makes git drop merge commits
+    that are identical to one parent (history simplification): the first
+    lists the non-merge commits under ``root`` on every path into ``HEAD``,
+    the second the first-parent merges with their diff against the first
+    parent, limited to ``root`` by ``--relative`` (a merge that changed
+    nothing here has no files and is dropped). Paths are relative to ``root``.
+    """
+    since_arg = f"--since={since.isoformat()}"
+    base = ["git", "-c", "core.quotepath=off", "log", since_arg, _FORMAT, "--name-only"]
+    try:
+        plain = _run(runner, [*base, "--no-merges", "--relative", "--", "."], root)
+        if plain.returncode != 0:
+            reason = (plain.stderr or "").strip().splitlines()
+            return GitHistory(unavailable_reason=reason[0] if reason else "git log failed")
+        merges = _run(runner, [*base, "--merges", "--first-parent", "-m", "--relative"], root)
+    except FileNotFoundError:
+        return GitHistory(unavailable_reason="git is not installed")
+    except subprocess.TimeoutExpired:
+        return GitHistory(unavailable_reason="git log timed out")
+    merge_commits = _parse_log(merges.stdout, merge=True) if merges.returncode == 0 else []
+    return GitHistory(
+        commits=_parse_log(plain.stdout, merge=False),
+        merges=[c for c in merge_commits if c.files],
+    )
+
+
+def last_commit_date(root: Path, path: str, runner: Runner = subprocess.run) -> datetime | None:
+    """Committer date of the newest commit that touched ``path`` (relative to ``root``), or None."""
+    try:
+        result = _run(runner, ["git", "log", "-1", "--format=%cI", "--", path], root)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    text = result.stdout.strip() if result.returncode == 0 else ""
+    return parse_time(text) if text else None
+
+
+def parse_time(value: Any) -> datetime | None:
+    """An ISO 8601 time as an aware UTC datetime; a time without an offset is taken as UTC."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+@dataclass
+class DriftPrCounts:
+    """Drift PRs on GitHub (label ``kbagent-drift``), or why they were not counted.
+
+    Attributes:
+        checked: True when ``gh`` answered.
+        open: PRs open now.
+        opened_in_window: PRs created in the window.
+        merged_in_window: PRs merged in the window.
+        closed_unmerged_in_window: PRs closed without a merge in the window.
+        unavailable_reason: Why ``gh`` gave no answer.
+    """
+
+    checked: bool = False
+    open: int = 0
+    opened_in_window: int = 0
+    merged_in_window: int = 0
+    closed_unmerged_in_window: int = 0
+    unavailable_reason: str | None = None
+
+
+def read_drift_prs(root: Path, since: datetime, runner: Runner = subprocess.run) -> DriftPrCounts:
+    """Count the ``kbagent-drift`` PRs of the repository ``root`` is in, through ``gh``."""
+    args = [
+        "gh", "pr", "list", "--label", DRIFT_LABEL, "--state", "all",
+        "--limit", str(GH_PR_LIMIT), "--json", "number,state,createdAt,closedAt,mergedAt",
+    ]  # fmt: skip
+    try:
+        result = _run(runner, args, root)
+    except FileNotFoundError:
+        return DriftPrCounts(unavailable_reason="gh is not installed")
+    except subprocess.TimeoutExpired:
+        return DriftPrCounts(unavailable_reason="gh pr list timed out")
+    if result.returncode != 0:
+        lines = (result.stderr or "").strip().splitlines()
+        return DriftPrCounts(unavailable_reason=lines[0] if lines else "gh pr list failed")
+    try:
+        prs = json.loads(result.stdout or "[]")
+    except json.JSONDecodeError:
+        return DriftPrCounts(unavailable_reason="gh pr list returned no JSON")
+    counts = DriftPrCounts(checked=True)
+    for pr in prs if isinstance(prs, list) else []:
+        if not isinstance(pr, dict):
+            continue
+        created, merged, closed = (
+            parse_time(pr.get(k)) for k in ("createdAt", "mergedAt", "closedAt")
+        )
+        counts.open += pr.get("state") == "OPEN"
+        counts.opened_in_window += bool(created and created >= since)
+        counts.merged_in_window += bool(merged and merged >= since)
+        counts.closed_unmerged_in_window += bool(not merged and closed and closed >= since)
+    return counts
+
+
+@dataclass
+class BreakGlassLog:
+    """Break-glass writes of the window.
+
+    Attributes:
+        present: True when ``.keboola/break-glass.log`` exists.
+        entries: Entries whose ``time`` is in the window, oldest first.
+        invalid_lines: Lines that are not a JSON object with a readable ``time``.
+    """
+
+    present: bool = False
+    entries: list[dict[str, Any]] = field(default_factory=list)
+    invalid_lines: int = 0
+
+
+def read_break_glass(root: Path, since: datetime) -> BreakGlassLog:
+    """Read the break-glass entries in the window; a missing file is an empty log."""
+    path = root / KEBOOLA_DIR_NAME / BREAK_GLASS_LOG
+    if not path.is_file():
+        return BreakGlassLog()
+    log = BreakGlassLog(present=True)
+    with path.open(encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                entry = None
+            when = parse_time(entry.get("time")) if isinstance(entry, dict) else None
+            if when is None or not isinstance(entry, dict):
+                log.invalid_lines += 1
+                continue
+            if when >= since:
+                log.entries.append(
+                    {
+                        "time": when.isoformat(),
+                        "command": entry.get("command"),
+                        "reason": entry.get("reason"),
+                        "user": entry.get("user"),
+                    }
+                )
+    log.entries.sort(key=lambda e: e["time"])
+    return log
