@@ -964,8 +964,6 @@ class SyncService(BaseService):
                 project_root, buckets_data, tables_data, samples_data
             )
 
-        state_keys = state.write(project_root)  # read-only, never pushed (#1065)
-
         # -- Per-config jobs (JSONL files next to _config.yml) --
         jobs_written = 0
         if not dry_run and jobs_grouped:
@@ -982,6 +980,8 @@ class SyncService(BaseService):
                 manifest, [*manifest.pending_removals, *journal.retained]
             )
             save_manifest(project_root, manifest)
+        # After the manifest save: a failed snapshot write never loses it (#1065).
+        state_keys = state.write(project_root)  # read-only, never pushed
 
         return {
             "status": "dry_run" if dry_run else "pulled",
