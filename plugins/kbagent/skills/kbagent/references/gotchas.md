@@ -8053,8 +8053,12 @@ request and revision history; the result shape is the same; `serve`'s
 - Commit and PR counts are **activity, not productivity**. Never rank people by them.
 - `failures[].pr` comes from the change description of the configuration version the job ran
   (`PR #N <sha> by <login>: <title>`, written by the code-first apply workflow). `pr: null` with
-  `pr_reason` means the version was made outside git, the job recorded no version, or the
-  versions could not be read -- not that no PR exists.
+  `pr_reason` means the change description names no PR, the job recorded no version, the
+  configuration was deleted, or the version-read budget (50 per report) was used up -- not that
+  no PR exists. A failed version read is also an `errors[]` entry (exit 1).
+- A shallow clone (`GIT_SHALLOW_CLONE`) or a failed git read (`STALE_FLOWS_UNKNOWN`) means stale
+  flows are NOT reported (`stale_flows_checked: false`), never that none are stale. In CI check out
+  with `fetch-depth: 0`.
 - `unowned.untriggered_flows` sees cron schedules and table triggers of production only; a
   trigger-queue config in another project is not checked. Confirm a flow with `flow triggers`.
 - It reads the git history of `HEAD`: run it on the base branch.

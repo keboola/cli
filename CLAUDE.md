@@ -1465,7 +1465,10 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--since DAYS] [--stale-
 #   --project follows the T1 chain; with no project the Keboola sections are skipped (NO_PROJECT
 #   warning) -- OWN_PROJECT_DEFAULT_COMMANDS. A failed Keboola read goes to errors[] and exits 1
 #   after the full report. --format markdown prints a weekly digest (under --json: data.markdown).
-#   Counts are labelled activity, never productivity. Version gate lives in gotchas.md.
+#   Counts are labelled activity, never productivity. Failures filter on endTime; versions are
+#   read lazily (budget 50 reads/run, VERSION_READ_BUDGET_REACHED); a failed version read is an
+#   errors[] entry, a 404 a pr_reason. A shallow clone (GIT_SHALLOW_CLONE) or failed git read
+#   (STALE_FLOWS_UNKNOWN) reports no stale flows. Version gate lives in gotchas.md.
 
 kbagent dev-portal identity add --alias A --username U [--password P | --password-stdin]
                                 [--role-hint vendor|admin] [--vendor V] [--portal-url URL]

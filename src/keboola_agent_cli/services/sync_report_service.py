@@ -21,7 +21,7 @@ import re
 import subprocess
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -33,12 +33,14 @@ from ..constants import MAX_JOB_LIMIT
 from ..errors import ErrorCode, KeboolaApiError
 from ..sync.branch_scope import branch_tree_path, entry_tree, promoted_from
 from ..sync.code_extraction import DESCRIPTION_FILENAME
-from ..sync.manifest import Manifest, load_manifest
+from ..sync.manifest import Manifest, ManifestNaming, load_manifest
 from ._sync_project_guard import load_project_manifest
 from ._sync_report_sources import (
+    GH_PR_LIMIT,
     Commit,
     Runner,
-    last_commit_date,
+    is_shallow,
+    last_commit_dates,
     parse_time,
     read_break_glass,
     read_drift_prs,
@@ -56,6 +58,10 @@ ROOT_FOLDER = "(root)"
 # ran a recent version, so a few pages are enough and bound the calls.
 VERSION_PAGE_SIZE = 100
 VERSION_MAX_PAGES = 5
+# Version reads of one report run, across every configuration. A window with
+# hundreds of failed jobs of different configurations must not turn one report
+# into hundreds of API calls; past the budget a job gets a pr_reason instead.
+VERSION_CALL_BUDGET = 50
 _PR_IN_DESCRIPTION = re.compile(
     r"\bPR #(?P<number>\d+)(?:\s+(?P<sha>[0-9a-f]{7,40}))?(?:\s+by\s+(?P<login>[^\s:]+))?"
 )
@@ -125,6 +131,14 @@ class SyncReportService(BaseService):
                 }
             )
         drift_prs = read_drift_prs(root, since, self._runner)
+        if drift_prs.limit_reached:
+            warnings.append(
+                {
+                    "code": "GH_PR_LIMIT_REACHED",
+                    "message": f"gh pr list returned its limit of {GH_PR_LIMIT} Drift PRs; "
+                    "older Drift PRs were not counted.",
+                }
+            )
         if drift_prs.unavailable_reason:
             warnings.append(
                 {
@@ -134,6 +148,14 @@ class SyncReportService(BaseService):
                 }
             )
         break_glass = read_break_glass(root, since)
+        if break_glass.unreadable_reason:
+            warnings.append(
+                {
+                    "code": "BREAK_GLASS_LOG_UNREADABLE",
+                    "message": ".keboola/break-glass.log could not be read "
+                    f"({break_glass.unreadable_reason}); break-glass writes are not reported.",
+                }
+            )
         if break_glass.invalid_lines:
             warnings.append(
                 {
@@ -163,16 +185,16 @@ class SyncReportService(BaseService):
         report["activity"]["git_available"] = history.unavailable_reason is None
 
         flows = _production_flows(manifest, root)
-        stale_flows = (
-            []
-            if history.unavailable_reason
-            else self._stale_flows(root, flows, now - timedelta(days=options.stale_days))
-        )
+        stale_flows = None
+        if history.unavailable_reason is None:
+            stale_flows = self._stale_flows(
+                root, flows, now - timedelta(days=options.stale_days), warnings
+            )
         report["unowned"] = {
             "stale_days": options.stale_days,
             "flows_checked": len(flows),
-            "stale_flows_checked": history.unavailable_reason is None,
-            "stale_flows": stale_flows,
+            "stale_flows_checked": stale_flows is not None,
+            "stale_flows": stale_flows or [],
             "untriggered_flows": [],
             "triggers_checked": False,
             "cross_project_triggers_checked": False,
@@ -181,6 +203,15 @@ class SyncReportService(BaseService):
 
         if options.alias:
             self._remote_sections(options.alias, since, flows, report, errors)
+            if report["failures"].get("version_budget_reached"):
+                warnings.append(
+                    {
+                        "code": "VERSION_READ_BUDGET_REACHED",
+                        "message": f"Configuration versions were read {VERSION_CALL_BUDGET} "
+                        "times, the limit of one report; the remaining failed jobs have no PR "
+                        "(see pr_reason). Shorten --since.",
+                    }
+                )
         else:
             warnings.append(
                 {
@@ -194,21 +225,43 @@ class SyncReportService(BaseService):
         return report
 
     def _stale_flows(
-        self, root: Path, flows: list[_TreeFlow], cutoff: datetime
-    ) -> list[dict[str, Any]]:
-        """Flows with no commit since ``cutoff`` AND no description."""
+        self,
+        root: Path,
+        flows: list[_TreeFlow],
+        cutoff: datetime,
+        warnings: list[dict[str, str]],
+    ) -> list[dict[str, Any]] | None:
+        """Flows with no commit since ``cutoff`` AND no description; None when unknown.
+
+        Unknown (with a warning) when the history is cut by a shallow clone or
+        git fails: a flow is never reported stale because history was missing.
+        """
+        if is_shallow(root, self._runner):
+            warnings.append(
+                {
+                    "code": "GIT_SHALLOW_CLONE",
+                    "message": "The git history is shallow (cut at a depth), so activity may be "
+                    "incomplete and stale flows are not reported. Fetch the full history "
+                    "(git fetch --unshallow; in GitHub Actions checkout with fetch-depth: 0).",
+                }
+            )
+            return None
+        candidates = [flow for flow in flows if not flow.has_description]
+        last = last_commit_dates(root, [flow.path for flow in candidates], self._runner)
+        if last.unavailable_reason:
+            warnings.append(
+                {
+                    "code": "STALE_FLOWS_UNKNOWN",
+                    "message": f"Last commit of each flow not read ({last.unavailable_reason}); "
+                    "stale flows are not reported.",
+                }
+            )
+            return None
         stale: list[dict[str, Any]] = []
-        for flow in flows:
-            if flow.has_description:
-                continue
-            last = last_commit_date(root, flow.path, self._runner)
-            if last is None or last < cutoff:
-                stale.append(
-                    {
-                        **flow.identity(),
-                        "last_commit": last.isoformat() if last else None,
-                    }
-                )
+        for flow in candidates:
+            when = last.dates.get(flow.path)
+            if when is None or when < cutoff:
+                stale.append({**flow.identity(), "last_commit": when.isoformat() if when else None})
         return stale
 
     def _remote_sections(
@@ -244,7 +297,9 @@ class SyncReportService(BaseService):
             aliases=[alias],
             status="error",
             limit=MAX_JOB_LIMIT,
-            sort_by="createdTime",
+            # Newest-ENDED first: a job created before the window that failed
+            # inside it is still in the first page.
+            sort_by="endTime",
             sort_order="desc",
         )
         for err in listing.get("errors", []):
@@ -266,9 +321,11 @@ class SyncReportService(BaseService):
             jobs = [versions.join(job) for job in in_window]
         finally:
             client.close()
+        errors.extend(versions.errors)
         return {
             "checked": True,
             "jobs": jobs,
+            "version_budget_reached": versions.budget_reached,
             # A full page whose oldest job is still in the window may hide more.
             "truncated": len(raw_jobs) >= MAX_JOB_LIMIT and len(in_window) == len(raw_jobs),
         }
@@ -290,7 +347,9 @@ class SyncReportService(BaseService):
             if target.get("componentId") == FLOW_COMPONENT_ID:
                 started.add(str(target.get("configurationId", "")))
         for trigger in triggers:
-            if isinstance(trigger, dict):
+            # A table trigger of another component with the same config id (a
+            # legacy `orchestration`, an extractor) does not start this flow.
+            if isinstance(trigger, dict) and trigger.get("component") == FLOW_COMPONENT_ID:
                 started.add(str(trigger.get("configurationId", "")))
         return started
 
@@ -336,15 +395,39 @@ def _section_error(section: str, exc: KeboolaApiError) -> dict[str, str]:
 
 
 def _job_time(job: dict[str, Any]) -> datetime | None:
-    return parse_time(job.get("createdTime")) or parse_time(job.get("startTime"))
+    """When the job failed: its end, else its start, else its creation."""
+    for key in ("endTime", "startTime", "createdTime"):
+        when = parse_time(job.get(key))
+        if when is not None:
+            return when
+    return None
+
+
+@dataclass
+class _ConfigVersions:
+    """The versions of one configuration read so far, newest first."""
+
+    versions: list[dict[str, Any]] = field(default_factory=list)
+    pages: int = 0
+    exhausted: bool = False
+    failure: str | None = None
 
 
 class _VersionLookup:
-    """Reads configuration versions once per configuration and joins jobs to them."""
+    """Joins jobs to configuration versions, reading version pages lazily.
+
+    Pages are read newest first and only until the wanted version shows up,
+    at most ``VERSION_MAX_PAGES`` per configuration and ``VERSION_CALL_BUDGET``
+    per report. A failed read is an ``errors`` entry (once per configuration),
+    except a 404: the configuration was deleted since, which is a reason.
+    """
 
     def __init__(self, client: Any) -> None:
         self._client = client
-        self._cache: dict[tuple[str, str, str], list[dict[str, Any]] | str] = {}
+        self._configs: dict[tuple[str, str, str], _ConfigVersions] = {}
+        self.calls = 0
+        self.budget_reached = False
+        self.errors: list[dict[str, str]] = []
 
     def join(self, job: dict[str, Any]) -> dict[str, Any]:
         component = str(job.get("component") or "")
@@ -387,47 +470,70 @@ class _VersionLookup:
             entry["pr_commit"] = match.group("sha")
             entry["pr_author"] = match.group("login")
         else:
-            entry["pr_reason"] = (
-                "the version's change description names no PR (changed outside git)"
-            )
+            entry["pr_reason"] = "the version's change description names no PR"
         return entry
 
     def _find(self, component: str, config: str, branch: Any, version: int) -> dict[str, Any] | str:
-        """The version dict, or a reason why it could not be read."""
+        """The version dict, or a reason why there is none."""
         branch_id = int(branch) if isinstance(branch, int | str) and str(branch).isdigit() else None
-        key = (component, config, str(branch_id or "default"))
-        cached = self._cache.get(key)
-        if cached is None:
-            cached = self._list(component, config, branch_id)
-            self._cache[key] = cached
-        if isinstance(cached, str):
-            return cached
-        for item in cached:
-            if str(item.get("version")) == str(version):
-                return item
-        if len(cached) >= VERSION_PAGE_SIZE * VERSION_MAX_PAGES:
-            return f"version {version} is older than the {len(cached)} newest versions read"
-        return f"version {version} is not in the configuration's version list"
-
-    def _list(
-        self, component: str, config: str, branch_id: int | None
-    ) -> list[dict[str, Any]] | str:
-        versions: list[dict[str, Any]] = []
-        try:
-            for page in range(VERSION_MAX_PAGES):
-                batch = self._client.list_config_versions(
-                    component,
-                    config,
-                    branch_id=branch_id,
-                    limit=VERSION_PAGE_SIZE,
-                    offset=page * VERSION_PAGE_SIZE,
+        state = self._configs.setdefault(
+            (component, config, str(branch_id or "default")), _ConfigVersions()
+        )
+        while True:
+            for item in state.versions:
+                if str(item.get("version")) == str(version):
+                    return item
+            if state.failure:
+                return state.failure
+            if state.exhausted:
+                return f"version {version} is not in the configuration's version list"
+            if state.pages >= VERSION_MAX_PAGES:
+                return f"version {version} is older than the {len(state.versions)} newest versions read"
+            if self.calls >= VERSION_CALL_BUDGET:
+                self.budget_reached = True
+                return (
+                    f"not looked up: the report read versions {VERSION_CALL_BUDGET} times already"
                 )
-                versions.extend(batch)
-                if len(batch) < VERSION_PAGE_SIZE:
-                    break
+            self._read_page(state, component, config, branch_id)
+
+    def _read_page(
+        self, state: _ConfigVersions, component: str, config: str, branch_id: int | None
+    ) -> None:
+        self.calls += 1
+        try:
+            batch = self._client.list_config_versions(
+                component,
+                config,
+                branch_id=branch_id,
+                limit=VERSION_PAGE_SIZE,
+                offset=state.pages * VERSION_PAGE_SIZE,
+            )
         except KeboolaApiError as exc:
-            return f"configuration versions could not be read ({exc.error_code}: {exc.message})"
-        return versions
+            if exc.error_code == ErrorCode.NOT_FOUND:
+                state.failure = "the configuration no longer exists (its versions answer 404)"
+                return
+            state.failure = f"configuration versions could not be read ({exc.error_code})"
+            self.errors.append(
+                {
+                    "section": "failures",
+                    "error_code": str(exc.error_code),
+                    "message": f"versions of {component}/{config}: {exc.message}",
+                }
+            )
+            return
+        if not isinstance(batch, list) or not all(isinstance(v, dict) for v in batch):
+            state.failure = "configuration versions could not be read (unexpected answer)"
+            self.errors.append(
+                {
+                    "section": "failures",
+                    "error_code": str(ErrorCode.API_ERROR),
+                    "message": f"versions of {component}/{config}: the API did not answer a list",
+                }
+            )
+            return
+        state.versions.extend(batch)
+        state.pages += 1
+        state.exhausted = len(batch) < VERSION_PAGE_SIZE
 
 
 def _activity(manifest: Manifest, commits: list[Commit], merges: list[Commit]) -> dict[str, Any]:
@@ -515,6 +621,10 @@ class _ConfigLocator:
             path = f"{entry_tree(manifest, cfg)}/{cfg.path}"
             prefixes.append((path, (cfg.component_id, cfg.id, path)))
         self._prefixes = sorted(prefixes, key=lambda p: len(p[0]), reverse=True)
+        # A config deleted since (or renamed) is not in the manifest any more,
+        # but its old files still name it by the default layout
+        # `{component_type}/{component_id}/{config_name}`: count those too.
+        self._default_layout = manifest.naming.config == ManifestNaming().config
 
     def folder(self, path: str) -> str:
         """The top-level folder under the branch tree (component type), else of the path."""
@@ -527,9 +637,22 @@ class _ConfigLocator:
         return head if sep else ROOT_FOLDER
 
     def config(self, path: str) -> tuple[str, str, str] | None:
+        """``(component_id, config_id, path)`` of the config a file belongs to.
+
+        A file of a config no longer in the manifest maps by the default
+        layout, with an empty config id.
+        """
         for prefix, identity in self._prefixes:
             if path == prefix or path.startswith(f"{prefix}/"):
                 return identity
+        if not self._default_layout:
+            return None
+        for tree in self._trees:
+            if path.startswith(f"{tree}/"):
+                parts = path[len(tree) + 1 :].split("/")
+                if len(parts) >= 4:  # type / component / config / file
+                    return (parts[1], "", f"{tree}/{'/'.join(parts[:3])}")
+                return None
         return None
 
 

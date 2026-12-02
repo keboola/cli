@@ -38,6 +38,18 @@ class ReportFormat(StrEnum):
     markdown = "markdown"
 
 
+def _md(value: Any) -> str:
+    """Text from git, GitHub or Keboola made safe for a markdown line or table cell.
+
+    An author name or a commit subject may hold ``|`` (breaks a table row),
+    backticks (open a code span) or a newline (ends the line).
+    """
+    text = " ".join(str(value if value is not None else "").split())
+    for char in ("\\", "|", "`", "*", "_", "[", "]", "<", ">"):
+        text = text.replace(char, f"\\{char}")
+    return text
+
+
 def render_markdown(report: dict[str, Any]) -> str:
     """The weekly digest: plain markdown, fit to commit to the repo or to post."""
     window = report["window"]
@@ -51,7 +63,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         "",
         f"Window: {window['from'][:16]} to {window['to'][:16]} UTC. "
         f"Project ID {report['project_id']}"
-        + (f" (`{report['project_alias']}`)" if report["project_alias"] else "")
+        + (f" ({_md(report['project_alias'])})" if report["project_alias"] else "")
         + ".",
         "",
         "## Activity",
@@ -69,15 +81,15 @@ def render_markdown(report: dict[str, Any]) -> str:
     ]
     if activity["authors"]:
         lines += ["| Author | Commits |", "| --- | ---: |"]
-        lines += [f"| {a['author']} | {a['commits']} |" for a in activity["authors"][:TOP]]
+        lines += [f"| {_md(a['author'])} | {a['commits']} |" for a in activity["authors"][:TOP]]
         lines.append("")
     if activity["folders"]:
         lines += ["| Folder | Commits |", "| --- | ---: |"]
-        lines += [f"| `{f['folder']}` | {f['commits']} |" for f in activity["folders"][:TOP]]
+        lines += [f"| {_md(f['folder'])} | {f['commits']} |" for f in activity["folders"][:TOP]]
         lines.append("")
     for pr in activity["merged_prs"][:TOP]:
         tag = " (drift)" if pr["drift"] else ""
-        lines.append(f"- #{pr['number']} {pr['subject']}{tag}")
+        lines.append(f"- #{pr['number']} {_md(pr['subject'])}{tag}")
     if activity["merged_prs"]:
         lines.append("")
     github = drift["github"]
@@ -97,7 +109,7 @@ def render_markdown(report: dict[str, Any]) -> str:
             ),
         ]
     else:
-        lines.append(f"- GitHub Drift PRs not counted: {github.get('reason')}")
+        lines.append(f"- GitHub Drift PRs not counted: {_md(github.get('reason'))}")
     lines += ["", "## Break-glass writes", ""]
     if not glass["log_present"]:
         lines.append("No break-glass log in this tree.")
@@ -105,8 +117,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append("None in the window.")
     for entry in glass["entries"]:
         lines.append(
-            f"- {entry['time'][:16]} {entry.get('user') or '?'}: `{entry.get('command') or ''}`"
-            f" ({entry.get('reason') or 'no reason given'})"
+            f"- {entry['time'][:16]} {_md(entry.get('user') or '?')}: "
+            f"{_md(entry.get('command') or '')} ({_md(entry.get('reason') or 'no reason given')})"
         )
     lines += ["", "## Failures", ""]
     if not failures["checked"]:
@@ -114,10 +126,10 @@ def render_markdown(report: dict[str, Any]) -> str:
     elif not failures["jobs"]:
         lines.append("No job ended in error in the window.")
     for job in failures["jobs"]:
-        cause = f"PR #{job['pr']}" if job.get("pr") else (job.get("pr_reason") or "")
+        cause = f"PR #{job['pr']}" if job.get("pr") else _md(job.get("pr_reason") or "")
         lines.append(
-            f"- Job {job['job_id']} `{job['component_id']}/{job['config_id']}` "
-            f"version {job.get('config_version')}: {cause}"
+            f"- Job {_md(job['job_id'])} {_md(job['component_id'])}/{_md(job['config_id'])} "
+            f"version {_md(job.get('config_version'))}: {cause}"
         )
     if failures.get("truncated"):
         lines.append("- (more failed jobs than one listing returns; older ones not shown)")
@@ -125,7 +137,8 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.append(
         f"Flows with no commit for {unowned['stale_days']} day(s) and no description: "
         + (
-            ", ".join(f"`{f['name']}` ({f['config_id']})" for f in unowned["stale_flows"]) or "none"
+            ", ".join(f"{_md(f['name'])} ({_md(f['config_id'])})" for f in unowned["stale_flows"])
+            or "none"
             if unowned["stale_flows_checked"]
             else "not checked"
         )
@@ -134,7 +147,9 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.append(
         "Flows with no schedule and no table trigger: "
         + (
-            ", ".join(f"`{f['name']}` ({f['config_id']})" for f in unowned["untriggered_flows"])
+            ", ".join(
+                f"{_md(f['name'])} ({_md(f['config_id'])})" for f in unowned["untriggered_flows"]
+            )
             or "none"
             if unowned["triggers_checked"]
             else "not checked"

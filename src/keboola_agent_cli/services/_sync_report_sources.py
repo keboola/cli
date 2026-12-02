@@ -96,8 +96,26 @@ class GitHistory:
     unavailable_reason: str | None = None
 
 
+# Variables that point git at another repository than the one ``cwd`` is in. An
+# inherited one (a git hook, a CI wrapper) would make the report read the wrong
+# history, so every call runs without them.
+_REPOSITORY_ENV = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+    }
+)
+
+
 def _run(runner: Runner, args: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    env = {**os.environ, "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"}
+    env = {k: v for k, v in os.environ.items() if k not in _REPOSITORY_ENV}
+    env.update(GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0")
     return runner(
         args,
         cwd=cwd,
@@ -140,7 +158,9 @@ def read_git_history(root: Path, since: datetime, runner: Runner = subprocess.ru
     since_arg = f"--since={since.isoformat()}"
     base = ["git", "-c", "core.quotepath=off", "log", since_arg, _FORMAT, "--name-only"]
     try:
-        plain = _run(runner, [*base, "--no-merges", "--relative", "--", "."], root)
+        plain = _run(
+            runner, [*base, "--no-merges", "--full-history", "--relative", "--", "."], root
+        )
         if plain.returncode != 0:
             reason = (plain.stderr or "").strip().splitlines()
             return GitHistory(unavailable_reason=reason[0] if reason else "git log failed")
@@ -156,14 +176,67 @@ def read_git_history(root: Path, since: datetime, runner: Runner = subprocess.ru
     )
 
 
-def last_commit_date(root: Path, path: str, runner: Runner = subprocess.run) -> datetime | None:
-    """Committer date of the newest commit that touched ``path`` (relative to ``root``), or None."""
+def is_shallow(root: Path, runner: Runner = subprocess.run) -> bool:
+    """True when ``root`` is in a shallow clone (history is cut, e.g. ``actions/checkout``)."""
     try:
-        result = _run(runner, ["git", "log", "-1", "--format=%cI", "--", path], root)
+        result = _run(runner, ["git", "rev-parse", "--is-shallow-repository"], root)
     except (FileNotFoundError, subprocess.TimeoutExpired):
-        return None
-    text = result.stdout.strip() if result.returncode == 0 else ""
-    return parse_time(text) if text else None
+        return False
+    return result.returncode == 0 and result.stdout.strip() == "true"
+
+
+@dataclass
+class LastCommits:
+    """Newest commit date per path, from one ``git log`` pass.
+
+    Attributes:
+        dates: Path prefix -> newest committer date of a commit under it; a
+            prefix with no commit is absent.
+        unavailable_reason: Set when git could not be read; then ``dates`` is
+            empty and must not be read as "never committed".
+    """
+
+    dates: dict[str, datetime] = field(default_factory=dict)
+    unavailable_reason: str | None = None
+
+
+def last_commit_dates(
+    root: Path, prefixes: list[str], runner: Runner = subprocess.run
+) -> LastCommits:
+    """Newest commit date under each of ``prefixes`` (paths relative to ``root``).
+
+    One ``git log --name-only`` over the whole history of ``root`` mapped to
+    the prefixes in Python: one call however many flows there are, and no
+    pathspec per flow (a long command line fails on Windows).
+    """
+    if not prefixes:
+        return LastCommits()
+    args = ["git", "-c", "core.quotepath=off", "log", f"--format={_RECORD}%cI", "--name-only"]
+    try:
+        result = _run(runner, [*args, "--relative", "--", "."], root)
+    except FileNotFoundError:
+        return LastCommits(unavailable_reason="git is not installed")
+    except subprocess.TimeoutExpired:
+        return LastCommits(unavailable_reason="git log timed out")
+    if result.returncode != 0:
+        lines = (result.stderr or "").strip().splitlines()
+        return LastCommits(unavailable_reason=lines[0] if lines else "git log failed")
+    wanted = set(prefixes)
+    dates: dict[str, datetime] = {}
+    for record in result.stdout.split(_RECORD):
+        header, _, body = record.partition("\n")
+        when = parse_time(header)
+        if when is None:
+            continue
+        for line in body.splitlines():
+            # Walk the path's own parents instead of every prefix: cost per
+            # line is its depth, not the number of flows.
+            parts = line.strip().split("/")
+            for depth in range(len(parts), 0, -1):
+                prefix = "/".join(parts[:depth])
+                if prefix in wanted and (prefix not in dates or when > dates[prefix]):
+                    dates[prefix] = when
+    return LastCommits(dates=dates)
 
 
 def parse_time(value: Any) -> datetime | None:
@@ -198,6 +271,7 @@ class DriftPrCounts:
     merged_in_window: int = 0
     closed_unmerged_in_window: int = 0
     unavailable_reason: str | None = None
+    limit_reached: bool = False
 
 
 def read_drift_prs(root: Path, since: datetime, runner: Runner = subprocess.run) -> DriftPrCounts:
@@ -219,8 +293,10 @@ def read_drift_prs(root: Path, since: datetime, runner: Runner = subprocess.run)
         prs = json.loads(result.stdout or "[]")
     except json.JSONDecodeError:
         return DriftPrCounts(unavailable_reason="gh pr list returned no JSON")
-    counts = DriftPrCounts(checked=True)
-    for pr in prs if isinstance(prs, list) else []:
+    if not isinstance(prs, list):
+        return DriftPrCounts(unavailable_reason="gh pr list returned no list")
+    counts = DriftPrCounts(checked=True, limit_reached=len(prs) >= GH_PR_LIMIT)
+    for pr in prs:
         if not isinstance(pr, dict):
             continue
         created, merged, closed = (
@@ -246,34 +322,46 @@ class BreakGlassLog:
     present: bool = False
     entries: list[dict[str, Any]] = field(default_factory=list)
     invalid_lines: int = 0
+    unreadable_reason: str | None = None
 
 
 def read_break_glass(root: Path, since: datetime) -> BreakGlassLog:
-    """Read the break-glass entries in the window; a missing file is an empty log."""
+    """Read the break-glass entries in the window; a missing file is an empty log.
+
+    Streamed line by line (the log only grows). A file that cannot be read
+    (permissions, a directory in its place) is ``unreadable_reason``, never a crash.
+    """
     path = root / KEBOOLA_DIR_NAME / BREAK_GLASS_LOG
-    if not path.is_file():
+    if not path.exists():
         return BreakGlassLog()
     log = BreakGlassLog(present=True)
-    with path.open(encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            if not line.strip():
-                continue
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                entry = None
-            when = parse_time(entry.get("time")) if isinstance(entry, dict) else None
-            if when is None or not isinstance(entry, dict):
-                log.invalid_lines += 1
-                continue
-            if when >= since:
-                log.entries.append(
-                    {
-                        "time": when.isoformat(),
-                        "command": entry.get("command"),
-                        "reason": entry.get("reason"),
-                        "user": entry.get("user"),
-                    }
-                )
+    try:
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                _add_break_glass_line(log, line, since)
+    except OSError as exc:
+        return BreakGlassLog(present=True, unreadable_reason=exc.strerror or str(exc))
     log.entries.sort(key=lambda e: e["time"])
     return log
+
+
+def _add_break_glass_line(log: BreakGlassLog, line: str, since: datetime) -> None:
+    if not line.strip():
+        return
+    try:
+        entry = json.loads(line)
+    except json.JSONDecodeError:
+        entry = None
+    when = parse_time(entry.get("time")) if isinstance(entry, dict) else None
+    if when is None or not isinstance(entry, dict):
+        log.invalid_lines += 1
+        return
+    if when >= since:
+        log.entries.append(
+            {
+                "time": when.isoformat(),
+                "command": entry.get("command"),
+                "reason": entry.get("reason"),
+                "user": entry.get("user"),
+            }
+        )

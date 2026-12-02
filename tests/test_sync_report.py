@@ -20,6 +20,7 @@ import pytest
 from typer.testing import CliRunner
 
 from keboola_agent_cli.cli import app
+from keboola_agent_cli.commands._sync_report import render_markdown
 from keboola_agent_cli.config_store import ConfigStore
 from keboola_agent_cli.errors import ConfigError, ErrorCode, KeboolaApiError
 from keboola_agent_cli.models import ProjectConfig
@@ -180,7 +181,11 @@ def _client(jobs: list[dict[str, Any]] | None = None) -> MagicMock:
             "configuration": {"target": {"componentId": "keboola.flow", "configurationId": "102"}},
         }
     ]
-    client.list_triggers.return_value = [{"id": "t1", "configurationId": "103"}]
+    client.list_triggers.return_value = [
+        {"id": "t1", "component": "keboola.flow", "configurationId": "103"},
+        # Same config id, another component: does not start flow 101.
+        {"id": "t2", "component": "keboola.ex-db", "configurationId": "101"},
+    ]
     client.list_config_versions.return_value = []
     return client
 
@@ -249,6 +254,70 @@ class TestGitSections:
         assert [(f["config_id"], f["name"]) for f in stale] == [("101", "Flow A")]
         assert stale[0]["last_commit"].startswith("2026-05")
 
+    def test_shallow_clone_reports_no_staleness(self, repo: Path, tmp_path: Path) -> None:
+        def run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+            if args[:2] == ["git", "rev-parse"]:
+                return subprocess.CompletedProcess(args, 0, stdout="true\n", stderr="")
+            return _no_gh(args, **kwargs)
+
+        report = _service(_store(tmp_path), _client(), run).build_report(_options(repo))
+        assert "GIT_SHALLOW_CLONE" in {w["code"] for w in report["warnings"]}
+        assert report["unowned"]["stale_flows_checked"] is False
+        assert report["unowned"]["stale_flows"] == []
+
+    def test_failed_last_commit_read_is_unknown_not_stale(self, repo: Path, tmp_path: Path) -> None:
+        def run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+            if any(a.endswith("%cI") for a in args):
+                raise subprocess.TimeoutExpired(args, 60)
+            return _no_gh(args, **kwargs)
+
+        report = _service(_store(tmp_path), _client(), run).build_report(_options(repo))
+        assert "STALE_FLOWS_UNKNOWN" in {w["code"] for w in report["warnings"]}
+        assert report["unowned"]["stale_flows"] == []
+        assert report["unowned"]["stale_flows_checked"] is False
+
+    def test_last_commit_dates_in_one_git_call(self, repo: Path, tmp_path: Path) -> None:
+        calls: list[list[str]] = []
+
+        def run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+            calls.append(args)
+            return _no_gh(args, **kwargs)
+
+        _service(_store(tmp_path), _client(), run).build_report(_options(repo))
+        assert sum(any(a.endswith("%cI") for a in c) for c in calls) == 1
+
+    def test_inherited_git_dir_is_ignored(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GIT_DIR", str(tmp_path / "nowhere"))
+        report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+        assert report["activity"]["commits"] == 3
+
+    def test_config_no_longer_in_manifest_still_counts(self, repo: Path, tmp_path: Path) -> None:
+        gone = f"{TREE}/extractor/keboola.ex-old/gone/_config.yml"
+        _commit(repo.parent, {f"kbc/{gone}": "name: gone\n"}, "add old", NOW - timedelta(hours=5))
+        (repo / gone).unlink()
+        _commit(repo.parent, {}, "drop old", NOW - timedelta(hours=4))
+        report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+        touched = {
+            (c["component_id"], c["config_id"], c["path"]): c["commits"]
+            for c in report["activity"]["configs_touched"]
+        }
+        assert touched[("keboola.ex-old", "", f"{TREE}/extractor/keboola.ex-old/gone")] == 2
+
+    def test_markdown_escapes_table_and_subject_text(self, repo: Path, tmp_path: Path) -> None:
+        _commit(
+            repo.parent,
+            {f"kbc/{TREE}/{EXTRACTOR}/_config.yml": "name: Orders v3\n"},
+            "Fix a | b `x` (#14)",
+            NOW - timedelta(hours=3),
+            author="Eve | Ops",
+        )
+        report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+        text = render_markdown(report)
+        assert "| Eve \\| Ops | 1 |" in text
+        assert "- #14 Fix a \\| b \\`x\\` (#14)" in text
+
     def test_description_file_counts_as_description(self, repo: Path, tmp_path: Path) -> None:
         (repo / TREE / FLOW_A / "_description.md").write_text("Owner: data team\n")
         report = _service(_store(tmp_path), _client()).build_report(_options(repo))
@@ -270,6 +339,11 @@ class TestDriftPrs:
         counts = read_drift_prs(tmp_path, NOW, run)
         assert counts.checked is False
         assert counts.unavailable_reason == "gh auth login required"
+
+    def test_limit_reached_is_flagged(self, tmp_path: Path) -> None:
+        prs = [{"number": n, "state": "MERGED"} for n in range(500)]
+        counts = read_drift_prs(tmp_path, NOW, _gh_answers(prs))
+        assert counts.limit_reached is True
 
     def test_counts_by_state_in_window(self, tmp_path: Path) -> None:
         recent = (NOW - timedelta(days=2)).isoformat()
@@ -333,6 +407,12 @@ class TestBreakGlass:
         assert [e["user"] for e in log.entries] == ["ann", "bo"]
         assert log.invalid_lines == 2
 
+    def test_unreadable_log_is_a_warning(self, repo: Path, tmp_path: Path) -> None:
+        (repo / ".keboola" / "break-glass.log").mkdir()  # opening a directory fails
+        report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+        assert "BREAK_GLASS_LOG_UNREADABLE" in {w["code"] for w in report["warnings"]}
+        assert report["break_glass"]["entries"] == []
+
     def test_invalid_lines_warn_in_report(self, repo: Path, tmp_path: Path) -> None:
         (repo / ".keboola" / "break-glass.log").write_text("{broken\n")
         report = _service(_store(tmp_path), _client()).build_report(_options(repo))
@@ -340,8 +420,16 @@ class TestBreakGlass:
         assert report["break_glass"]["log_present"] is True
 
 
-def _job(job_id: str, version: Any, days_ago: float, config: str = "201") -> dict[str, Any]:
+def _job(
+    job_id: str,
+    version: Any,
+    days_ago: float,
+    config: str = "201",
+    ended_days_ago: float | None = None,
+) -> dict[str, Any]:
+    ended = days_ago if ended_days_ago is None else ended_days_ago
     return {
+        "endTime": (NOW - timedelta(days=ended)).isoformat(),
         "id": job_id,
         "status": "error",
         "component": "keboola.ex-db",
@@ -384,7 +472,15 @@ class TestFailures:
         assert client.list_config_versions.call_args.kwargs["branch_id"] == 1
         assert report["errors"] == []
 
-    def test_versions_unreadable_reports_reason(self, repo: Path, tmp_path: Path) -> None:
+    def test_job_created_before_window_but_failed_inside_counts(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        client = _client([_job("j-long", 5, 10, ended_days_ago=1)])
+        report = _service(_store(tmp_path), client).build_report(_options(repo))
+        assert [j["job_id"] for j in report["failures"]["jobs"]] == ["j-long"]
+        assert client.list_jobs.call_args.kwargs["sort_by"] == "endTime"
+
+    def test_deleted_config_is_a_reason_not_an_error(self, repo: Path, tmp_path: Path) -> None:
         client = _client([_job("j1", 5, 1)])
         client.list_config_versions.side_effect = KeboolaApiError(
             message="Configuration not found", status_code=404, error_code=ErrorCode.NOT_FOUND
@@ -392,7 +488,48 @@ class TestFailures:
         report = _service(_store(tmp_path), client).build_report(_options(repo))
         job = report["failures"]["jobs"][0]
         assert job["pr"] is None
-        assert "could not be read" in job["pr_reason"]
+        assert "no longer exists" in job["pr_reason"]
+        assert report["errors"] == []
+
+    def test_version_read_failure_is_a_report_error(self, repo: Path, tmp_path: Path) -> None:
+        client = _client([_job("j1", 5, 1), _job("j2", 4, 2)])
+        client.list_config_versions.side_effect = KeboolaApiError(
+            message="Server error", status_code=500, error_code=ErrorCode.API_ERROR
+        )
+        report = _service(_store(tmp_path), client).build_report(_options(repo))
+        assert all("could not be read" in j["pr_reason"] for j in report["failures"]["jobs"])
+        # One entry per configuration, and the failed read is not repeated.
+        assert [e["section"] for e in report["errors"]] == ["failures"]
+        client.list_config_versions.assert_called_once()
+
+    def test_version_payload_not_a_list_is_a_report_error(self, repo: Path, tmp_path: Path) -> None:
+        client = _client([_job("j1", 5, 1)])
+        client.list_config_versions.return_value = {"error": "unexpected"}
+        report = _service(_store(tmp_path), client).build_report(_options(repo))
+        assert report["errors"][0]["error_code"] == "API_ERROR"
+        assert "could not be read" in report["failures"]["jobs"][0]["pr_reason"]
+
+    def test_versions_paged_lazily(self, repo: Path, tmp_path: Path) -> None:
+        client = _client([_job("j1", 950, 1)])
+        client.list_config_versions.side_effect = lambda *a, offset, **k: [
+            {"version": 1000 - offset - i} for i in range(100)
+        ]
+        report = _service(_store(tmp_path), client).build_report(_options(repo))
+        assert report["failures"]["jobs"][0]["pr_reason"] == (
+            "the version's change description names no PR"
+        )
+        # Version 950 is on the first page: no second page is read.
+        client.list_config_versions.assert_called_once()
+
+    def test_version_read_budget(self, repo: Path, tmp_path: Path) -> None:
+        jobs = [_job(f"j{i}", 1, 1, config=f"c{i}") for i in range(60)]
+        client = _client(jobs)
+        client.list_config_versions.return_value = [{"version": 1}]
+        report = _service(_store(tmp_path), client).build_report(_options(repo))
+        assert client.list_config_versions.call_count == 50
+        reasons = [j["pr_reason"] or "" for j in report["failures"]["jobs"]]
+        assert sum("not looked up" in r for r in reasons) == 10
+        assert "VERSION_READ_BUDGET_REACHED" in {w["code"] for w in report["warnings"]}
 
     def test_job_without_config_or_version(self, repo: Path, tmp_path: Path) -> None:
         no_config = {**_job("j1", 5, 1), "config": None}
