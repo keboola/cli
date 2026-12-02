@@ -4,7 +4,6 @@ description: >
   Use for Keboola projects via the kbagent CLI.
   Covers: searching configurations, job history, data
   lineage, dev branches, merge requests, workspace SQL debugging, GitOps sync,
-  code-first changes (kbagent change, gitops),
   bucket sharing/linking, encrypting secrets,
   Storage tables/files/snapshots, 200 GB file uploads, data apps,
   flows/schedules, invitations,

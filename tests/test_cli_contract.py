@@ -703,6 +703,8 @@ CONFIRMING_COMMANDS: dict[str, str] = {
 # project), or whose --yes answers another question. The unit tests of each
 # command cover their prompt.
 YES_WITHOUT_OFFLINE_CASE: dict[str, str] = {
+    "change abort": "needs a code-first git tree with an open change first, then asks "
+    "(tests/test_change_cli.py::test_abort_without_terminal_needs_yes)",
     "auth register-projects": "non-safety question: register projects (S4 exception)",
     "flow schedule-remove": "lists the schedules first, then asks",
     "merge-request auto-merge": "resolves the merge request first, then asks",

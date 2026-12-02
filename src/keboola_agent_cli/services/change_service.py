@@ -379,7 +379,7 @@ class ChangeService(BaseService):
             if nonstring:
                 raise git_change.refused(
                     f"{rel} has non-string values under '#' keys: {', '.join(nonstring)}. The "
-                    "Encryption API takes strings only; quote them (e.g. '#port': '5432').",
+                    "Encryption API takes strings only; quote each value in the YAML file.",
                     file=rel,
                     keys=nonstring,
                 )

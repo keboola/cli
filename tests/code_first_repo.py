@@ -118,6 +118,8 @@ def register_project(
     config_dir: Path, alias: str = "demo", project_id: int = PROJECT_ID
 ) -> ConfigStore:
     store = ConfigStore(config_dir=config_dir)
+    if alias in store.load().projects:
+        return store
     store.add_project(
         alias,
         ProjectConfig(stack_url=STACK, token="901-test-token", project_id=project_id),
