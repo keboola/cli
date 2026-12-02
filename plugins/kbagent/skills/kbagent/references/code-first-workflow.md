@@ -1,0 +1,82 @@
+# Code-first workflow -- Keboola changes through reviewed pull requests
+
+In code-first mode a synced project (the `sync` tree with `.keboola/manifest.json`)
+changes only through git: kbagent writes the local files, a pull request is reviewed,
+CI checks it and posts a plan, and after the merge CI applies it with `sync push`.
+This file grows with the feature (issue #1065); this section covers the pull-request
+checks.
+
+## The pull-request checks: `sync validate` and `sync plan`
+
+*(since vNEXT)* Both are read-class (allowed under `--deny-writes`) and write nothing.
+
+| Step | Command | Fails the check when |
+|---|---|---|
+| 1. Validate the changed files | `kbagent sync validate --project ALIAS --changed` | any `errors[]` entry (exit 1) |
+| 2. Post the plan as a PR comment | `kbagent sync plan --project ALIAS --format markdown > plan.md` | a config is held back by an invalid file (exit 1) |
+| 3. After the merge | `kbagent sync push --project ALIAS` (`--force` only when the plan's held-back deletions were approved) | push `errors[]` |
+
+### `sync validate`
+
+Runs on the tree the commands would push from (the active / `--branch` branch, else
+`main/`) the same checks the write commands run:
+
+| Check | Code | Level |
+|---|---|---|
+| `_config.yml` is valid YAML, a mapping, with known top-level keys | `SYNC_LOCAL_FILE_INVALID` | error; the config's other checks are skipped |
+| keboola.flow definition (ids, phase refs, gotos, the live flow schema when online) | `INVALID_FLOW_DEFINITION` | error |
+| body against the component's JSON schema (configs, not rows) | `CONFIG_SCHEMA_INVALID` | error |
+| component schema could not be read | `SCHEMA_UNAVAILABLE` | warning; error with `--strict` |
+| keboola.scheduler cron, IANA timezone, target in the tree or the project | `INVALID_SCHEDULE` | error |
+| a `#` key whose non-empty value is not `KBC::` ciphertext (configs and rows) | `SYNC_PLAINTEXT_SECRET` | error |
+| a SQL statement starting with SELECT (the runtime skips it) | `SQL_SELECT_SKIPPED_BY_RUNTIME` | warning |
+
+- **Use `--changed` in CI.** It checks only configs whose files differ from the
+  manifest baseline, plus new config directories. A config pulled from Keboola and
+  never edited can fail its own component schema (the UI does not enforce it), and
+  that is not the pull request's fault.
+- **`--offline`** (or no registered project, e.g. a CI job without a token) skips the
+  component schemas, the live flow schema and the lookup of schedule targets that are
+  not in the tree; `skipped_checks[]` lists them. Everything else still runs.
+- **A plaintext secret is an error, not something push fixes later.** `sync push`
+  would encrypt it, but by then it is in git history. Encrypt it with
+  `kbagent encrypt values` (see `encrypt-workflow.md`) and commit the `KBC::` value. The output
+  names the key paths, never the values.
+- A timezone cannot be judged on a system without a tz database (Windows without the
+  `tzdata` package); there it is not reported.
+
+### `sync plan`
+
+Computed from the same diff and push planning as `sync push --dry-run`, so it never
+disagrees with push; unlike `push --dry-run` it needs no write permission.
+
+- `changes[]`: what a plain push applies. `action` create/update/delete, `risk`
+  `write` (create, update) or `destructive` (delete), and `changes_what_runs: true`
+  for keboola.flow and keboola.scheduler configs.
+- `impact.flows`: flows of the tree whose job tasks run a changed config (a deleted
+  one too). `impact.schedules`: schedules whose target is a changed flow or a flow in
+  `impact.flows` -- these will run differently from their next run.
+- `skipped_deletions`: local deletes a plain push holds back; they need
+  `sync push --force` (destructive). `conflicts`: both sides changed -- run
+  `sync pull` and resolve before merging. `remote_changes`: changed in Keboola, not
+  in the PR -- a Drift to pull.
+- `--format markdown` prints a comment whose first line is
+  `<!-- kbagent-sync-plan -->`. CI finds its earlier comment by that line and updates
+  it instead of adding a new one. `--json` returns the same data structured.
+
+### GitHub Actions sketch
+
+```yaml
+- run: kbagent sync validate --project prod --changed
+- run: kbagent sync plan --project prod --format markdown > plan.md
+- run: |
+    id=$(gh api repos/$GITHUB_REPOSITORY/issues/$PR/comments \
+      --jq '.[] | select(.body | startswith("<!-- kbagent-sync-plan -->")) | .id' | head -1)
+    if [ -n "$id" ]; then
+      gh api -X PATCH repos/$GITHUB_REPOSITORY/issues/comments/$id -F body=@plan.md
+    else
+      gh pr comment "$PR" --body-file plan.md
+    fi
+```
+
+The project token in CI needs read access only for these two steps.

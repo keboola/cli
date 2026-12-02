@@ -8045,3 +8045,23 @@ request and revision history; the result shape is the same; `serve`'s
   re-read with `semantic-layer show` before repeating an edit.
 - `import --overwrite` and `promote` still use a whole-record `PUT`: they make the
   target equal to the source, so do not run them while someone edits the target.
+
+## `sync validate` / `sync plan`: the read-only PR checks of a code-first tree
+
+*(since vNEXT)*
+
+- **`sync plan` is read-class, `sync push --dry-run` is write-class.** Under
+  `--deny-writes` (or a CI token policy without writes) use `sync plan`; it computes
+  the same changes from the same diff and push planning and writes nothing.
+- **Run `sync validate --changed` in CI, not a full validate.** A config pulled from
+  Keboola and never edited can fail its own component schema (`CONFIG_SCHEMA_INVALID`);
+  without `--changed` every such config fails the pull request.
+- **No project = offline.** Without a registered project (or with `--offline`) the
+  component schemas, the live flow schema and remote schedule targets are not
+  checked; read `skipped_checks[]` before calling a tree valid.
+- **A plaintext `#` value is an error** (`SYNC_PLAINTEXT_SECRET`) even though
+  `sync push` would encrypt it: in a code-first repo it is already in git history.
+  An empty value is not reported.
+- **`sync plan` deletions are in `skipped_deletions`, not `changes`.** A plain push
+  holds them back; only `sync push --force` (destructive) applies them.
+- Older versions have neither command (`No such command`).

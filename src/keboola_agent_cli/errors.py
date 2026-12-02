@@ -128,6 +128,14 @@ class ErrorCode(StrEnum):
     SYNC_LOCAL_FILE_CHANGED = "SYNC_LOCAL_FILE_CHANGED"
     # Another kbagent run holds the sync directory's lock (#827 follow-up).
     SYNC_DIRECTORY_BUSY = "SYNC_DIRECTORY_BUSY"
+    # `sync validate` findings (#1065): a `#` key holding a value that is not
+    # KBC:: ciphertext, a body the component schema rejects, a schedule whose
+    # cron, timezone or target is wrong, and a schema that could not be read
+    # (a warning, an error with --strict).
+    SYNC_PLAINTEXT_SECRET = "SYNC_PLAINTEXT_SECRET"
+    CONFIG_SCHEMA_INVALID = "CONFIG_SCHEMA_INVALID"
+    INVALID_SCHEDULE = "INVALID_SCHEDULE"
+    SCHEMA_UNAVAILABLE = "SCHEMA_UNAVAILABLE"
 
     # Encryption
     ENCRYPTION_FAILED = "ENCRYPTION_FAILED"
@@ -524,6 +532,10 @@ ERROR_CODE_TABLE: dict[str, ErrorClass] = {
     ErrorCode.SYNC_LOCAL_FILE_INVALID: ErrorClass("validation", 1),
     ErrorCode.SYNC_LOCAL_FILE_CHANGED: ErrorClass("conflict", 1),
     ErrorCode.SYNC_DIRECTORY_BUSY: ErrorClass("conflict", 1),
+    ErrorCode.SYNC_PLAINTEXT_SECRET: ErrorClass("validation", 1),
+    ErrorCode.CONFIG_SCHEMA_INVALID: ErrorClass("validation", 1),
+    ErrorCode.INVALID_SCHEDULE: ErrorClass("validation", 1),
+    ErrorCode.SCHEMA_UNAVAILABLE: ErrorClass("validation", 1),
     # Encryption
     ErrorCode.ENCRYPTION_FAILED: ErrorClass("api", 1),
     # Job / queue: local --timeout elapsed and the remote job was cancelled.

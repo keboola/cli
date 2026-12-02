@@ -4184,6 +4184,19 @@
       ]
     },
     {
+      "path": "sync plan",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "Show what 'sync push' would do, with the risk of each change.\n\nComputed like 'sync push --dry-run' (the same diff and push planning),\nbut read-only: it needs no write permission and writes nothing. Each\nchange gets a risk class (create / update = write, delete = destructive)\nand flows or schedules are flagged as changing what runs. The impact\nlists the flows of the tree that run a changed config and the schedules\nthat start a changed flow. Deletions a plain push holds back (they need\n--force), conflicts and remote changes are listed separately. Exits 1\nwhen a config is held back by an error (an invalid local file).",
+      "params": [
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Project root directory (must contain .keboola/)"},
+        {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Dev branch ID: check that branch's tree. Overrides the manifest / 'branch use' active branch for this invocation"},
+        {"kind": "option", "name": "output_format", "opts": ["--format"], "type": "choice", "choices": ["text", "markdown"], "default": "text", "help": "text (default) or markdown: a pull-request comment that starts with the line '<!-- kbagent-sync-plan -->'. --json returns the same data structured"}
+      ]
+    },
+    {
       "path": "sync pull",
       "kind": "command",
       "hidden": false,
@@ -4230,6 +4243,21 @@
       "help": "Show which local configurations have been modified, added, or deleted.\n\nCompares the local filesystem state against the manifest to detect\nchanges since the last pull.",
       "params": [
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Project root directory (must contain .keboola/)"}
+      ]
+    },
+    {
+      "path": "sync validate",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "Validate the local files of a synced tree before they are pushed.\n\nRuns the checks the write commands run, on every config of the tree\n(or, with --changed, the changed ones): each _config.yml is a valid\nsync file; a keboola.flow definition passes the flow checks; the body\nmatches its component's JSON schema; a keboola.scheduler config has a\nvalid cron expression, timezone and an existing target; no '#' key\nholds a plaintext secret; SQL statements the transformation runtime\nwould skip (SELECT) are warnings. Writes nothing. Exits 1 when any\nerror is found -- meant as the CI check of a code-first pull request.",
+      "params": [
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project). Without any project, validate runs offline"},
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Project root directory (must contain .keboola/)"},
+        {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Dev branch ID: check that branch's tree. Overrides the manifest / 'branch use' active branch for this invocation"},
+        {"kind": "option", "name": "changed", "opts": ["--changed"], "type": "boolean", "is_flag": true, "default": false, "help": "Check only configs whose local files differ from the manifest baseline (and configs not in the manifest yet). Offline comparison"},
+        {"kind": "option", "name": "strict", "opts": ["--strict"], "type": "boolean", "is_flag": true, "default": false, "help": "Treat a component schema that cannot be read as an error, not a warning"},
+        {"kind": "option", "name": "offline", "opts": ["--offline"], "type": "boolean", "is_flag": true, "default": false, "help": "Skip every check that needs the network (component schemas, the live flow schema, schedule targets in the project); the result lists them"}
       ]
     },
     {

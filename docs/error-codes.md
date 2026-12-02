@@ -164,6 +164,10 @@ A command that fails with an error code exits with the code's `Exit` value below
 | `SYNC_LOCAL_FILE_INVALID` | 1 | `validation` | `sync diff` / `sync push` held one config back: its `_config.yml` (or a row's) is not valid YAML, is not a mapping, or has a top-level key sync does not know (`path` names the file). Nothing is created, updated or deleted for that config. Fix the file; put extra configuration keys under `_configuration_extra` |
 | `SYNC_LOCAL_FILE_CHANGED` | 1 | `conflict` | `sync push` did not send one config: its `_config.yml` or a companion file changed while push read it, so push could not tell which version to send. Nothing was written for that config. Run `sync push` again |
 | `SYNC_DIRECTORY_BUSY` | 1 | `conflict` | Another kbagent run is using this sync directory (`sync` pull/push/diff/status/init/clone/branch-*, `config new --output-dir`, `config rename --directory`), so this run did nothing. `retryable: true`; `details` has `directory` and `lock_file`. Wait for the other run to finish, then run the command again. Never delete `.keboola/lock` |
+| `SYNC_PLAINTEXT_SECRET` | 1 | `validation` | `sync validate` found a `#` key in a local `_config.yml` whose value is not `KBC::` ciphertext (an empty value is not reported). `path` names the file, `secret_keys` the keys, never the values. Encrypt it with `kbagent encrypt values` before it is committed |
+| `CONFIG_SCHEMA_INVALID` | 1 | `validation` | `sync validate` found a local configuration body that the component's JSON schema rejects (the check `config new --push` makes). `details` lists each violation |
+| `INVALID_SCHEDULE` | 1 | `validation` | `sync validate` found a `keboola.scheduler` configuration with no or an invalid cron expression, an unknown timezone, or a target configuration that is in neither the local tree nor the project |
+| `SCHEMA_UNAVAILABLE` | 1 | `validation` | `sync validate` could not read a component's configuration schema from the AI Service, so the body was not checked against it. A `warnings[]` entry; an `errors[]` entry with `--strict` |
 
 ### Encryption
 
