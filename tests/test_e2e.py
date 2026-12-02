@@ -690,6 +690,7 @@ class TestFullE2E:
         self._test_rls_commands()
         self._test_rls_cls_crud()
         self._test_rls_bindings()
+        self._test_rls_subject()
 
         # ==============================================================
         # PHASE 15: Cleanup
@@ -3706,6 +3707,14 @@ class TestFullE2E:
                 print(f"  Deleted transformation config {tf_config_id}")
             except Exception as exc:
                 print(f"  WARN: failed to delete transformation {tf_config_id}: {exc}")
+
+    def _test_rls_subject(self) -> None:
+        """`rls subject`: the E2E token may be an admin token or a token without a user."""
+        data = self._run_ok("rls", "subject", "--project", self.alias)["data"]
+        if data["user_id"] is None:
+            assert data["subject"] is None and data["message"], data
+        else:
+            assert data["subject"] == f"keboola|{data['user_id']}", data
 
     def _test_rls_commands(self) -> None:
         """`rls`/`cls` `schema` + `list` -- the `rls-policy` / `cls-policy` metastore

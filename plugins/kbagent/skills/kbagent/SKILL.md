@@ -384,6 +384,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Delete the policy binding of a workspace: it then gets every policy of the project | `kbagent rls unbind --project PROJECT --workspace-id WORKSPACE-ID` |
 | List the policy bindings of a project and whether each workspace still exists | `kbagent rls bindings --project PROJECT` |
 | Find the bindings whose workspace no longer exists; with --yes, delete them | `kbagent rls bindings-sweep --project PROJECT` |
+| Show your own RLS subject, for the 'subjects' list of a policy rule | `kbagent rls subject --project PROJECT` |
 | List column-level security policies visible to a project | `kbagent cls list --project PROJECT` |
 | Show one CLS policy's full rule set | `kbagent cls detail --project PROJECT --policy-id POLICY-ID` |
 | Print the live ``cls-policy`` JSON Schema fetched from the metastore | `kbagent cls schema --project PROJECT` |

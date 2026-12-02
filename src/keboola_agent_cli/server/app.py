@@ -81,6 +81,7 @@ from .routers import (
     projects,
     rls,
     rls_bindings,
+    rls_subject,
     schedules,
     search,
     semantic_layer,
@@ -1050,8 +1051,10 @@ def create_app(
     app.include_router(encrypt.router)
     app.include_router(search.router)
     app.include_router(semantic_layer.router)
-    # Before rls.router: GET /rls/{project}/{policy_id} would capture /rls/{project}/bindings.
+    # Before rls.router: GET /rls/{project}/{policy_id} would capture /rls/{project}/bindings
+    # and /rls/{project}/subject.
     app.include_router(rls_bindings.router)
+    app.include_router(rls_subject.router)
     app.include_router(rls.router)
     app.include_router(cls.router)
     app.include_router(transformation.router)

@@ -370,6 +370,7 @@ OPERATION_REGISTRY: dict[str, str] = {
     "rls.update": "admin",
     "rls.delete": "destructive",
     "rls.setup": "admin",
+    "rls.subject": "read",
     # Policy bindings (`rls bind` & co.): `bind` writes like `create`; `unbind` deletes;
     # `bindings-sweep` only reports unless --yes (FLAG_ESCALATIONS), which deletes.
     "rls.bind": "admin",
