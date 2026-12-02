@@ -1341,6 +1341,18 @@ kbagent sync pull [--project ALIAS] [--all-projects] [--force] [--theirs] [--dry
 # `sync pull --force` is conflict-aware (since 0.53.0): locally-modified config whose remote is UNCHANGED is preserved (delta stays pushable, never silently re-stamped); a true merge conflict (local AND remote both changed since last pull) aborts (exit 1, SYNC_CONFLICT, --json lists details.conflicts); local-untouched + remote-changed takes remote.
 # `sync pull --theirs` (0.72.0+) is the supported reconcile path for a drifted tree: remote wins everywhere -- overwrites locally-modified configs/rows, restores deleted/missing files, resolves conflicts by taking remote (no abort). Since 0.72.0 plain pull also re-materializes a tracked config whose local dir was deleted (manifest<->disk invariant), so delete-dir-then-pull refetches; config-level isDisabled round-trips as sparse `is_disabled: true` in _config.yml (pull/diff/push).
 kbagent sync status [--directory DIR]
+kbagent sync ci-init [--directory DIR] [--kbagent-version VERSION] [--environment NAME] [--force] [--dry-run]
+# sync ci-init (#1065, code-first): writes .github/workflows/kbagent-check.yml (PR: sync validate --strict,
+#   sync plan --format markdown as one PR comment marked <!-- kbagent-sync-plan -->, via gh api) and
+#   kbagent-apply.yml (push to gitBranching.defaultBranch, default main: one concurrency group per project,
+#   GitHub Environment --environment (default keboola-production), sync push --activate-schedules
+#   --change-description "PR #N <sha> by <login>: <title>", --force only with the allow-delete label, then
+#   ALWAYS commits back the rewritten state with [skip ci]) into the git repo holding the sync dir. Templates
+#   in sync/ci_templates.py (WORKFLOWS tuple; drift workflow comes later). Local files only, permission
+#   class read like sync init, no serve route. Headless auth: secret KBC_TOKEN, variable KBC_STORAGE_API_URL,
+#   --project __env__, KBAGENT_AUTO_UPDATE=false. Version pinned (default: running; dev build must pass
+#   --kbagent-version, else INVALID_ARGUMENT exit 2). Differing existing file = ALREADY_EXISTS exit 1
+#   (details.files, nothing written) unless --force; no git repo = CONFIG_ERROR exit 5. Version gate in gotchas.md.
 kbagent sync diff [--project ALIAS] [--all-projects] [--directory DIR] [--branch ID]
 kbagent sync push [--project ALIAS] [--all-projects] [--dry-run] [--force] [--allow-plaintext-on-encrypt-failure] [--branch ID] [--no-name-drift-warnings]
 # sync push --force (#792): push deletes remote configs and rows ONLY with --force; a plain push lists them

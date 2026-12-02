@@ -1,0 +1,117 @@
+"""``kbagent sync ci-init`` (#1065, code-first mode): write the GitHub Actions workflows.
+
+Declared here (file-size budget of ``commands/sync.py``) and mounted onto the
+``sync`` group by :func:`register`, so it shares the group's permission
+namespace (``sync.ci-init``) and ``--help``. Filesystem-local, like
+``sync init``: no API call, no ``kbagent serve`` route.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import typer
+
+from ..services.sync_ci_service import DEFAULT_ENVIRONMENT, ci_init
+from ._helpers import get_formatter
+from ._sync_errors import sync_errors
+
+_STATUS_LABEL = {
+    "created": "Created",
+    "overwritten": "Overwrote",
+    "unchanged": "Unchanged",
+    "would_create": "Would create",
+    "would_overwrite": "Would overwrite",
+    "conflict": "Exists with other content (needs --force)",
+}
+
+
+def sync_ci_init(
+    ctx: typer.Context,
+    directory: Path = typer.Option(
+        Path("."),
+        "--directory",
+        "-d",
+        help="Sync directory (must contain .keboola/) inside a git repository",
+    ),
+    kbagent_version: str | None = typer.Option(
+        None,
+        "--kbagent-version",
+        help="kbagent version the workflows install (default: the running version)",
+    ),
+    environment: str = typer.Option(
+        DEFAULT_ENVIRONMENT,
+        "--environment",
+        help="GitHub Environment the apply workflow runs in (add required reviewers there)",
+    ),
+    force: bool = typer.Option(
+        False, "--force", help="Overwrite workflow files that exist with other content"
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show the files that would be written without writing them"
+    ),
+) -> None:
+    """Write GitHub Actions workflows that check pull requests and apply merges.
+
+    Writes .github/workflows/kbagent-check.yml (pull requests: sync validate
+    --strict and sync plan posted as one PR comment) and kbagent-apply.yml
+    (push to the base branch from gitBranching.defaultBranch: sync push
+    --activate-schedules in a GitHub Environment, --force only with the
+    allow-delete label, then commits back the state the push rewrote) into the
+    git repository that holds the sync directory. Only local files are written.
+    Existing files with other content need --force.
+    """
+    formatter = get_formatter(ctx)
+    with sync_errors(formatter):
+        result = ci_init(
+            directory,
+            kbagent_version=kbagent_version,
+            environment=environment,
+            force=force,
+            dry_run=dry_run,
+        ).to_dict()
+
+    if formatter.json_mode:
+        formatter.output(result)
+        return
+    _print_result(formatter, result)
+
+
+def _print_result(formatter: Any, result: dict[str, Any]) -> None:
+    formatter.console.print(f"Git repository: {result['git_root']}")
+    for entry in result["files"]:
+        label = _STATUS_LABEL.get(entry["status"], entry["status"])
+        formatter.console.print(f"  {label}: {entry['path']}")
+    s = result["required_settings"]
+    formatter.console.print(
+        f"\nkbagent {result['kbagent_version']}, base branch '{result['base_branch']}', "
+        f"sync directory '{result['directory']}'."
+    )
+    formatter.console.print("Set up in the GitHub repository before the first run:")
+    formatter.console.print(f"  - secret {s['secret']}: a Storage API token of the project")
+    formatter.console.print(f"  - variable {s['variable']}: {s['variable_value']}")
+    formatter.console.print(
+        f"  - environment {s['environment']} (add required reviewers to gate every apply)"
+    )
+    formatter.console.print(
+        f"  - label {s['allow_delete_label']}: put it on a PR that should delete configurations"
+    )
+    formatter.console.print(
+        f"  - branch protection: let github-actions[bot] push to '{result['base_branch']}' "
+        "(the apply job commits back the pushed state)"
+    )
+    if result["dry_run"]:
+        if result["conflicts"]:
+            formatter.warning(
+                "The real run refuses the files that exist with other content; "
+                "pass --force to overwrite them."
+            )
+        formatter.success("Dry run: nothing written.")
+    else:
+        formatter.success("Workflows written. Commit them in a pull request.")
+
+
+def register(app: typer.Typer) -> None:
+    """Mount ``ci-init`` onto the ``sync`` group's app."""
+    app.command("ci-init")(sync_ci_init)

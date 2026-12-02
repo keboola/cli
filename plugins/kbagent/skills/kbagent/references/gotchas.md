@@ -57,6 +57,16 @@ These lists keep `error`, because their entries are not failed items with an err
 - **Removed short flags** (a usage error, exit 2): `-c` (`permissions list --category`, `lineage show --column`), `-r` (`search` and `config search --regex`, `project invite` and `project member-set-role --role`), `-d` on `http post/patch --body`, `permissions set --deny` and `token create --description`, `-f` on `lineage show --format`, `-l` on `search --limit` and `-n` on `changelog` and `kai history --limit` (use `-L`), `-m` on `permissions set --mode`, and `-v` on `changelog --full` (`-v` is the global `--verbose`).
 - **In documents and agent commands, use the long names.** They work on 0.x and 1.x.
 
+## `sync ci-init` writes CI workflows; the apply job must be able to push back
+
+*(since vNEXT)* (#1065)
+
+- **`sync ci-init` writes `.github/workflows/kbagent-check.yml` and `kbagent-apply.yml`** into the git repository holding the sync directory (local files only). A file that exists with other content is refused (`ALREADY_EXISTS`, exit 1, nothing written) unless `--force`; no git repository is `CONFIG_ERROR`, exit 5. See `code-first-workflow.md`.
+- **The apply workflow commits back what `sync push` rewrote** (new IDs, ciphertext, manifest) with `[skip ci]`, also after a failed push. If branch protection blocks `github-actions[bot]`, the job fails and leaves a `kbagent-state` artifact: apply it by hand before the next merge, or the next apply creates the same configurations again.
+- **`--force` (deletes) only with the `allow-delete` label** on the merged PR. Without it the apply lists deletions under `skipped_deletions` and deletes nothing.
+- **The workflows pin `--kbagent-version`** (default: the running version; a development build must pass it) and set `KBAGENT_AUTO_UPDATE=false`.
+- The plugin's `kbagent-cicd-migration` generator no longer claims that `sync push --dry-run` catches encryption problems: the dry run does not encrypt; only the real push fails with `ENCRYPTION_FAILED` (before its first write).
+
 ## Flow checks agree with the job queue: `job run` on a flow, `flow validate`, exact task ids
 
 *(since 1.4.1)*

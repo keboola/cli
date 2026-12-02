@@ -421,6 +421,7 @@ OPERATION_REGISTRY: dict[str, str] = {
     "http.delete": "destructive",
     # Sync / git workflow
     "sync.init": "read",
+    "sync.ci-init": "read",
     "sync.pull": "read",
     "sync.status": "read",
     "sync.diff": "read",

@@ -1,0 +1,261 @@
+"""``kbagent sync ci-init``: write the code-first GitHub Actions workflows (#1065).
+
+Filesystem-local: reads the sync manifest, finds the git repository that holds
+the sync directory, renders the workflows of :mod:`sync.ci_templates` and
+writes them to ``<git root>/.github/workflows/``. No API call, no token.
+
+Rules:
+
+- The sync directory must have a manifest (else ``FileNotFoundError``, which
+  the command reports as ``NOT_INITIALIZED``) and sit inside a git working
+  tree (else ``ConfigError``).
+- Every value that lands in the YAML or the shell scripts is checked against a
+  strict pattern first; a bad option value is ``INVALID_ARGUMENT``, a bad
+  manifest value ``ConfigError``.
+- All or nothing: a file that exists with other content is refused
+  (``ALREADY_EXISTS``, every such file in ``details.files``) unless ``force``;
+  then nothing is written. A file with the same content is ``unchanged``, so
+  a re-run with the same options succeeds and writes nothing.
+- Each file is written to a temporary file and moved into place, with LF line
+  endings on every OS.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import tempfile
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from .. import __version__
+from ..errors import ConfigError, ErrorCode, KeboolaApiError
+from ..sync.ci_templates import (
+    ALLOW_DELETE_LABEL,
+    STACK_URL_VARIABLE,
+    TOKEN_SECRET,
+    WORKFLOWS,
+    CiTemplateParams,
+)
+from ..sync.git_utils import get_git_root
+from ..sync.manifest import load_manifest
+
+DEFAULT_ENVIRONMENT = "keboola-production"
+
+# A released kbagent version (PEP 440 final, pre-release or post-release).
+# A local or dev build ("1.4.0.dev0+g1234") has no release asset to install.
+_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+((a|b|rc)\d+|\.post\d+)?$")
+# GitHub Environment names; also safe inside single quotes in YAML.
+_ENVIRONMENT_RE = re.compile(r"^[A-Za-z0-9._-]{1,255}$")
+# A git branch name without characters that YAML or a shell would read.
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._/-]*$")
+# The sync directory relative to the git root (as the cicd-migration generator).
+_DIRECTORY_RE = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._/-]*$")
+
+
+@dataclass
+class CiInitFile:
+    """One workflow file and what ci-init did (or would do) with it.
+
+    ``status``: ``created`` / ``overwritten`` / ``unchanged``; under
+    ``dry_run`` ``would_create`` / ``would_overwrite`` / ``unchanged``, and
+    ``conflict`` for a file that differs when ``force`` is not given (the real
+    run refuses it).
+    """
+
+    workflow: str
+    path: str
+    status: str
+
+
+@dataclass
+class CiInitResult:
+    """The result of ``sync ci-init``."""
+
+    git_root: str
+    directory: str
+    base_branch: str
+    kbagent_version: str
+    environment: str
+    dry_run: bool
+    files: list[CiInitFile] = field(default_factory=list)
+    conflicts: list[str] = field(default_factory=list)
+    required_settings: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _invalid(message: str, option: str) -> KeboolaApiError:
+    return KeboolaApiError(
+        message=message, error_code=ErrorCode.INVALID_ARGUMENT, details={"option": option}
+    )
+
+
+def _check_options(kbagent_version: str | None, environment: str) -> str:
+    """Return the version to pin; raise INVALID_ARGUMENT for a bad option value."""
+    version = kbagent_version or __version__
+    if not _VERSION_RE.match(version):
+        if kbagent_version is None:
+            raise _invalid(
+                f"The running kbagent version {version!r} is not a released version; "
+                "pass --kbagent-version with the version the workflows should install.",
+                "--kbagent-version",
+            )
+        raise _invalid(
+            f"--kbagent-version {version!r} is not a kbagent release version "
+            "(for example 1.4.0 or 1.5.0b1).",
+            "--kbagent-version",
+        )
+    if not _ENVIRONMENT_RE.match(environment):
+        raise _invalid(
+            f"--environment {environment!r} is not a valid GitHub Environment name "
+            "(letters, digits, '.', '_' and '-').",
+            "--environment",
+        )
+    return version
+
+
+def _stack_url(api_host: str) -> str:
+    """The manifest's ``apiHost`` as a URL (kbc writes a bare host)."""
+    return api_host if "://" in api_host else f"https://{api_host}"
+
+
+def _relative_directory(root: Path, git_root: Path) -> str:
+    try:
+        rel = root.relative_to(git_root).as_posix()
+    except ValueError as exc:
+        raise ConfigError(
+            f"The sync directory {root} is not inside the git repository {git_root}."
+        ) from exc
+    rel = "." if rel in ("", ".") else rel
+    if rel != "." and (".." in rel.split("/") or not _DIRECTORY_RE.match(rel)):
+        raise ConfigError(
+            f"The sync directory {rel!r} has characters the workflows cannot quote; "
+            "use letters, digits, '.', '_', '-' and '/'."
+        )
+    return rel
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(text.encode("utf-8"))
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def ci_init(
+    directory: Path,
+    *,
+    kbagent_version: str | None = None,
+    environment: str = DEFAULT_ENVIRONMENT,
+    force: bool = False,
+    dry_run: bool = False,
+) -> CiInitResult:
+    """Write (or with ``dry_run`` only plan) the code-first workflows.
+
+    Raises:
+        FileNotFoundError: The directory has no ``.keboola/manifest.json``.
+        ConfigError: No git repository, a manifest value the workflows
+            cannot carry, or a workflow file that cannot be read or written.
+        KeboolaApiError: ``INVALID_ARGUMENT`` for a bad option value,
+            ``ALREADY_EXISTS`` for files that differ and no ``force``.
+    """
+    version = _check_options(kbagent_version, environment)
+    root = directory.resolve()
+    try:
+        manifest = load_manifest(root)
+    except (ValueError, ValidationError) as exc:
+        raise ConfigError(f"Cannot read .keboola/manifest.json in {root}: {exc}") from exc
+
+    git_root = get_git_root(root)
+    if git_root is None:
+        raise ConfigError(
+            f"{root} is not inside a git repository. The workflows go into the "
+            "repository's .github/workflows/; run `git init` (or clone the repository) first."
+        )
+    rel = _relative_directory(root, git_root)
+
+    base_branch = manifest.git_branching.default_branch or "main"
+    if not _BRANCH_RE.match(base_branch):
+        raise ConfigError(
+            f"gitBranching.defaultBranch {base_branch!r} in the manifest is not a branch "
+            "name the workflows can use."
+        )
+
+    params = CiTemplateParams(
+        directory=rel,
+        base_branch=base_branch,
+        kbagent_version=version,
+        environment=environment,
+        project_id=str(manifest.project.id),
+    )
+
+    planned: list[tuple[CiInitFile, Path, str]] = []
+    conflicts: list[str] = []
+    for template in WORKFLOWS:
+        target = git_root / template.path
+        text = template.render(params)
+        if target.exists():
+            try:
+                same = target.is_file() and target.read_bytes() == text.encode("utf-8")
+            except OSError as exc:
+                raise ConfigError(f"Cannot read {target}: {exc}") from exc
+            if same:
+                status = "unchanged"
+            else:
+                conflicts.append(template.path)
+                if not force:
+                    status = "conflict"
+                else:
+                    status = "would_overwrite" if dry_run else "overwritten"
+        else:
+            status = "would_create" if dry_run else "created"
+        planned.append((CiInitFile(template.name, template.path, status), target, text))
+
+    if conflicts and not force and not dry_run:
+        raise KeboolaApiError(
+            message=(
+                f"{', '.join(conflicts)} already exist with other content. "
+                "Pass --force to overwrite them, or --dry-run to see what would be written."
+            ),
+            error_code=ErrorCode.ALREADY_EXISTS,
+            details={"files": conflicts},
+        )
+
+    if not dry_run:
+        for entry, target, text in planned:
+            if entry.status == "unchanged":
+                continue
+            try:
+                _write_atomic(target, text)
+            except OSError as exc:
+                raise ConfigError(f"Cannot write {target}: {exc}") from exc
+
+    return CiInitResult(
+        git_root=str(git_root),
+        directory=rel,
+        base_branch=base_branch,
+        kbagent_version=version,
+        environment=environment,
+        dry_run=dry_run,
+        files=[entry for entry, _, _ in planned],
+        conflicts=conflicts if not force else [],
+        required_settings={
+            "secret": TOKEN_SECRET,
+            "variable": STACK_URL_VARIABLE,
+            "variable_value": _stack_url(manifest.project.api_host),
+            "environment": environment,
+            "allow_delete_label": ALLOW_DELETE_LABEL,
+        },
+    )

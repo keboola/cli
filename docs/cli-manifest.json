@@ -4139,6 +4139,20 @@
       ]
     },
     {
+      "path": "sync ci-init",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "Write GitHub Actions workflows that check pull requests and apply merges.\n\nWrites .github/workflows/kbagent-check.yml (pull requests: sync validate\n--strict and sync plan posted as one PR comment) and kbagent-apply.yml\n(push to the base branch from gitBranching.defaultBranch: sync push\n--activate-schedules in a GitHub Environment, --force only with the\nallow-delete label, then commits back the state the push rewrote) into the\ngit repository that holds the sync directory. Only local files are written.\nExisting files with other content need --force.",
+      "params": [
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/) inside a git repository"},
+        {"kind": "option", "name": "kbagent_version", "opts": ["--kbagent-version"], "type": "text", "default": null, "help": "kbagent version the workflows install (default: the running version)"},
+        {"kind": "option", "name": "environment", "opts": ["--environment"], "type": "text", "default": "keboola-production", "help": "GitHub Environment the apply workflow runs in (add required reviewers there)"},
+        {"kind": "option", "name": "force", "opts": ["--force"], "type": "boolean", "is_flag": true, "default": false, "help": "Overwrite workflow files that exist with other content"},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Show the files that would be written without writing them"}
+      ]
+    },
+    {
       "path": "sync clone",
       "kind": "command",
       "hidden": false,

@@ -2489,6 +2489,18 @@ remain branch-aware because modifying a dev branch is the expected intent.
     call. A project registered without project_id costs one token verification call. To
     copy configs between projects, use sync clone.
 
+  sync ci-init
+    (code-first, #1065) Writes .github/workflows/kbagent-check.yml (PR: sync validate
+    --strict + sync plan --format markdown as ONE PR comment marked
+    <!-- kbagent-sync-plan -->) and kbagent-apply.yml (push to gitBranching.defaultBranch:
+    sync push --activate-schedules --change-description "PR #N <sha> by <login>: <title>" in
+    GitHub Environment --environment, --force only with the allow-delete PR label, then always
+    commits back the rewritten state with [skip ci]) into the git repo holding the sync dir.
+    Local files only. Existing files with other content: ALREADY_EXISTS (exit 1) unless
+    --force; no git repo: CONFIG_ERROR (exit 5). --dry-run lists the files. Tell the user to
+    set secret KBC_TOKEN, variable KBC_STORAGE_API_URL, the environment's required reviewers
+    and to let github-actions[bot] push to the base branch.
+
   sync status
     Show local changes since last pull (SHA256-based). LOCAL check only --
     it never contacts the API, so it cannot see remote drift; use sync diff
