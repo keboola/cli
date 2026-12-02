@@ -5308,6 +5308,36 @@ class TestE2ESyncWorkflow:
         assert clone_result["status"] == "dry_run"
         assert clone_result["target_alias"] == self.alias
 
+    def test_sync_drift_reconcile_and_drift_merge(self) -> None:
+        """sync drift / reconcile --dry-run / drift-merge (#1065): read-only against the project."""
+        directory = str(self.project_dir)
+        self._run_ok("sync", "pull", "--project", self.alias, "--directory", directory)
+        _git(self.project_dir, "add", "-A")
+        _git(self.project_dir, "commit", "--allow-empty", "-m", "pulled configs")
+
+        # Report only (no --open-pr): never writes. No GitHub remote, so gh degrades to a warning.
+        data = self._run_ok("sync", "drift", "--project", self.alias, "--directory", directory)
+        drift = data["data"]
+        assert drift["status"] == "checked"
+        assert drift["errors"] == []
+        assert isinstance(drift["cascades"], list)
+
+        # Reconcile plan for one tracked config: production still holds the version read now.
+        manifest = json.loads((self.project_dir / ".keboola" / "manifest.json").read_text())
+        tracked = manifest.get("configurations") or []
+        if tracked:
+            key = f"{tracked[0]['componentId']}/{tracked[0]['id']}"
+            plan = self._run_ok(
+                "sync", "reconcile", "--project", self.alias, "--directory", directory,
+                "--config", key, "--dry-run",
+            )["data"]  # fmt: skip
+            assert plan["status"] == "dry_run"
+            assert plan["configs"][0]["action"] == "overwrite", plan
+
+        # drift-merge needs two different PRs: a usage error before any git or gh call.
+        result = self._run("sync", "drift-merge", "--directory", directory, "--pr", "1")
+        assert result.exit_code == 2, result.output
+
     def test_sync_force_pull_conflict_aware(self) -> None:
         """`sync pull --force` is conflict-aware (0.53.0+), end-to-end.
 

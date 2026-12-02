@@ -128,6 +128,10 @@ class ErrorCode(StrEnum):
     SYNC_LOCAL_FILE_CHANGED = "SYNC_LOCAL_FILE_CHANGED"
     # Another kbagent run holds the sync directory's lock (#827 follow-up).
     SYNC_DIRECTORY_BUSY = "SYNC_DIRECTORY_BUSY"
+    # `sync drift` / `reconcile` / `drift-merge` (#1065): the GitHub CLI is missing or
+    # not signed in, or a git / gh command failed.
+    GH_UNAVAILABLE = "GH_UNAVAILABLE"
+    GIT_COMMAND_FAILED = "GIT_COMMAND_FAILED"
 
     # Encryption
     ENCRYPTION_FAILED = "ENCRYPTION_FAILED"
@@ -524,6 +528,8 @@ ERROR_CODE_TABLE: dict[str, ErrorClass] = {
     ErrorCode.SYNC_LOCAL_FILE_INVALID: ErrorClass("validation", 1),
     ErrorCode.SYNC_LOCAL_FILE_CHANGED: ErrorClass("conflict", 1),
     ErrorCode.SYNC_DIRECTORY_BUSY: ErrorClass("conflict", 1),
+    ErrorCode.GH_UNAVAILABLE: ErrorClass("configuration", 5),
+    ErrorCode.GIT_COMMAND_FAILED: ErrorClass("api", 1),
     # Encryption
     ErrorCode.ENCRYPTION_FAILED: ErrorClass("api", 1),
     # Job / queue: local --timeout elapsed and the remote job was cancelled.

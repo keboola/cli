@@ -164,6 +164,8 @@ A command that fails with an error code exits with the code's `Exit` value below
 | `SYNC_LOCAL_FILE_INVALID` | 1 | `validation` | `sync diff` / `sync push` held one config back: its `_config.yml` (or a row's) is not valid YAML, is not a mapping, or has a top-level key sync does not know (`path` names the file). Nothing is created, updated or deleted for that config. Fix the file; put extra configuration keys under `_configuration_extra` |
 | `SYNC_LOCAL_FILE_CHANGED` | 1 | `conflict` | `sync push` did not send one config: its `_config.yml` or a companion file changed while push read it, so push could not tell which version to send. Nothing was written for that config. Run `sync push` again |
 | `SYNC_DIRECTORY_BUSY` | 1 | `conflict` | Another kbagent run is using this sync directory (`sync` pull/push/diff/status/init/clone/branch-*, `config new --output-dir`, `config rename --directory`), so this run did nothing. `retryable: true`; `details` has `directory` and `lock_file`. Wait for the other run to finish, then run the command again. Never delete `.keboola/lock` |
+| `GH_UNAVAILABLE` | 5 | `configuration` | `sync drift --open-pr`, `sync reconcile --from-pr` or `sync drift-merge` needs the GitHub CLI: `gh` is not installed, not signed in (`gh auth login`, or `GH_TOKEN` in CI), or the directory is not a git repository with a GitHub remote. Nothing was changed |
+| `GIT_COMMAND_FAILED` | 1 | `api` | A `git` or `gh` command of `sync drift --open-pr` / `sync drift-merge` failed (`details` has `command` and `stderr`). Drift PRs completed before it stay; run the command again |
 
 ### Encryption
 

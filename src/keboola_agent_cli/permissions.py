@@ -429,6 +429,12 @@ OPERATION_REGISTRY: dict[str, str] = {
     "sync.branch-link": "write",
     "sync.branch-unlink": "write",
     "sync.branch-status": "read",
+    # Code-first drift (#1065): `drift` reads (with --open-pr it writes GitHub, never
+    # Keboola, FLAG_ESCALATIONS); `reconcile` overwrites production configs;
+    # `drift-merge` only rewrites and closes Drift PRs on GitHub.
+    "sync.drift": "read",
+    "sync.reconcile": "destructive",
+    "sync.drift-merge": "write",
     # Flow operations
     "flow.list": "read",
     "flow.detail": "read",
@@ -490,6 +496,8 @@ OPERATION_REGISTRY: dict[str, str] = {
 FLAG_ESCALATIONS: dict[str, str] = {
     "auth.logout --remove-projects": "admin",
     "sync.push --force": "destructive",
+    # Pushes kbagent-drift/... branches and opens Drift PRs (GitHub, not Keboola).
+    "sync.drift --open-pr": "write",
     # `--replace` drops every variable value that is not in `--var`.
     "config.variables-set --replace": "destructive",
     # `--scope organization` makes an item (and its revision history) visible to

@@ -1,0 +1,86 @@
+# Code-first workflow
+
+In code-first mode (#1065) a synced project (`sync` tree, `.keboola/manifest.json`) changes
+through reviewed GitHub pull requests: kbagent writes the local files, CI plans and, after the
+merge, applies with `sync push`. Changes made outside git (Keboola UI, API) come back as Drift PRs
+(branches `kbagent-drift/...`, commits starting `drift:`, label `kbagent-drift`).
+
+## Drift
+
+*(since vNEXT)*
+
+Drift is a configuration changed in Keboola that the base branch tree (`gitBranching.defaultBranch`,
+default `main`) does not hold. Three commands handle it:
+
+```bash
+# What changed in Keboola outside git, grouped into cascades (read-only)
+kbagent sync drift --project prod --directory ./kbc
+
+# Open or update the Drift PRs (CI: hourly, on a clean checkout of main)
+kbagent sync drift --project prod --directory ./kbc --open-pr --dry-run
+kbagent sync drift --project prod --directory ./kbc --open-pr
+
+# A reviewer rejects Drift PR #42: write main's version back over production
+kbagent sync reconcile --project prod --directory ./kbc --from-pr 42 --dry-run
+kbagent sync reconcile --project prod --directory ./kbc --from-pr 42 --yes
+
+# Two Drift PRs about one incident: fold #43 into #42
+kbagent sync drift-merge --directory ./kbc --pr 42 --pr 43
+```
+
+How changes become PRs:
+
+- `sync drift` diffs production against the tree. A config whose remote changed
+  (`remote_modified`, rows count on their config), a config deleted in Keboola
+  (`remote_deleted`) and a config created in Keboola (`remote_added`) are drift. A config that
+  changed on BOTH sides (`conflict`) is a `DRIFT_CONFLICT` warning and never goes into a PR.
+- Each drifted config's version history gives the changes: version, author
+  (`creatorToken.description`), time and change description. A version written by the apply
+  workflow (change description `PR #N ...`) is not drift.
+- Cascades: changes sorted by time; one 60 minutes or more (`--gap-minutes`) after the previous one
+  starts a new cascade. One cascade = one Drift PR.
+- A config already in an OPEN Drift PR joins that PR whatever the gap (two PRs must not write one
+  config). A new cascade that starts within the gap of the newest open Drift PR joins it, but only
+  while that PR has no submitted review; after a review it opens a new PR.
+- Without version history (a failed read) the whole run is one Drift PR, with the warning
+  `DRIFT_HISTORY_UNAVAILABLE`.
+
+What `--open-pr` does:
+
+- Refuses (`CONFIG_ERROR`, exit 5) when the checkout is not the base branch or the sync directory
+  has uncommitted changes. Needs `git` and a signed-in `gh` (`GH_UNAVAILABLE`, exit 5); in GitHub
+  Actions give the job `contents: write` and `pull-requests: write` and set `GH_TOKEN`.
+- Pulls the remote state into a scratch copy (`sync pull --theirs`, no jobs, no storage), then for
+  each cascade builds the branch `kbagent-drift/<UTC date>-<n>` (or the joined PR's branch) in a
+  temporary git worktree, copies only that cascade's config directories and manifest entries,
+  commits `drift: N change(s) by A, B (HH:MM-HH:MM UTC)`, pushes and opens the PR
+  `Drift: N changes by A, B (HH:MM-HH:MM UTC)` with the label `kbagent-drift` (created if
+  missing), or edits the joined one. The base checkout and Keboola are never written.
+- The PR body is a table (config, version, author, time, change description) and a block
+  `<!-- kbagent-drift {"configs": [...], "base_versions": {...}, ...} -->`. The block is the source
+  of truth: `base_versions` are the remote versions the PR was built from. Do not edit it.
+- A failed git or `gh` step of one cascade is an `errors[]` item (`GIT_COMMAND_FAILED`, exit 1);
+  the other cascades still run. Run the command again: it finds the open PRs and continues.
+
+Accept or reject:
+
+- **Merge** a Drift PR to accept the change. The tree then matches production for those configs.
+- **Close** it without a merge to reject. `sync reconcile --from-pr N` (the reject workflow runs
+  it in the production environment) writes the base branch version back over production. It
+  overwrites a config only while production still has the version the PR was built from; a newer
+  version is an `errors[]` `SYNC_CONFLICT` item (exit 1) and that config stays as it is: run
+  `sync drift` again and decide on the new PR. The write is `sync push --force` limited to those
+  configs (secret encryption, rows, `If-Match`). A config created in Keboola is not deleted and a
+  config deleted in Keboola is not restored (`NOT_FOUND` items): use `config delete` / `config
+  restore`. `reconcile` asks for confirmation unless `--yes` or `--json`.
+- **Combine** related Drift PRs with `sync drift-merge --pr N --pr M`: the configs of the others are
+  copied into the first PR's branch, the blocks are united, the others are closed with a link.
+  Refused (`SYNC_CONFLICT`) when one config carries two different base versions.
+
+Rules for an agent:
+
+- Run `sync drift` (no `--open-pr`) to answer "what changed in the UI". Never run `reconcile`
+  without a `--dry-run` and the user's explicit yes: it overwrites production.
+- `--json` keys of `sync drift`: `cascades[]` (`configs`, `authors`, `start`, `end`, `title`,
+  `pr`, `changes[]`), `prs[]` (`action` created / updated / unchanged / would_create /
+  would_update, `branch`, `url`, `configs`, `base_versions`), `errors[]`, `summary`.

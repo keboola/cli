@@ -8045,3 +8045,24 @@ request and revision history; the result shape is the same; `serve`'s
   re-read with `semantic-layer show` before repeating an edit.
 - `import --overwrite` and `promote` still use a whole-record `PUT`: they make the
   target equal to the source, so do not run them while someone edits the target.
+
+## `sync drift` / `reconcile` / `drift-merge`: what Drift PRs see and what they do not
+
+*(since vNEXT)*
+
+- `sync drift` measures drift against the CHECKED-OUT tree. Run it on the base branch
+  (`gitBranching.defaultBranch`, default `main`); `--open-pr` refuses anywhere else and with
+  uncommitted changes in the sync directory.
+- A config changed both in Keboola and in the tree (a merged PR not applied yet) is a
+  `DRIFT_CONFLICT` warning, never a Drift PR. Apply the base branch first.
+- The change times come from the configuration version history. When it cannot be read, the run
+  puts all drift into ONE Drift PR (`DRIFT_HISTORY_UNAVAILABLE`); a deleted config has no history
+  and joins the newest cascade.
+- A version whose change description starts `PR #N` (written by the apply workflow) is not drift.
+- A Drift PR body ends with a `<!-- kbagent-drift {...} -->` block. Never edit it by hand:
+  `reconcile --from-pr` and `drift-merge` read the configs and base versions from it.
+- `sync reconcile` overwrites production. It refuses a config whose production version differs
+  from the one the PR was built from (`SYNC_CONFLICT`), and it never deletes a config created in
+  Keboola nor restores one deleted there (`NOT_FOUND`).
+- `gh` missing or signed out is `GH_UNAVAILABLE` (exit 5). Without `--open-pr`, `sync drift`
+  only warns and does not join open PRs.

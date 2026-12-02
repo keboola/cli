@@ -1451,6 +1451,46 @@ kbagent sync clone --source DIR --target ALIAS --target-dir DIR [--bucket-map FI
 kbagent sync branch-link [--project ALIAS] (--branch-id ID | --branch-name NAME) [--directory DIR]
 kbagent sync branch-unlink [--directory DIR]
 kbagent sync branch-status [--directory DIR]
+kbagent sync drift [--project ALIAS] [--directory DIR] [--gap-minutes 60] [--open-pr] [--dry-run]
+kbagent sync reconcile [--project ALIAS] [--directory DIR] (--config COMPONENT_ID/CONFIG_ID ... | --from-pr N [--config ...]) [--dry-run] [--yes]
+kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]
+# sync drift / reconcile / drift-merge (#1065, code-first mode D2): filesystem-local, no serve route.
+#   drift (read; --open-pr is write via FLAG_ESCALATIONS, GitHub only): run on a checkout of the base
+#   branch (gitBranching.defaultBranch, default main). `sync diff` against production (branches[0]);
+#   remote_modified / remote_deleted configs, rows (counted on their config) and remote_only configs
+#   (kind remote_added) are drift; a `conflict` is a DRIFT_CONFLICT warning, never in a PR. Each
+#   drifted config's history (client list_config_versions, shared with #1068) gives the changes:
+#   versions newer than the open Drift PR's recorded version, else newer than the last commit of
+#   the config dir, else only the newest; versions whose changeDescription starts "PR #N" (the
+#   apply workflow, #1069) are not drift. Cascades (services/_drift_model.py): sorted by time, a gap
+#   >= --gap-minutes starts a new one, cascades sharing a config merge, a config already in an OPEN
+#   Drift PR joins it whatever the gap, the first new cascade joins the newest open Drift PR when it
+#   starts within the gap and that PR has no submitted review. A failed history read: one cascade
+#   for the run, warning DRIFT_HISTORY_UNAVAILABLE. --open-pr: refuses (CONFIG_ERROR) off the base
+#   branch or with uncommitted changes in the sync dir; needs gh signed in (GH_UNAVAILABLE, exit 5).
+#   It runs `sync pull --theirs --no-jobs --no-storage` on a scratch copy, then per cascade builds
+#   branch kbagent-drift/<UTC date>-<n> (or the joined PR's branch) in a temporary worktree,
+#   copies only that cascade's config dirs + manifest entries (services/_drift_tree.py), commits
+#   "drift: N change(s) by A (HH:MM-HH:MM UTC)", pushes, and opens (label kbagent-drift, created
+#   with --force) or edits the PR "Drift: N changes by A, B (HH:MM-HH:MM UTC)". Body = change table
+#   + `<!-- kbagent-drift {"configs","base_versions","last_change","changes"} -->`, the source of
+#   truth (base_versions = remote version the PR was built from). A failed git/gh step is an
+#   errors[] item GIT_COMMAND_FAILED, exit 1, other cascades still run. The base checkout is never
+#   written; Keboola is never written.
+#   reconcile (destructive): overwrites production with the base-branch files of the listed configs.
+#   --from-pr N reads configs + base_versions from the PR block (a --config outside it is
+#   INVALID_ARGUMENT); a production version other than the recorded one is an errors[] SYNC_CONFLICT
+#   item, exit 1 (without --from-pr the version read now is the precondition). It pushes a scratch
+#   copy holding only those configs, baselined to the current remote, with `sync push --force`
+#   (encryption, rows: remote-only rows deleted, deleted rows re-created; If-Match); the push's own
+#   listing is checked again, a config moved in between stops the push (SYNC_CONFLICT, nothing
+#   written). Configs added or deleted in Keboola are refused (NOT_FOUND), never deleted/restored.
+#   Prompt via _confirm_or_abort (--yes / --json skip); --dry-run prints the plan.
+#   drift-merge (write, GitHub only): copies the other PRs' configs into the first PR's branch
+#   (worktrees, no merge commit), commits "drift: merge Drift PR(s) ...", unites the blocks, edits the
+#   first PR, closes the others with a comment. A config with two different base versions is
+#   refused (SYNC_CONFLICT). New error codes: GH_UNAVAILABLE, GIT_COMMAND_FAILED. Version gate lives
+#   in gotchas.md.
 
 kbagent dev-portal identity add --alias A --username U [--password P | --password-stdin]
                                 [--role-hint vendor|admin] [--vendor V] [--portal-url URL]
