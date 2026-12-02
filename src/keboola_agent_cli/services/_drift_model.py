@@ -332,9 +332,17 @@ def render_body(block: DriftBlock) -> str:
     return "\n".join(lines)
 
 
-def block_for(cascade: Cascade, current_versions: dict[str, int | None]) -> DriftBlock:
-    """The block of ``cascade``'s PR: its old block (when it joins one) plus the new changes."""
-    old = cascade.pr.block if cascade.pr and cascade.pr.block else DriftBlock()
+def block_for(
+    cascade: Cascade,
+    current_versions: dict[str, int | None],
+    previous: DriftBlock | None = None,
+) -> DriftBlock:
+    """The block of ``cascade``'s PR: its old block plus the new changes.
+
+    The old block is the joined PR's, or ``previous`` (the block a reused
+    branch's last commit carries, when its PR was never opened).
+    """
+    old = previous or (cascade.pr.block if cascade.pr and cascade.pr.block else DriftBlock())
     configs = list(dict.fromkeys([*old.configs, *cascade.configs]))
     versions = dict(old.base_versions)
     for key in cascade.configs:

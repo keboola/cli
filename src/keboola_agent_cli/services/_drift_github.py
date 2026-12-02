@@ -221,6 +221,15 @@ class GitHub:
             data = {}
         return data
 
+    def has_pr(self, branch: str) -> bool:
+        """True when any PR (open, merged or closed) has ``branch`` as its head."""
+        out = self.run(["gh", "pr", "list", "--head", branch, "--state", "all", "--json", "number"])
+        return bool(_json_list(out))
+
+    def last_message(self, ref: str) -> str:
+        """Full message of the newest commit of ``ref``."""
+        return self.run(["git", "log", "-1", "--format=%B", ref])
+
     def ensure_label(self) -> None:
         """Create the ``kbagent-drift`` label, or leave the existing one as it is."""
         self.run(

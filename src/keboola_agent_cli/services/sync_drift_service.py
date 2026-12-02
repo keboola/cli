@@ -60,9 +60,17 @@ from ._drift_tree import AppliedConfigs, apply_configs, copy_tree, reconcile_tre
 from ._sync_project_guard import load_project_manifest
 from .base import BaseService, ClientFactory
 
-# A version the code-first apply workflow wrote (`sync push --change-description
-# "PR #N ..."`, #1069) came from git, so it is not drift.
-_APPLY_DESCRIPTION = re.compile(r"^\s*PR #\d+\b")
+# Change descriptions of the versions the code-first workflows write (`sync ci-init`
+# templates, sync/ci_templates.py, #1067): the apply workflow sends
+# `PR #N <sha> by <login>: <title>` (`sync push --change-description`, #1069) and the
+# manual deletions workflow `deletions approved by <actor> in run <url>`. Such a
+# version came from git, so it is not drift. Both workflows commit back, so the
+# last-commit cutoff is the primary rule; the prefixes catch what it misses.
+APPLY_DESCRIPTION = re.compile(r"^PR #\d+\b")
+DELETIONS_DESCRIPTION_PREFIX = "deletions approved by "
+# Drift branches whose PR was never opened that one run looks at (each costs a
+# fetch and a `gh pr list`).
+MAX_ORPHAN_BRANCHES = 50
 VERSION_PAGE_SIZE = 100
 BOT_NAME = "kbagent"
 BOT_EMAIL = "kbagent@users.noreply.github.com"
@@ -271,7 +279,7 @@ class SyncDriftService(BaseService):
             errors: list[dict[str, Any]] = []
             if options.open_pr and cascades and toplevel is not None:
                 prs, errors = self._publish(
-                    options, cascades, versions, gh, toplevel, base, sync, prod
+                    options, cascades, versions, gh, toplevel, base, sync, prod, open_prs
                 )
         result: dict[str, Any] = {
             "status": "dry_run" if options.dry_run and options.open_pr else "checked",
@@ -415,25 +423,39 @@ class SyncDriftService(BaseService):
         base: str,
         sync: Any,
         prod: int | None,
+        open_prs: list[OpenDriftPr],
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Write, commit, push and open or update one Drift PR per cascade."""
+        """Write, commit, push and open or update one Drift PR per cascade.
+
+        A new cascade whose configs a drift branch with no PR holds (an earlier
+        run pushed it, then failed to open the PR) reuses that branch.
+        """
         relative = options.project_root.resolve().relative_to(toplevel.resolve())
         today = self._clock().strftime("%Y-%m-%d")
         taken = set(gh.local_branches(f"{DRIFT_BRANCH_PREFIX}{today}-*"))
         taken |= set(gh.remote_branches(f"{DRIFT_BRANCH_PREFIX}{today}-*"))
         prs: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
-        plans: list[tuple[Cascade, str, DriftBlock]] = []
+        orphans = _orphan_branches(
+            gh, open_prs, {k for c in cascades if not c.pr for k in c.configs}
+        )
+        plans: list[tuple[Cascade, str, DriftBlock, bool]] = []
         for cascade in cascades:
-            block = block_for(cascade, versions)
-            if cascade.pr is not None:
-                branch = cascade.pr.branch
+            reused = None
+            if cascade.pr is None:
+                reused = next((orphans.pop(k) for k in cascade.configs if k in orphans), None)
+            if reused is not None:
+                branch, previous = reused
+                orphans = {k: v for k, v in orphans.items() if v[0] != branch}
+                block = block_for(cascade, versions, previous)
+            elif cascade.pr is not None:
+                branch, block = cascade.pr.branch, block_for(cascade, versions)
             else:
-                branch = _next_branch(today, taken)
+                branch, block = _next_branch(today, taken), block_for(cascade, versions)
                 taken.add(branch)
-            plans.append((cascade, branch, block))
+            plans.append((cascade, branch, block, reused is not None))
         if options.dry_run:
-            for cascade, branch, block in plans:
+            for cascade, branch, block, _ in plans:
                 prs.append(
                     _pr_item(
                         cascade, branch, block, "would_update" if cascade.pr else "would_create"
@@ -452,14 +474,14 @@ class SyncDriftService(BaseService):
                 no_storage=True,
                 branch_override=prod,
             )
-            for cascade, branch, block in plans:
+            for cascade, branch, block, reuse in plans:
                 try:
                     if cascade.pr is None and not label_ready:
                         gh.ensure_label()
                         label_ready = True
                     prs.append(
                         self._publish_one(
-                            gh, cascade, branch, block, pulled, relative, base, scratch
+                            gh, cascade, branch, block, pulled, relative, base, scratch, reuse
                         )
                     )
                 except KeboolaApiError as exc:
@@ -484,16 +506,20 @@ class SyncDriftService(BaseService):
         relative: Path,
         base: str,
         scratch: Path,
+        reuse: bool = False,
     ) -> dict[str, Any]:
         worktree = scratch / f"wt-{branch.replace('/', '-')}"
-        if cascade.pr is not None:
+        if cascade.pr is not None or reuse:
             gh.run(["git", "fetch", "origin", f"refs/heads/{branch}:refs/remotes/origin/{branch}"])
             gh.run(["git", "worktree", "add", "--detach", str(worktree), f"origin/{branch}"])
         else:
             gh.run(["git", "worktree", "add", "--detach", str(worktree), "HEAD"])
         try:
             applied = apply_configs(pulled, worktree / relative, cascade.configs)
-            committed = self._commit(gh, worktree, relative, commit_message(cascade.changes))
+            # The block rides in the commit message too: a branch whose PR could not be
+            # opened is found again by it on the next run.
+            message = f"{commit_message(cascade.changes)}\n\n{block.render()}"
+            committed = self._commit(gh, worktree, relative, message)
             if committed:
                 gh.run(["git", "push", "origin", f"HEAD:refs/heads/{branch}"], cwd=worktree)
         finally:
@@ -505,7 +531,7 @@ class SyncDriftService(BaseService):
             gh.edit_pr(cascade.pr.number, title=title, body_file=body_file)
             item = _pr_item(cascade, branch, block, "updated")
             item.update(pr=cascade.pr.number, url=cascade.pr.url)
-        elif not committed:
+        elif not committed and not reuse:
             item = _pr_item(cascade, branch, block, "unchanged")
         else:
             url = gh.create_pr(base=base, branch=branch, title=title, body_file=body_file)
@@ -696,7 +722,10 @@ class SyncDriftService(BaseService):
                     finally:
                         gh.ok(["git", "worktree", "remove", "--force", str(other_wt)])
                 listed = ", ".join(f"#{n}" for n in others)
-                message = f"{DRIFT_COMMIT_PREFIX} merge Drift PR(s) {listed} into #{target}"
+                message = (
+                    f"{DRIFT_COMMIT_PREFIX} merge Drift PR(s) {listed} into #{target}\n\n"
+                    f"{merged.render()}"
+                )
                 if self._commit(gh, target_wt, relative, message):
                     gh.run(
                         ["git", "push", "origin", f"HEAD:refs/heads/{branches[target]}"],
@@ -724,6 +753,12 @@ def _scratch(prefix: str) -> Iterator[Path]:
         yield path
     finally:
         shutil.rmtree(path, ignore_errors=True)
+
+
+def git_originated(description: Any) -> bool:
+    """True for a change description a code-first workflow writes (not drift)."""
+    text = str(description or "").lstrip()
+    return bool(APPLY_DESCRIPTION.match(text)) or text.startswith(DELETIONS_DESCRIPTION_PREFIX)
 
 
 def _int(value: Any) -> int | None:
@@ -800,7 +835,7 @@ def _new_versions(
                 continue
         elif picked:
             break  # no cutoff: only the newest version
-        if _APPLY_DESCRIPTION.match(str(version.get("changeDescription") or "")):
+        if git_originated(version.get("changeDescription")):
             continue
         picked.append(version)
     return picked
@@ -825,6 +860,32 @@ def _same_recorded(pr: OpenDriftPr, key: str, version: int | None) -> bool:
     return bool(
         pr.block and key in pr.block.base_versions and pr.block.base_versions[key] == version
     )
+
+
+def _orphan_branches(
+    gh: GitHub, open_prs: list[OpenDriftPr], wanted: set[str]
+) -> dict[str, tuple[str, DriftBlock]]:
+    """Drift branches with no PR at all whose last commit's block names a ``wanted`` config.
+
+    ``config key -> (branch, block)``. A branch of a merged or closed PR is not
+    reused (``gh pr list --head --state all``).
+    """
+    if not wanted:
+        return {}
+    owned = {pr.branch for pr in open_prs}
+    found: dict[str, tuple[str, DriftBlock]] = {}
+    candidates = [b for b in gh.remote_branches(f"{DRIFT_BRANCH_PREFIX}*") if b not in owned]
+    for branch in sorted(candidates)[:MAX_ORPHAN_BRANCHES]:
+        gh.run(["git", "fetch", "origin", f"refs/heads/{branch}:refs/remotes/origin/{branch}"])
+        try:
+            block = DriftBlock.parse(gh.last_message(f"refs/remotes/origin/{branch}"))
+        except ValueError:
+            continue
+        if block is None or not wanted & set(block.configs) or gh.has_pr(branch):
+            continue
+        for key in block.configs:
+            found.setdefault(key, (branch, block))
+    return found
 
 
 def _next_branch(today: str, taken: set[str]) -> str:

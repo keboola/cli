@@ -1461,8 +1461,8 @@ kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]
 #   (kind remote_added) are drift; a `conflict` is a DRIFT_CONFLICT warning, never in a PR. Each
 #   drifted config's history (client list_config_versions, shared with #1068) gives the changes:
 #   versions newer than the open Drift PR's recorded version, else newer than the last commit of
-#   the config dir, else only the newest; versions whose changeDescription starts "PR #N" (the
-#   apply workflow, #1069) are not drift. Cascades (services/_drift_model.py): sorted by time, a gap
+#   the config dir, else only the newest; versions whose changeDescription starts "PR #N " (apply
+#   workflow, #1069) or "deletions approved by " (deletions workflow, #1067) are not drift. Cascades (services/_drift_model.py): sorted by time, a gap
 #   >= --gap-minutes starts a new one, cascades sharing a config merge, a config already in an OPEN
 #   Drift PR joins it whatever the gap, the first new cascade joins the newest open Drift PR when it
 #   starts within the gap and that PR has no submitted review. A failed history read: one cascade
@@ -1475,7 +1475,9 @@ kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]
 #   with --force) or edits the PR "Drift: N changes by A, B (HH:MM-HH:MM UTC)". Body = change table
 #   + `<!-- kbagent-drift {"configs","base_versions","last_change","changes"} -->`, the source of
 #   truth (base_versions = remote version the PR was built from). A failed git/gh step is an
-#   errors[] item GIT_COMMAND_FAILED, exit 1, other cascades still run. The base checkout is never
+#   errors[] item GIT_COMMAND_FAILED, exit 1, other cascades still run. The block also rides in
+#   the commit message, so a branch pushed without a PR is reused by the next run (a branch with
+#   a merged or closed PR never is). The base checkout is never
 #   written; Keboola is never written.
 #   reconcile (destructive): overwrites production with the base-branch files of the listed configs.
 #   --from-pr N reads configs + base_versions from the PR block (a --config outside it is

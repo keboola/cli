@@ -44,6 +44,8 @@ from keboola_agent_cli.services.sync_drift_service import (
     ReconcileOptions,
     SyncDriftService,
     _GuardedClient,
+    _new_versions,
+    git_originated,
 )
 from keboola_agent_cli.sync.config_format import api_config_to_local, api_row_to_local
 from keboola_agent_cli.sync.diff_engine import config_hash
@@ -261,7 +263,9 @@ class FakeGh:
         prs: list[dict[str, Any]] | None = None,
         views: dict[int, dict[str, Any]] | None = None,
         auth_ok: bool = True,
+        fail_create: bool = False,
     ) -> None:
+        self.fail_create = fail_create
         self.calls: list[list[str]] = []
         self.prs = prs or []
         self.views = views or {}
@@ -283,6 +287,8 @@ class FakeGh:
         if args[1:3] == ["pr", "view"]:
             return _completed(args, out=json.dumps(self.views[int(args[3])]))
         if args[1:3] == ["pr", "create"]:
+            if self.fail_create:
+                return _completed(args, 1, err="GraphQL: was submitted too quickly")
             return _completed(args, out="https://github.com/acme/kbc/pull/77\n")
         return _completed(args)
 
@@ -812,6 +818,63 @@ class TestDrift:
         _git(repo, "fetch", "-q", "origin")
         subject = _git(repo, "log", "-1", "--format=%s", "origin/kbagent-drift/2026-12-02-1")
         assert subject.startswith("drift: 2 change(s)")
+
+    def test_branch_whose_pr_was_not_opened_is_reused(self, repo: Path, tmp_path: Path) -> None:
+        # Run 1: both branches are pushed, opening the PRs fails.
+        failing = FakeGh(fail_create=True)
+        first = _service(tmp_path / "run1", _client(), FakeSync(), failing).drift(
+            DriftOptions(project_root=repo / "kbc", alias="prod", open_pr=True)
+        )
+        assert [e["error_code"] for e in first["errors"]] == ["GIT_COMMAND_FAILED"] * 2
+        # Run 2: the same drift finds those branches by the block in their last commit.
+        gh = FakeGh()
+        second = _service(tmp_path / "run2", _client(), FakeSync(), gh).drift(
+            DriftOptions(project_root=repo / "kbc", alias="prod", open_pr=True)
+        )
+        assert second["errors"] == []
+        assert [(p["action"], p["branch"]) for p in second["prs"]] == [
+            ("created", "kbagent-drift/2026-12-03-1"),
+            ("created", "kbagent-drift/2026-12-03-2"),
+        ]
+        assert [p["committed"] for p in second["prs"]] == [False, False]
+        heads = _git(repo, "ls-remote", "--heads", "origin")
+        assert "kbagent-drift/2026-12-03-3" not in heads
+        assert len(gh.made("pr", "list", "--head")) == 2
+
+    def test_branch_of_a_closed_pr_is_not_reused(self, repo: Path, tmp_path: Path) -> None:
+        _service(tmp_path / "run1", _client(), FakeSync(), FakeGh(fail_create=True)).drift(
+            DriftOptions(project_root=repo / "kbc", alias="prod", open_pr=True)
+        )
+        # Every `gh pr list` (open drift PRs and --head lookups) answers with a closed PR.
+        closed = FakeGh(prs=[{"number": 9, "headRefName": "x", "body": "", "reviews": []}])
+        result = _service(tmp_path / "run2", _client(), FakeSync(), closed).drift(
+            DriftOptions(project_root=repo / "kbc", alias="prod", open_pr=True, dry_run=True)
+        )
+        assert [p["branch"] for p in result["prs"]] == [
+            "kbagent-drift/2026-12-03-3",
+            "kbagent-drift/2026-12-03-4",
+        ]
+
+
+class TestGitOriginatedVersions:
+    @pytest.mark.parametrize(
+        "description",
+        [
+            "PR #12 abc1234 by dev: add orders extractor",
+            "deletions approved by octocat in run https://github.com/acme/kbc/actions/runs/1",
+        ],
+    )
+    def test_workflow_versions_are_not_drift(self, description: str) -> None:
+        assert git_originated(description)
+        history = [
+            _version(5, "2026-12-03T10:00:00+0000", "CI", description),
+            _version(4, "2026-12-03T09:00:00+0000", "Alice", "edited in UI"),
+        ]
+        assert [v["version"] for v in _new_versions(history, 3, None)] == [4]
+
+    @pytest.mark.parametrize("description", ["", "edited in UI", "see PR #12", "deletions"])
+    def test_other_descriptions_are_drift(self, description: str) -> None:
+        assert not git_originated(description)
 
 
 # ---------------------------------------------------------------------------

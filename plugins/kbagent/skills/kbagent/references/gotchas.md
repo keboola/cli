@@ -8058,7 +8058,10 @@ request and revision history; the result shape is the same; `serve`'s
 - The change times come from the configuration version history. When it cannot be read, the run
   puts all drift into ONE Drift PR (`DRIFT_HISTORY_UNAVAILABLE`); a deleted config has no history
   and joins the newest cascade.
-- A version whose change description starts `PR #N` (written by the apply workflow) is not drift.
+- A version whose change description starts `PR #N ` (apply workflow) or `deletions approved by `
+  (deletions workflow) is not drift; nor is a version older than the config directory's last commit.
+- A drift branch pushed without a PR (opening the PR failed) is reused by the next run, found by the
+  block in its last commit message; a branch whose PR was merged or closed is never reused.
 - A Drift PR body ends with a `<!-- kbagent-drift {...} -->` block. Never edit it by hand:
   `reconcile --from-pr` and `drift-merge` read the configs and base versions from it.
 - `sync reconcile` overwrites production. It refuses a config whose production version differs

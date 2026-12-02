@@ -35,8 +35,10 @@ How changes become PRs:
   (`remote_deleted`) and a config created in Keboola (`remote_added`) are drift. A config that
   changed on BOTH sides (`conflict`) is a `DRIFT_CONFLICT` warning and never goes into a PR.
 - Each drifted config's version history gives the changes: version, author
-  (`creatorToken.description`), time and change description. A version written by the apply
-  workflow (change description `PR #N ...`) is not drift.
+  (`creatorToken.description`), time and change description. Versions older than the last
+  commit of the config's directory are not drift; neither is a version a code-first workflow wrote
+  (change description starting `PR #N ` from the apply workflow or `deletions approved by ` from
+  the deletions workflow).
 - Cascades: changes sorted by time; one 60 minutes or more (`--gap-minutes`) after the previous one
   starts a new cascade. One cascade = one Drift PR.
 - A config already in an OPEN Drift PR joins that PR whatever the gap (two PRs must not write one
@@ -60,7 +62,9 @@ What `--open-pr` does:
   `<!-- kbagent-drift {"configs": [...], "base_versions": {...}, ...} -->`. The block is the source
   of truth: `base_versions` are the remote versions the PR was built from. Do not edit it.
 - A failed git or `gh` step of one cascade is an `errors[]` item (`GIT_COMMAND_FAILED`, exit 1);
-  the other cascades still run. Run the command again: it finds the open PRs and continues.
+  the other cascades still run. Run the command again: it finds the open PRs and continues. A
+  branch that was pushed but whose PR could not be opened is reused (its last commit carries the
+  same block), so no second branch is created for those configs.
 
 Accept or reject:
 
