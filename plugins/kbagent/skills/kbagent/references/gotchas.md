@@ -7993,6 +7993,26 @@ production and `--branch 0` stay `null`. The `--dry-run` body of `data-app
 create` shows the same string. On an older version, create the app in
 production or in the Keboola UI.
 
+## `sync pull` can snapshot triggers, notifications and tokens, read-only (`syncState`)
+
+*(since vNEXT)* With `"syncState": true` in the manifest (`sync init --with-state`,
+or `--adopt-existing --with-state`) a pull writes `state/table-triggers.json`,
+`state/notifications.json` and `state/tokens.json`. Details:
+`code-first-workflow.md` > "What git does not govern".
+
+- **They are not desired state.** Editing a file and pushing does nothing;
+  `sync push` never reads `state/`. `sync status` / `sync diff` list the files
+  under `not_governed`. Change the object with `notification` / `token`
+  commands or the UI, then pull.
+- **Webhook URLs are fingerprinted** (`url_scheme`, `url_host`, `url_sha256`),
+  never stored; to see which URL a subscription uses, run
+  `kbagent notification detail`.
+- **A 403 on a source is a warning, not an error**: `STATE_SNAPSHOT_SKIPPED`
+  in `warnings[]` names the file, which keeps its previous content. Do not read
+  an unchanged `state/tokens.json` as "no token changed" when that warning is
+  present.
+- **Triggers are production only**, also in a dev-branch pull.
+
 ## `--import-method` chooses how a Snowflake import writes the table
 
 *(since vNEXT)*

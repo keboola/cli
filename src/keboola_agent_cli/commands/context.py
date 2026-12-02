@@ -2447,6 +2447,12 @@ remain branch-aware because modifying a dev branch is the expected intent.
     the next pull drop the entries as "ignored", except a locally edited workspace, which
     pull (also --force) keeps and reports as "skipped" (only --theirs deletes it). An
     ignoredComponents entry wins.
+    --with-state (#1065) sets "syncState": true (with --adopt-existing: turns it on). Every
+    pull then writes READ-ONLY snapshots state/table-triggers.json (production only),
+    state/notifications.json and state/tokens.json -- no token value, a webhook URL is
+    stored as url_scheme + url_host + url_sha256. Push never applies them; sync status /
+    sync diff list them under not_governed. A failing source (403 on tokens) keeps its old
+    file and adds a STATE_SNAPSHOT_SKIPPED warning; pull --no-state skips them for one run.
 
   sync pull
     Download configs as local files. Idempotent, protects local modifications.

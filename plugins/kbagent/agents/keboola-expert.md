@@ -353,7 +353,9 @@ its absence is NOT a promise the entry is version-independent (see §1 Rule 6).
   <= 0.90.1 delete-dir-then-push still deletes such a config in production.
   `"syncWorkspaces": true` (0.96.1+) syncs shared SQL workspaces; a `push
   --force` delete also deletes their SQL editor sessions -- `--dry-run --force`
-  first. gotchas.md.
+  first. gotchas.md. `"syncState": true` (vNEXT+, `sync init --with-state`):
+  pull writes READ-ONLY `state/*.json` (triggers, notifications, tokens); push
+  never applies them -- change those via their own commands.
 - **Native types**: `--column amount:NUMBER(18,2)` passes through; `BOOLEAN`
   defaults must be lowercase; `INTEGER(10)` is invalid (use `NUMBER(3,0)`);
   `--not-null-column` / `--default` must name a defined `--column`. In a dev branch
