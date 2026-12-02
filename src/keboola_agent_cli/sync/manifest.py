@@ -241,6 +241,10 @@ class Manifest(BaseModel):
     # this tree. kbagent-only: ``kbc`` ignores unknown manifest keys on load.
     # ``save_manifest`` writes the key only while it is true.
     sync_workspaces: bool = Field(default=False, alias="syncWorkspaces")
+    # Opt-in (#1065): ``sync pull`` writes read-only snapshots of table
+    # triggers, notification subscriptions and tokens under ``state/``.
+    # Written only while true, like ``syncWorkspaces``.
+    sync_state: bool = Field(default=False, alias="syncState")
     branches: list[ManifestBranch] = Field(default_factory=list)
     configurations: list[ManifestConfiguration] = Field(default_factory=list)
     # kbagent-only (#827): directories a pull has not finished deleting.
@@ -316,8 +320,8 @@ def save_manifest(project_root: Path, manifest: Manifest) -> None:
     """Save *manifest* to .keboola/manifest.json.
 
     Uses ``by_alias=True`` so all keys are written in camelCase,
-    matching the format expected by the Go CLI. ``syncWorkspaces`` is left
-    out while false and ``pendingRemovals`` while empty, so a tree that never
+    matching the format expected by the Go CLI. ``syncWorkspaces`` and
+    ``syncState`` are left out while false and ``pendingRemovals`` while empty, so a tree that never
     used them keeps its manifest as it was.
     """
     keboola_dir = project_root / KEBOOLA_DIR_NAME
@@ -327,6 +331,8 @@ def save_manifest(project_root: Path, manifest: Manifest) -> None:
     payload = manifest.model_dump(mode="json", by_alias=True)
     if not manifest.sync_workspaces:
         payload.pop("syncWorkspaces", None)
+    if not manifest.sync_state:
+        payload.pop("syncState", None)
     if not manifest.pending_removals:
         payload.pop("pendingRemovals", None)
     data = (json.dumps(payload, indent=4, ensure_ascii=False) + "\n").encode("utf-8")

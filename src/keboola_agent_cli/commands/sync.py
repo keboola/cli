@@ -9,9 +9,7 @@ from typing import Any
 
 import typer
 
-from ..constants import SYNC_ORPHAN_PREVIEW_LIMIT
 from ..errors import ConfigError, ErrorCode, KeboolaApiError, SyncConflictError, SyncInitError
-from ..sync.branch_scope import REASON_PROMOTED
 from ._all_projects import FANOUT_ONE_PROJECT_HELP
 from ._helpers import (
     BRANCH_ONE_PROJECT_MESSAGE,
@@ -26,7 +24,14 @@ from ._helpers import (
 )
 from ._project_ref import PROJECT_HELP
 from ._sync_clone_render import clone_summary, clone_total, print_clone_result
-from ._sync_diff_render import covered_suffix, has_remote_only, print_moves, print_remote_only_rows
+from ._sync_diff_render import (
+    covered_suffix,
+    format_never_fetched,
+    format_orphaned,
+    has_remote_only,
+    print_moves,
+    print_remote_only_rows,
+)
 from ._sync_errors import sync_errors
 from ._sync_push_render import (
     REMOTE_CHANGE_LABELS,
@@ -38,6 +43,11 @@ from ._sync_push_render import (
     push_skips_one_liner,
     push_summary,
     push_total,
+)
+from ._sync_state_render import (
+    emit_state_warnings,
+    print_not_governed,
+    print_state_written,
 )
 
 sync_app = typer.Typer(help="Sync project configurations with local filesystem")
@@ -127,6 +137,12 @@ def sync_init(
     with_workspaces: bool = typer.Option(
         False, "--with-workspaces", help="Also sync shared SQL workspaces (keboola.sandboxes)."
     ),
+    with_state: bool = typer.Option(
+        False,
+        "--with-state",
+        help="Pull also writes read-only snapshots of table triggers, notifications "
+        "and tokens under state/ (never pushed).",
+    ),
 ) -> None:
     """Initialize a sync working directory for a Keboola project.
 
@@ -140,6 +156,12 @@ def sync_init(
     Use --with-workspaces to set syncWorkspaces in the manifest: pull, diff,
     push and clone then also handle shared SQL workspaces. With --adopt-existing
     it turns the key on in an existing manifest.
+
+    Use --with-state to set syncState in the manifest: every pull then writes
+    read-only JSON snapshots of table triggers (production only), notification
+    subscriptions and Storage tokens under state/, so a change made outside git
+    shows up as a git diff. Push never applies them. With --adopt-existing it
+    turns the key on in an existing manifest.
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "sync_service")
@@ -152,6 +174,7 @@ def sync_init(
             git_branching=git_branching,
             adopt_existing=adopt_existing,
             sync_workspaces=with_workspaces,
+            sync_state=with_state,
         )
     except ConfigError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
@@ -182,6 +205,8 @@ def sync_init(
             formatter.console.print(
                 f"  Git-branching: enabled (default branch: {result['default_branch']})"
             )
+        if result.get("sync_state"):
+            formatter.console.print("  State snapshots: enabled (state/, read-only)")
         for f in result["files_created"]:
             formatter.console.print(f"  Created: {f}")
 
@@ -206,7 +231,10 @@ def _format_pull_result(formatter: Any, result: dict) -> None:
 
     storage = result.get("storage", {})
     jobs_written = result.get("jobs_written", 0)
-    has_extra = bool(storage.get("buckets") or storage.get("tables") or jobs_written)
+    state_written = (result.get("state") or {}).get("written")
+    has_extra = bool(
+        storage.get("buckets") or storage.get("tables") or jobs_written or state_written
+    )
     # Row-only refetches (e.g. `pull --theirs` restoring an edited row file)
     # produce no config-level detail entries but DO write files -- do not
     # report "Already up to date" when anything was written.
@@ -239,6 +267,7 @@ def _format_pull_result(formatter: Any, result: dict) -> None:
             formatter.console.print(f"  Samples: {storage['samples']} tables")
         if jobs_written:
             formatter.console.print(f"  Jobs: {jobs_written} configs with job history")
+        print_state_written(formatter, result)
 
     if renamed_cfgs:
         formatter.console.print(f"  [magenta]Renamed or moved ({len(renamed_cfgs)}):[/magenta]")
@@ -275,55 +304,6 @@ def _format_pull_result(formatter: Any, result: dict) -> None:
             formatter.console.print(f"    ! {d['component_id']}/{d['config_name']}")
 
 
-def _format_never_fetched(formatter: Any, never_fetched: list[dict]) -> None:
-    """Warn about manifest entries that were registered but never materialized."""
-    if not never_fetched:
-        return
-    formatter.console.print(
-        f"\n  [yellow]Warning: {len(never_fetched)} manifest entr"
-        f"{'y was' if len(never_fetched) == 1 else 'ies were'} registered but "
-        f"never fetched (no local files). They are excluded from push planning "
-        f"-- run 'kbagent sync pull' to materialize them:[/yellow]"
-    )
-    for item in never_fetched:
-        formatter.console.print(
-            f"    ? {item.get('component_id')}/{item.get('config_id')}  "
-            f"[dim]{item.get('path', '')}[/dim]"
-        )
-
-
-def _format_orphaned(formatter: Any, orphaned: list[dict]) -> None:
-    """Warn about configs excluded because they belong to another branch's tree.
-
-    ``sync pull --branch <dev>`` re-targets the whole manifest, so this list is
-    project-sized in the case that matters (issue #649) -- print a preview and
-    collapse the tail into a count.
-    """
-    promoted = [item for item in orphaned if item.get("reason") == REASON_PROMOTED]
-    if promoted:
-        formatter.console.print(
-            f"\n  [dim]{len(promoted)} config dir(s) of this tree are also tracked on the "
-            f"branch they were promoted to with 'sync push --branch'; nothing to do.[/dim]"
-        )
-    orphaned = [item for item in orphaned if item.get("reason") != REASON_PROMOTED]
-    if not orphaned:
-        return
-    formatter.console.print(
-        f"\n  [yellow]Warning: {len(orphaned)} config(s) belong to a different branch "
-        f"than the one being synced. They are excluded from the diff and from push "
-        f"planning -- run 'kbagent sync pull' to re-target the manifest to this "
-        f"branch, or remove the stale directory:[/yellow]"
-    )
-    for item in orphaned[:SYNC_ORPHAN_PREVIEW_LIMIT]:
-        formatter.console.print(
-            f"    ? {item.get('component_id')}/{item.get('config_id')}  "
-            f"[dim]{item.get('path', '')} -- {item.get('hint', '')}[/dim]"
-        )
-    remaining = len(orphaned) - SYNC_ORPHAN_PREVIEW_LIMIT
-    if remaining > 0:
-        formatter.console.print(f"    [dim]... and {remaining} more[/dim]")
-
-
 def _format_diff_result(formatter: Any, result: dict) -> None:
     """Format a single-project diff result for human output."""
     changes = result["changes"]
@@ -335,8 +315,8 @@ def _format_diff_result(formatter: Any, result: dict) -> None:
 
     if not changes and not has_remote_only(result):
         if never_fetched or orphaned:
-            _format_never_fetched(formatter, never_fetched)
-            _format_orphaned(formatter, orphaned)
+            format_never_fetched(formatter, never_fetched)
+            format_orphaned(formatter, orphaned)
         else:
             formatter.console.print("[green]No differences.[/green]")
         return
@@ -365,8 +345,8 @@ def _format_diff_result(formatter: Any, result: dict) -> None:
     if remote_only:
         formatter.console.print(f"  {len(remote_only)} new remote-only config(s)")
     print_remote_only_rows(formatter, result)
-    _format_never_fetched(formatter, never_fetched)
-    _format_orphaned(formatter, orphaned)
+    format_never_fetched(formatter, never_fetched)
+    format_orphaned(formatter, orphaned)
 
 
 def _format_conflict_list(formatter: Any, conflicts: list[dict[str, str]]) -> None:
@@ -393,15 +373,15 @@ def _format_push_result(formatter: Any, result: dict) -> None:
     if status == "no_changes":
         formatter.console.print("  No changes to push.")
         print_push_skips(formatter, result)
-        _format_never_fetched(formatter, result.get("never_fetched", []))
-        _format_orphaned(formatter, result.get("orphaned", []))
+        format_never_fetched(formatter, result.get("never_fetched", []))
+        format_orphaned(formatter, result.get("orphaned", []))
         return
     if status == "dry_run":
         formatter.console.print(f"  {dry_run_line(result)}")
         print_dry_run_refusals(formatter, result)
         print_push_skips(formatter, result)
-        _format_never_fetched(formatter, result.get("never_fetched", []))
-        _format_orphaned(formatter, result.get("orphaned", []))
+        format_never_fetched(formatter, result.get("never_fetched", []))
+        format_orphaned(formatter, result.get("orphaned", []))
         return
     errors = result.get("errors", [])
     failed = f", [red]{len(errors)} failed[/red]" if errors else ""
@@ -415,8 +395,8 @@ def _format_push_result(formatter: Any, result: dict) -> None:
             f"{err['change_type']} {err['component_id']}/{err['config_id']}", err["message"]
         )
     print_push_skips(formatter, result)
-    _format_never_fetched(formatter, result.get("never_fetched", []))
-    _format_orphaned(formatter, result.get("orphaned", []))
+    format_never_fetched(formatter, result.get("never_fetched", []))
+    format_orphaned(formatter, result.get("orphaned", []))
     # Show name drift warnings
     drift_warnings = result.get("name_drift_warnings", [])
     if drift_warnings:
@@ -548,6 +528,7 @@ def _finish_all_projects(
 ) -> None:
     """End an ``--all-projects`` run: per-project lines, then one headline (HO2)."""
     emit_companion_warnings(formatter, data)
+    emit_state_warnings(formatter, data)
     summary = data["summary"]
     finish_items(
         formatter,
@@ -617,6 +598,11 @@ def sync_pull(
         "--no-storage",
         help="Skip downloading storage bucket/table metadata",
     ),
+    no_state: bool = typer.Option(
+        False,
+        "--no-state",
+        help="Skip the state/ snapshots of a syncState tree for this run",
+    ),
     no_jobs: bool = typer.Option(
         False,
         "--no-jobs",
@@ -683,6 +669,7 @@ def sync_pull(
                 sample_limit=sample_limit,
                 max_samples=max_samples,
                 theirs=theirs,
+                no_state=no_state,
             )
         except ConfigError as exc:
             formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
@@ -710,6 +697,7 @@ def sync_pull(
             max_samples=max_samples,
             branch_override=branch,
             theirs=theirs,
+            no_state=no_state,
         )
     except SyncInitError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.INIT_ERROR)
@@ -735,6 +723,7 @@ def sync_pull(
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
     emit_companion_warnings(formatter, result)
+    emit_state_warnings(formatter, result)
     if formatter.json_mode:
         formatter.output(result)
     else:
@@ -780,7 +769,7 @@ def sync_status(
                 f"[dim]Local check only -- run 'kbagent sync diff --project "
                 f"<alias>' to compare against the remote.[/dim]"
             )
-            _format_never_fetched(formatter, result.get("never_fetched", []))
+            format_never_fetched(formatter, result.get("never_fetched", []))
         else:
             if modified:
                 formatter.console.print(f"\n[yellow]Modified ({len(modified)}):[/yellow]")
@@ -797,13 +786,14 @@ def sync_status(
                 for d in deleted:
                     formatter.console.print(f"  D {d['path']}")
 
-            _format_never_fetched(formatter, result.get("never_fetched", []))
+            format_never_fetched(formatter, result.get("never_fetched", []))
 
             formatter.console.print(
                 f"\n{len(modified)} modified, {len(added)} added, "
                 f"{len(deleted)} deleted, {unchanged} unchanged"
             )
 
+        print_not_governed(formatter, result)
         # Plaintext secret warning -- independent of local change state (issue #378).
         if secret_warnings:
             formatter.console.print(
@@ -927,11 +917,12 @@ def _render_diff_result(formatter: Any, result: dict[str, Any]) -> None:
     summary = result["summary"]
     remote_only = result.get("remote_only", [])
     print_moves(formatter, result)  # before the clean-state return (#792 I)
+    print_not_governed(formatter, result)
 
     if not changes and not has_remote_only(result):
         if result.get("never_fetched") or result.get("orphaned"):
-            _format_never_fetched(formatter, result.get("never_fetched", []))
-            _format_orphaned(formatter, result.get("orphaned", []))
+            format_never_fetched(formatter, result.get("never_fetched", []))
+            format_orphaned(formatter, result.get("orphaned", []))
         elif not result.get("errors"):
             formatter.console.print(
                 "[green]No differences found.[/green] Local and remote are in sync."
@@ -1014,8 +1005,8 @@ def _render_diff_result(formatter: Any, result: dict[str, Any]) -> None:
             formatter.console.print(f"  [cyan]+ NEW {cfg['component_id']}/{name}[/cyan]")
 
     print_remote_only_rows(formatter, result)
-    _format_never_fetched(formatter, result.get("never_fetched", []))
-    _format_orphaned(formatter, result.get("orphaned", []))
+    format_never_fetched(formatter, result.get("never_fetched", []))
+    format_orphaned(formatter, result.get("orphaned", []))
 
 
 @sync_app.command("push")
@@ -1164,8 +1155,8 @@ def _render_push_result(formatter: Any, result: dict[str, Any]) -> None:
     if status == "no_changes":
         print_dry_run_refusals(formatter, result)  # files held back (SYNC_LOCAL_FILE_INVALID)
         print_push_skips(formatter, result)
-        _format_never_fetched(formatter, result.get("never_fetched", []))
-        _format_orphaned(formatter, result.get("orphaned", []))
+        format_never_fetched(formatter, result.get("never_fetched", []))
+        format_orphaned(formatter, result.get("orphaned", []))
         return
 
     if status == "dry_run":
@@ -1177,15 +1168,15 @@ def _render_push_result(formatter: Any, result: dict[str, Any]) -> None:
             )
         print_dry_run_refusals(formatter, result)
         print_push_skips(formatter, result)
-        _format_never_fetched(formatter, result.get("never_fetched", []))
-        _format_orphaned(formatter, result.get("orphaned", []))
+        format_never_fetched(formatter, result.get("never_fetched", []))
+        format_orphaned(formatter, result.get("orphaned", []))
         return
 
     # The headline (`Success:` or `Failed: N of M`) follows these lines (HO2).
     errors = result.get("errors", [])
     print_push_skips(formatter, result)
-    _format_never_fetched(formatter, result.get("never_fetched", []))
-    _format_orphaned(formatter, result.get("orphaned", []))
+    format_never_fetched(formatter, result.get("never_fetched", []))
+    format_orphaned(formatter, result.get("orphaned", []))
     for change in result.get("pushed_details", []):
         label = _change_label(change)
         action = change["change_type"].upper()
