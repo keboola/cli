@@ -8045,3 +8045,25 @@ request and revision history; the result shape is the same; `serve`'s
   re-read with `semantic-layer show` before repeating an edit.
 - `import --overwrite` and `promote` still use a whole-record `PUT`: they make the
   target equal to the source, so do not run them while someone edits the target.
+
+## `sync push --change-description` and `--activate-schedules`
+
+*(since vNEXT)*
+
+- **`--change-description TEXT` / `--change-description-file PATH`** stamps every config and
+  row version that push creates or updates (the later link fixes too) with the text, for
+  example `PR #42 abc1234 by jane: ...`. Without it nothing changes: the fixed
+  "Updated via kbagent sync push" texts stay and creates send none. Over 65,535 bytes is cut
+  (start kept). Blank text, an empty file or both options at once: `INVALID_ARGUMENT`, exit 2.
+- **A schedule pushed from git does not fire by itself.** Writing a `keboola.scheduler`
+  config is not enough; the Scheduler service must activate it. `--activate-schedules`
+  does that after the push for every scheduler config of the tree: `schedule.state:
+  enabled` is activated, anything else deregistered. It also runs when there was
+  nothing to push (a retry). A failure is an `errors[]` item and exit 1, never a warning.
+  With `--force` a deleted scheduler config is deregistered first; if that fails it is not
+  deleted.
+- **Production only**: on a dev branch the flag is `INVALID_ARGUMENT` (exit 2) before any
+  write. `gitops: true` in the manifest makes it the default for production pushes;
+  `--no-activate-schedules` turns it off for one run. `sync clone` never activates.
+- Read `schedules_activated` / `schedules_deregistered` in the result; `--dry-run` lists
+  them from the local files without calling the Scheduler service.

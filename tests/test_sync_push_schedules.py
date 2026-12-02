@@ -1,0 +1,559 @@
+"""``sync push --activate-schedules`` (#1065, W03).
+
+Unit tests drive :class:`ScheduleSync` with mocked Storage and Scheduler
+clients; the push tests run a real init + pull + push against mocks.
+"""
+
+from __future__ import annotations
+
+import copy
+import shutil
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+import yaml
+
+from helpers import setup_single_project
+from keboola_agent_cli.constants import CONFIG_FILENAME
+from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
+from keboola_agent_cli.models import TokenVerifyResponse
+from keboola_agent_cli.services._sync_schedules import (
+    ScheduleSync,
+    prepare_schedule_sync,
+    schedule_state,
+)
+from keboola_agent_cli.services.sync_service import SyncService
+from keboola_agent_cli.sync.manifest import Manifest, load_manifest, save_manifest
+
+SCHED = "keboola.scheduler"
+PROD_ID = 12345
+DEV_ID = 99999
+
+
+def _ctx_mock() -> MagicMock:
+    client = MagicMock()
+    client.__enter__ = MagicMock(return_value=client)
+    client.__exit__ = MagicMock(return_value=False)
+    return client
+
+
+def _sched_cfg(config_id: str, name: str, state: str | None) -> dict[str, Any]:
+    schedule: dict[str, Any] = {"cronTab": "0 6 * * *", "timezone": "UTC"}
+    if state is not None:
+        schedule["state"] = state
+    return {
+        "id": config_id,
+        "name": name,
+        "description": "",
+        "configuration": {
+            "schedule": schedule,
+            "target": {"componentId": "keboola.flow", "configurationId": "f1", "mode": "run"},
+        },
+        "rows": [],
+    }
+
+
+def _manifest(entries: list[tuple[str, str, str, int]], *, gitops: bool = False) -> Manifest:
+    """A manifest with production (12345, ``main``) and one dev branch."""
+    return Manifest.model_validate(
+        {
+            "project": {"id": 258, "apiHost": "connection.keboola.com"},
+            "naming": {},
+            "gitops": gitops,
+            "branches": [{"id": PROD_ID, "path": "main"}, {"id": DEV_ID, "path": "feature"}],
+            "configurations": [
+                {"branchId": branch, "componentId": comp, "id": cid, "path": path}
+                for comp, cid, path, branch in entries
+            ],
+        }
+    )
+
+
+class _Env:
+    """A SyncService with mocked Storage + Scheduler clients and call counters."""
+
+    def __init__(self, tmp_config_dir: Path) -> None:
+        self.storage = _ctx_mock()
+        self.scheduler = _ctx_mock()
+        self.storage_built = 0
+        self.scheduler_built = 0
+
+        def storage_factory(url: str, token: str) -> MagicMock:
+            self.storage_built += 1
+            return self.storage
+
+        def scheduler_factory(url: str, token: str) -> MagicMock:
+            self.scheduler_built += 1
+            return self.scheduler
+
+        self.service = SyncService(
+            config_store=setup_single_project(tmp_config_dir),
+            client_factory=storage_factory,
+            scheduler_client_factory=scheduler_factory,
+        )
+
+    def sync(self, branch_id: int | None = PROD_ID) -> ScheduleSync:
+        return ScheduleSync(service=self.service, alias="prod", branch_id=branch_id)
+
+
+# ---------------------------------------------------------------------------
+# prepare_schedule_sync: who turns it on, and the production-only rule
+# ---------------------------------------------------------------------------
+
+
+class TestPrepare:
+    def test_off_without_flag_and_without_gitops(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        assert prepare_schedule_sync(env.service, "prod", _manifest([]), PROD_ID, None) is None
+
+    def test_gitops_makes_it_the_default(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        sync = prepare_schedule_sync(env.service, "prod", _manifest([], gitops=True), None, None)
+        assert isinstance(sync, ScheduleSync)
+
+    def test_no_activate_schedules_opts_out_of_gitops(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        manifest = _manifest([], gitops=True)
+        assert prepare_schedule_sync(env.service, "prod", manifest, PROD_ID, False) is None
+
+    @pytest.mark.parametrize("branch_id", [None, 0, PROD_ID])
+    def test_explicit_flag_on_production(self, tmp_config_dir: Path, branch_id: int | None) -> None:
+        env = _Env(tmp_config_dir)
+        sync = prepare_schedule_sync(env.service, "prod", _manifest([]), branch_id, True)
+        assert isinstance(sync, ScheduleSync)
+
+    def test_explicit_flag_on_dev_branch_is_refused(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        with pytest.raises(KeboolaApiError) as excinfo:
+            prepare_schedule_sync(env.service, "prod", _manifest([]), DEV_ID, True)
+        assert excinfo.value.error_code == ErrorCode.INVALID_ARGUMENT
+        assert str(DEV_ID) in excinfo.value.message
+
+    def test_gitops_default_on_dev_branch_is_simply_off(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        manifest = _manifest([], gitops=True)
+        assert prepare_schedule_sync(env.service, "prod", manifest, DEV_ID, None) is None
+
+
+def test_schedule_state_reads_the_body_defensively() -> None:
+    assert schedule_state({"schedule": {"state": "enabled"}}) == "enabled"
+    assert schedule_state({"schedule": {}}) == ""
+    assert schedule_state({"schedule": "x"}) == ""
+    assert schedule_state(None) == ""
+
+
+# ---------------------------------------------------------------------------
+# reconcile: the real run, by Storage state
+# ---------------------------------------------------------------------------
+
+
+class TestReconcile:
+    def _tracked(self) -> Manifest:
+        return _manifest(
+            [
+                (SCHED, "sch-1", "other/keboola.scheduler/a", PROD_ID),
+                (SCHED, "sch-2", "other/keboola.scheduler/b", PROD_ID),
+                (SCHED, "sch-gone", "other/keboola.scheduler/c", PROD_ID),
+                (SCHED, "sch-dev", "other/keboola.scheduler/d", DEV_ID),
+                ("keboola.flow", "f1", "flow/keboola.flow/f", PROD_ID),
+            ]
+        )
+
+    def test_enabled_activated_other_deregistered(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        env.storage.list_component_configs.return_value = [
+            _sched_cfg("sch-1", "Nightly", "enabled"),
+            _sched_cfg("sch-2", "Paused", "disabled"),
+            _sched_cfg("sch-untracked", "UI only", "enabled"),
+            _sched_cfg("sch-dev", "Dev", "enabled"),
+        ]
+        result: dict[str, Any] = {"errors": []}
+        env.sync().reconcile(result, self._tracked())
+
+        env.storage.list_component_configs.assert_called_once_with(SCHED, branch_id=PROD_ID)
+        env.scheduler.activate_schedule.assert_called_once_with("sch-1")
+        env.scheduler.remove_schedule.assert_called_once_with("sch-2")
+        assert result["schedules_activated"] == [{"config_id": "sch-1", "name": "Nightly"}]
+        assert result["schedules_deregistered"] == [
+            {"config_id": "sch-2", "name": "Paused", "reason": "disabled"}
+        ]
+        assert result["errors"] == []
+
+    def test_missing_state_counts_as_not_enabled(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        env.storage.list_component_configs.return_value = [_sched_cfg("sch-1", "N", None)]
+        result: dict[str, Any] = {"errors": []}
+        env.sync().reconcile(result, self._tracked())
+        env.scheduler.activate_schedule.assert_not_called()
+        env.scheduler.remove_schedule.assert_called_once_with("sch-1")
+
+    def test_activation_failure_is_an_error_and_the_rest_continue(
+        self, tmp_config_dir: Path
+    ) -> None:
+        env = _Env(tmp_config_dir)
+        env.storage.list_component_configs.return_value = [
+            _sched_cfg("sch-1", "Nightly", "enabled"),
+            _sched_cfg("sch-2", "Paused", "disabled"),
+        ]
+        env.scheduler.activate_schedule.side_effect = KeboolaApiError(
+            "no privilege", status_code=403, error_code=ErrorCode.ACCESS_DENIED
+        )
+        result: dict[str, Any] = {"errors": []}
+        env.sync().reconcile(result, self._tracked())
+
+        assert result["schedules_activated"] == []
+        assert [e["config_id"] for e in result["schedules_deregistered"]] == ["sch-2"]
+        assert len(result["errors"]) == 1
+        error = result["errors"][0]
+        assert error["change_type"] == "schedule_activation"
+        assert error["component_id"] == SCHED
+        assert error["config_id"] == "sch-1"
+        assert error["error_code"] == str(ErrorCode.ACCESS_DENIED)
+
+    def test_malformed_answer_is_an_error_not_a_crash(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        env.storage.list_component_configs.return_value = [_sched_cfg("sch-1", "N", "enabled")]
+        env.scheduler.activate_schedule.side_effect = ValueError("Expecting value")
+        result: dict[str, Any] = {"errors": []}
+        env.sync().reconcile(result, self._tracked())
+        assert [e["config_id"] for e in result["errors"]] == ["sch-1"]
+
+    def test_deregistering_an_unregistered_schedule_is_fine(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        env.storage.list_component_configs.return_value = [_sched_cfg("sch-2", "P", "disabled")]
+        env.scheduler.remove_schedule.side_effect = KeboolaApiError(
+            "not found", status_code=404, error_code=ErrorCode.NOT_FOUND
+        )
+        result: dict[str, Any] = {"errors": []}
+        env.sync().reconcile(result, self._tracked())
+        assert result["errors"] == []
+        assert [e["config_id"] for e in result["schedules_deregistered"]] == ["sch-2"]
+
+    def test_deregistration_failure_is_an_error(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        env.storage.list_component_configs.return_value = [_sched_cfg("sch-2", "P", "disabled")]
+        env.scheduler.remove_schedule.side_effect = KeboolaApiError(
+            "boom", status_code=500, error_code=ErrorCode.API_ERROR
+        )
+        result: dict[str, Any] = {"errors": []}
+        env.sync().reconcile(result, self._tracked())
+        assert result["schedules_deregistered"] == []
+        assert result["errors"][0]["change_type"] == "schedule_deregistration"
+
+    def test_listing_failure_is_one_error_and_nothing_is_activated(
+        self, tmp_config_dir: Path
+    ) -> None:
+        env = _Env(tmp_config_dir)
+        env.storage.list_component_configs.side_effect = KeboolaApiError(
+            "boom", status_code=500, error_code=ErrorCode.API_ERROR
+        )
+        result: dict[str, Any] = {"errors": []}
+        env.sync().reconcile(result, self._tracked())
+        assert env.scheduler_built == 0
+        assert [e["config_id"] for e in result["errors"]] == ["*"]
+        assert result["schedules_activated"] == []
+
+    def test_no_scheduler_component_means_nothing_to_do(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        env.storage.list_component_configs.side_effect = KeboolaApiError(
+            "no component", status_code=404, error_code=ErrorCode.NOT_FOUND
+        )
+        result: dict[str, Any] = {"errors": []}
+        env.sync().reconcile(result, self._tracked())
+        assert result["errors"] == []
+        assert env.scheduler_built == 0
+
+    def test_tree_without_schedules_makes_no_call(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        result: dict[str, Any] = {}
+        env.sync().reconcile(result, _manifest([("keboola.flow", "f1", "f", PROD_ID)]))
+        assert env.storage_built == 0
+        assert env.scheduler_built == 0
+        assert result == {"errors": [], "schedules_activated": [], "schedules_deregistered": []}
+
+
+# ---------------------------------------------------------------------------
+# deregister_before_delete: the --force delete of a scheduler config
+# ---------------------------------------------------------------------------
+
+
+class TestDeregisterBeforeDelete:
+    def _change(self, component_id: str = SCHED, **extra: Any) -> dict[str, Any]:
+        return {
+            "change_type": "deleted",
+            "component_id": component_id,
+            "config_id": "sch-9",
+            **extra,
+        }
+
+    def test_other_components_are_left_alone(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        sync = env.sync()
+        sync.deregister_before_delete(self._change("keboola.flow"))
+        sync.deregister_before_delete(self._change(is_row=True))
+        assert env.scheduler_built == 0
+
+    def test_scheduler_config_is_deregistered(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        sync = env.sync()
+        sync.deregister_before_delete(self._change())
+        env.scheduler.remove_schedule.assert_called_once_with("sch-9")
+        assert sync.deregistered == [{"config_id": "sch-9", "name": "", "reason": "deleted"}]
+
+    def test_not_registered_is_fine(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        env.scheduler.remove_schedule.side_effect = KeboolaApiError(
+            "nf", status_code=404, error_code=ErrorCode.NOT_FOUND
+        )
+        env.sync().deregister_before_delete(self._change())
+
+    def test_refusal_stops_the_delete(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        env.scheduler.remove_schedule.side_effect = KeboolaApiError(
+            "denied", status_code=403, error_code=ErrorCode.ACCESS_DENIED
+        )
+        sync = env.sync()
+        with pytest.raises(KeboolaApiError) as excinfo:
+            sync.deregister_before_delete(self._change())
+        assert excinfo.value.error_code == ErrorCode.ACCESS_DENIED
+        assert "not deleted" in excinfo.value.message
+        assert sync.deregistered == []
+
+
+# ---------------------------------------------------------------------------
+# preview: the dry run reads the local files
+# ---------------------------------------------------------------------------
+
+
+def _write_local(tree: Path, rel: str, name: str, state: str) -> None:
+    config_dir = tree / rel
+    config_dir.mkdir(parents=True)
+    body = {
+        "version": 2,
+        "name": name,
+        "_configuration_extra": {"schedule": {"cronTab": "0 6 * * *", "state": state}},
+    }
+    (config_dir / CONFIG_FILENAME).write_text(yaml.safe_dump(body), encoding="utf-8")
+
+
+def test_preview_lists_what_the_real_run_would_do(tmp_config_dir: Path, tmp_path: Path) -> None:
+    env = _Env(tmp_config_dir)
+    tree = tmp_path / "main"
+    _write_local(tree, "s/a", "Nightly", "enabled")
+    _write_local(tree, "s/b", "Paused", "disabled")
+    _write_local(tree, "s/new", "Fresh", "enabled")
+    manifest = _manifest(
+        [
+            (SCHED, "sch-1", "s/a", PROD_ID),
+            (SCHED, "sch-2", "s/b", PROD_ID),
+            (SCHED, "sch-del", "s/del", PROD_ID),
+            (SCHED, "sch-nofile", "s/missing", PROD_ID),
+        ]
+    )
+    changes = [
+        {"change_type": "deleted", "component_id": SCHED, "config_id": "sch-del"},
+        {"change_type": "added", "component_id": SCHED, "config_id": "new", "path": "s/new"},
+    ]
+    result: dict[str, Any] = {"status": "dry_run"}
+    env.sync().preview(result, changes, manifest, tree)
+
+    assert env.storage_built == 0
+    assert env.scheduler_built == 0
+    assert result["schedules_activated"] == [
+        {"config_id": "new", "name": "Fresh"},
+        {"config_id": "sch-1", "name": "Nightly"},
+    ]
+    assert result["schedules_deregistered"] == [
+        {"config_id": "sch-2", "name": "Paused", "reason": "disabled"},
+        {"config_id": "sch-del", "name": "", "reason": "deleted"},
+    ]
+
+
+# ---------------------------------------------------------------------------
+# push: wiring (init + pull + push against mocks)
+# ---------------------------------------------------------------------------
+
+VERIFY = TokenVerifyResponse(
+    token_id="tok-001",
+    token_description="kbagent-cli",
+    project_id=258,
+    project_name="Production",
+    owner_name="My Org",
+)
+SCHED_COMPONENTS = [
+    {
+        "id": SCHED,
+        "type": "other",
+        "configurations": [
+            _sched_cfg("sch-1", "Nightly", "enabled"),
+            _sched_cfg("sch-2", "Paused", "disabled"),
+        ],
+    }
+]
+
+
+def _pulled_tree(tmp_config_dir: Path, project_root: Path, *, gitops: bool = False) -> Any:
+    store = setup_single_project(tmp_config_dir)
+    init_client = _ctx_mock()
+    init_client.verify_token.return_value = VERIFY
+    init_client.list_dev_branches.return_value = [
+        {"id": PROD_ID, "name": "Main", "isDefault": True}
+    ]
+    SyncService(config_store=store, client_factory=lambda u, t: init_client).init_sync(
+        alias="prod", project_root=project_root
+    )
+    pull_client = _ctx_mock()
+    pull_client.list_components_with_configs.return_value = copy.deepcopy(SCHED_COMPONENTS)
+    SyncService(config_store=store, client_factory=lambda u, t: pull_client).pull(
+        alias="prod", project_root=project_root
+    )
+    if gitops:
+        manifest = load_manifest(project_root)
+        manifest.gitops = True
+        save_manifest(project_root, manifest)
+    return store
+
+
+def _push_service(store: Any) -> tuple[SyncService, MagicMock, MagicMock, list[int]]:
+    storage = _ctx_mock()
+    storage.list_components_with_configs.return_value = copy.deepcopy(SCHED_COMPONENTS)
+    storage.list_component_configs.return_value = copy.deepcopy(
+        SCHED_COMPONENTS[0]["configurations"]
+    )
+    scheduler = _ctx_mock()
+    built: list[int] = []
+
+    def scheduler_factory(url: str, token: str) -> MagicMock:
+        built.append(1)
+        return scheduler
+
+    svc = SyncService(
+        config_store=store,
+        client_factory=lambda u, t: storage,
+        scheduler_client_factory=scheduler_factory,
+    )
+    return svc, storage, scheduler, built
+
+
+def _remove_local(root: Path, config_id: str) -> None:
+    manifest = load_manifest(root)
+    entry = next(c for c in manifest.configurations if c.id == config_id)
+    shutil.rmtree(root / manifest.branches[0].path / entry.path)
+
+
+class TestPushWiring:
+    def test_nothing_to_write_still_activates(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root)
+        svc, _storage, scheduler, _built = _push_service(store)
+
+        result = svc.push(alias="prod", project_root=root, activate_schedules=True)
+
+        assert result["status"] == "no_changes"
+        scheduler.activate_schedule.assert_called_once_with("sch-1")
+        scheduler.remove_schedule.assert_called_once_with("sch-2")
+        assert [e["config_id"] for e in result["schedules_activated"]] == ["sch-1"]
+        assert result["errors"] == []
+
+    def test_failed_activation_makes_the_push_fail(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root)
+        svc, _storage, scheduler, _built = _push_service(store)
+        scheduler.activate_schedule.side_effect = KeboolaApiError(
+            "denied", status_code=403, error_code=ErrorCode.ACCESS_DENIED
+        )
+        result = svc.push(alias="prod", project_root=root, activate_schedules=True)
+        assert [e["change_type"] for e in result["errors"]] == ["schedule_activation"]
+
+    def test_without_the_flag_nothing_changes(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root)
+        svc, _storage, _scheduler, built = _push_service(store)
+
+        result = svc.push(alias="prod", project_root=root)
+
+        assert built == []
+        assert "schedules_activated" not in result
+        assert "gitops" not in (root / ".keboola" / "manifest.json").read_text(encoding="utf-8")
+
+    def test_gitops_manifest_turns_it_on_and_the_flag_off(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root, gitops=True)
+        svc, _storage, scheduler, built = _push_service(store)
+
+        on = svc.push(alias="prod", project_root=root)
+        assert [e["config_id"] for e in on["schedules_activated"]] == ["sch-1"]
+
+        built.clear()
+        scheduler.reset_mock()
+        off = svc.push(alias="prod", project_root=root, activate_schedules=False)
+        assert built == []
+        assert "schedules_activated" not in off
+
+    def test_dry_run_calls_no_scheduler(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root)
+        svc, _storage, _scheduler, built = _push_service(store)
+
+        result = svc.push(alias="prod", project_root=root, dry_run=True, activate_schedules=True)
+
+        assert built == []
+        assert [e["config_id"] for e in result["schedules_activated"]] == ["sch-1"]
+        assert [e["config_id"] for e in result["schedules_deregistered"]] == ["sch-2"]
+
+    def test_forced_delete_deregisters_before_the_delete(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root)
+        _remove_local(root, "sch-2")
+        svc, storage, scheduler, _built = _push_service(store)
+        order: list[str] = []
+        scheduler.remove_schedule.side_effect = lambda cid: order.append(f"deregister {cid}")
+        storage.delete_config.side_effect = lambda *a, **k: order.append("delete")
+
+        svc.push(alias="prod", project_root=root, force=True, activate_schedules=True)
+
+        assert order[:2] == ["deregister sch-2", "delete"]
+
+    def test_refused_deregistration_keeps_the_config(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root)
+        _remove_local(root, "sch-2")
+        svc, storage, scheduler, _built = _push_service(store)
+        scheduler.remove_schedule.side_effect = KeboolaApiError(
+            "denied", status_code=403, error_code=ErrorCode.ACCESS_DENIED
+        )
+
+        result = svc.push(alias="prod", project_root=root, force=True, activate_schedules=True)
+
+        storage.delete_config.assert_not_called()
+        failed = [e for e in result["errors"] if e["config_id"] == "sch-2"]
+        assert failed and failed[0]["change_type"] == "deleted"
+        assert any(c.id == "sch-2" for c in load_manifest(root).configurations)
+
+
+def test_manifest_gitops_round_trips_and_is_written_only_while_true(tmp_path: Path) -> None:
+    manifest = _manifest([], gitops=True)
+    save_manifest(tmp_path, manifest)
+    assert '"gitops": true' in (tmp_path / ".keboola" / "manifest.json").read_text("utf-8")
+    assert load_manifest(tmp_path).gitops is True
+    manifest.gitops = False
+    save_manifest(tmp_path, manifest)
+    assert "gitops" not in (tmp_path / ".keboola" / "manifest.json").read_text("utf-8")
+    assert load_manifest(tmp_path).gitops is False

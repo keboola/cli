@@ -1,0 +1,304 @@
+"""``sync push --activate-schedules``: reconcile the Scheduler service (#1065, W03).
+
+A ``keboola.scheduler`` configuration in Storage does nothing on its own: the
+Scheduler service keeps its own mirror of every schedule and refreshes it only
+when the configuration is activated (``POST /schedules``). ``sync push``
+writes the Storage configuration, so a schedule pushed from git never fires
+until someone activates it. With the option, push does that after the writes:
+
+* every ``keboola.scheduler`` configuration of the pushed tree whose
+  ``schedule.state`` is ``enabled`` is activated;
+* every other one (``disabled``, no state) is deregistered
+  (``DELETE /configurations/{id}``; a 404 means it was not registered);
+* a scheduler configuration that push deletes (``--force``) is deregistered
+  BEFORE its Storage delete, like ``flow schedule-remove``; when that fails
+  the configuration is not deleted (an errors[] item), so the next push
+  retries instead of leaving a schedule that fires for a deleted config.
+
+Activation is an idempotent update of an existing schedule (keboola/connection
+``ScheduleStateApplier``), so push activates every enabled schedule on every
+run instead of first listing ``GET /schedules``: that also retries a schedule
+whose earlier activation failed, and it runs when push itself had nothing to
+write. The state is read from Storage after the writes (one listing), because
+the activation mirrors what Storage holds, not the local file; a dry run reads
+the local files instead and lists what the real run would do.
+
+Production only: the Scheduler service is branch-unaware (it reads the
+default branch), so an explicit ``--activate-schedules`` on a dev branch is
+refused with ``INVALID_ARGUMENT`` before anything is written; the default that
+``gitops: true`` sets is simply off on a dev branch. Every failure is an
+``errors[]`` item (exit 1), never a warning.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from ..errors import ErrorCode, KeboolaApiError
+from ..scheduler_client import SchedulerClient
+from ..sync.branch_scope import is_production, same_branch
+from ..sync.config_format import local_config_to_api
+from ..sync.manifest import Manifest
+from ._sync_models import SCHEDULER_COMPONENT_ID
+
+if TYPE_CHECKING:
+    from .sync_service import SyncService
+
+logger = logging.getLogger(__name__)
+
+# Builds the Scheduler service client of a project (stack URL, token).
+SchedulerClientFactory = Callable[[str, str], SchedulerClient]
+
+ENABLED_STATE = "enabled"
+ACTIVATION_CHANGE = "schedule_activation"
+DEREGISTRATION_CHANGE = "schedule_deregistration"
+
+
+def schedule_state(configuration: Any) -> str:
+    """``schedule.state`` of a scheduler configuration body, ``""`` when absent."""
+    if not isinstance(configuration, dict):
+        return ""
+    schedule = configuration.get("schedule")
+    if not isinstance(schedule, dict):
+        return ""
+    return str(schedule.get("state") or "")
+
+
+def _is_scheduler_config(change: dict[str, Any]) -> bool:
+    return change.get("component_id") == SCHEDULER_COMPONENT_ID and not change.get("is_row")
+
+
+@dataclass
+class ScheduleSync:
+    """One push's schedule reconciliation; built only when it is switched on."""
+
+    service: SyncService
+    alias: str
+    branch_id: int | None
+    activated: list[dict[str, str]] = field(default_factory=list)
+    deregistered: list[dict[str, str]] = field(default_factory=list)
+
+    # ---- before a Phase A delete -------------------------------------
+
+    def deregister_before_delete(self, change: dict[str, Any]) -> None:
+        """Deregister a scheduler config push is about to delete.
+
+        Raises when the Scheduler service refuses: the caller records the
+        change as failed and does not delete the Storage configuration.
+        """
+        if not _is_scheduler_config(change):
+            return
+        config_id = str(change.get("config_id", ""))
+        try:
+            with self._scheduler_client() as scheduler:
+                self._remove(scheduler, config_id)
+        except KeboolaApiError as exc:
+            raise KeboolaApiError(
+                message=(
+                    f"Schedule {config_id} could not be deregistered from the Scheduler "
+                    f"service, so its configuration was not deleted: {exc.message}"
+                ),
+                status_code=exc.status_code,
+                error_code=exc.error_code,
+                retryable=exc.retryable,
+            ) from exc
+        self.deregistered.append({"config_id": config_id, "name": "", "reason": "deleted"})
+
+    # ---- dry run -------------------------------------------------------
+
+    def preview(
+        self,
+        result: dict[str, Any],
+        changes: list[dict[str, Any]],
+        manifest: Manifest,
+        tree_dir: Path,
+    ) -> None:
+        """Fill *result* with what the real push would activate / deregister.
+
+        Reads the local files of the pushed tree (*tree_dir*): the state push
+        would write. A tracked config whose file is gone is left out.
+        """
+        deleted = {
+            str(c.get("config_id", ""))
+            for c in changes
+            if c.get("change_type") == "deleted" and _is_scheduler_config(c)
+        }
+        local: list[tuple[str, str]] = [
+            (entry.id, entry.path) for entry in self._tracked(manifest) if entry.id not in deleted
+        ]
+        local += [
+            (str(c.get("config_id", "")), str(c.get("path", "")))
+            for c in changes
+            if c.get("change_type") == "added" and _is_scheduler_config(c)
+        ]
+        for config_id, rel_path in sorted(local):
+            data = self.service._read_config_file(tree_dir / rel_path) if rel_path else None
+            if data is None:
+                continue
+            name, _description, configuration = local_config_to_api(data)
+            self._sort(config_id, name, schedule_state(configuration))
+        for config_id in sorted(deleted):
+            self.deregistered.append({"config_id": config_id, "name": "", "reason": "deleted"})
+        self.report(result)
+
+    # ---- after the writes ----------------------------------------------
+
+    def reconcile(self, result: dict[str, Any], manifest: Manifest) -> None:
+        """Activate / deregister every tracked scheduler config, by its Storage state."""
+        errors: list[dict[str, str]] = result.setdefault("errors", [])
+        tracked = {entry.id for entry in self._tracked(manifest)}
+        if tracked:
+            remote = self._list_remote(errors)
+            if remote is not None:
+                self._apply(remote, tracked, errors)
+        self.report(result)
+
+    def report(self, result: dict[str, Any]) -> None:
+        result["schedules_activated"] = list(self.activated)
+        result["schedules_deregistered"] = list(self.deregistered)
+
+    # ---- helpers ---------------------------------------------------------
+
+    def _tracked(self, manifest: Manifest) -> list[Any]:
+        return [
+            entry
+            for entry in manifest.configurations
+            if entry.component_id == SCHEDULER_COMPONENT_ID
+            and same_branch(manifest, entry.branch_id, self.branch_id)
+        ]
+
+    def _project(self) -> Any:
+        return self.service.resolve_projects([self.alias])[self.alias]
+
+    def _scheduler_client(self) -> Any:
+        project = self._project()
+        return self.service._scheduler_client_factory(project.stack_url, project.token)
+
+    def _list_remote(self, errors: list[dict[str, str]]) -> dict[str, dict[str, Any]] | None:
+        project = self._project()
+        try:
+            with self.service._client_factory(project.stack_url, project.token) as client:
+                listing = client.list_component_configs(
+                    SCHEDULER_COMPONENT_ID, branch_id=self.branch_id
+                )
+        except KeboolaApiError as exc:
+            if exc.error_code == ErrorCode.NOT_FOUND:
+                return {}
+            self.service._record_push_error(
+                errors, ACTIVATION_CHANGE, SCHEDULER_COMPONENT_ID, "*", exc
+            )
+            return None
+        return {str(cfg.get("id", "")): cfg for cfg in listing if isinstance(cfg, dict)}
+
+    def _apply(
+        self,
+        remote: dict[str, dict[str, Any]],
+        tracked: set[str],
+        errors: list[dict[str, str]],
+    ) -> None:
+        # A tracked id missing from Storage is a create that failed (already an
+        # errors[] item) or a config deleted since: nothing to activate.
+        targets = [remote[config_id] for config_id in sorted(tracked) if config_id in remote]
+        if not targets:
+            return
+        with self._scheduler_client() as scheduler:
+            for cfg in targets:
+                config_id = str(cfg.get("id", ""))
+                name = str(cfg.get("name", ""))
+                enabled = schedule_state(cfg.get("configuration")) == ENABLED_STATE
+                change = ACTIVATION_CHANGE if enabled else DEREGISTRATION_CHANGE
+                try:
+                    if enabled:
+                        scheduler.activate_schedule(config_id)
+                    else:
+                        self._remove(scheduler, config_id)
+                except Exception as exc:
+                    # Broad on purpose: a malformed 2xx answer (JSON decode
+                    # error) must be an errors[] item too, never a crash after
+                    # the Storage writes already happened.
+                    self.service._record_push_error(
+                        errors, change, SCHEDULER_COMPONENT_ID, config_id, exc
+                    )
+                    continue
+                self._sort(config_id, name, ENABLED_STATE if enabled else "")
+
+    def _sort(self, config_id: str, name: str, state: str) -> None:
+        entry = {"config_id": config_id, "name": name}
+        if state == ENABLED_STATE:
+            self.activated.append(entry)
+        else:
+            self.deregistered.append({**entry, "reason": "disabled"})
+
+    @staticmethod
+    def _remove(scheduler: Any, config_id: str) -> None:
+        try:
+            scheduler.remove_schedule(config_id)
+        except KeboolaApiError as exc:
+            if exc.error_code != ErrorCode.NOT_FOUND:
+                raise
+            logger.debug("Schedule %s was not registered with the Scheduler service", config_id)
+
+
+def finish_schedules(
+    schedules: ScheduleSync | None,
+    result: dict[str, Any],
+    changes: list[dict[str, Any]],
+    manifest: Manifest,
+    project_root: Path,
+    *,
+    dry_run: bool,
+) -> None:
+    """The reconciliation of a push that returns before its writes.
+
+    A dry run lists what the real run would do; a push with nothing to write
+    still reconciles, which retries an activation that failed last time.
+    """
+    if schedules is None:
+        return
+    if not dry_run:
+        schedules.reconcile(result, manifest)
+        return
+    service = schedules.service
+    branch_path = service._resolve_source_branch_path(manifest, project_root, schedules.branch_id)
+    schedules.preview(result, changes, manifest, project_root / branch_path)
+
+
+def prepare_schedule_sync(
+    service: SyncService,
+    alias: str,
+    manifest: Manifest,
+    branch_id: int | None,
+    requested: bool | None,
+) -> ScheduleSync | None:
+    """The reconciliation of one push, or ``None`` when it is off.
+
+    *requested* is the CLI choice: ``True`` / ``False`` for
+    ``--activate-schedules`` / ``--no-activate-schedules``, ``None`` when
+    neither was given (then the manifest's ``gitops`` decides).
+
+    Raises:
+        KeboolaApiError: ``INVALID_ARGUMENT`` when ``--activate-schedules``
+            was given for a dev branch, before anything is written.
+    """
+    wanted = manifest.gitops if requested is None else requested
+    if not wanted:
+        return None
+    if not is_production(manifest, branch_id):
+        if requested:
+            raise KeboolaApiError(
+                message=(
+                    f"--activate-schedules works only for a push to the production branch; "
+                    f"this push targets dev branch {branch_id}. The Scheduler service "
+                    "reads only the default branch, so a dev-branch schedule cannot be "
+                    "activated. Push without --activate-schedules, or push to production."
+                ),
+                status_code=400,
+                error_code=ErrorCode.INVALID_ARGUMENT,
+                retryable=False,
+            )
+        return None
+    return ScheduleSync(service=service, alias=alias, branch_id=branch_id)

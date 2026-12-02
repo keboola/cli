@@ -39,6 +39,7 @@ from ._encryption import (
     is_already_encrypted,
 )
 from ._sync_baseline import apply_row_stamp, row_baseline
+from ._sync_change_note import change_note, create_note_kwargs
 from ._sync_companions import require_decided_packages
 from ._sync_data_app import create_synced_data_app, require_creatable_data_app_type
 from ._sync_deletes import fold_covered_rows
@@ -768,7 +769,7 @@ def _push_create_row(
                 name=name,
                 configuration=configuration,
                 description=description,
-                change_description="Updated via kbagent sync push",
+                change_description=change_note("Updated via kbagent sync push"),
                 is_disabled=is_disabled,
                 branch_id=branch_id,
             )
@@ -782,6 +783,7 @@ def _push_create_row(
             is_disabled=is_disabled,
             branch_id=branch_id,
             row_id=planned.object_id if planned is not None else None,
+            **create_note_kwargs(),
         )
     new_row_id = str(result.get("id", ""))
     logger.info("Created row %s/%s/%s", component_id, parent_config_id, new_row_id)
@@ -881,7 +883,7 @@ def push_update_row(
         name=name,
         configuration=configuration,
         description=description,
-        change_description="Updated via kbagent sync push",
+        change_description=change_note("Updated via kbagent sync push"),
         # Explicit key in the local YAML pushes the state; an absent key
         # leaves the remote state untouched (issue #467) unless the baseline
         # file had the line -- then deleting it re-enables.
@@ -1135,7 +1137,7 @@ def push_create(
                     name=name,
                     configuration=configuration,
                     description=description,
-                    change_description="Updated via kbagent sync push",
+                    change_description=change_note("Updated via kbagent sync push"),
                     is_disabled=is_disabled,
                     branch_id=branch_id,
                 )
@@ -1149,6 +1151,7 @@ def push_create(
                 is_disabled=is_disabled,
                 folder=folder,
                 configuration_id=planned.object_id if planned is not None else None,
+                **create_note_kwargs(),
             )
     new_config_id = result.get("id", "")
     logger.info("Created config %s/%s (ID: %s)", component_id, name, new_config_id)

@@ -2552,6 +2552,13 @@ remain branch-aware because modifying a dev branch is the expected intent.
     that key, never run an older kbagent on such a tree (it re-creates them);
     PENDING_REMOVAL_KEPT = ask the user to delete or move the folder.
     Fails if encryption fails (plaintext secrets never pushed). Use escape hatch flag only if you know what you are doing.
+    --change-description TEXT (or --change-description-file) stamps every config/row version
+    the push writes (CI: "PR #42 abc1234 by jane: title"); without it the fixed texts stay.
+    --activate-schedules (production only; INVALID_ARGUMENT on a dev branch) activates each
+    keboola.scheduler config of the tree whose schedule.state is enabled with the Scheduler
+    service and deregisters the rest, also when nothing changed; a failure is an errors[] item
+    (exit 1). Read schedules_activated / schedules_deregistered. A schedule pushed without it
+    never fires. Manifest gitops: true makes it the default; --no-activate-schedules opts out.
     Every secret is encrypted BEFORE the first write (since 0.99.0, #792 F): an
     ENCRYPTION_FAILED stops the push before anything reaches the remote (message ends
     "Nothing was pushed."), so run the same push again after the fix -- it creates

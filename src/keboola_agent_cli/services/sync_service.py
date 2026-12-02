@@ -28,6 +28,7 @@ from ..constants import (
     MANIFEST_VERSION,
 )
 from ..errors import ConfigError, KeboolaApiError, SyncConflictError
+from ..scheduler_client import SchedulerClient
 from ..sync.branch_registry import (
     ScaffoldPlacement,
     ensure_branch_registered,
@@ -95,6 +96,7 @@ from ._sync_branch import (
 from ._sync_branch import (
     branch_unlink as _branch_unlink,
 )
+from ._sync_branch_resolve import resolve_sync_branch_id
 from ._sync_bulk import (
     diff_all as _bulk_diff_all,
 )
@@ -104,6 +106,7 @@ from ._sync_bulk import (
 from ._sync_bulk import (
     push_all as _bulk_push_all,
 )
+from ._sync_change_note import scoped_change_note
 from ._sync_clone import clone_project as _clone_project_impl
 from ._sync_companions import (
     companion_conflict,
@@ -167,6 +170,7 @@ from ._sync_push_create import (
 from ._sync_push_ops import detect_name_drift, plan_push, push_create
 from ._sync_push_rows import RowPhase, push_rows
 from ._sync_push_update import ParentWrite, push_modified
+from ._sync_schedules import SchedulerClientFactory, finish_schedules, prepare_schedule_sync
 from ._sync_stale import (
     apply_stale_sweep,
     find_stale_entries,
@@ -187,7 +191,12 @@ from ._sync_untracked import (
     raise_on_component_change,
 )
 from ._sync_writeback import reconcile_promote_links
-from .base import BaseService, ClientFactory, find_default_branch_id
+from .base import (
+    BaseService,
+    ClientFactory,
+    find_default_branch_id,
+    make_session_aware_client_factory,
+)
 from .data_app_service import (
     DataScienceClientFactory,
     make_default_ds_client_factory,
@@ -339,12 +348,19 @@ class SyncService(BaseService):
         config_store: ConfigStore,
         client_factory: ClientFactory | None = None,
         ds_client_factory: DataScienceClientFactory | None = None,
+        scheduler_client_factory: SchedulerClientFactory | None = None,
     ) -> None:
         # ``ds_client_factory`` builds a Data Science client. It is used only
         # for ``keboola.data-apps`` configs, whose runtime type lives on the DS
         # ``/apps`` record and would otherwise be lost by pull/clone (CLI-8).
         super().__init__(config_store=config_store, client_factory=client_factory)
         self._ds_client_factory = ds_client_factory or make_default_ds_client_factory(config_store)
+        # ``sync push --activate-schedules`` (#1065) registers keboola.scheduler
+        # configs with the Scheduler service.
+        self._scheduler_client_factory = (
+            scheduler_client_factory
+            or make_session_aware_client_factory(config_store, SchedulerClient)
+        )
 
     # ------------------------------------------------------------------
     # init
@@ -1447,6 +1463,7 @@ class SyncService(BaseService):
     # ------------------------------------------------------------------
 
     @locks_tree(outside=REFUSE)
+    @scoped_change_note
     def push(
         self,
         alias: str,
@@ -1456,6 +1473,8 @@ class SyncService(BaseService):
         allow_plaintext_fallback: bool = False,
         branch_override: int | None = None,
         no_name_drift_warnings: bool = False,
+        change_description: str | None = None,
+        activate_schedules: bool | None = None,
     ) -> dict[str, Any]:
         """Push local changes to Keboola.
 
@@ -1482,6 +1501,12 @@ class SyncService(BaseService):
                 array from the result envelope (the underlying detection
                 still runs; only the report is suppressed). Used by the CLI
                 ``--no-name-drift-warnings`` flag.
+            change_description: The Storage changeDescription of every config
+                and row create and update this push makes (``None`` keeps the
+                fixed texts; see :mod:`._sync_change_note`).
+            activate_schedules: Reconcile the Scheduler service after the
+                writes (see :mod:`._sync_schedules`). ``None`` follows the
+                manifest's ``gitops`` flag.
 
         Returns:
             Dict with push results (created, updated, deleted, errors).
@@ -1511,6 +1536,8 @@ class SyncService(BaseService):
         # again although nothing changed locally.
         stored = load_manifest(project_root)
         target_id = self._resolve_branch_id(alias, stored, project_root, branch_override)
+        # Refuses --activate-schedules for a dev branch before any write.
+        schedules = prepare_schedule_sync(self, alias, stored, target_id, activate_schedules)
         pending = pending_rebinds(stored, target_id) or link_pending_entries(stored, target_id)
         shown = push_ops.add_select_skips(self, stored, project_root, target_id, changes, shown)
         if not changes and not pending:
@@ -1529,6 +1556,8 @@ class SyncService(BaseService):
                 result["never_fetched"] = never_fetched
             if orphaned:
                 result["orphaned"] = orphaned
+            # Also with nothing to write: retries an activation that failed.
+            finish_schedules(schedules, result, [], stored, project_root, dry_run=dry_run)
             return result
 
         if dry_run:
@@ -1547,6 +1576,7 @@ class SyncService(BaseService):
             if orphaned:
                 dry_result["orphaned"] = orphaned
             sql_workspaces.preview_deletes(self, alias, project_root, branch_override, dry_result)
+            finish_schedules(schedules, dry_result, changes, stored, project_root, dry_run=True)
             return dry_result
 
         projects = self.resolve_projects([alias])
@@ -1700,6 +1730,9 @@ class SyncService(BaseService):
                         pushed_details.append(change)
 
                     elif change_type == "deleted":
+                        # A schedule leaves the Scheduler service first (#1065).
+                        if schedules is not None:
+                            schedules.deregister_before_delete(change)
                         # A workspace's SQL editor sessions go first (CLI-25).
                         sql_workspaces.delete_remote_config(client, change, branch_id)
                         # Remove the target branch's entry only: another
@@ -1840,6 +1873,8 @@ class SyncService(BaseService):
             result_data["never_fetched"] = never_fetched
         if orphaned:
             result_data["orphaned"] = orphaned
+        if schedules is not None:
+            schedules.reconcile(result_data, manifest)
         return result_data
 
     def clone_project(
@@ -1967,6 +2002,8 @@ class SyncService(BaseService):
         dry_run: bool = False,
         force: bool = False,
         allow_plaintext_fallback: bool = False,
+        change_description: str | None = None,
+        activate_schedules: bool | None = None,
     ) -> dict[str, Any]:
         """Push all registered projects with a local manifest (see ``_sync_bulk.push_all``)."""
         return _bulk_push_all(
@@ -1975,6 +2012,8 @@ class SyncService(BaseService):
             dry_run=dry_run,
             force=force,
             allow_plaintext_fallback=allow_plaintext_fallback,
+            change_description=change_description,
+            activate_schedules=activate_schedules,
         )
 
     # ------------------------------------------------------------------
@@ -2029,48 +2068,9 @@ class SyncService(BaseService):
         guarantees there is always a recovery path when the mapping file is
         lost (issue #267, Bug E).
         """
-        from ..effective_branch import record_branch, resolve_branch
-        from ..sync.branch_mapping import load_branch_mapping
-        from ..sync.git_utils import get_current_branch
-
-        # CLI override beats every persisted source so a user can target a
-        # dev branch from a clean git workspace without first running
-        # `branch use` or `branch-link`.
-        if branch_override is not None:
-            return record_branch(self._config_store, alias, branch_override, "explicit")
-
-        if manifest.git_branching.enabled:
-            git_branch = get_current_branch(project_root)
-            if git_branch:
-                default_branch = manifest.git_branching.default_branch
-                is_default = git_branch == default_branch
-                try:
-                    mapping = load_branch_mapping(project_root)
-                except FileNotFoundError:
-                    # Mapping missing -- auto-recover for the default branch
-                    # so the user is never locked out of production.
-                    if is_default:
-                        return record_branch(self._config_store, alias, None, "production")
-                    raise ConfigError(
-                        f"Git branch '{git_branch}' is not linked to a Keboola "
-                        f"branch (branch-mapping.json missing). "
-                        f"Run 'kbagent sync branch-link --project ALIAS' first."
-                    ) from None
-                entry = mapping.get(git_branch)
-                if entry is not None:
-                    # entry.keboola_id is None for production (default branch)
-                    return record_branch(self._config_store, alias, entry.keboola_id, "git_mapping")
-                # No entry for current branch -- default branch is always production
-                if is_default:
-                    return record_branch(self._config_store, alias, None, "production")
-                raise ConfigError(
-                    f"Git branch '{git_branch}' is not linked to a Keboola branch. "
-                    f"Run 'kbagent sync branch-link --project ALIAS' first."
-                )
-
-        # Non git-branching: use active_branch_id or manifest fallback
-        fallback = manifest.branches[0].id if manifest.branches else None
-        return resolve_branch(self._config_store, alias, None, manifest_branch_id=fallback)
+        return resolve_sync_branch_id(
+            self._config_store, alias, manifest, project_root, branch_override
+        )
 
     # ------------------------------------------------------------------
     # Storage metadata / jobs / samples helpers

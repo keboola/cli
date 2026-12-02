@@ -19,6 +19,7 @@ from typing import Any
 from ..client import KeboolaClient
 from ..data_science_client import DataScienceClient
 from ..errors import ErrorCode, KeboolaApiError
+from ._sync_change_note import change_note
 from .base import find_default_branch_id
 from .data_app_service import DATA_APP_COMPONENT_ID, VALID_TYPES
 
@@ -273,7 +274,7 @@ def create_synced_data_app(
             name=name,
             description=description,
             configuration=configuration,
-            change_description="Created via kbagent sync",
+            change_description=change_note("Created via kbagent sync"),
             branch_id=branch_id,
             is_disabled=is_disabled,
             folder=folder,

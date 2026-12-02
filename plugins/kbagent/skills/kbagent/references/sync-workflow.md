@@ -316,6 +316,55 @@ kbagent --json sync push --project prod --dry-run  # preview
 kbagent --json sync push --project prod            # apply
 ```
 
+## Pushing from CI: change description and schedules
+
+*(since vNEXT)*
+
+Two `sync push` options for a pipeline that applies a merged pull request
+(code-first mode, #1065):
+
+```bash
+# Every config/row version this push writes carries the PR in its changeDescription,
+# so the version history (and `job detail` of the jobs that ran it) traces back to it.
+kbagent --json sync push --project prod \
+  --change-description "PR #42 abc1234 by jane: Move revenue to 06:00"
+# Long text: --change-description-file PR_BODY.txt (- reads stdin)
+
+# Register the tree's schedules with the Scheduler service after the push.
+kbagent --json sync push --project prod --activate-schedules
+kbagent --json sync push --project prod --activate-schedules --dry-run   # what it would do
+```
+
+- **`--change-description TEXT`** (or `--change-description-file PATH`): the
+  Storage changeDescription of every config and row create and update of this
+  push, including the link fixes push makes afterwards. Without it push keeps
+  its fixed texts ("Updated via kbagent sync push", ...) and creates send none.
+  More than 65,535 bytes (the Storage column) is cut, keeping the start. Blank
+  text, an empty file, both options together, or `@file` inline is
+  `INVALID_ARGUMENT` (exit 2).
+- **`--activate-schedules`**: a `keboola.scheduler` configuration written by
+  push does not fire until the Scheduler service is told about it. After the
+  writes, push activates every scheduler config of the tree whose
+  `schedule.state` is `enabled` and deregisters every other one (a 404 =
+  already not registered). The state is read from Storage after the writes.
+  It also runs when push had nothing to write, so the next run retries an
+  activation that failed. With `--force`, a scheduler config push deletes is
+  deregistered **before** its delete; if that fails the config is not deleted.
+  Every failure is an `errors[]` item (`change_type` `schedule_activation` /
+  `schedule_deregistration` / `deleted`), so the push exits 1. The result
+  lists `schedules_activated` and `schedules_deregistered`
+  (`{config_id, name, reason}`); `--dry-run` lists the same from the local files
+  and calls nothing.
+- **Production only.** The Scheduler service reads only the default branch, so
+  `--activate-schedules` on a dev branch (`--branch`, `branch use`, a linked git
+  branch) is `INVALID_ARGUMENT`, exit 2, before anything is written.
+- **`gitops: true`** in `.keboola/manifest.json` makes `--activate-schedules`
+  the default for production pushes (a dev-branch push simply skips it);
+  `--no-activate-schedules` opts out for one run. Without `gitops` nothing
+  changes unless the flag is given. `sync clone` never activates schedules.
+- The token needs the right to manage schedules (a project admin's token); a
+  scoped token gets a 403 per schedule, reported in `errors[]`.
+
 ## File format
 
 Every config directory contains:
