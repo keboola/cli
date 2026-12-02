@@ -273,7 +273,14 @@ class TestValidate:
         assert error["code"] == "INVALID_FLOW_DEFINITION"
         assert "nowhere" in error["message"]
 
-    def test_bad_cron_and_timezone(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("tz_database", [True, False])
+    def test_bad_cron_and_timezone(self, tmp_path: Path, tz_database: bool) -> None:
+        """A bad cron is always reported; a bad timezone only where a tz database exists.
+
+        Both cases are pinned on every OS: ``ZoneInfo`` and ``available_timezones``
+        are faked, so a Windows runner without ``tzdata`` gets the same answers.
+        Without a database the timezone is not judged (the documented degradation).
+        """
         tree = Tree(tmp_path)
 
         def edit(d: dict[str, Any]) -> None:
@@ -283,11 +290,23 @@ class TestValidate:
 
         tree.edit("sch-1", edit)
 
-        result = tree.checker().validate(tree.root, offline=True)
+        def zone(name: str) -> object:
+            if tz_database and name == "Europe/Prague":
+                return object()
+            raise _scheduler_rules.ZoneInfoNotFoundError(name)
+
+        zones = {"Europe/Prague"} if tz_database else set()
+        with (
+            patch.object(_scheduler_rules, "ZoneInfo", side_effect=zone),
+            patch.object(_scheduler_rules, "available_timezones", return_value=zones),
+        ):
+            result = tree.checker().validate(tree.root, offline=True)
 
         messages = " ".join(e["message"] for e in result["errors"])
-        assert _codes(result["errors"]) == ["INVALID_SCHEDULE", "INVALID_SCHEDULE"]
-        assert "cronTab" in messages and "Mars/Olympus" in messages
+        assert "cronTab" in messages
+        assert ("Mars/Olympus" in messages) is tz_database
+        expected = 2 if tz_database else 1
+        assert _codes(result["errors"]) == ["INVALID_SCHEDULE"] * expected
 
     def test_timezone_is_not_judged_without_a_tz_database(self) -> None:
         with patch.object(_scheduler_rules, "available_timezones", return_value=set()):
