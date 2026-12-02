@@ -2451,7 +2451,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
     pull then writes READ-ONLY snapshots state/table-triggers.json (production only),
     state/notifications.json and state/tokens.json -- no token value, a webhook URL is
     stored as url_scheme + url_host + url_sha256. Push never applies them; sync status /
-    sync diff list them under not_governed. A failing source (403 on tokens) keeps its old
+    sync diff list them under not_governed (only while syncState is on). Any failing source
+    (403 on tokens, a connection error, an odd payload) keeps its old
     file and adds a STATE_SNAPSHOT_SKIPPED warning; pull --no-state skips them for one run.
 
   sync pull

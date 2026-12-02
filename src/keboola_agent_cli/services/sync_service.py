@@ -1083,7 +1083,7 @@ class SyncService(BaseService):
             "total_tracked": len(manifest.configurations),
             "plaintext_secret_warnings": plaintext_secret_warnings,
             "moves": moves,
-            **not_governed_keys(project_root),
+            **not_governed_keys(project_root, manifest),
         }
 
     # ------------------------------------------------------------------
@@ -1457,7 +1457,7 @@ class SyncService(BaseService):
             ),
             DiffExtras(never_fetched, orphaned, diff_warnings, bad.errors),
         )
-        return with_not_governed(moves.report(report), project_root)
+        return with_not_governed(moves.report(report), project_root, manifest)
 
     # ------------------------------------------------------------------
     # push

@@ -13,9 +13,10 @@ under ``state/`` at the tree root, next to the ``storage/`` export:
 - ``state/notifications.json`` -- the project's notification subscriptions.
 - ``state/tokens.json`` -- the project's Storage tokens.
 
-The files are a snapshot, not a desired state. ``sync push`` never reads them
-and ``sync status`` / ``sync diff`` list them as "not governed: read-only
-snapshot". Their value is the git diff between two pulls.
+The files are a snapshot, not a desired state. ``sync push`` never reads
+them, and while the manifest sets ``syncState`` ``sync status`` / ``sync
+diff`` list them as "not governed: read-only snapshot". Their value is the
+git diff between two pulls.
 
 Each file must be byte-identical when nothing changed, or every pull is a
 commit: items are reduced to an allowlist of fields, the volatile ones
@@ -29,24 +30,32 @@ is stored as scheme + host plus the first 12 hex digits of the SHA-256 of the
 whole URL: a changed URL still shows in the diff, the URL itself never does.
 Email addresses are kept.
 
-A source that fails (a token without ``canManageTokens`` gets 403 on the token
-listing) leaves its file as it was and becomes a ``STATE_SNAPSHOT_SKIPPED``
-warning naming the file and the reason; the rest of the pull continues.
+A source that fails -- an API error (a token without ``canManageTokens`` gets
+403 on the token listing), a ``ConfigError``, a transport error or a payload
+of an unexpected shape -- leaves its file as it was and becomes a
+``STATE_SNAPSHOT_SKIPPED`` warning naming the file and the reason; the rest
+of the pull continues.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+import httpx
+
 from ..constants import STATE_DIR_NAME
-from ..errors import KeboolaApiError
-from ._sync_storage import _ensure_path_within
+from ..errors import ConfigError, ErrorCode, KeboolaApiError
+from ..sync.manifest import Manifest
+from ..sync.path_guard import ensure_path_within
 
 if TYPE_CHECKING:
     from ..client import KeboolaClient
@@ -230,23 +239,27 @@ class StateSnapshots:
     warnings: list[dict[str, Any]] = field(default_factory=list)
 
     def write(self, project_root: Path) -> dict[str, Any]:
-        """Write the changed files; return the keys to add to the pull result."""
+        """Write the changed files; return the keys to add to the pull result.
+
+        Never follows a link: a ``state`` directory or a snapshot file that is
+        a symlink (a checkout can carry one) is refused with a
+        ``STATE_SNAPSHOT_SKIPPED`` warning and nothing is written through it.
+        A file is written to a temp file in the real ``state/`` directory and
+        moved over the old one with ``os.replace``, so a crash never leaves a
+        half-written snapshot.
+        """
         if not self.enabled:
             return {}
-        state_dir = project_root / STATE_DIR_NAME
         written: list[str] = []
         unchanged: list[str] = []
         for filename, data in sorted(self.contents.items()):
-            target = state_dir / filename
-            _ensure_path_within(project_root, target, _rel(filename))
-            # Only a changed file is rewritten, so an unchanged pull leaves
-            # mtimes and the git index alone.
-            if target.is_file() and target.read_bytes() == data:
-                unchanged.append(_rel(filename))
-                continue
-            state_dir.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-            written.append(_rel(filename))
+            try:
+                if _write_snapshot(project_root, filename, data):
+                    written.append(_rel(filename))
+                else:
+                    unchanged.append(_rel(filename))
+            except (OSError, ConfigError) as exc:
+                self.warnings.append(_skipped(filename, *_failure(exc)))
         result: dict[str, Any] = {
             "state": {
                 "written": written,
@@ -259,36 +272,90 @@ class StateSnapshots:
         return result
 
 
+def _write_snapshot(project_root: Path, filename: str, data: bytes) -> bool:
+    """Write one snapshot unless it is unchanged; ``False`` when nothing was written."""
+    state_dir = project_root / STATE_DIR_NAME
+    target = state_dir / filename
+    for path in (state_dir, target):
+        if path.is_symlink():
+            raise ConfigError(
+                f"{path.relative_to(project_root).as_posix()} is a symbolic link; "
+                "kbagent never writes through a link. Replace it with a real "
+                "directory or file."
+            )
+    ensure_path_within(project_root, target, _rel(filename))
+    # Only a changed file is rewritten, so an unchanged pull leaves mtimes and
+    # the git index alone.
+    if target.is_file() and target.read_bytes() == data:
+        return False
+    state_dir.mkdir(exist_ok=True)
+    tmp = state_dir / f".{filename}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+    return True
+
+
+def _skipped(filename: str, reason: str, error_code: str) -> dict[str, Any]:
+    return {
+        "code": STATE_SNAPSHOT_SKIPPED,
+        "message": f"{_rel(filename)} not refreshed: {reason}",
+        "file": _rel(filename),
+        "reason": reason,
+        "error_code": error_code,
+    }
+
+
+def _failure(exc: Exception) -> tuple[str, str]:
+    """``(reason, error_code)`` for a source that failed, whatever raised.
+
+    A Storage or Notification API error keeps its own code. A ``ConfigError``
+    (e.g. no notification service on the stack) is ``CONFIG_ERROR``, a raw
+    transport error that escaped the client ``CONNECTION_ERROR``, and anything
+    else (a payload of an unexpected shape) ``UNKNOWN_ERROR``.
+    """
+    if isinstance(exc, KeboolaApiError):
+        return exc.message, str(exc.error_code)
+    if isinstance(exc, ConfigError):
+        return exc.message, str(ErrorCode.CONFIG_ERROR)
+    if isinstance(exc, httpx.HTTPError):
+        return f"{type(exc).__name__}: {exc}", str(ErrorCode.CONNECTION_ERROR)
+    return f"{type(exc).__name__}: {exc}", str(ErrorCode.UNKNOWN_ERROR)
+
+
 def fetch_state_snapshots(client: KeboolaClient, enabled: bool) -> StateSnapshots:
-    """Fetch and render every state source; a failing source is a warning, not an error."""
+    """Fetch and render every state source; a failing source is a warning, not an error.
+
+    Any exception from one source -- the request or the shaping of its
+    payload -- skips that file only: the pull and the other sources go on.
+    """
     snapshots = StateSnapshots(enabled=enabled)
     if not enabled:
         return snapshots
     for source in _SOURCES:
         try:
             items = source.fetch(client)
-        except KeboolaApiError as exc:
-            snapshots.warnings.append(
-                {
-                    "code": STATE_SNAPSHOT_SKIPPED,
-                    "message": f"{_rel(source.filename)} not refreshed: {exc.message}",
-                    "file": _rel(source.filename),
-                    "reason": exc.message,
-                    "error_code": str(exc.error_code),
-                }
-            )
+            listed = items if isinstance(items, list) else []
+            content = render_snapshot(source.kind, listed, source.shape)
+        except Exception as exc:  # one source never fails the pull (#1065)
+            snapshots.warnings.append(_skipped(source.filename, *_failure(exc)))
             continue
-        listed = items if isinstance(items, list) else []
-        snapshots.contents[source.filename] = render_snapshot(source.kind, listed, source.shape)
+        snapshots.contents[source.filename] = content
     return snapshots
 
 
-def not_governed(project_root: Path) -> list[dict[str, str]]:
-    """The state snapshot files present in the tree, for ``sync status`` / ``sync diff``.
+def not_governed(project_root: Path, manifest: Manifest) -> list[dict[str, str]]:
+    """The snapshot files of a ``syncState`` tree (``sync status`` / ``sync diff``).
 
-    Listed whether or not the manifest still sets ``syncState``: a file that
-    exists is never applied by push either way.
+    Empty while the manifest does not set ``syncState``: files left from an
+    earlier opt-in are then just files in the tree, not reported.
     """
+    if not manifest.sync_state:
+        return []
     return [
         {"path": _rel(name), "status": NOT_GOVERNED}
         for name in STATE_FILES
@@ -296,15 +363,17 @@ def not_governed(project_root: Path) -> list[dict[str, str]]:
     ]
 
 
-def not_governed_keys(project_root: Path) -> dict[str, Any]:
-    """``{"not_governed": [...]}`` when snapshot files exist, else ``{}`` (``sync status``)."""
-    files = not_governed(project_root)
+def not_governed_keys(project_root: Path, manifest: Manifest) -> dict[str, Any]:
+    """``{"not_governed": [...]}`` when there are files to list, else ``{}``."""
+    files = not_governed(project_root, manifest)
     return {"not_governed": files} if files else {}
 
 
-def with_not_governed(result: dict[str, Any], project_root: Path) -> dict[str, Any]:
-    """Add ``not_governed`` and ``summary.not_governed`` when snapshot files exist (``sync diff``)."""
-    keys = not_governed_keys(project_root)
+def with_not_governed(
+    result: dict[str, Any], project_root: Path, manifest: Manifest
+) -> dict[str, Any]:
+    """Add ``not_governed`` and ``summary.not_governed`` to a ``sync diff`` result."""
+    keys = not_governed_keys(project_root, manifest)
     if keys:
         result.update(keys)
         if isinstance(result.get("summary"), dict):

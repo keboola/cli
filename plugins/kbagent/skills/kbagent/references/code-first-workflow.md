@@ -33,9 +33,10 @@ a token minted with `canManageTokens`) shows up as a diff of these files in the
 next drift pull request. Rules:
 
 - **Read-only.** Editing a file changes nothing in Keboola; `sync push` never
-  reads them. `sync status` and `sync diff` list them under `not_governed`
-  ("not governed: read-only snapshot"). Change the object with its own command,
-  then pull.
+  reads them. While the manifest sets `syncState`, `sync status` and
+  `sync diff` list them under `not_governed` ("not governed: read-only
+  snapshot"); after the key is removed, files left behind are not listed.
+  Change the object with its own command, then pull.
 - **No secrets.** A token row keeps only `id`, `description`, `created`,
   `expires`, `refreshed`, `isMasterToken`, `canManageBuckets`, `canManageTokens`,
   `canReadAllFileUploads`, `bucketPermissions`, `componentAccess` and
@@ -52,7 +53,17 @@ next drift pull request. Rules:
 - **A source that fails is skipped, not fatal.** A token without
   `canManageTokens` gets 403 on the token listing: the pull continues, keeps
   the old `state/tokens.json` and adds a `STATE_SNAPSHOT_SKIPPED` warning
-  (`file`, `reason`, `error_code`). Use a token that can list tokens in the
-  drift job, or accept that file staying stale.
+  (`file`, `reason`, `error_code`). The same holds for any other failure of
+  one source (a missing notification service: `CONFIG_ERROR`; a connection
+  error: `CONNECTION_ERROR`; a payload of an unexpected shape:
+  `UNKNOWN_ERROR`). With `--all-projects` each entry also carries `project`.
+  Use a token that can list tokens in the drift job, or accept that file
+  staying stale.
 - `sync pull --no-state` skips the snapshots for one run; `--dry-run` never
   writes them.
+- **Never written through a link.** A `state/` directory or snapshot file that
+  is a symbolic link is refused with a `STATE_SNAPSHOT_SKIPPED` warning
+  (`CONFIG_ERROR`); replace it with a real directory or file. Files are
+  written to a temp file and moved into place.
+- **`sync clone` does not copy `state/`.** The snapshots describe the source
+  project; the target's own pull writes its own.

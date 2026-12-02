@@ -8001,8 +8001,8 @@ or `--adopt-existing --with-state`) a pull writes `state/table-triggers.json`,
 `code-first-workflow.md` > "What git does not govern".
 
 - **They are not desired state.** Editing a file and pushing does nothing;
-  `sync push` never reads `state/`. `sync status` / `sync diff` list the files
-  under `not_governed`. Change the object with `notification` / `token`
+  `sync push` never reads `state/`. While `syncState` is on, `sync status` /
+  `sync diff` list the files under `not_governed`. Change the object with `notification` / `token`
   commands or the UI, then pull.
 - **Webhook URLs are fingerprinted** (`url_scheme`, `url_host`, `url_sha256`),
   never stored; to see which URL a subscription uses, run

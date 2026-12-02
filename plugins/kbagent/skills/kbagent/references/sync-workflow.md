@@ -919,8 +919,8 @@ an existing tree) every `sync pull` writes read-only JSON snapshots of them to
 `state/table-triggers.json`, `state/notifications.json` and `state/tokens.json`
 at the tree root, next to `storage/`. Without the key nothing changes.
 
-- Push never applies them; `sync status` / `sync diff` list them under
-  `not_governed` (`summary.not_governed` in diff).
+- Push never applies them; while `syncState` is on, `sync status` /
+  `sync diff` list them under `not_governed` (`summary.not_governed` in diff).
 - No token value, no webhook URL (scheme + host + `url_sha256` fingerprint
   instead); emails stay.
 - Byte-stable: volatile fields (`lastRun`, `lastUsed*`, `isExpired`) are left
@@ -928,7 +928,7 @@ at the tree root, next to `storage/`. Without the key nothing changes.
   result, `state.written` for the changed ones).
 - Triggers are production only (`"production_only": true`), also in a
   dev-branch pull.
-- A failing source (403 on tokens) keeps its old file and is a
+- A failing source (403 on tokens, a connection error, an odd payload) keeps its old file and is a
   `STATE_SNAPSHOT_SKIPPED` warning (`file`, `reason`, `error_code`) in the
   `--json` envelope's `warnings[]`; the pull still exits 0. `--no-state` skips
   the snapshots for one run.

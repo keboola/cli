@@ -15,12 +15,14 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import httpx
+import pytest
 from typer.testing import CliRunner
 
-from helpers import setup_single_project
+from helpers import setup_single_project, setup_two_projects
 from keboola_agent_cli.cli import app
 from keboola_agent_cli.client import KeboolaClient
-from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
+from keboola_agent_cli.errors import ConfigError, ErrorCode, KeboolaApiError
 from keboola_agent_cli.models import TokenVerifyResponse
 from keboola_agent_cli.services._sync_state import (
     STATE_SNAPSHOT_SKIPPED,
@@ -30,7 +32,7 @@ from keboola_agent_cli.services._sync_state import (
 )
 from keboola_agent_cli.services.project_service import ProjectService
 from keboola_agent_cli.services.sync_service import SyncService
-from keboola_agent_cli.sync.manifest import load_manifest
+from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
 
 BRANCH_ID = 12345
 SECRET_TOKEN_VALUE = "258-1234-SECRETsecretSECRETsecretSECRET"
@@ -370,6 +372,95 @@ class TestNotGoverned:
         assert "not_governed" not in diff
         assert "not_governed" not in diff["summary"]
 
+    def test_not_listed_once_sync_state_is_off(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        """Files left from an earlier opt-in are not reported after the key is removed."""
+        store = _init(tmp_config_dir, tmp_path, sync_state=True)
+        _pull(store, tmp_path, _client())
+        manifest = load_manifest(tmp_path)
+        manifest.sync_state = False
+        save_manifest(tmp_path, manifest)
+
+        status = _svc(store, _client()).status(project_root=tmp_path)
+        diff = _svc(store, _client()).diff(alias="prod", project_root=tmp_path)
+
+        assert (tmp_path / "state" / "tokens.json").is_file()
+        assert "not_governed" not in status
+        assert "not_governed" not in diff
+        assert "not_governed" not in diff["summary"]
+
+
+class TestSourceFailures:
+    """Any failure of one source skips that file only (review NB-3)."""
+
+    @pytest.mark.parametrize(
+        ("method", "exc", "error_code", "file"),
+        [
+            (
+                "list_project_subscriptions",
+                ConfigError("Notification service is not available on this stack."),
+                ErrorCode.CONFIG_ERROR,
+                "state/notifications.json",
+            ),
+            (
+                "list_triggers",
+                httpx.ConnectError("connection refused"),
+                ErrorCode.CONNECTION_ERROR,
+                "state/table-triggers.json",
+            ),
+            ("list_tokens", KeyError("tokens"), ErrorCode.UNKNOWN_ERROR, "state/tokens.json"),
+            (
+                "list_tokens",
+                TypeError("'NoneType' object is not subscriptable"),
+                ErrorCode.UNKNOWN_ERROR,
+                "state/tokens.json",
+            ),
+        ],
+    )
+    def test_failure_is_a_warning_and_the_pull_continues(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        method: str,
+        exc: Exception,
+        error_code: ErrorCode,
+        file: str,
+    ) -> None:
+        store = _init(tmp_config_dir, tmp_path, sync_state=True)
+        client = _client()
+        getattr(client, method).side_effect = exc
+
+        result = _pull(store, tmp_path, client)
+
+        assert result["status"] == "pulled"
+        [warning] = result["state_warnings"]
+        assert warning["code"] == STATE_SNAPSHOT_SKIPPED
+        assert warning["file"] == file
+        assert warning["error_code"] == error_code
+        assert warning["reason"]
+        assert result["state"]["skipped"] == [file]
+        assert not (tmp_path / file).exists()
+        assert len(result["state"]["written"]) == 2
+
+    def test_a_shape_error_while_rendering_is_a_warning(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        """A payload that breaks the shaping (not the request) is skipped too."""
+        store = _init(tmp_config_dir, tmp_path, sync_state=True)
+        client = _client()
+        with patch(
+            "keboola_agent_cli.services._sync_state.render_snapshot",
+            side_effect=TypeError("bad payload"),
+        ):
+            result = _pull(store, tmp_path, client)
+
+        assert result["status"] == "pulled"
+        assert {w["file"] for w in result["state_warnings"]} == {
+            "state/table-triggers.json",
+            "state/notifications.json",
+            "state/tokens.json",
+        }
+        assert {w["error_code"] for w in result["state_warnings"]} == {ErrorCode.UNKNOWN_ERROR}
+
 
 class TestShaping:
     def test_fingerprint_drops_userinfo_and_handles_bad_port(self) -> None:
@@ -485,3 +576,173 @@ class TestCli:
         )
         assert result.exit_code == 0, result.output
         assert svc.pull.call_args.kwargs["no_state"] is True
+
+
+def _two_project_clients() -> dict[str, MagicMock]:
+    """One fake client per token of ``setup_two_projects`` (prod 258, dev 7012)."""
+    clients: dict[str, MagicMock] = {}
+    for token, project_id in (("901-xxx", 258), ("7012-yyy", 7012)):
+        client = _client()
+        client.verify_token.return_value = VERIFY_TOKEN.model_copy(
+            update={"project_id": project_id}
+        )
+        clients[token] = client
+    return clients
+
+
+def _two_project_svc(store: Any, clients: dict[str, MagicMock]) -> SyncService:
+    return SyncService(config_store=store, client_factory=lambda url, token: clients[token])
+
+
+def _init_two(tmp_path: Path) -> tuple[Any, dict[str, MagicMock]]:
+    store = setup_two_projects(tmp_path / "cfg")
+    clients = _two_project_clients()
+    svc = _two_project_svc(store, clients)
+    for alias in ("prod", "dev"):
+        root = tmp_path / "trees" / alias
+        root.mkdir(parents=True)
+        svc.init_sync(alias=alias, project_root=root, sync_state=True)
+    return store, clients
+
+
+class TestAllProjects:
+    """``sync pull --all-projects`` (review NB-1)."""
+
+    def test_no_state_reaches_every_worker(self, tmp_path: Path) -> None:
+        store, clients = _init_two(tmp_path)
+
+        data = _two_project_svc(store, clients).pull_all(
+            tmp_path / "trees", no_storage=True, no_jobs=True, no_state=True
+        )
+
+        assert data["summary"]["success"] == 2, data
+        for client in clients.values():
+            client.list_tokens.assert_not_called()
+            client.list_triggers.assert_not_called()
+        assert not list((tmp_path / "trees").rglob("state"))
+        assert all("state" not in r for r in data["projects"].values())
+
+    def test_state_written_per_project_without_no_state(self, tmp_path: Path) -> None:
+        store, clients = _init_two(tmp_path)
+
+        data = _two_project_svc(store, clients).pull_all(
+            tmp_path / "trees", no_storage=True, no_jobs=True
+        )
+
+        assert data["summary"]["success"] == 2, data
+        for alias in ("prod", "dev"):
+            assert (tmp_path / "trees" / alias / "state" / "tokens.json").is_file()
+
+    def test_cli_passes_no_state_to_pull_all(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        store = setup_two_projects(tmp_config_dir)
+        svc = MagicMock()
+        svc.pull_all.return_value = {
+            "projects": {},
+            "summary": {"total": 0, "success": 0, "failed": 0},
+        }
+        with (
+            patch("keboola_agent_cli.cli.ConfigStore", return_value=store),
+            patch("keboola_agent_cli.cli.SyncService", return_value=svc),
+        ):
+            result = CliRunner().invoke(
+                app,
+                ["--json", "sync", "pull", "--all-projects", "-d", str(tmp_path), "--no-state"],
+            )
+
+        assert result.exit_code == 0, result.output
+        assert svc.pull_all.call_args.kwargs["no_state"] is True
+
+    def test_per_project_warnings_in_envelope(self, tmp_path: Path) -> None:
+        store, clients = _init_two(tmp_path)
+        clients["7012-yyy"].list_tokens.side_effect = KeboolaApiError(
+            "Forbidden", 403, ErrorCode.ACCESS_DENIED
+        )
+        svc = _two_project_svc(store, clients)
+        with (
+            patch("keboola_agent_cli.cli.ConfigStore", return_value=store),
+            patch("keboola_agent_cli.cli.SyncService", return_value=svc),
+        ):
+            result = CliRunner().invoke(
+                app,
+                [
+                    "--json",
+                    "sync",
+                    "pull",
+                    "--all-projects",
+                    "-d",
+                    str(tmp_path / "trees"),
+                    "--no-storage",
+                    "--no-jobs",
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        envelope = json.loads(result.output)
+        skipped = [w for w in envelope["warnings"] if w["code"] == STATE_SNAPSHOT_SKIPPED]
+        assert [(w["project"], w["file"]) for w in skipped] == [("dev", "state/tokens.json")]
+        assert skipped[0]["message"].startswith("dev: ")
+        assert all("state_warnings" not in r for r in envelope["data"]["projects"].values())
+
+
+def _symlink(link: Path, target: Path, *, is_dir: bool) -> None:
+    """Create a symlink, or skip where the OS does not allow one (Windows without rights)."""
+    try:
+        link.symlink_to(target, target_is_directory=is_dir)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+
+class TestSymlinks:
+    """``StateSnapshots.write`` never writes through a link (Devin review)."""
+
+    def test_state_dir_symlink_is_refused(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        root = tmp_path / "tree"
+        root.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        store = _init(tmp_config_dir, root, sync_state=True)
+        _symlink(root / "state", outside, is_dir=True)
+
+        result = _pull(store, root, _client())
+
+        assert result["status"] == "pulled"
+        assert list(outside.iterdir()) == []
+        assert result["state"]["written"] == []
+        assert sorted(w["file"] for w in result["state_warnings"]) == [
+            "state/notifications.json",
+            "state/table-triggers.json",
+            "state/tokens.json",
+        ]
+        assert all("symbolic link" in w["reason"] for w in result["state_warnings"])
+        assert {w["error_code"] for w in result["state_warnings"]} == {ErrorCode.CONFIG_ERROR}
+
+    def test_snapshot_file_symlink_is_refused(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        root = tmp_path / "tree"
+        root.mkdir()
+        victim = tmp_path / "victim.txt"
+        victim.write_text("keep me", encoding="utf-8")
+        store = _init(tmp_config_dir, root, sync_state=True)
+        (root / "state").mkdir()
+        _symlink(root / "state" / "tokens.json", victim, is_dir=False)
+
+        result = _pull(store, root, _client())
+
+        assert victim.read_text(encoding="utf-8") == "keep me"
+        assert (root / "state" / "tokens.json").is_symlink()
+        [warning] = result["state_warnings"]
+        assert warning["file"] == "state/tokens.json"
+        assert "symbolic link" in warning["reason"]
+        assert sorted(result["state"]["written"]) == [
+            "state/notifications.json",
+            "state/table-triggers.json",
+        ]
+
+    def test_write_leaves_no_temp_files(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        store = _init(tmp_config_dir, tmp_path, sync_state=True)
+        _pull(store, tmp_path, _client())
+
+        assert sorted(p.name for p in (tmp_path / "state").iterdir()) == [
+            "notifications.json",
+            "table-triggers.json",
+            "tokens.json",
+        ]
