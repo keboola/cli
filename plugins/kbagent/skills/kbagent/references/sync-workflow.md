@@ -344,17 +344,21 @@ kbagent --json sync push --project prod --activate-schedules --dry-run   # what 
   `INVALID_ARGUMENT` (exit 2).
 - **`--activate-schedules`**: a `keboola.scheduler` configuration written by
   push does not fire until the Scheduler service is told about it. After the
-  writes, push activates every scheduler config of the tree whose
-  `schedule.state` is `enabled` and deregisters every other one (a 404 =
-  already not registered). The state is read from Storage after the writes.
-  It also runs when push had nothing to write, so the next run retries an
-  activation that failed. With `--force`, a scheduler config push deletes is
+  writes, push activates every scheduler config of the tree. The service
+  applies the config's own `schedule.state`: `enabled` fires, `disabled` stays
+  registered but paused (the same pause as in the UI). Activation is
+  idempotent and runs also when push had nothing to write, so the next run
+  retries an activation that failed, and two pushes from two checkouts end in
+  the same state. With `--force`, a scheduler config push deletes is
   deregistered **before** its delete; if that fails the config is not deleted.
-  Every failure is an `errors[]` item (`change_type` `schedule_activation` /
-  `schedule_deregistration` / `deleted`), so the push exits 1. The result
-  lists `schedules_activated` and `schedules_deregistered`
-  (`{config_id, name, reason}`); `--dry-run` lists the same from the local files
-  and calls nothing.
+  A schedule whose target is a config created in the same push gets the new id
+  first; when that link could not be written (`schedule_target_link` error) the
+  schedule is not activated (it would run a config that does not exist), and
+  the next push links and activates it. Every failure is an `errors[]` item
+  (`change_type` `schedule_activation` or `deleted`), so the push exits 1. The
+  result lists `schedules_activated` (`{config_id, name, state}`) and
+  `schedules_deregistered` (`{config_id, name, reason: deleted}`); `--dry-run`
+  lists the same from the local files and calls nothing.
 - **Production only.** The Scheduler service reads only the default branch, so
   `--activate-schedules` on a dev branch (`--branch`, `branch use`, a linked git
   branch) is `INVALID_ARGUMENT`, exit 2, before anything is written.

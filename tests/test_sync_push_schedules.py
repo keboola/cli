@@ -161,7 +161,9 @@ class TestReconcile:
             ]
         )
 
-    def test_enabled_activated_other_deregistered(self, tmp_config_dir: Path) -> None:
+    def test_every_tracked_schedule_is_activated_whatever_its_state(
+        self, tmp_config_dir: Path
+    ) -> None:
         env = _Env(tmp_config_dir)
         env.storage.list_component_configs.return_value = [
             _sched_cfg("sch-1", "Nightly", "enabled"),
@@ -173,21 +175,18 @@ class TestReconcile:
         env.sync().reconcile(result, self._tracked())
 
         env.storage.list_component_configs.assert_called_once_with(SCHED, branch_id=PROD_ID)
-        env.scheduler.activate_schedule.assert_called_once_with("sch-1")
-        env.scheduler.remove_schedule.assert_called_once_with("sch-2")
-        assert result["schedules_activated"] == [{"config_id": "sch-1", "name": "Nightly"}]
-        assert result["schedules_deregistered"] == [
-            {"config_id": "sch-2", "name": "Paused", "reason": "disabled"}
+        # A disabled config is activated too: the service applies its state (a pause).
+        assert [c.args[0] for c in env.scheduler.activate_schedule.call_args_list] == [
+            "sch-1",
+            "sch-2",
         ]
+        env.scheduler.remove_schedule.assert_not_called()
+        assert result["schedules_activated"] == [
+            {"config_id": "sch-1", "name": "Nightly", "state": "enabled"},
+            {"config_id": "sch-2", "name": "Paused", "state": "disabled"},
+        ]
+        assert result["schedules_deregistered"] == []
         assert result["errors"] == []
-
-    def test_missing_state_counts_as_not_enabled(self, tmp_config_dir: Path) -> None:
-        env = _Env(tmp_config_dir)
-        env.storage.list_component_configs.return_value = [_sched_cfg("sch-1", "N", None)]
-        result: dict[str, Any] = {"errors": []}
-        env.sync().reconcile(result, self._tracked())
-        env.scheduler.activate_schedule.assert_not_called()
-        env.scheduler.remove_schedule.assert_called_once_with("sch-1")
 
     def test_activation_failure_is_an_error_and_the_rest_continue(
         self, tmp_config_dir: Path
@@ -197,20 +196,41 @@ class TestReconcile:
             _sched_cfg("sch-1", "Nightly", "enabled"),
             _sched_cfg("sch-2", "Paused", "disabled"),
         ]
-        env.scheduler.activate_schedule.side_effect = KeboolaApiError(
-            "no privilege", status_code=403, error_code=ErrorCode.ACCESS_DENIED
-        )
+        env.scheduler.activate_schedule.side_effect = [
+            KeboolaApiError("no privilege", status_code=403, error_code=ErrorCode.ACCESS_DENIED),
+            {"id": "s2"},
+        ]
         result: dict[str, Any] = {"errors": []}
         env.sync().reconcile(result, self._tracked())
 
-        assert result["schedules_activated"] == []
-        assert [e["config_id"] for e in result["schedules_deregistered"]] == ["sch-2"]
+        assert [e["config_id"] for e in result["schedules_activated"]] == ["sch-2"]
         assert len(result["errors"]) == 1
         error = result["errors"][0]
         assert error["change_type"] == "schedule_activation"
         assert error["component_id"] == SCHED
         assert error["config_id"] == "sch-1"
         assert error["error_code"] == str(ErrorCode.ACCESS_DENIED)
+
+    def test_retry_after_a_partial_failure_activates_again(self, tmp_config_dir: Path) -> None:
+        """The next run activates every schedule again (idempotent), so the failed one heals."""
+        env = _Env(tmp_config_dir)
+        env.storage.list_component_configs.return_value = [
+            _sched_cfg("sch-1", "Nightly", "enabled"),
+            _sched_cfg("sch-2", "Paused", "disabled"),
+        ]
+        env.scheduler.activate_schedule.side_effect = [
+            KeboolaApiError("boom", status_code=500, error_code=ErrorCode.API_ERROR),
+            {"id": "s2"},
+        ]
+        first: dict[str, Any] = {"errors": []}
+        env.sync().reconcile(first, self._tracked())
+        assert [e["config_id"] for e in first["errors"]] == ["sch-1"]
+
+        env.scheduler.activate_schedule.side_effect = None
+        second: dict[str, Any] = {"errors": []}
+        env.sync().reconcile(second, self._tracked())
+        assert second["errors"] == []
+        assert [e["config_id"] for e in second["schedules_activated"]] == ["sch-1", "sch-2"]
 
     def test_malformed_answer_is_an_error_not_a_crash(self, tmp_config_dir: Path) -> None:
         env = _Env(tmp_config_dir)
@@ -220,27 +240,41 @@ class TestReconcile:
         env.sync().reconcile(result, self._tracked())
         assert [e["config_id"] for e in result["errors"]] == ["sch-1"]
 
-    def test_deregistering_an_unregistered_schedule_is_fine(self, tmp_config_dir: Path) -> None:
+    def test_failed_target_backfill_holds_the_schedule(self, tmp_config_dir: Path) -> None:
+        """A schedule whose new target id could not be linked this push is not activated."""
         env = _Env(tmp_config_dir)
-        env.storage.list_component_configs.return_value = [_sched_cfg("sch-2", "P", "disabled")]
-        env.scheduler.remove_schedule.side_effect = KeboolaApiError(
-            "not found", status_code=404, error_code=ErrorCode.NOT_FOUND
-        )
-        result: dict[str, Any] = {"errors": []}
+        env.storage.list_component_configs.return_value = [
+            _sched_cfg("sch-1", "Nightly", "enabled"),
+            _sched_cfg("sch-2", "Paused", "disabled"),
+        ]
+        link_error = {
+            "change_type": "schedule_target_link",
+            "error_code": "API_ERROR",
+            "component_id": SCHED,
+            "config_id": "sch-1",
+            "message": "PUT failed",
+        }
+        result: dict[str, Any] = {"errors": [link_error]}
         env.sync().reconcile(result, self._tracked())
-        assert result["errors"] == []
-        assert [e["config_id"] for e in result["schedules_deregistered"]] == ["sch-2"]
 
-    def test_deregistration_failure_is_an_error(self, tmp_config_dir: Path) -> None:
+        env.scheduler.activate_schedule.assert_called_once_with("sch-2")
+        held = [e for e in result["errors"] if e["change_type"] == "schedule_activation"]
+        assert [e["config_id"] for e in held] == ["sch-1"]
+        assert held[0]["error_code"] == str(ErrorCode.LINK_UNRESOLVED)
+        assert [e["config_id"] for e in result["schedules_activated"]] == ["sch-2"]
+
+    def test_pending_target_link_holds_the_schedule(self, tmp_config_dir: Path) -> None:
+        """``link_pending`` left by an earlier push: still not activated."""
         env = _Env(tmp_config_dir)
-        env.storage.list_component_configs.return_value = [_sched_cfg("sch-2", "P", "disabled")]
-        env.scheduler.remove_schedule.side_effect = KeboolaApiError(
-            "boom", status_code=500, error_code=ErrorCode.API_ERROR
-        )
+        env.storage.list_component_configs.return_value = [_sched_cfg("sch-1", "N", "enabled")]
+        manifest = self._tracked()
+        entry = next(c for c in manifest.configurations if c.id == "sch-1")
+        entry.metadata["link_pending"] = True
         result: dict[str, Any] = {"errors": []}
-        env.sync().reconcile(result, self._tracked())
-        assert result["schedules_deregistered"] == []
-        assert result["errors"][0]["change_type"] == "schedule_deregistration"
+        env.sync().reconcile(result, manifest)
+
+        env.scheduler.activate_schedule.assert_not_called()
+        assert [e["config_id"] for e in result["errors"]] == ["sch-1"]
 
     def test_listing_failure_is_one_error_and_nothing_is_activated(
         self, tmp_config_dir: Path
@@ -362,11 +396,11 @@ def test_preview_lists_what_the_real_run_would_do(tmp_config_dir: Path, tmp_path
     assert env.storage_built == 0
     assert env.scheduler_built == 0
     assert result["schedules_activated"] == [
-        {"config_id": "new", "name": "Fresh"},
-        {"config_id": "sch-1", "name": "Nightly"},
+        {"config_id": "new", "name": "Fresh", "state": "enabled"},
+        {"config_id": "sch-1", "name": "Nightly", "state": "enabled"},
+        {"config_id": "sch-2", "name": "Paused", "state": "disabled"},
     ]
     assert result["schedules_deregistered"] == [
-        {"config_id": "sch-2", "name": "Paused", "reason": "disabled"},
         {"config_id": "sch-del", "name": "", "reason": "deleted"},
     ]
 
@@ -453,9 +487,12 @@ class TestPushWiring:
         result = svc.push(alias="prod", project_root=root, activate_schedules=True)
 
         assert result["status"] == "no_changes"
-        scheduler.activate_schedule.assert_called_once_with("sch-1")
-        scheduler.remove_schedule.assert_called_once_with("sch-2")
-        assert [e["config_id"] for e in result["schedules_activated"]] == ["sch-1"]
+        assert [c.args[0] for c in scheduler.activate_schedule.call_args_list] == [
+            "sch-1",
+            "sch-2",
+        ]
+        scheduler.remove_schedule.assert_not_called()
+        assert [e["state"] for e in result["schedules_activated"]] == ["enabled", "disabled"]
         assert result["errors"] == []
 
     def test_failed_activation_makes_the_push_fail(
@@ -469,7 +506,10 @@ class TestPushWiring:
             "denied", status_code=403, error_code=ErrorCode.ACCESS_DENIED
         )
         result = svc.push(alias="prod", project_root=root, activate_schedules=True)
-        assert [e["change_type"] for e in result["errors"]] == ["schedule_activation"]
+        assert [e["change_type"] for e in result["errors"]] == [
+            "schedule_activation",
+            "schedule_activation",
+        ]
 
     def test_without_the_flag_nothing_changes(self, tmp_config_dir: Path, tmp_path: Path) -> None:
         root = tmp_path / "project"
@@ -492,7 +532,7 @@ class TestPushWiring:
         svc, _storage, scheduler, built = _push_service(store)
 
         on = svc.push(alias="prod", project_root=root)
-        assert [e["config_id"] for e in on["schedules_activated"]] == ["sch-1"]
+        assert [e["config_id"] for e in on["schedules_activated"]] == ["sch-1", "sch-2"]
 
         built.clear()
         scheduler.reset_mock()
@@ -509,8 +549,8 @@ class TestPushWiring:
         result = svc.push(alias="prod", project_root=root, dry_run=True, activate_schedules=True)
 
         assert built == []
-        assert [e["config_id"] for e in result["schedules_activated"]] == ["sch-1"]
-        assert [e["config_id"] for e in result["schedules_deregistered"]] == ["sch-2"]
+        assert [e["config_id"] for e in result["schedules_activated"]] == ["sch-1", "sch-2"]
+        assert result["schedules_deregistered"] == []
 
     def test_forced_delete_deregisters_before_the_delete(
         self, tmp_config_dir: Path, tmp_path: Path

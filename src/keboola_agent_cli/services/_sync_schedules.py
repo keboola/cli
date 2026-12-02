@@ -6,22 +6,31 @@ when the configuration is activated (``POST /schedules``). ``sync push``
 writes the Storage configuration, so a schedule pushed from git never fires
 until someone activates it. With the option, push does that after the writes:
 
-* every ``keboola.scheduler`` configuration of the pushed tree whose
-  ``schedule.state`` is ``enabled`` is activated;
-* every other one (``disabled``, no state) is deregistered
-  (``DELETE /configurations/{id}``; a 404 means it was not registered);
+* every ``keboola.scheduler`` configuration of the pushed tree is activated,
+  whatever its ``schedule.state``: the service applies the configuration's own
+  state, so a ``disabled`` one stays registered but paused -- the platform's
+  (and the UI's) pause, keboola/connection ``ScheduleStateApplier``;
 * a scheduler configuration that push deletes (``--force``) is deregistered
-  BEFORE its Storage delete, like ``flow schedule-remove``; when that fails
-  the configuration is not deleted (an errors[] item), so the next push
-  retries instead of leaving a schedule that fires for a deleted config.
+  (``DELETE /configurations/{id}``, a 404 = not registered) BEFORE its
+  Storage delete, like ``flow schedule-remove``; when that fails the
+  configuration is not deleted (an errors[] item), so the next push retries
+  instead of leaving a schedule that fires for a deleted config.
 
-Activation is an idempotent update of an existing schedule (keboola/connection
-``ScheduleStateApplier``), so push activates every enabled schedule on every
-run instead of first listing ``GET /schedules``: that also retries a schedule
-whose earlier activation failed, and it runs when push itself had nothing to
-write. The state is read from Storage after the writes (one listing), because
-the activation mirrors what Storage holds, not the local file; a dry run reads
-the local files instead and lists what the real run would do.
+Activation is an idempotent update of an existing schedule, so push activates
+every schedule on every run instead of first listing ``GET /schedules``: that
+retries a schedule whose earlier activation failed (also when push itself had
+nothing to write), and two pushes from two checkouts converge. The service
+reads the configuration from Storage at activation time, so the last write
+wins, never a stale copy. Push lists the scheduler configurations once after
+the writes to skip ids Storage does not have (a failed create) and to report
+names and states; a dry run reads the local files instead.
+
+A schedule whose target is a configuration created in the same push gets the
+new id written by the run-target backfill (Phase D) before this runs. When that
+backfill failed (``schedule_target_link`` error) or is still pending from an
+earlier push (manifest ``link_pending``), the schedule is NOT activated -- it
+would run a configuration id that does not exist -- and gets an errors[] item;
+the next push sets the link and activates it.
 
 Production only: the Scheduler service is branch-unaware (it reads the
 default branch), so an explicit ``--activate-schedules`` on a dev branch is
@@ -43,7 +52,7 @@ from ..scheduler_client import SchedulerClient
 from ..sync.branch_scope import is_production, same_branch
 from ..sync.config_format import local_config_to_api
 from ..sync.manifest import Manifest
-from ._sync_models import SCHEDULER_COMPONENT_ID
+from ._sync_models import LINK_PENDING_KEY, SCHEDULER_COMPONENT_ID
 
 if TYPE_CHECKING:
     from .sync_service import SyncService
@@ -53,9 +62,8 @@ logger = logging.getLogger(__name__)
 # Builds the Scheduler service client of a project (stack URL, token).
 SchedulerClientFactory = Callable[[str, str], SchedulerClient]
 
-ENABLED_STATE = "enabled"
 ACTIVATION_CHANGE = "schedule_activation"
-DEREGISTRATION_CHANGE = "schedule_deregistration"
+TARGET_LINK_CHANGE = "schedule_target_link"
 
 
 def schedule_state(configuration: Any) -> str:
@@ -140,7 +148,7 @@ class ScheduleSync:
             if data is None:
                 continue
             name, _description, configuration = local_config_to_api(data)
-            self._sort(config_id, name, schedule_state(configuration))
+            self._note(config_id, name, schedule_state(configuration))
         for config_id in sorted(deleted):
             self.deregistered.append({"config_id": config_id, "name": "", "reason": "deleted"})
         self.report(result)
@@ -148,13 +156,21 @@ class ScheduleSync:
     # ---- after the writes ----------------------------------------------
 
     def reconcile(self, result: dict[str, Any], manifest: Manifest) -> None:
-        """Activate / deregister every tracked scheduler config, by its Storage state."""
+        """Activate every tracked scheduler config whose target link is set."""
         errors: list[dict[str, str]] = result.setdefault("errors", [])
-        tracked = {entry.id for entry in self._tracked(manifest)}
+        entries = self._tracked(manifest)
+        broken = {
+            str(e.get("config_id", ""))
+            for e in errors
+            if e.get("change_type") == TARGET_LINK_CHANGE
+            and e.get("component_id") == SCHEDULER_COMPONENT_ID
+        }
+        held = {e.id for e in entries if e.metadata.get(LINK_PENDING_KEY) or e.id in broken}
+        tracked = {e.id for e in entries}
         if tracked:
             remote = self._list_remote(errors)
             if remote is not None:
-                self._apply(remote, tracked, errors)
+                self._apply(remote, tracked, held, errors)
         self.report(result)
 
     def report(self, result: dict[str, Any]) -> None:
@@ -198,40 +214,48 @@ class ScheduleSync:
         self,
         remote: dict[str, dict[str, Any]],
         tracked: set[str],
+        held: set[str],
         errors: list[dict[str, str]],
     ) -> None:
         # A tracked id missing from Storage is a create that failed (already an
         # errors[] item) or a config deleted since: nothing to activate.
-        targets = [remote[config_id] for config_id in sorted(tracked) if config_id in remote]
+        present = [config_id for config_id in sorted(tracked) if config_id in remote]
+        for config_id in present:
+            if config_id in held:
+                self.service._record_push_error(
+                    errors,
+                    ACTIVATION_CHANGE,
+                    SCHEDULER_COMPONENT_ID,
+                    config_id,
+                    KeboolaApiError(
+                        f"Schedule {config_id} was not activated: its target is a "
+                        "configuration whose new id is not written into the schedule yet. "
+                        "Run `kbagent sync push` again; it sets the link and activates it.",
+                        error_code=ErrorCode.LINK_UNRESOLVED,
+                    ),
+                )
+        targets = [remote[config_id] for config_id in present if config_id not in held]
         if not targets:
             return
         with self._scheduler_client() as scheduler:
             for cfg in targets:
                 config_id = str(cfg.get("id", ""))
-                name = str(cfg.get("name", ""))
-                enabled = schedule_state(cfg.get("configuration")) == ENABLED_STATE
-                change = ACTIVATION_CHANGE if enabled else DEREGISTRATION_CHANGE
                 try:
-                    if enabled:
-                        scheduler.activate_schedule(config_id)
-                    else:
-                        self._remove(scheduler, config_id)
+                    scheduler.activate_schedule(config_id)
                 except Exception as exc:
                     # Broad on purpose: a malformed 2xx answer (JSON decode
                     # error) must be an errors[] item too, never a crash after
                     # the Storage writes already happened.
                     self.service._record_push_error(
-                        errors, change, SCHEDULER_COMPONENT_ID, config_id, exc
+                        errors, ACTIVATION_CHANGE, SCHEDULER_COMPONENT_ID, config_id, exc
                     )
                     continue
-                self._sort(config_id, name, ENABLED_STATE if enabled else "")
+                state = schedule_state(cfg.get("configuration"))
+                self._note(config_id, str(cfg.get("name", "")), state)
 
-    def _sort(self, config_id: str, name: str, state: str) -> None:
-        entry = {"config_id": config_id, "name": name}
-        if state == ENABLED_STATE:
-            self.activated.append(entry)
-        else:
-            self.deregistered.append({**entry, "reason": "disabled"})
+    def _note(self, config_id: str, name: str, state: str) -> None:
+        """An activated schedule; ``state`` says whether it fires or is paused."""
+        self.activated.append({"config_id": config_id, "name": name, "state": state})
 
     @staticmethod
     def _remove(scheduler: Any, config_id: str) -> None:

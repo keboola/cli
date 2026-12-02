@@ -8057,11 +8057,12 @@ request and revision history; the result shape is the same; `serve`'s
   (start kept). Blank text, an empty file or both options at once: `INVALID_ARGUMENT`, exit 2.
 - **A schedule pushed from git does not fire by itself.** Writing a `keboola.scheduler`
   config is not enough; the Scheduler service must activate it. `--activate-schedules`
-  does that after the push for every scheduler config of the tree: `schedule.state:
-  enabled` is activated, anything else deregistered. It also runs when there was
-  nothing to push (a retry). A failure is an `errors[]` item and exit 1, never a warning.
-  With `--force` a deleted scheduler config is deregistered first; if that fails it is not
-  deleted.
+  activates every scheduler config of the tree after the push, also when there was
+  nothing to push (a retry). `schedule.state: disabled` stays registered but paused (like
+  the UI's pause); to stop a schedule for good, delete its config with `--force`, which
+  deregisters it first (if that fails it is not deleted). A schedule whose new target id
+  could not be linked is not activated. A failure is an `errors[]` item and exit 1, never
+  a warning.
 - **Production only**: on a dev branch the flag is `INVALID_ARGUMENT` (exit 2) before any
   write. `gitops: true` in the manifest makes it the default for production pushes;
   `--no-activate-schedules` turns it off for one run. `sync clone` never activates.

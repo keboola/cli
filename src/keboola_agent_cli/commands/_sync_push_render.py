@@ -118,7 +118,9 @@ def print_schedule_sync(formatter: Any, result: dict[str, Any]) -> None:
         f"  Schedules: {len(activated)} {would}activated, {len(deregistered)} {would}deregistered"
     )
     for entry in activated:
-        formatter.console.print(f"    + {_schedule_label(entry)}")
+        # A disabled schedule is activated too: registered, but paused.
+        paused = " [dim](paused)[/dim]" if entry.get("state") != "enabled" else ""
+        formatter.console.print(f"    + {_schedule_label(entry)}{paused}")
     for entry in deregistered:
         reason = escape(str(entry.get("reason", "")))
         formatter.console.print(f"    - {_schedule_label(entry)} [dim]({reason})[/dim]")

@@ -49,9 +49,9 @@ ACTIVATE_SCHEDULES_OPTION = typer.Option(
     "--activate-schedules/--no-activate-schedules",
     help=(
         "After the push, activate every keboola.scheduler config of the tree "
-        "whose schedule state is enabled with the Scheduler service and "
-        "deregister the others (also when nothing changed). Production branch "
-        "only. Default: on when the manifest has gitops: true, else off."
+        "with the Scheduler service (a disabled one stays registered, paused), "
+        "also when nothing changed. Production branch only. Default: on when "
+        "the manifest has gitops: true, else off."
     ),
 )
 

@@ -71,7 +71,9 @@ class SchedulerClient(BaseHttpClient):
                 schedule-activation privilege, etc.).
         """
         payload = {"configurationId": configuration_id}
-        response = self._do_request("POST", "/schedules", json=payload)
+        # Idempotent (the service re-applies the configuration), so a 5xx or a
+        # read timeout may be repeated (#1065).
+        response = self._do_request("POST", "/schedules", json=payload, retry_safe=True)
         return response.json()
 
     def remove_schedule(self, configuration_id: str) -> None:

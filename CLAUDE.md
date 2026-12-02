@@ -1348,10 +1348,12 @@ kbagent sync push [--project ALIAS] [--all-projects] [--dry-run] [--force] [--al
 #   push (services/_sync_change_note.py, a ContextVar scoped to SyncService.push; cut to 65535 bytes,
 #   start kept); without it the fixed texts stay and creates send none. --activate-schedules: after the
 #   writes (also when nothing changed, so a failed activation is retried), every keboola.scheduler config
-#   tracked in the tree is activated (POST /schedules) when its Storage schedule.state is enabled, else
-#   deregistered (404 = not registered); with --force a deleted one is deregistered before its delete
-#   and kept when that fails (services/_sync_schedules.py). Every failure is an errors[] item, exit 1.
-#   Result: schedules_activated / schedules_deregistered; --dry-run lists them from the local files.
+#   tracked in the tree is activated (POST /schedules); the service applies the config's own
+#   schedule.state, so a disabled one stays registered but paused (the UI's pause). Only a --force
+#   delete deregisters (before the delete; kept when that fails). A schedule whose target was created
+#   in the same push and whose new id could not be linked (schedule_target_link error, link_pending)
+#   is not activated (services/_sync_schedules.py). Every failure is an errors[] item, exit 1.
+#   Result: schedules_activated (with state) / schedules_deregistered; --dry-run reads the local files.
 #   Production only: on a dev branch the flag is INVALID_ARGUMENT, exit 2, before any write. Manifest
 #   `gitops: true` (sync/manifest.py, written only while true) makes it the default on production;
 #   --no-activate-schedules opts out. sync clone never activates. No serve route (filesystem-local).

@@ -54,6 +54,19 @@ class TestClamp:
         assert clamped == "€" * (CHANGE_DESCRIPTION_MAX_BYTES // 3)
         assert text.startswith(clamped)
 
+    def test_whitespace_left_by_the_cut_is_removed(self) -> None:
+        text = "a" * (CHANGE_DESCRIPTION_MAX_BYTES - 3) + "   tail that is cut off"
+        assert clamp_change_description(text) == "a" * (CHANGE_DESCRIPTION_MAX_BYTES - 3)
+
+
+def test_push_change_description_is_keyword_only() -> None:
+    """The decorator reads it from kwargs, so a positional value must be impossible."""
+    import inspect
+
+    params = inspect.signature(SyncService.push).parameters
+    assert params["change_description"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert params["activate_schedules"].kind is inspect.Parameter.KEYWORD_ONLY
+
 
 class TestScope:
     def test_defaults_outside_a_push(self) -> None:

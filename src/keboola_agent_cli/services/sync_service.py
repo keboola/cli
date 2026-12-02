@@ -1473,6 +1473,7 @@ class SyncService(BaseService):
         allow_plaintext_fallback: bool = False,
         branch_override: int | None = None,
         no_name_drift_warnings: bool = False,
+        *,
         change_description: str | None = None,
         activate_schedules: bool | None = None,
     ) -> dict[str, Any]:

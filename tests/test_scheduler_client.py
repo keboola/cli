@@ -59,6 +59,21 @@ class TestActivateSchedule:
         assert request.headers["X-StorageApi-Token"] == TOKEN
         assert result["configurationId"] == "77"
 
+    def test_server_error_is_retried_because_activation_is_idempotent(self, httpx_mock) -> None:
+        """POST /schedules re-applies the config, so a 5xx may be repeated (#1065)."""
+        httpx_mock.add_response(
+            url=f"{SCHEDULER_URL_US}/schedules", method="POST", status_code=503, json={}
+        )
+        httpx_mock.add_response(
+            url=f"{SCHEDULER_URL_US}/schedules",
+            method="POST",
+            json={"id": "1", "configurationId": "77"},
+        )
+        with SchedulerClient(stack_url=STACK_URL_US, token=TOKEN) as client:
+            result = client.activate_schedule("77")
+        assert result["configurationId"] == "77"
+        assert len(httpx_mock.get_requests()) == 2
+
     def test_forbidden_maps_to_access_denied(self, httpx_mock) -> None:
         httpx_mock.add_response(
             url=f"{SCHEDULER_URL_US}/schedules",

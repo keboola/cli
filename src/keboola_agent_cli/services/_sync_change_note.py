@@ -36,12 +36,12 @@ def clamp_change_description(text: str) -> str:
 
     The cut never splits a multi-byte character: a partial trailing sequence
     is dropped, so the result is always valid UTF-8 and never longer than the
-    limit.
+    limit. Whitespace the cut leaves at the end is removed.
     """
     encoded = text.encode("utf-8")
     if len(encoded) <= CHANGE_DESCRIPTION_MAX_BYTES:
         return text
-    return encoded[:CHANGE_DESCRIPTION_MAX_BYTES].decode("utf-8", errors="ignore")
+    return encoded[:CHANGE_DESCRIPTION_MAX_BYTES].decode("utf-8", errors="ignore").rstrip()
 
 
 @contextmanager
@@ -60,8 +60,9 @@ def push_change_note(text: str | None) -> Iterator[None]:
 def scoped_change_note[**P, R](func: Callable[P, R]) -> Callable[P, R]:
     """Run *func* inside :func:`push_change_note` of its ``change_description`` keyword.
 
-    For ``SyncService.push``: the keyword stays in its signature (and is
-    passed through), the scope is reset when the call returns or raises.
+    For ``SyncService.push``, whose ``change_description`` is keyword-only, so
+    it always arrives in ``kwargs``. The keyword stays in its signature (and is
+    passed through); the scope is reset when the call returns or raises.
     """
 
     @functools.wraps(func)
