@@ -23,11 +23,11 @@ Runs on the tree the commands would push from (the active / `--branch` branch, e
 
 | Check | Code | Level |
 |---|---|---|
-| `_config.yml` is valid YAML, a mapping, with known top-level keys | `SYNC_LOCAL_FILE_INVALID` | error; the config's other checks are skipped |
+| `_config.yml` is valid YAML, a mapping, with known top-level keys, a mapping `_configuration_extra` | `SYNC_LOCAL_FILE_INVALID` | error; the config's other checks are skipped |
 | keboola.flow definition (ids, phase refs, gotos, the live flow schema when online) | `INVALID_FLOW_DEFINITION` | error |
-| body against the component's JSON schema (configs, not rows) | `CONFIG_SCHEMA_INVALID` | error |
-| component schema could not be read | `SCHEMA_UNAVAILABLE` | warning; error with `--strict` |
-| keboola.scheduler cron, IANA timezone, target in the tree or the project | `INVALID_SCHEDULE` | error |
+| body against the component's JSON schema; rows against its row schema when it publishes one | `CONFIG_SCHEMA_INVALID` | error (names the keyword and constraint, never a value) |
+| component schema could not be read or is malformed; no keboola.flow schema | `SCHEMA_UNAVAILABLE` | warning; error with `--strict` |
+| keboola.scheduler rules of the Scheduler service (5-field cron or an `@daily`-style macro, timezone, `state`, target keys, no unknown keys); target in the tree or the project | `INVALID_SCHEDULE` | error |
 | a `#` key whose non-empty value is not `KBC::` ciphertext (configs and rows) | `SYNC_PLAINTEXT_SECRET` | error |
 | a SQL statement starting with SELECT (the runtime skips it) | `SQL_SELECT_SKIPPED_BY_RUNTIME` | warning |
 
@@ -36,8 +36,11 @@ Runs on the tree the commands would push from (the active / `--branch` branch, e
   never edited can fail its own component schema (the UI does not enforce it), and
   that is not the pull request's fault.
 - **`--offline`** (or no registered project, e.g. a CI job without a token) skips the
-  component schemas, the live flow schema and the lookup of schedule targets that are
-  not in the tree; `skipped_checks[]` lists them. Everything else still runs.
+  component and row schemas, the live flow schema and the lookup of schedule targets
+  that are not in the tree; `skipped_checks[]` lists them. The tree is still the one
+  the active project, branch or git mapping selects. `skipped_checks[]` also names the
+  components with no row schema and the configs of an unknown component -- read it
+  before calling a tree checked.
 - **A plaintext secret is an error, not something push fixes later.** `sync push`
   would encrypt it, but by then it is in git history. Encrypt it with
   `kbagent encrypt values` (see `encrypt-workflow.md`) and commit the `KBC::` value. The output
@@ -50,18 +53,24 @@ Runs on the tree the commands would push from (the active / `--branch` branch, e
 Computed from the same diff and push planning as `sync push --dry-run`, so it never
 disagrees with push; unlike `push --dry-run` it needs no write permission.
 
+- `refused_creates`: new configs (and their rows) push would refuse; the reason is in
+  `errors[]`, and the plan exits 1.
 - `changes[]`: what a plain push applies. `action` create/update/delete, `risk`
   `write` (create, update) or `destructive` (delete), and `changes_what_runs: true`
   for keboola.flow and keboola.scheduler configs.
 - `impact.flows`: flows of the tree whose job tasks run a changed config (a deleted
   one too). `impact.schedules`: schedules whose target is a changed flow or a flow in
-  `impact.flows` -- these will run differently from their next run.
+  `impact.flows` -- these will run differently from their next run. A flow that runs a
+  flow is followed, and a new config is matched by its placeholder `_keboola.config_id`.
+  The impact covers the flows and schedules of the local tree only.
 - `skipped_deletions`: local deletes a plain push holds back; they need
   `sync push --force` (destructive). `conflicts`: both sides changed -- run
   `sync pull` and resolve before merging. `remote_changes`: changed in Keboola, not
   in the PR -- a Drift to pull.
-- `--format markdown` prints a comment whose first line is
-  `<!-- kbagent-sync-plan -->`. CI finds its earlier comment by that line and updates
+- `--format markdown` puts only the comment on stdout; its first line is
+  `<!-- kbagent-sync-plan -->`, and config names are escaped so a pull request cannot
+  add markup, HTML or @mentions to the comment CI posts. The `Success:` / `Failed:`
+  line goes to stderr. CI finds its earlier comment by that line and updates
   it instead of adding a new one. `--json` returns the same data structured.
 
 ### GitHub Actions sketch

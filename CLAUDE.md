@@ -1456,21 +1456,31 @@ kbagent sync plan [--project ALIAS] [--directory DIR] [--branch ID] [--format te
 # sync validate / plan (#1065, code-first PR checks; read-class, write nothing, no serve route:
 #   filesystem-local like sync init/pull/push). Logic in services/sync_check_service.py +
 #   _sync_validate.py / _sync_risk.py / _sync_tree.py; commands in commands/_sync_check_cmd.py.
-#   validate reuses the write-path checks: check_local_files (SYNC_LOCAL_FILE_INVALID),
-#   validate_conditional_flow / check_flow_configuration (INVALID_FLOW_DEFINITION), the component
-#   schema of config new --push (services/_component_schema.py: CONFIG_SCHEMA_INVALID; an unreadable
-#   schema is a SCHEMA_UNAVAILABLE warning, an error with --strict; config bodies only), scheduler
-#   cron (croniter) / timezone / target in the tree or the project (INVALID_SCHEDULE), a '#' key with a
-#   non-empty non-KBC:: value (SYNC_PLAINTEXT_SECRET, paths only), local_select_skips (warning).
-#   --changed: only configs whose files differ from the manifest baseline, plus new ones (offline).
-#   --offline or no registered project (OWN_PROJECT_DEFAULT_COMMANDS): network checks skipped, listed
-#   in skipped_checks. Exit 1 on any error (finish_items).
+#   validate reuses the write-path checks: check_local_files (SYNC_LOCAL_FILE_INVALID; also a
+#   non-mapping _configuration_extra, per file, never an abort), validate_conditional_flow /
+#   check_flow_configuration (INVALID_FLOW_DEFINITION), the component schema of config new --push
+#   (services/_component_schema.py: CONFIG_SCHEMA_INVALID; rows against configurationRowSchema when
+#   published, else a skipped_checks note; messages name keyword + constraint only, never a value,
+#   and every '#' value is redacted -- config new --push gets the same; an unreadable or malformed
+#   schema, or no keboola.flow schema, is SCHEMA_UNAVAILABLE, a warning, an error with --strict), the
+#   Scheduler's own rules (services/_scheduler_rules.py, mirroring keboola/scheduler's validator:
+#   5-field cron or an @macro, PHP timezone, state, required target keys, no unknown keys) plus the
+#   target in the tree (a moved config keeps its id) or the project (INVALID_SCHEDULE), a '#' key with
+#   a non-empty non-KBC:: value (SYNC_PLAINTEXT_SECRET, paths only), local_select_skips (warning).
+#   An unknown component is a skipped_checks note. --changed: only configs whose files differ from the
+#   manifest baseline, plus new ones (offline). The project and its active branch / git mapping pick
+#   the tree in every mode; --offline (or no registered project, OWN_PROJECT_DEFAULT_COMMANDS) only
+#   skips the network checks, listed in skipped_checks. Every error counts as a failed item; exit 1
+#   on any error (finish_items).
 #   plan = SyncService.diff + plan_push(force=False) + create_refusals + add_select_skips, the steps of
-#   push --dry-run; adds action/risk (OPERATION_REGISTRY["sync.push"] = write,
-#   FLAG_ESCALATIONS["sync.push --force"] = destructive), changes_what_runs (flow/scheduler) and
-#   impact (flows running a changed config, schedules starting a changed/impacted flow);
-#   skipped_deletions, conflicts, remote_changes apart. --format markdown starts with the line
-#   `<!-- kbagent-sync-plan -->`. Exit 1 when errors[] is non-empty. Version gate in gotchas.md.
+#   push --dry-run; a create push refuses (and its rows) moves from changes to refused_creates. Adds
+#   action/risk (OPERATION_REGISTRY["sync.push"] = write, FLAG_ESCALATIONS["sync.push --force"] =
+#   destructive), changes_what_runs (flow/scheduler) and impact (scope local_tree: flows running a
+#   changed config -- transitively through flows that run flows, new configs by their placeholder id
+#   -- and schedules starting a changed/impacted flow); skipped_deletions, conflicts, remote_changes
+#   apart. --format markdown: stdout is only the document, starting with the line
+#   `<!-- kbagent-sync-plan -->` (names escaped: no markup, HTML or @mention); the HO2 headline goes
+#   to stderr there. Exit 1 when errors[] is non-empty. Version gate in gotchas.md.
 
 kbagent dev-portal identity add --alias A --username U [--password P | --password-stdin]
                                 [--role-hint vendor|admin] [--vendor V] [--portal-url URL]

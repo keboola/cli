@@ -22,6 +22,7 @@ from ._sync_models import FLOW_COMPONENT_ID, SCHEDULER_COMPONENT_ID
 RISK_WRITE = OPERATION_REGISTRY["sync.push"]
 RISK_DESTRUCTIVE = FLAG_ESCALATIONS["sync.push --force"]
 RUNS_COMPONENTS = frozenset({FLOW_COMPONENT_ID, SCHEDULER_COMPONENT_ID})
+IMPACT_SCOPE = "local_tree"
 ACTIONS = {"added": "create", "modified": "update", "deleted": "delete"}
 
 
@@ -53,7 +54,9 @@ class Impact:
     schedules: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"flows": self.flows, "schedules": self.schedules}
+        # The impact is read from the flows and schedules of the local tree
+        # only: a flow or schedule that exists only in Keboola is not seen.
+        return {"scope": IMPACT_SCOPE, "flows": self.flows, "schedules": self.schedules}
 
 
 def classify(change: dict[str, Any]) -> dict[str, Any]:
@@ -85,9 +88,11 @@ def changed_ids(changes: list[dict[str, Any]]) -> set[tuple[str, str]]:
     """``(component_id, config_id)`` of every changed config; a row change names its parent."""
     ids: set[tuple[str, str]] = set()
     for change in changes:
-        config_id = (
-            change.get("parent_config_id") if change.get("is_row") else change.get("config_id")
-        )
+        if change.get("is_row"):
+            config_id = change.get("parent_config_id")
+        else:
+            # A new config is named by its placeholder (`_keboola.config_id`).
+            config_id = change.get("config_id") or change.get("placeholder_id")
         if config_id:
             ids.add((str(change.get("component_id", "")), str(config_id)))
     return ids
@@ -112,13 +117,24 @@ def run_impact(changes: list[dict[str, Any]], run_configs: list[RunConfig]) -> I
     changed = changed_ids(changes)
     impact = Impact()
     impacted_flows = {key for key in changed if key[0] == FLOW_COMPONENT_ID}
-    for flow in run_configs:
-        if flow.component_id != FLOW_COMPONENT_ID:
-            continue
-        hits = [f"{c}/{i}" for c, i in flow.runs if (c, i) in changed]
-        if hits:
-            impacted_flows.add((flow.component_id, flow.config_id))
-            impact.flows.append({**_ref(flow), "runs_changed": hits})
+    flows = [f for f in run_configs if f.component_id == FLOW_COMPONENT_ID]
+    reported: dict[tuple[str, str], dict[str, Any]] = {}
+    # A flow can run another flow: repeat until no new flow is impacted, so a
+    # parent of an impacted flow is impacted too. Each round adds a flow or
+    # stops, so it ends after at most len(flows) rounds (cycles included).
+    grew = True
+    while grew:
+        grew = False
+        for flow in flows:
+            hits = [f"{c}/{i}" for c, i in flow.runs if (c, i) in changed | impacted_flows]
+            key = (flow.component_id, flow.config_id)
+            if hits and key not in reported:
+                reported[key] = {**_ref(flow), "runs_changed": hits}
+                grew = grew or key not in impacted_flows
+                impacted_flows.add(key)
+            elif hits:
+                reported[key]["runs_changed"] = hits
+    impact.flows = list(reported.values())
     for schedule in run_configs:
         if schedule.component_id != SCHEDULER_COMPONENT_ID or not schedule.runs:
             continue

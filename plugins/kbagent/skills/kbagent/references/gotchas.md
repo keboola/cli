@@ -8064,4 +8064,10 @@ request and revision history; the result shape is the same; `serve`'s
   An empty value is not reported.
 - **`sync plan` deletions are in `skipped_deletions`, not `changes`.** A plain push
   holds them back; only `sync push --force` (destructive) applies them.
+- **`sync plan --format markdown` on stdout is the whole comment.** The `Success:` /
+  `Failed:` line goes to stderr there; do not merge stderr into the comment file.
+- **Read `skipped_checks[]`.** Components with no row schema, configs of an unknown
+  component and (offline) the network checks are listed there, not checked.
+- **The impact is local.** `impact.scope` is `local_tree`: a flow or schedule that is
+  not in the synced tree is not seen.
 - Older versions have neither command (`No such command`).

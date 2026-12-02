@@ -2627,26 +2627,35 @@ remain branch-aware because modifying a dev branch is the expected intent.
   sync validate (since vNEXT, #1065)
     Read-only check of the local tree, meant as the CI check of a code-first PR.
     Runs the checks the write commands run: strict _config.yml reading
-    (SYNC_LOCAL_FILE_INVALID), the keboola.flow checks (INVALID_FLOW_DEFINITION;
-    live flow schema when online), the component JSON schema (CONFIG_SCHEMA_INVALID;
-    a schema that cannot be read is a SCHEMA_UNAVAILABLE warning, an error with
-    --strict), keboola.scheduler cron / timezone / target (INVALID_SCHEDULE), a '#'
-    key whose value is not KBC:: ciphertext (SYNC_PLAINTEXT_SECRET; key paths only,
-    never values), and SELECT statements the runtime skips (warning). Use --changed
-    in CI: an unchanged config pulled from Keboola can fail its own schema.
-    --offline (or no registered project) skips schemas and remote schedule
-    targets and lists them under skipped_checks. Exit 1 on any error.
+    (SYNC_LOCAL_FILE_INVALID, also a non-mapping _configuration_extra), the
+    keboola.flow checks (INVALID_FLOW_DEFINITION; live flow schema when online),
+    the component JSON schema, rows against the row schema when the component
+    publishes one (CONFIG_SCHEMA_INVALID; messages never quote a value; a schema
+    that cannot be read or used is SCHEMA_UNAVAILABLE, a warning, an error with
+    --strict), keboola.scheduler rules as the Scheduler applies them (5-field cron
+    or @daily-style macro, timezone, state, target keys; the target in the tree or
+    the project: INVALID_SCHEDULE), a '#' key whose value is not KBC:: ciphertext
+    (SYNC_PLAINTEXT_SECRET; key paths only, never values), and SELECT statements
+    the runtime skips (warning). Use --changed in CI: an unchanged config pulled
+    from Keboola can fail its own schema. The active project / branch / git
+    mapping pick the tree in every mode; --offline (or no registered project)
+    only skips schemas and remote schedule targets, listed under skipped_checks
+    (also: components with no row schema, configs of an unknown component).
+    Exit 1 on any error.
 
   sync plan (since vNEXT, #1065)
     What a plain `sync push` would do, read-only: needs no write permission
-    (push --dry-run is write-class) and writes nothing. Each change: action
-    create|update|delete, risk write|destructive (the permission vocabulary),
-    changes_what_runs for keboola.flow / keboola.scheduler. impact.flows = flows
-    of the tree whose tasks run a changed config; impact.schedules = schedules
-    whose target is a changed or impacted flow. skipped_deletions (need --force),
-    conflicts and remote_changes are listed apart. --format markdown prints a PR
-    comment starting with `<!-- kbagent-sync-plan -->` (CI updates one comment by
-    it). Exit 1 when a config is held back by an invalid local file.
+    (push --dry-run is write-class) and writes nothing (no write, no encrypt
+    call). Each change: action create|update, risk write|destructive (the
+    permission vocabulary), changes_what_runs for keboola.flow /
+    keboola.scheduler. Creates push would refuse are in refused_creates (reason
+    in errors[]). impact (scope local_tree) = flows of the tree whose tasks run a
+    changed config, also through flows that run flows and new configs by their
+    placeholder id; schedules whose target is a changed or impacted flow.
+    skipped_deletions (need --force), conflicts and remote_changes are listed
+    apart. --format markdown: stdout holds only a PR comment starting with
+    `<!-- kbagent-sync-plan -->` (names escaped); the Success:/Failed: line goes
+    to stderr. Exit 1 when errors[] is non-empty.
 """,
     "token": """\
 #### Scoped Storage Tokens

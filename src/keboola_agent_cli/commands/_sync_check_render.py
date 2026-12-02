@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from rich.markup import escape
@@ -9,7 +10,11 @@ from rich.markup import escape
 # The first line of `sync plan --format markdown`: CI finds its own earlier
 # comment by it and updates that comment instead of adding a new one.
 PLAN_MARKER = "<!-- kbagent-sync-plan -->"
+# Impact is read from the local tree; a flow or schedule only in Keboola is not seen.
+IMPACT_NOTE = "flows and schedules of the local tree only"
 _SYMBOLS = {"create": "+", "update": "~", "delete": "-"}
+# Characters with a meaning in GitHub Markdown; escaped in text from the PR.
+_MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+!~|])")
 
 
 def change_label(change: dict[str, Any]) -> str:
@@ -62,10 +67,11 @@ def validate_summary(result: dict[str, Any]) -> str:
 def plan_summary(result: dict[str, Any]) -> str:
     """One sentence: what push would do and what it holds back."""
     s = result["summary"]
-    total = s["create"] + s["update"] + s["delete"]
+    # A plain push deletes nothing: deletions are held back (counted below).
+    total = s["create"] + s["update"]
     text = f"{total} change(s) planned: {s['create']} create, {s['update']} update"
-    if s["delete"]:
-        text += f", {s['delete']} delete"
+    if s.get("refused_creates"):
+        text += f", {s['refused_creates']} create(s) refused"
     if s["skipped_deletions"]:
         text += f", {s['skipped_deletions']} deletion(s) held back (need --force)"
     if s["conflicts"]:
@@ -108,6 +114,7 @@ def print_plan(formatter: Any, result: dict[str, Any]) -> None:
                 markup=False,
             )
     sections = (
+        ("Creates push would refuse (see the errors)", result.get("refused_creates", [])),
         ("Deletions held back (need 'sync push --force')", result["skipped_deletions"]),
         ("Conflicts (both sides changed; run 'sync pull')", result["conflicts"]),
         ("Remote changes (run 'sync pull')", result["remote_changes"]),
@@ -119,7 +126,7 @@ def print_plan(formatter: Any, result: dict[str, Any]) -> None:
                 out.print(f"  {change['change_type']}: {change_label(change)}", markup=False)
     impact = _impact_lines(result["impact"])
     if impact:
-        out.print("\nImpact:", markup=False)
+        out.print(f"\nImpact ({IMPACT_NOTE}):", markup=False)
         for line in impact:
             out.print(f"  {line}", markup=False)
     for warning in result.get("warnings", []):
@@ -129,8 +136,19 @@ def print_plan(formatter: Any, result: dict[str, Any]) -> None:
 
 
 def _cell(text: Any) -> str:
-    """A Markdown table cell: no pipe or line break can end it early."""
-    return str(text).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+    """Text for one Markdown line or table cell, safe to post as a PR comment.
+
+    Config names come from the pull request itself, so they are shown as
+    text, never as markup: HTML is entity-escaped (no tag, and no hidden
+    ``<!-- kbagent-sync-plan -->`` marker), every Markdown character is
+    backslash-escaped (no link, image, emphasis or heading), a pipe or a line
+    break cannot end a table cell, and ``@`` cannot mention a GitHub user or
+    team (a zero-width space follows it).
+    """
+    text = str(text).replace("\r", " ").replace("\n", " ")
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    text = _MARKDOWN_SPECIAL.sub(r"\\\1", text)
+    return text.replace("@", "@\u200b")
 
 
 def _code(text: Any) -> str:
@@ -155,8 +173,10 @@ def plan_markdown(result: dict[str, Any]) -> str:
         lines += ["No changes for push to apply.", ""]
     impact = _impact_lines(result["impact"])
     if impact:
-        lines += ["#### Impact", ""] + [f"- {_cell(line)}" for line in impact] + [""]
+        lines += ["#### Impact", "", f"_{IMPACT_NOTE.capitalize()}._", ""]
+        lines += [f"- {_cell(line)}" for line in impact] + [""]
     sections = (
+        ("Creates push would refuse (see the errors)", result.get("refused_creates", [])),
         ("Deletions held back (need `sync push --force`)", result["skipped_deletions"]),
         ("Conflicts (both sides changed; run `sync pull`)", result["conflicts"]),
         ("Remote changes (run `sync pull`)", result["remote_changes"]),

@@ -15,13 +15,17 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import jsonschema
+
 from ..ai_client import AiServiceClient
 from ..config_store import ConfigStore
 from ..constants import CONFIG_FILENAME
 from ..errors import KeboolaApiError
 from ..models import ProjectConfig
+from ..sync.branch_mapping import load_branch_mapping
 from ..sync.branch_scope import pending_removal_paths
 from ..sync.dir_lock import REFUSE, locks_tree
+from ..sync.git_utils import get_current_branch
 from ..sync.manifest import Manifest, load_manifest
 from . import _sync_push_ops as push_ops
 from . import _sync_validate as checks
@@ -30,7 +34,14 @@ from ._component_schema import SchemaLookup, fetch_component_schema
 from ._sync_local_files import LocalFileCheck, check_local_files, load_config_yaml
 from ._sync_project_guard import load_project_manifest
 from ._sync_risk import RunConfig, classify, run_impact, run_targets
-from ._sync_tree import LocalTree, TreeConfig, is_changed, read_local_tree, row_files
+from ._sync_tree import (
+    UNKNOWN_COMPONENT,
+    LocalTree,
+    TreeConfig,
+    is_changed,
+    read_local_tree,
+    row_files,
+)
 from .base import BaseService, ClientFactory, make_session_aware_client_factory
 from .sync_service import SyncService
 
@@ -122,6 +133,28 @@ class SyncCheckService(BaseService):
             if skip_reason
             else []
         )
+        skipped += [
+            {
+                "check": checks.CHECK_ROW_SCHEMA,
+                "component_id": component_id,
+                "reason": f"{component_id} publishes no row schema; its rows were not checked",
+            }
+            for component_id in sorted(run.rows_without_schema)
+        ]
+        # A directory no manifest entry or _keboola footer names: only the
+        # component-free checks ran (file, secrets), so say so.
+        skipped += [
+            {
+                "check": checks.CHECK_SCHEMA,
+                "path": config.path,
+                "reason": (
+                    "the component is unknown (no manifest entry and no "
+                    "_keboola.component_id); only the file and secret checks ran"
+                ),
+            }
+            for config in targets
+            if config.component_id == UNKNOWN_COMPONENT and config.path not in local.held_paths
+        ]
         return _validate_result(targets, findings, skipped, branch_path, changed_only, strict)
 
     def _branch_id(
@@ -131,11 +164,25 @@ class SyncCheckService(BaseService):
         project_root: Path,
         branch_override: int | None,
     ) -> int | None:
-        """The branch whose tree is read; without a project, --branch or the default tree."""
+        """The branch whose tree is read, chosen as ``sync diff`` / ``push`` choose it.
+
+        With a project: ``--branch``, the git-branch mapping, the active branch,
+        the manifest. Without one (no project registered): ``--branch``, then
+        the git-branch mapping of the current git branch, then the default tree.
+        All of it is local; nothing here calls the API.
+        """
         if alias is not None:
             return self._sync._resolve_branch_id(alias, manifest, project_root, branch_override)
         if branch_override is not None:
             return branch_override
+        if manifest.git_branching.enabled:
+            git_branch = get_current_branch(project_root)
+            try:
+                entry = load_branch_mapping(project_root).get(git_branch) if git_branch else None
+            except FileNotFoundError:
+                entry = None
+            if entry is not None:
+                return entry.keboola_id
         return manifest.branches[0].id if manifest.branches else None
 
     def schema_lookup(self, project: ProjectConfig, component_id: str) -> SchemaLookup:
@@ -166,12 +213,19 @@ class SyncCheckService(BaseService):
         shown = push_ops.add_select_skips(
             self._sync, manifest, project_root, branch_id, planned.changes, {}
         )
-        errors = list(diff.get("errors") or []) + push_ops.create_refusals(
+        refusals = push_ops.create_refusals(
             self._sync, planned.changes, manifest, project_root, branch_id
         )
+        errors = list(diff.get("errors") or []) + refusals
+        # A create push refuses (and the rows under it) is not something push
+        # applies: listed apart, its reason is in errors[].
+        refused_keys = {_change_key(r) for r in refusals}
+        applied = [c for c in planned.changes if _change_key(c) not in refused_keys]
+        refused = [classify(c) for c in planned.changes if _change_key(c) in refused_keys]
         branch_path = self._sync._resolve_source_branch_path(manifest, project_root, branch_id)
         tree = read_local_tree(self._sync, manifest, project_root, branch_path)
-        changes = [classify(c) for c in planned.changes]
+        changes = [classify(c) for c in applied]
+        _add_placeholder_ids(changes, tree)
         skipped_deletions = [classify(c) for c in planned.skipped_deletions]
         conflicts = [c for c in planned.skipped if c["change_type"] == "conflict"]
         remote = [c for c in planned.skipped if c["change_type"] in REMOTE_CHANGE_TYPES]
@@ -185,6 +239,7 @@ class SyncCheckService(BaseService):
             "skipped_deletions": skipped_deletions,
             "skipped_deletions_reason": report.get("skipped_deletions_reason", ""),
             "refused_deletions": report.get("refused_deletions", []),
+            "refused_creates": refused,
             "conflicts": conflicts,
             "remote_changes": remote,
             "impact": impact.to_dict(),
@@ -193,14 +248,41 @@ class SyncCheckService(BaseService):
             "summary": {
                 "create": actions.count("create"),
                 "update": actions.count("update"),
-                "delete": actions.count("delete"),
                 "skipped_deletions": len(skipped_deletions),
+                "refused_creates": len(refused),
                 "conflicts": len(conflicts),
                 "remote_changes": len(remote),
                 "changes_what_runs": sum(1 for c in changes if c["changes_what_runs"]),
                 "errors": len(errors),
             },
         }
+
+
+def _change_key(entry: dict[str, Any]) -> tuple[str, ...]:
+    """One identity for a planned change and the refusal ``create_refusals`` made of it."""
+    # A row refusal names its parent in ``parent_ref`` (its records hold strings only).
+    if entry.get("is_row") or "parent_ref" in entry:
+        parent = (
+            entry.get("parent_ref") or entry.get("parent_path") or entry.get("parent_config_id")
+        )
+        return (entry.get("component_id", ""), "row", str(parent or ""), entry.get("path", ""))
+    return (entry.get("component_id", ""), "config", "", entry.get("path", ""))
+
+
+def _add_placeholder_ids(changes: list[dict[str, Any]], tree: LocalTree) -> None:
+    """Give a new config the placeholder id its file records (``_keboola.config_id``).
+
+    Diff clears the id of a config push creates, but other new configs (a flow
+    task, a schedule target) name it by that placeholder, and push rebinds
+    them to the created id. The impact needs the placeholder to see them.
+    """
+    placeholders = {c.path: c.config_id for c in tree.configs if c.entry is None and c.config_id}
+    for change in changes:
+        if change.get("is_row") or change.get("config_id"):
+            continue
+        placeholder = placeholders.get(change.get("path", ""))
+        if placeholder:
+            change["placeholder_id"] = placeholder
 
 
 class _Run:
@@ -220,8 +302,11 @@ class _Run:
         self.strict = strict
         self.findings = findings
         self.schemas: dict[str, SchemaLookup] = {}
+        self.rows_without_schema: set[str] = set()
         self.tree_ids = tree.ids()
-        self.deleted_ids = {(e.component_id, e.id) for e in tree.deleted}
+        # A tracked config moved by hand keeps its id at its new path: the old
+        # entry is not a delete when the same id is in the tree.
+        self.deleted_ids = {(e.component_id, e.id) for e in tree.deleted} - self.tree_ids
 
     def schema(self, component_id: str) -> SchemaLookup | None:
         """The cached schema lookup; ``None`` offline."""
@@ -232,29 +317,48 @@ class _Run:
         return self.schemas[component_id]
 
     def check_config(self, config: TreeConfig) -> checks.ScheduleTarget | None:
-        """Run every local check on one config; return its schedule target to look up."""
+        """Run every local check on one config; return its schedule target to look up.
+
+        A file whose content push cannot use is one ``SYNC_LOCAL_FILE_INVALID``
+        item; it never stops the run (the other configs are still checked).
+        """
+        file = f"{self.tree.branch_path}/{config.path}/{CONFIG_FILENAME}"
         data = load_config_yaml(config.config_dir / CONFIG_FILENAME).data
         if data is None:
             return None  # changed while read; check_local_files saw a valid file
-        branch = self.tree.branch_path
-        checks.check_secrets(
-            self.findings, config, data, file=f"{branch}/{config.path}/{CONFIG_FILENAME}"
-        )
+        if problem := checks.extra_problem(data):
+            checks.invalid_file(self.findings, config, file, problem)
+            return None
+        try:
+            return self._check_parsed(config, data, file)
+        except (TypeError, AttributeError, ValueError) as exc:
+            # The type only: the text of such an error can quote a value.
+            checks.invalid_file(
+                self.findings,
+                config,
+                file,
+                f"its content cannot be read as a configuration ({type(exc).__name__})",
+            )
+            return None
+
+    def _check_parsed(
+        self, config: TreeConfig, data: dict[str, Any], file: str
+    ) -> checks.ScheduleTarget | None:
+        checks.check_secrets(self.findings, config, data, file=file)
         for row_file in row_files(config.config_dir):
             row = load_config_yaml(row_file).data
-            if row is not None:
-                label = checks.row_file_label(branch, config, row_file.parent.name)
-                checks.check_secrets(self.findings, config, row, file=label)
+            if row is None:
+                continue
+            label = checks.row_file_label(self.tree.branch_path, config, row_file.parent.name)
+            checks.check_secrets(self.findings, config, row, file=label)
+            if problem := checks.extra_problem(row):
+                checks.invalid_file(self.findings, config, label, problem)
+            else:
+                self.check_row_schema(config, row, label)
         configuration = checks.config_body(config, data)
         if config.component_id == checks.FLOW_COMPONENT_ID:
-            lookup = self.schema(config.component_id)
-            schema = lookup.schema if lookup is not None else None
-            if lookup is not None and schema is None and lookup.unavailable_reason:
-                checks.check_schema(
-                    self.findings, config, configuration, lookup, strict=self.strict
-                )
-            checks.check_flow(self.findings, config, configuration, schema)
-        elif config.component_id != "unknown":
+            self._check_flow(config, configuration)
+        elif config.component_id != UNKNOWN_COMPONENT:
             lookup = self.schema(config.component_id)
             if lookup is not None:
                 checks.check_schema(
@@ -274,6 +378,44 @@ class _Run:
             configuration,
             tree_ids=self.tree_ids,
             deleted_ids=self.deleted_ids,
+        )
+
+    def _check_flow(self, config: TreeConfig, configuration: dict[str, Any]) -> None:
+        """The flow checks; online, with the live keboola.flow schema.
+
+        Online, a schema that cannot be read -- or an AI Service answer with
+        no schema for keboola.flow, which always has one -- is
+        ``SCHEMA_UNAVAILABLE`` and the semantic checks still run.
+        """
+        lookup = self.schema(config.component_id)
+        schema = lookup.schema if lookup is not None else None
+        if lookup is not None and schema is None:
+            reason = lookup.unavailable_reason or "the AI Service returned no schema for it"
+            checks.schema_unavailable(self.findings, config, reason, strict=self.strict)
+        try:
+            checks.check_flow(self.findings, config, configuration, schema)
+        except (jsonschema.SchemaError, jsonschema.exceptions.UnknownType):
+            # A broken live schema: say so, and still run the semantic checks.
+            reason = "the schema itself is malformed"
+            checks.schema_unavailable(self.findings, config, reason, strict=self.strict)
+            checks.check_flow(self.findings, config, configuration, None)
+
+    def check_row_schema(self, config: TreeConfig, row: dict[str, Any], label: str) -> None:
+        """Validate one row against the component's row schema, when it publishes one.
+
+        A component without a row schema is noted once in ``skipped_checks``;
+        an unreadable schema was already reported for the config itself.
+        """
+        if config.component_id == UNKNOWN_COMPONENT:
+            return
+        lookup = self.schema(config.component_id)
+        if lookup is None or lookup.unavailable_reason:
+            return
+        if lookup.row_schema is None:
+            self.rows_without_schema.add(config.component_id)
+            return
+        checks.check_row_schema(
+            self.findings, config, row, lookup.row_schema, file=label, strict=self.strict
         )
 
     def check_remote_targets(
@@ -392,6 +534,22 @@ def _validate_result(
                 "status": "error" if errors else ("warning" if warnings else "ok"),
                 "errors": errors,
                 "warnings": warnings,
+            }
+        )
+    # An error no checked config dir owns (an invalid file in a directory the
+    # tree scan does not list, e.g. a new config named "Rows") is its own
+    # failed item, so the run still exits 1.
+    known = {i["path"] for i in items}
+    for path in dict.fromkeys(e["path"] for e in findings.errors if e["path"] not in known):
+        first = next(e for e in findings.errors if e["path"] == path)
+        items.append(
+            {
+                "component_id": first.get("component_id", ""),
+                "config_id": first.get("config_id", ""),
+                "path": path,
+                "status": "error",
+                "errors": sum(1 for e in findings.errors if e["path"] == path),
+                "warnings": 0,
             }
         )
     failed = sum(1 for i in items if i["status"] == "error")

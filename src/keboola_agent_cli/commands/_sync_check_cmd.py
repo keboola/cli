@@ -99,8 +99,9 @@ def register(app: typer.Typer) -> None:
         """
         formatter = get_formatter(ctx)
         service = get_service(ctx, "sync_check_service")
-        # Offline needs no project; an explicit --project still picks the branch.
-        alias = project if offline else resolve_project_alias_or_none(ctx, formatter, project)
+        # The project (and its active branch / git mapping) picks the tree in
+        # every mode -- a local lookup; --offline only skips network checks.
+        alias = resolve_project_alias_or_none(ctx, formatter, project)
         project_root = _project_root(directory, alias)
         with sync_errors(formatter):
             result = service.validate(
@@ -156,12 +157,9 @@ def register(app: typer.Typer) -> None:
 
         def render() -> None:
             if output_format == PlanFormat.MARKDOWN:
+                # stdout carries exactly the document (it ends with a newline).
                 formatter.console.print(
-                    # The blank line keeps the headline out of the last list item.
-                    plan_markdown(result),
-                    markup=False,
-                    highlight=False,
-                    soft_wrap=True,
+                    plan_markdown(result), markup=False, highlight=False, soft_wrap=True, end=""
                 )
             else:
                 print_plan(formatter, result)
@@ -175,4 +173,6 @@ def register(app: typer.Typer) -> None:
             noun="changes",
             summary=plan_summary(result),
             render=render,
+            # CI pipes stdout into the PR comment: only the document goes there.
+            headline_to_stderr=output_format == PlanFormat.MARKDOWN,
         )

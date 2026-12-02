@@ -283,6 +283,7 @@ def create_refusals(
                     "change_type": "added",
                     "component_id": change["component_id"],
                     "config_id": change.get("config_id", ""),
+                    "path": change.get("path", ""),
                     "message": exc.message,
                     "error_code": str(exc.error_code),
                 }
@@ -306,6 +307,8 @@ def _dependent_row_refusals(
             "change_type": "added",
             "component_id": row["component_id"],
             "config_id": row.get("config_id", ""),
+            "path": row.get("path", ""),
+            "parent_ref": row.get("parent_path") or row.get("parent_config_id", ""),
             "message": (
                 f"Row {row.get('path', '')} would not be created: its config "
                 f"{parent['component_id']} at {path} is refused (see its error)."

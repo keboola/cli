@@ -22,6 +22,8 @@ if TYPE_CHECKING:
     from .sync_service import SyncService
 
 ROWS_DIR = "rows"
+# The component of a config dir that neither the manifest nor its footer names.
+UNKNOWN_COMPONENT = "unknown"
 
 
 @dataclass(frozen=True)
@@ -109,7 +111,7 @@ def read_local_tree(
         seen.add(path)
         tree.configs.append(
             TreeConfig(
-                str(added.get("component_id") or "unknown"),
+                str(added.get("component_id") or UNKNOWN_COMPONENT),
                 str(added.get("config_id") or ""),
                 path,
                 branch_dir / path,

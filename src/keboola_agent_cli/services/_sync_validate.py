@@ -19,17 +19,20 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass, field
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
-
-from croniter import croniter
 
 from ..constants import CONFIG_FILENAME
 from ..errors import ErrorCode, KeboolaApiError
 from ..sync.code_extraction import merge_code_files
-from ..sync.config_format import local_config_to_api
-from ._component_schema import STATUS_FAILED, SchemaLookup, validate_body_against_schema
-from ._encryption import collect_secrets
+from ..sync.config_format import local_config_to_api, local_row_to_api
+from ._component_schema import (
+    STATUS_FAILED,
+    STATUS_SKIPPED,
+    SchemaLookup,
+    validate_body_against_schema,
+)
+from ._encryption import is_already_encrypted
 from ._flow_config_check import FLOW_COMPONENT_ID, check_flow_configuration
+from ._scheduler_rules import schedule_problems
 from ._sync_models import SCHEDULER_COMPONENT_ID
 from ._sync_tree import TreeConfig
 from .flow_validation import validate_conditional_flow
@@ -38,12 +41,13 @@ CHECK_LOCAL_FILE = "local_file"
 CHECK_SECRETS = "plaintext_secrets"
 CHECK_FLOW = "flow_definition"
 CHECK_SCHEMA = "component_schema"
+CHECK_ROW_SCHEMA = "row_schema"
 CHECK_SCHEDULE = "schedule"
 CHECK_SQL = "sql_select_skip"
 # The checks that need the network, reported in ``skipped_checks`` when offline.
 CHECK_FLOW_SCHEMA = "flow_schema"
 CHECK_SCHEDULE_TARGET_REMOTE = "schedule_target_remote"
-NETWORK_CHECKS = (CHECK_SCHEMA, CHECK_FLOW_SCHEMA, CHECK_SCHEDULE_TARGET_REMOTE)
+NETWORK_CHECKS = (CHECK_SCHEMA, CHECK_ROW_SCHEMA, CHECK_FLOW_SCHEMA, CHECK_SCHEDULE_TARGET_REMOTE)
 
 
 @dataclass
@@ -85,20 +89,34 @@ def config_body(config: TreeConfig, data: dict[str, Any]) -> dict[str, Any]:
     return configuration
 
 
-def plaintext_secret_keys(data: Any) -> list[str]:
-    """The ``#`` keys of *data* whose value is not ``KBC::`` ciphertext.
+def plaintext_secret_keys(data: Any, prefix: str = "") -> list[str]:
+    """The paths of the ``#`` values of *data* that are not ``KBC::`` ciphertext.
 
-    An empty value holds no secret and is not reported. Paths only, never values.
+    The same values push encrypts (``collect_secrets``: a ``#`` key, or a
+    ``{"name": "#x", "value": ...}`` list element), as the path a person
+    reads (``parameters.#password``, ``values[0].#x``). An empty value holds
+    no secret and is not reported. Paths only, never values.
     """
-    found: dict[str, str] = {}
-    collect_secrets(data, "", found)
-    # collect_secrets flattens nested keys as ``#parameters.#password`` (the
-    # Encryption API form); the path a person reads is ``parameters.#password``.
-    return sorted(
-        key[1:] if "." in key or "[" in key else key
-        for key, value in found.items()
-        if isinstance(value, str) and value.strip()
-    )
+    found: list[str] = []
+    if isinstance(data, dict):
+        for key, value in data.items():
+            path = f"{prefix}.{key}" if prefix else str(key)
+            if str(key).startswith("#") and isinstance(value, str):
+                if value.strip() and not is_already_encrypted(value):
+                    found.append(path)
+            else:
+                found += plaintext_secret_keys(value, path)
+    elif isinstance(data, list):
+        for index, item in enumerate(data):
+            path = f"{prefix}[{index}]"
+            name = item.get("name") if isinstance(item, dict) else None
+            value = item.get("value") if isinstance(item, dict) else None
+            if isinstance(name, str) and name.startswith("#") and isinstance(value, str):
+                if value.strip() and not is_already_encrypted(value):
+                    found.append(f"{path}.{name}")
+            else:
+                found += plaintext_secret_keys(item, path)
+    return sorted(found)
 
 
 def check_secrets(
@@ -150,6 +168,22 @@ def check_flow(
         )
 
 
+def schema_unavailable(
+    findings: Findings, config: TreeConfig, reason: str, *, strict: bool, check: str = CHECK_SCHEMA
+) -> None:
+    """``SCHEMA_UNAVAILABLE``: a warning, an error with ``--strict``."""
+    findings.add(
+        error=strict,
+        config=config,
+        check=check,
+        code=ErrorCode.SCHEMA_UNAVAILABLE.value,
+        message=(
+            f"The {config.component_id} schema could not be used ({reason}); "
+            "the body was not checked against it."
+        ),
+    )
+
+
 def check_schema(
     findings: Findings,
     config: TreeConfig,
@@ -158,22 +192,20 @@ def check_schema(
     *,
     strict: bool,
 ) -> None:
-    """``CONFIG_SCHEMA_INVALID`` / ``SCHEMA_UNAVAILABLE`` for one config body."""
+    """``CONFIG_SCHEMA_INVALID`` / ``SCHEMA_UNAVAILABLE`` for one config body.
+
+    A component with no schema is not checked. A schema that could not be
+    read, or that is itself broken (the validator answers ``skipped``), is
+    ``SCHEMA_UNAVAILABLE``.
+    """
     if lookup.schema is None:
         if lookup.unavailable_reason:
-            findings.add(
-                error=strict,
-                config=config,
-                check=CHECK_SCHEMA,
-                code=ErrorCode.SCHEMA_UNAVAILABLE.value,
-                message=(
-                    f"The configuration schema of {config.component_id} could not be read "
-                    f"({lookup.unavailable_reason}); the body was not checked against it."
-                ),
-            )
+            schema_unavailable(findings, config, lookup.unavailable_reason, strict=strict)
         return
     check = validate_body_against_schema(config.component_id, lookup.schema, configuration)
-    if check.status == STATUS_FAILED:
+    if check.status == STATUS_SKIPPED:
+        schema_unavailable(findings, config, "the schema itself is malformed", strict=strict)
+    elif check.status == STATUS_FAILED:
         findings.add(
             error=True,
             config=config,
@@ -187,14 +219,67 @@ def check_schema(
         )
 
 
-def timezone_known(name: str) -> bool | None:
-    """True / False for an IANA timezone; None when this system has no tz database."""
-    try:
-        ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError):
-        # Windows without the tzdata package knows no zone at all: no verdict.
-        return False if available_timezones() else None
-    return True
+def extra_problem(data: dict[str, Any]) -> str:
+    """Why the file cannot be turned into a body; empty when it can.
+
+    ``_configuration_extra`` holds the keys push merges into the body, so it
+    must be a mapping (an emptied ``_configuration_extra:`` is YAML null).
+    """
+    extra = data.get("_configuration_extra")
+    if "_configuration_extra" in data and not isinstance(extra, dict):
+        found = "empty" if extra is None else f"a {type(extra).__name__}"
+        return f"_configuration_extra must be a mapping, found {found}"
+    return ""
+
+
+def invalid_file(findings: Findings, config: TreeConfig, file: str, problem: str) -> None:
+    """``SYNC_LOCAL_FILE_INVALID`` for a parsed file whose content push cannot use."""
+    findings.add(
+        error=True,
+        config=config,
+        check=CHECK_LOCAL_FILE,
+        code=ErrorCode.SYNC_LOCAL_FILE_INVALID.value,
+        message=f"{file}: {problem}. Push cannot send this configuration until it is fixed.",
+        file=file,
+    )
+
+
+def check_row_schema(
+    findings: Findings,
+    config: TreeConfig,
+    row: dict[str, Any],
+    row_schema: dict[str, Any],
+    *,
+    file: str,
+    strict: bool = False,
+) -> None:
+    """``CONFIG_SCHEMA_INVALID`` for a row body the component's row schema rejects.
+
+    The body is the one push sends for a row (``local_row_to_api``).
+    """
+    _name, _description, body = local_row_to_api(row, config.component_id)
+    check = validate_body_against_schema(config.component_id, row_schema, body)
+    if check.status == STATUS_SKIPPED:
+        schema_unavailable(
+            findings,
+            config,
+            "the row schema itself is malformed",
+            strict=strict,
+            check=CHECK_ROW_SCHEMA,
+        )
+    elif check.status == STATUS_FAILED:
+        findings.add(
+            error=True,
+            config=config,
+            check=CHECK_ROW_SCHEMA,
+            code=ErrorCode.CONFIG_SCHEMA_INVALID.value,
+            message=(
+                f"{file} does not match the {config.component_id} row schema: "
+                + "; ".join(check.errors)
+            ),
+            file=file,
+            details=check.errors,
+        )
 
 
 def check_schedule(
@@ -212,24 +297,15 @@ def check_schedule(
     """
     if config.component_id != SCHEDULER_COMPONENT_ID:
         return None
-    problems: list[str] = []
-    schedule = configuration.get("schedule")
-    schedule = schedule if isinstance(schedule, dict) else {}
-    cron = schedule.get("cronTab")
-    if not isinstance(cron, str) or not cron.strip():
-        problems.append("schedule.cronTab is missing")
-    elif not croniter.is_valid(cron):
-        problems.append(f"schedule.cronTab '{cron}' is not a valid cron expression")
-    timezone = schedule.get("timezone", "UTC")
-    if not isinstance(timezone, str) or timezone_known(timezone) is False:
-        problems.append(f"schedule.timezone '{timezone}' is not a known IANA timezone")
+    problems = schedule_problems(configuration)
     target = configuration.get("target")
     target = target if isinstance(target, dict) else {}
     component_id = str(target.get("componentId") or "")
     config_id = str(target.get("configurationId") or "")
     pending: ScheduleTarget | None = None
+    # A missing id is already one of schedule_problems.
     if not component_id or not config_id:
-        problems.append("target.componentId and target.configurationId are required")
+        pending = None
     elif (component_id, config_id) in deleted_ids:
         problems.append(
             f"target {component_id}/{config_id} is deleted in the local tree, "
