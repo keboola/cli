@@ -142,7 +142,7 @@ def warn_not_governed(
     if tree is None:
         return
     alias = params.get("project")
-    if isinstance(alias, str) and alias:
+    if isinstance(alias, str) and alias and config_store is not None:
         try:
             project = config_store.load().projects.get(alias)
         except ConfigError:
