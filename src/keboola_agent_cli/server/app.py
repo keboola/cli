@@ -366,7 +366,7 @@ OPENAPI_TAGS: list[dict[str, str]] = [
             "Row-level security policies (metastore-backed `rls-policy` "
             "objects), authored at `targeted` scope unless `organization` is "
             "asked for -- never `project` scope. Mirrors `kbagent rls list|detail|schema|"
-            "create|update|delete|bind|unbind|bindings|bindings-sweep` (`rls setup`'s "
+            "create|update|delete|bind|unbind|bindings|bindings-sweep|subject` (`rls setup`'s "
             "interactive picker has no "
             "endpoint of its own, same carve-out as "
             "`auth register-projects`)."
