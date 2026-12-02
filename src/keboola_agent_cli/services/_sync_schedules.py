@@ -16,6 +16,9 @@ until someone activates it. With the option, push does that after the writes:
   configuration is not deleted (an errors[] item), so the next push retries
   instead of leaving a schedule that fires for a deleted config.
 
+A component in the manifest's ``ignoredComponents`` (or always ignored) is out
+of scope, as for diff: an ignored ``keboola.scheduler`` is never touched.
+
 Activation is an idempotent update of an existing schedule, so push activates
 every schedule on every run instead of first listing ``GET /schedules``: that
 retries a schedule whose earlier activation failed (also when push itself had
@@ -33,8 +36,8 @@ would run a configuration id that does not exist -- and gets an errors[] item;
 the next push sets the link and activates it.
 
 Production only: the Scheduler service is branch-unaware (it reads the
-default branch), so an explicit ``--activate-schedules`` on a dev branch is
-refused with ``INVALID_ARGUMENT`` before anything is written; the default that
+default branch), so an explicit ``--activate-schedules`` on a dev branch (by the
+API's ``isDefault``, not the manifest) is refused with ``INVALID_ARGUMENT`` before anything is written; the default that
 ``gitops: true`` sets is simply off on a dev branch. Every failure is an
 ``errors[]`` item (exit 1), never a warning.
 """
@@ -49,10 +52,13 @@ from typing import TYPE_CHECKING, Any
 
 from ..errors import ErrorCode, KeboolaApiError
 from ..scheduler_client import SchedulerClient
-from ..sync.branch_scope import is_production, same_branch
+from ..sync.branch_scope import same_branch
 from ..sync.config_format import local_config_to_api
 from ..sync.manifest import Manifest
 from ._sync_models import LINK_PENDING_KEY, SCHEDULER_COMPONENT_ID
+from ._sync_moves import relocate
+from ._sync_workspace import effective_ignored_components
+from .base import find_default_branch_id, make_session_aware_client_factory
 
 if TYPE_CHECKING:
     from .sync_service import SyncService
@@ -61,6 +67,12 @@ logger = logging.getLogger(__name__)
 
 # Builds the Scheduler service client of a project (stack URL, token).
 SchedulerClientFactory = Callable[[str, str], SchedulerClient]
+
+
+def scheduler_factory(config_store: Any) -> SchedulerClientFactory:
+    """The default Scheduler client factory of ``SyncService`` (session-aware)."""
+    return make_session_aware_client_factory(config_store, SchedulerClient)
+
 
 ACTIVATION_CHANGE = "schedule_activation"
 TARGET_LINK_CHANGE = "schedule_target_link"
@@ -89,6 +101,7 @@ class ScheduleSync:
     branch_id: int | None
     activated: list[dict[str, str]] = field(default_factory=list)
     deregistered: list[dict[str, str]] = field(default_factory=list)
+    ignored: frozenset[str] = frozenset()
 
     # ---- before a Phase A delete -------------------------------------
 
@@ -101,6 +114,9 @@ class ScheduleSync:
         if not _is_scheduler_config(change):
             return
         config_id = str(change.get("config_id", ""))
+        # Diff never plans a delete for an ignored component; kept as a guard.
+        if SCHEDULER_COMPONENT_ID in self.ignored:
+            return
         try:
             with self._scheduler_client() as scheduler:
                 self._remove(scheduler, config_id)
@@ -130,10 +146,11 @@ class ScheduleSync:
         Reads the local files of the pushed tree (*tree_dir*): the state push
         would write. A tracked config whose file is gone is left out.
         """
+        ignored = SCHEDULER_COMPONENT_ID in effective_ignored_components(manifest)
         deleted = {
             str(c.get("config_id", ""))
             for c in changes
-            if c.get("change_type") == "deleted" and _is_scheduler_config(c)
+            if c.get("change_type") == "deleted" and _is_scheduler_config(c) and not ignored
         }
         local: list[tuple[str, str]] = [
             (entry.id, entry.path) for entry in self._tracked(manifest) if entry.id not in deleted
@@ -141,7 +158,7 @@ class ScheduleSync:
         local += [
             (str(c.get("config_id", "")), str(c.get("path", "")))
             for c in changes
-            if c.get("change_type") == "added" and _is_scheduler_config(c)
+            if c.get("change_type") == "added" and _is_scheduler_config(c) and not ignored
         ]
         for config_id, rel_path in sorted(local):
             data = self.service._read_config_file(tree_dir / rel_path) if rel_path else None
@@ -180,6 +197,10 @@ class ScheduleSync:
     # ---- helpers ---------------------------------------------------------
 
     def _tracked(self, manifest: Manifest) -> list[Any]:
+        # The same scope as diff: an ignored scheduler component is not synced,
+        # so its schedules are left as they are (no activation, no deregistration).
+        if SCHEDULER_COMPONENT_ID in effective_ignored_components(manifest):
+            return []
         return [
             entry
             for entry in manifest.configurations
@@ -274,18 +295,24 @@ def finish_schedules(
     manifest: Manifest,
     project_root: Path,
     *,
+    diff_result: dict[str, Any],
     dry_run: bool,
 ) -> None:
     """The reconciliation of a push that returns before its writes.
 
     A dry run lists what the real run would do; a push with nothing to write
-    still reconciles, which retries an activation that failed last time.
+    still reconciles, which retries an activation that failed last time. The
+    dry run reads each file at the path the diff found (a moved folder is read
+    at its new place, as the real push does); the moves are applied to a copy,
+    never saved.
     """
     if schedules is None:
         return
     if not dry_run:
         schedules.reconcile(result, manifest)
         return
+    manifest = manifest.model_copy(deep=True)
+    relocate(manifest, diff_result)
     service = schedules.service
     branch_path = service._resolve_source_branch_path(manifest, project_root, schedules.branch_id)
     schedules.preview(result, changes, manifest, project_root / branch_path)
@@ -311,7 +338,7 @@ def prepare_schedule_sync(
     wanted = manifest.gitops if requested is None else requested
     if not wanted:
         return None
-    if not is_production(manifest, branch_id):
+    if not _is_default_branch(service, alias, branch_id):
         if requested:
             raise KeboolaApiError(
                 message=(
@@ -325,4 +352,26 @@ def prepare_schedule_sync(
                 retryable=False,
             )
         return None
-    return ScheduleSync(service=service, alias=alias, branch_id=branch_id)
+    return ScheduleSync(
+        service=service,
+        alias=alias,
+        branch_id=branch_id,
+        ignored=effective_ignored_components(manifest),
+    )
+
+
+def _is_default_branch(service: SyncService, alias: str, branch_id: int | None) -> bool:
+    """True when *branch_id* is the project's default branch, by the API.
+
+    ``None`` / ``0`` spell production. A numeric id is compared with the
+    ``isDefault`` branch Storage reports -- never with the manifest's first
+    branch, which ``sync clone --branch`` sets to a dev branch to keep the
+    copied files in place. One ``list_dev_branches`` call, made only when the
+    reconciliation is on and before any write.
+    """
+    if not branch_id:
+        return True
+    project = service.resolve_projects([alias])[alias]
+    with service._client_factory(project.stack_url, project.token) as client:
+        default_id = find_default_branch_id(client.list_dev_branches())
+    return default_id is not None and branch_id == default_id

@@ -41,7 +41,11 @@ from ._encryption import (
 from ._sync_baseline import apply_row_stamp, row_baseline
 from ._sync_change_note import change_note, create_note_kwargs
 from ._sync_companions import require_decided_packages
-from ._sync_data_app import create_synced_data_app, require_creatable_data_app_type
+from ._sync_data_app import (
+    create_synced_data_app,
+    first_version_note_warning,
+    require_creatable_data_app_type,
+)
 from ._sync_deletes import fold_covered_rows
 from ._sync_disabled import (
     file_disables,
@@ -1094,6 +1098,9 @@ def push_create(
             is_disabled=bool(local_data.get("is_disabled", False)),
             folder=folder,
         )
+        note_warning = first_version_note_warning(config_path_str)
+        if note_warning is not None and warnings is not None:
+            warnings.append(note_warning)
         # create_synced_data_app set parameters.id on `configuration` to the new
         # app id. Persist it locally too, or the next push (an update) would send
         # the stale source id and revert the remote back-pointer.

@@ -1354,7 +1354,10 @@ kbagent sync push [--project ALIAS] [--all-projects] [--dry-run] [--force] [--al
 #   in the same push and whose new id could not be linked (schedule_target_link error, link_pending)
 #   is not activated (services/_sync_schedules.py). Every failure is an errors[] item, exit 1.
 #   Result: schedules_activated (with state) / schedules_deregistered; --dry-run reads the local files.
-#   Production only: on a dev branch the flag is INVALID_ARGUMENT, exit 2, before any write. Manifest
+#   Production only (the API's isDefault branch, not manifest branches[0]): on a dev branch the flag is
+#   INVALID_ARGUMENT, exit 2, before any write. An ignored keboola.scheduler is never touched. A new
+#   data app's first version (made by the Data Science API) carries no change description: warnings[]
+#   change_description_first_version. Manifest
 #   `gitops: true` (sync/manifest.py, written only while true) makes it the default on production;
 #   --no-activate-schedules opts out. sync clone never activates. No serve route (filesystem-local).
 #   Version gate lives in gotchas.md.

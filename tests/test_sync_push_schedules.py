@@ -55,14 +55,22 @@ def _sched_cfg(config_id: str, name: str, state: str | None) -> dict[str, Any]:
     }
 
 
-def _manifest(entries: list[tuple[str, str, str, int]], *, gitops: bool = False) -> Manifest:
+def _manifest(
+    entries: list[tuple[str, str, str, int]],
+    *,
+    gitops: bool = False,
+    ignored: list[str] | None = None,
+    branches: list[dict[str, Any]] | None = None,
+) -> Manifest:
     """A manifest with production (12345, ``main``) and one dev branch."""
     return Manifest.model_validate(
         {
             "project": {"id": 258, "apiHost": "connection.keboola.com"},
             "naming": {},
             "gitops": gitops,
-            "branches": [{"id": PROD_ID, "path": "main"}, {"id": DEV_ID, "path": "feature"}],
+            "ignoredComponents": ignored or [],
+            "branches": branches
+            or [{"id": PROD_ID, "path": "main"}, {"id": DEV_ID, "path": "feature"}],
             "configurations": [
                 {"branchId": branch, "componentId": comp, "id": cid, "path": path}
                 for comp, cid, path, branch in entries
@@ -76,6 +84,11 @@ class _Env:
 
     def __init__(self, tmp_config_dir: Path) -> None:
         self.storage = _ctx_mock()
+        # Storage names the default branch (the production check reads it).
+        self.storage.list_dev_branches.return_value = [
+            {"id": PROD_ID, "isDefault": True},
+            {"id": DEV_ID, "isDefault": False},
+        ]
         self.scheduler = _ctx_mock()
         self.storage_built = 0
         self.scheduler_built = 0
@@ -130,6 +143,20 @@ class TestPrepare:
             prepare_schedule_sync(env.service, "prod", _manifest([]), DEV_ID, True)
         assert excinfo.value.error_code == ErrorCode.INVALID_ARGUMENT
         assert str(DEV_ID) in excinfo.value.message
+
+    def test_dev_branch_first_in_the_manifest_is_still_refused(self, tmp_config_dir: Path) -> None:
+        """A ``sync clone --branch`` tree lists the dev branch first; the API decides."""
+        env = _Env(tmp_config_dir)
+        manifest = _manifest([], branches=[{"id": DEV_ID, "path": "main"}])
+        with pytest.raises(KeboolaApiError) as excinfo:
+            prepare_schedule_sync(env.service, "prod", manifest, DEV_ID, True)
+        assert excinfo.value.error_code == ErrorCode.INVALID_ARGUMENT
+        env.storage.list_dev_branches.assert_called_once()
+
+    def test_production_needs_no_branch_listing(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        assert prepare_schedule_sync(env.service, "prod", _manifest([]), None, True) is not None
+        assert env.storage_built == 0
 
     def test_gitops_default_on_dev_branch_is_simply_off(self, tmp_config_dir: Path) -> None:
         env = _Env(tmp_config_dir)
@@ -299,6 +326,24 @@ class TestReconcile:
         assert result["errors"] == []
         assert env.scheduler_built == 0
 
+    def test_ignored_scheduler_component_is_left_alone(self, tmp_config_dir: Path) -> None:
+        """Same scope as diff: an ignored keboola.scheduler is neither activated nor listed."""
+        env = _Env(tmp_config_dir)
+        manifest = _manifest(
+            [(SCHED, "sch-1", "other/keboola.scheduler/a", PROD_ID)], ignored=[SCHED]
+        )
+        result: dict[str, Any] = {"errors": []}
+        sync = prepare_schedule_sync(env.service, "prod", manifest, None, True)
+        assert sync is not None
+        sync.reconcile(result, manifest)
+        sync.deregister_before_delete(
+            {"change_type": "deleted", "component_id": SCHED, "config_id": "sch-1"}
+        )
+        assert env.storage_built == 0
+        assert env.scheduler_built == 0
+        assert result["schedules_activated"] == []
+        assert result["schedules_deregistered"] == []
+
     def test_tree_without_schedules_makes_no_call(self, tmp_config_dir: Path) -> None:
         env = _Env(tmp_config_dir)
         result: dict[str, Any] = {}
@@ -405,6 +450,44 @@ def test_preview_lists_what_the_real_run_would_do(tmp_config_dir: Path, tmp_path
     ]
 
 
+def test_preview_reads_a_moved_folder_at_its_new_path(tmp_config_dir: Path, tmp_path: Path) -> None:
+    """A dry run reads where the diff found the folder; the manifest is not changed."""
+    from keboola_agent_cli.services._sync_schedules import finish_schedules
+
+    env = _Env(tmp_config_dir)
+    _write_local(tmp_path / "main", "s/new", "Nightly", "enabled")
+    manifest = _manifest([(SCHED, "sch-1", "s/old", PROD_ID)])
+    diff_result = {
+        "moves": [
+            {
+                "component_id": SCHED,
+                "config_id": "sch-1",
+                "branch_id": PROD_ID,
+                "moved_from": "s/old",
+                "moved_to": "s/new",
+            }
+        ]
+    }
+    result: dict[str, Any] = {"status": "dry_run"}
+    finish_schedules(
+        env.sync(), result, [], manifest, tmp_path, diff_result=diff_result, dry_run=True
+    )
+
+    assert [e["config_id"] for e in result["schedules_activated"]] == ["sch-1"]
+    assert manifest.configurations[0].path == "s/old"
+    assert env.scheduler_built == 0
+
+
+def test_preview_skips_an_ignored_scheduler(tmp_config_dir: Path, tmp_path: Path) -> None:
+    env = _Env(tmp_config_dir)
+    _write_local(tmp_path / "main", "s/a", "Nightly", "enabled")
+    manifest = _manifest([(SCHED, "sch-1", "s/a", PROD_ID)], ignored=[SCHED])
+    changes = [{"change_type": "added", "component_id": SCHED, "config_id": "n", "path": "s/a"}]
+    result: dict[str, Any] = {"status": "dry_run"}
+    env.sync().preview(result, changes, manifest, tmp_path / "main")
+    assert result["schedules_activated"] == []
+
+
 # ---------------------------------------------------------------------------
 # push: wiring (init + pull + push against mocks)
 # ---------------------------------------------------------------------------
@@ -452,6 +535,7 @@ def _pulled_tree(tmp_config_dir: Path, project_root: Path, *, gitops: bool = Fal
 
 def _push_service(store: Any) -> tuple[SyncService, MagicMock, MagicMock, list[int]]:
     storage = _ctx_mock()
+    storage.list_dev_branches.return_value = [{"id": PROD_ID, "isDefault": True}]
     storage.list_components_with_configs.return_value = copy.deepcopy(SCHED_COMPONENTS)
     storage.list_component_configs.return_value = copy.deepcopy(
         SCHED_COMPONENTS[0]["configurations"]
@@ -510,6 +594,23 @@ class TestPushWiring:
             "schedule_activation",
             "schedule_activation",
         ]
+
+    def test_ignored_scheduler_is_not_activated_by_push(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        """No-change push, ignored keboola.scheduler still in the manifest: untouched."""
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root)
+        manifest = load_manifest(root)
+        manifest.ignored_components = [SCHED]
+        save_manifest(root, manifest)
+        svc, _storage, scheduler, _built = _push_service(store)
+
+        result = svc.push(alias="prod", project_root=root, activate_schedules=True)
+
+        scheduler.activate_schedule.assert_not_called()
+        assert result["schedules_activated"] == []
 
     def test_without_the_flag_nothing_changes(self, tmp_config_dir: Path, tmp_path: Path) -> None:
         root = tmp_path / "project"

@@ -339,6 +339,10 @@ kbagent --json sync push --project prod --activate-schedules --dry-run   # what 
   Storage changeDescription of every config and row create and update of this
   push, including the link fixes push makes afterwards. Without it push keeps
   its fixed texts ("Updated via kbagent sync push", ...) and creates send none.
+  One exception: a new data app's first version is made by the Data Science
+  API, which takes no change description; that version stays unlabeled (the
+  next one, with the full configuration, carries the text) and the result has a
+  `warnings[]` entry `change_description_first_version`.
   More than 65,535 bytes (the Storage column) is cut, keeping the start. Blank
   text, an empty file, both options together, or `@file` inline is
   `INVALID_ARGUMENT` (exit 2).
@@ -361,7 +365,12 @@ kbagent --json sync push --project prod --activate-schedules --dry-run   # what 
   lists the same from the local files and calls nothing.
 - **Production only.** The Scheduler service reads only the default branch, so
   `--activate-schedules` on a dev branch (`--branch`, `branch use`, a linked git
-  branch) is `INVALID_ARGUMENT`, exit 2, before anything is written.
+  branch) is `INVALID_ARGUMENT`, exit 2, before anything is written. A numeric
+  branch id is checked against the branch Storage marks `isDefault` (one call),
+  not the manifest -- a `sync clone --branch` tree lists its dev branch first.
+- **Ignored components**: when `keboola.scheduler` is in the manifest's
+  `ignoredComponents`, its schedules are out of scope like in diff and are
+  never activated or deregistered.
 - **`gitops: true`** in `.keboola/manifest.json` makes `--activate-schedules`
   the default for production pushes (a dev-branch push simply skips it);
   `--no-activate-schedules` opts out for one run. Without `gitops` nothing

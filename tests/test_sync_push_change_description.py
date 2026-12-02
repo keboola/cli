@@ -400,3 +400,15 @@ class TestCli:
         kwargs = sync.push_all.call_args.kwargs
         assert kwargs["change_description"] == NOTE
         assert kwargs["activate_schedules"] is True
+
+
+def test_data_app_first_version_cannot_carry_the_text() -> None:
+    """POST /v2/apps takes no changeDescription: the push says so in warnings[]."""
+    from keboola_agent_cli.services._sync_data_app import first_version_note_warning
+
+    assert first_version_note_warning("app/keboola.data-apps/x") is None
+    with push_change_note(NOTE):
+        warning = first_version_note_warning("app/keboola.data-apps/x")
+    assert warning is not None
+    assert warning["change_type"] == "change_description_first_version"
+    assert warning["config_path"] == "app/keboola.data-apps/x"

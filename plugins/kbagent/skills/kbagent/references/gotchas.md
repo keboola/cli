@@ -8054,7 +8054,8 @@ request and revision history; the result shape is the same; `serve`'s
   row version that push creates or updates (the later link fixes too) with the text, for
   example `PR #42 abc1234 by jane: ...`. Without it nothing changes: the fixed
   "Updated via kbagent sync push" texts stay and creates send none. Over 65,535 bytes is cut
-  (start kept). Blank text, an empty file or both options at once: `INVALID_ARGUMENT`, exit 2.
+  (start kept). A new data app's FIRST version stays unlabeled: the Data Science API that
+  creates it takes no change description (`warnings[]` `change_description_first_version`). Blank text, an empty file or both options at once: `INVALID_ARGUMENT`, exit 2.
 - **A schedule pushed from git does not fire by itself.** Writing a `keboola.scheduler`
   config is not enough; the Scheduler service must activate it. `--activate-schedules`
   activates every scheduler config of the tree after the push, also when there was
@@ -8064,7 +8065,8 @@ request and revision history; the result shape is the same; `serve`'s
   could not be linked is not activated. A failure is an `errors[]` item and exit 1, never
   a warning.
 - **Production only**: on a dev branch the flag is `INVALID_ARGUMENT` (exit 2) before any
-  write. `gitops: true` in the manifest makes it the default for production pushes;
+  write; the default branch is the one Storage marks `isDefault`, not the manifest's first.
+  An ignored `keboola.scheduler` (`ignoredComponents`) is never touched. `gitops: true` in the manifest makes it the default for production pushes;
   `--no-activate-schedules` turns it off for one run. `sync clone` never activates.
 - Read `schedules_activated` / `schedules_deregistered` in the result; `--dry-run` lists
   them from the local files without calling the Scheduler service.

@@ -28,7 +28,6 @@ from ..constants import (
     MANIFEST_VERSION,
 )
 from ..errors import ConfigError, KeboolaApiError, SyncConflictError
-from ..scheduler_client import SchedulerClient
 from ..sync.branch_registry import (
     ScaffoldPlacement,
     ensure_branch_registered,
@@ -170,7 +169,12 @@ from ._sync_push_create import (
 from ._sync_push_ops import detect_name_drift, plan_push, push_create
 from ._sync_push_rows import RowPhase, push_rows
 from ._sync_push_update import ParentWrite, push_modified
-from ._sync_schedules import SchedulerClientFactory, finish_schedules, prepare_schedule_sync
+from ._sync_schedules import (
+    SchedulerClientFactory,
+    finish_schedules,
+    prepare_schedule_sync,
+    scheduler_factory,
+)
 from ._sync_stale import (
     apply_stale_sweep,
     find_stale_entries,
@@ -191,12 +195,7 @@ from ._sync_untracked import (
     raise_on_component_change,
 )
 from ._sync_writeback import reconcile_promote_links
-from .base import (
-    BaseService,
-    ClientFactory,
-    find_default_branch_id,
-    make_session_aware_client_factory,
-)
+from .base import BaseService, ClientFactory, find_default_branch_id
 from .data_app_service import (
     DataScienceClientFactory,
     make_default_ds_client_factory,
@@ -357,10 +356,7 @@ class SyncService(BaseService):
         self._ds_client_factory = ds_client_factory or make_default_ds_client_factory(config_store)
         # ``sync push --activate-schedules`` (#1065) registers keboola.scheduler
         # configs with the Scheduler service.
-        self._scheduler_client_factory = (
-            scheduler_client_factory
-            or make_session_aware_client_factory(config_store, SchedulerClient)
-        )
+        self._scheduler_client_factory = scheduler_client_factory or scheduler_factory(config_store)
 
     # ------------------------------------------------------------------
     # init
@@ -1558,7 +1554,15 @@ class SyncService(BaseService):
             if orphaned:
                 result["orphaned"] = orphaned
             # Also with nothing to write: retries an activation that failed.
-            finish_schedules(schedules, result, [], stored, project_root, dry_run=dry_run)
+            finish_schedules(
+                schedules,
+                result,
+                [],
+                stored,
+                project_root,
+                diff_result=diff_result,
+                dry_run=dry_run,
+            )
             return result
 
         if dry_run:
@@ -1577,7 +1581,15 @@ class SyncService(BaseService):
             if orphaned:
                 dry_result["orphaned"] = orphaned
             sql_workspaces.preview_deletes(self, alias, project_root, branch_override, dry_result)
-            finish_schedules(schedules, dry_result, changes, stored, project_root, dry_run=True)
+            finish_schedules(
+                schedules,
+                dry_result,
+                changes,
+                stored,
+                project_root,
+                diff_result=diff_result,
+                dry_run=True,
+            )
             return dry_result
 
         projects = self.resolve_projects([alias])
