@@ -57,7 +57,7 @@ Rules and pitfalls:
 - **Deletions need their own approved run.** The apply on merge never deletes, because one apply
   run can cover several merges (GitHub keeps only the newest waiting run of a concurrency group),
   so no single pull request can authorize a deletion. Read the job summary, then run
-  **kbagent apply deletions**.
+  the `kbagent-apply-deletions.yml` workflow.
 - **Existing files are kept.** A workflow file that exists with other content is refused
   (`ALREADY_EXISTS`, exit 1, `details.files`, nothing written) unless `--force`. A re-run with
   the same options reports `unchanged` (a CRLF checkout of the same content too). `--dry-run`
