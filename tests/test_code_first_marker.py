@@ -752,6 +752,7 @@ class TestServe:
     ) -> None:
         client = MagicMock()
         client.set_config_metadata.return_value = [{"key": "a", "value": "b"}]
+        client.list_dev_branches.return_value = [{"id": 1, "isDefault": True}]
         res = _send(
             _serve(config_dir, client), "PUT", "/configs/demo/keboola.flow/555/metadata/a",
             json={"value": "b"},
