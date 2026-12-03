@@ -674,6 +674,9 @@ Lifecycle for `keboola.data-apps`. New apps default to `--type python-js`
 git block, slug, runtime size, encrypted secrets) with the Data Science API
 (/v2/apps -- app record, deployments, state, URL). Every deploy pins an
 explicit Storage config version, never the empty shell the create writes.
+To start or restart an app from a flow, add a `keboola.data-app-control` task
+(`configData.parameters.appId`, optional `forceRestart`). Do NOT run
+`keboola.data-apps` as a job.
 
   data-app list
     List data apps across one or many projects. Merges Data Science /apps
@@ -1328,9 +1331,11 @@ explicit Storage config version, never the empty shell the create writes.
   that can observe and shape merge requests but never move one. Under --json every
   destructive command requires an explicit target (--merge-request-id or --branch).
   Errors: FEATURE_NOT_ENABLED (exit 5) from any command whose target was resolved implicitly
-  on a project without the feature; MR_MERGE_CONFLICT / MR_NOT_READY_TO_MERGE from merge;
+  on a project without the feature; MR_MERGE_CONFLICT / MR_NOT_READY_TO_MERGE / MR_MERGE_RUNNING from merge;
   a scoped token 403s on everything but list. Every result may carry warnings[].
-  A merge repeated after an earlier merge already landed answers status "already_merged", exit 0.
+  A merge repeated after an earlier merge already landed answers status "already_merged", exit 0;
+  repeated while that merge still runs, it answers MR_MERGE_RUNNING (exit 4): do not merge
+  again, poll `merge-request detail`.
 """,
     "notification": """\
 #### Notification Subscriptions (Flow Notifications Tab)
@@ -1701,7 +1706,13 @@ authors policies. Query Service enforces them (its policy-engine sidecar) on a g
 workspace (`workspace create --governed`, then `workspace query` -- no
 `workspace load`: the engine reads the Storage table by its bucket name); it always enforces a governed workspace, whatever the project.
 In a project with the `row-level-security` feature the MCP server creates such a
-workspace for its `query_data` tool. An ordinary reader
+workspace for its `query_data` tool. The same feature is required to deploy a Data
+App whose config sets `runtime.workspace.rlsPolicies` / `clsPolicies` (refused
+otherwise: `... requires the "row-level-security" project feature, which this
+project does not have.`); during the public beta (until 28 February 2027) a
+project admin turns it on in Project settings -> Features. Such an app must also log in
+every path with OAuth/OIDC (a `password` provider, a public path or no login rule is
+refused). An ordinary reader
 who may not read a table (no policy on it, or no rule selects them) gets an empty result;
 an administrator behind a Storage token gets the refusal `Row-level security does not
 allow this query`. The identity that queries needs a matching rule.
