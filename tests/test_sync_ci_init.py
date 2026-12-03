@@ -535,9 +535,9 @@ class TestDriftWorkflows:
     def test_reject_runs_only_for_an_explicit_rejection(self) -> None:
         """D6 = B (#1065 W16): closed unmerged AND labelled kbagent-reject; a plain close does nothing."""
         wf = _render("drift-reject")
-        assert wf["on"] == {
-            "pull_request": {"types": ["closed", "labeled"], "branches": ["develop"]}
-        }
+        # Only `closed` (v5 E2E N2): with `labeled` too, "add the label, then close"
+        # started two reject runs and the second failed with SYNC_CONFLICT.
+        assert wf["on"] == {"pull_request": {"types": ["closed"], "branches": ["develop"]}}
         condition = wf["jobs"]["preview"]["if"]
         assert "github.event.pull_request.state == 'closed'" in condition
         assert "github.event.pull_request.merged == false" in condition
@@ -545,12 +545,8 @@ class TestDriftWorkflows:
         assert "contains(github.event.pull_request.labels.*.name, 'kbagent-reject')" in condition
         assert "startsWith(github.event.pull_request.head.ref, 'kbagent-drift/')" in condition
         assert _SAME_REPO in condition
-        # On `labeled`, only the reject label itself: another label added to a
-        # rejected PR must not start a second reconcile.
-        assert (
-            "(github.event.action == 'closed' || github.event.label.name == 'kbagent-reject')"
-            in condition
-        )
+        assert condition.rstrip().endswith("&& github.event.action == 'closed' }}")
+        assert "github.event.label.name" not in condition
 
     @pytest.mark.parametrize(
         ("event", "expected"),
@@ -560,14 +556,14 @@ class TestDriftWorkflows:
             # kbagent's own closes remove the drift label first.
             ({"action": "closed", "labels": ["kbagent-reject"]}, False),
             ({"action": "closed", "labels": ["kbagent-drift", "kbagent-reject"]}, True),
-            # Labelled after the close.
+            # Labelled after the close: nothing (reopen and close again to reject).
             (
                 {
                     "action": "labeled",
                     "label": "kbagent-reject",
                     "labels": ["kbagent-drift", "kbagent-reject"],
                 },
-                True,
+                False,
             ),
             # Labelled while still open: the close runs it later.
             (
@@ -644,7 +640,7 @@ class TestDriftWorkflows:
     def test_reject_never_enters_the_apply_concurrency_group(self) -> None:
         """GitHub admits a run into a workflow-level group before job if: filters.
 
-        A group shared with the apply would let any PR closed/labeled event
+        A group shared with the apply would let any PR closed event
         replace a waiting apply run (one pending run per group) and drop a merge.
         """
         wf = _render("drift-reject")

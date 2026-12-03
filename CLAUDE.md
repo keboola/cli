@@ -1383,9 +1383,10 @@ kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME]
 #   its .keboola/ with [skip ci]; optional secret KBAGENT_PUSH_TOKEN when branch protection blocks
 #   github-actions[bot]. kbagent-drift.yml (hourly + workflow_dispatch, own concurrency group per
 #   project): sync drift --open-pr with KBC_TOKEN_READONLY. kbagent-drift-reject.yml (pull_request
-#   closed + labeled; runs only for an EXPLICIT rejection, D6 = B: closed, not merged, labels
-#   kbagent-drift AND kbagent-reject, head ref kbagent-drift/..., not a fork; on `labeled` only when the
-#   label added is kbagent-reject). A plain close changes nothing. Job `preview` (read-only token, no
+#   closed only; runs only for an EXPLICIT rejection, D6 = B: closed, not merged, labels
+#   kbagent-drift AND kbagent-reject already set at the close, head ref kbagent-drift/..., not a
+#   fork). A plain close changes nothing; a label added after the close does nothing (reopen + close;
+#   the `labeled` trigger started a second run that failed SYNC_CONFLICT, v5 E2E N2). Job `preview` (read-only token, no
 #   environment) posts `sync reconcile --from-pr N --dry-run` as a PR comment (first line
 #   <!-- kbagent-reject-preview -->: config, version now, version the PR was built from, action); job
 #   `apply` (needs preview, in the environment) runs sync reconcile --from-pr N --yes with KBC_TOKEN,

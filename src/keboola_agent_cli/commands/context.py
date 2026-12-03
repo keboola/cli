@@ -2560,7 +2560,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
     Slack via secret SLACK_WEBHOOK_URL (a PUBLIC repo is refused by digest-publish). The check
     has a read-only check job (validate, CODEOWNERS --check, one plan run) and a publish job
     (comment + sync pr-labels --file; the only job that writes, no Keboola token). kbagent-drift-reject.yml: only a Drift PR closed without merging AND labelled
-    kbagent-reject is rejected (a plain close changes nothing): a preview comment (reconcile
+    kbagent-reject is rejected (a plain close changes nothing; add the label BEFORE the close,
+    only the close triggers it, a label on a closed PR does nothing): a preview comment (reconcile
     --dry-run), then after the environment approval sync reconcile --from-pr N --yes with the
     write token. kbagent-preview.yml / kbagent-preview-cleanup.yml: sync preview /
     preview-delete, opt-in (variable KBAGENT_PREVIEW=1). Local files only. Existing files with other content: ALREADY_EXISTS (exit

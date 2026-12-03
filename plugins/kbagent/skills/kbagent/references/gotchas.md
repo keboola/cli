@@ -245,7 +245,7 @@ These lists keep `error`, because their entries are not failed items with an err
 
 *(since vNEXT)* (#1065)
 
-- **Rejecting a Drift PR is explicit:** add the label `kbagent-reject` and close it without merging. `kbagent-drift-reject.yml` then posts a preview comment (`sync reconcile --from-pr N --dry-run`: configs, the version now, the version the PR was built from) and waits for the production environment's approval before `sync reconcile --from-pr N --yes` writes git back to Keboola. A plain close (duplicate, superseded, abandoned) changes nothing in Keboola.
+- **Rejecting a Drift PR is explicit:** add the label `kbagent-reject` FIRST, then close it without merging. Only the close starts `kbagent-drift-reject.yml` *(since vNEXT)*: before, the `labeled` event started a second run that failed with `SYNC_CONFLICT`; now a label added to an already closed Drift PR does nothing -- reopen it and close it again. `kbagent-drift-reject.yml` then posts a preview comment (`sync reconcile --from-pr N --dry-run`: configs, the version now, the version the PR was built from) and waits for the production environment's approval before `sync reconcile --from-pr N --yes` writes git back to Keboola. A plain close (duplicate, superseded, abandoned) changes nothing in Keboola.
 - **`sync reconcile --from-pr N` refuses a Drift PR without the label** (`INVALID_ARGUMENT`). `sync drift --open-pr` creates the label in the repository.
 - A preview that fails (a config refused, e.g. changed in Keboola since the PR was built) stops the rejection: nothing is written. Fix the cause, then re-run the workflow.
 
