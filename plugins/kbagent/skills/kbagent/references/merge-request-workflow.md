@@ -122,7 +122,10 @@ kbagent mr resolve --project P --component-id C --config-id I --resolved-file re
   cancel and leaves the MR in `development`.
 - `detail.mergeable` / `merge_blockers` (`conflicts`, `approvals`, `state`) are
   informational; the merge itself is the authority (409 → `MR_MERGE_CONFLICT` or
-  `MR_NOT_READY_TO_MERGE`, the latter retryable).
+  `MR_NOT_READY_TO_MERGE`, the latter retryable). When Connection sends its own
+  `mergeBlockers`, kbagent keeps them, kinds it does not know included (any blocker makes
+  `mergeable` false), and adds `conflicts` when the live conflicts list is non-empty
+  (since vNEXT).
 - The **change log is empty until the MR is sent for review** -- the backend writes it then.
   Not a gap; "what will this merge" is unavailable in `development`.
 - `allowed_actions` are state-derived and **feature-blind** in `list`: on a project where the
@@ -147,6 +150,7 @@ kbagent mr resolve --project P --component-id C --config-id I --resolved-file re
 | `NOT_FOUND` from the resolver | the branch has no merge request | `mr create` |
 | `MR_NOT_READY_TO_MERGE` (retryable) | merge lock, wrong state, another MR merging | retry |
 | `status: "already_merged"` (exit 0, not an error) | `merge` repeated after an earlier merge whose response was lost | nothing to do |
+| `MR_MERGE_RUNNING` (exit 4) | `merge` repeated while an earlier merge job still runs | poll `mr detail` until `merged` (or back to `approved` if it failed); do not merge again |
 | `STORAGE_JOB_TIMEOUT` (exit 4) | merge ran past 10 min; it continues server-side | poll `mr detail` |
 
 ## Requesting review emails people

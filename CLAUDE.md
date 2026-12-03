@@ -1136,7 +1136,9 @@ kbagent merge-request resolve --component-id C --config-id I (--take ours|theirs
 #   scoped Storage token 403s (ACCESS_DENIED) on everything but `list`. `MR_MERGE_CONFLICT` /
 #   `MR_NOT_READY_TO_MERGE` (exit 1; the latter retryable) come from the merge 409. After
 #   MR_NOT_READY_TO_MERGE, `merge` reads the MR: state `published` (an earlier call merged it) answers
-#   status "already_merged", exit 0. The four state-change PUTs are never repeated by the HTTP layer.
+#   status "already_merged", exit 0; state `in_merge` (a merge job still runs) answers
+#   MR_MERGE_RUNNING (exit 4, conflict, retryable false, `details.state`; was MR_NOT_READY_TO_MERGE,
+#   exit 1): no second merge started, no local cleanup -- poll `detail`, do not merge again. The four state-change PUTs are never repeated by the HTTP layer.
 #   Version gate lives in gotchas.md. A truncated conflict
 #   list in the error carries `details.api_error_params_truncated: true` -- run `conflicts` for the full set.
 #   `merge` blocks for up to 10 minutes (no --wait/--timeout). Every result may carry `warnings[]`
@@ -1603,7 +1605,9 @@ kbagent rls bindings-sweep --project P [--older-than DAYS] [--dry-run | --yes]
 #   here: its policies are the app configuration `runtime.workspace.rlsPolicies` and
 #   `runtime.workspace.clsPolicies` (independent lists of 1-100 policy UUIDs each; an app with neither is not
 #   governed; a changed list needs a redeploy), set with
-#   `config update --merge` and `data-app deploy`; `bind` never writes an app KID. `unbind` is destructive-class
+#   `config update --merge` and `data-app deploy`; the deploy is refused unless the project has the
+#   `row-level-security` feature and the app logs in every path with OAuth/OIDC (no `password` provider,
+#   no public path). `bind` never writes an app KID. `unbind` is destructive-class
 #   (looks the binding up, then confirms). `bindings-sweep` only reports unless --yes (destructive via
 #   FLAG_ESCALATIONS): orphaned = a workspace KID of this project whose workspace 404s in production
 #   and every dev branch AND last updated more than --older-than days (default 30) ago; any other

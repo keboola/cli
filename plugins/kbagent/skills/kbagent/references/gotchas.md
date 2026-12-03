@@ -6517,7 +6517,7 @@ the web UI.
 
   ```json
   "runtime": {
-    "backend":   {"size": "small", "type": "e2bSandbox"},
+    "backend":   {"size": "small"},
     "workspace": {"enabled": true}
   }
   ```
@@ -7187,6 +7187,15 @@ It carries the command name, the outcome, and the duration -- never argument val
   `MR_NOT_READY_TO_MERGE` rather than start a second merge, so the retry is harmless. Wait
   and re-check with `merge-request detail` (state `in_merge` -> `merged`) before retrying.
   A retry after the merge finished answers `status: "already_merged"`, exit 0 (since 0.100.0).
+  A retry while the merge job still runs answers `MR_MERGE_RUNNING` (exit 4, not retryable,
+  `details.state: "in_merge"`) instead of `MR_NOT_READY_TO_MERGE` (exit 1): no second merge is
+  started and no local cleanup runs -- the merge can still fail. Poll `detail`, do not merge
+  again (since vNEXT).
+- **`merge_blockers` from the server are unioned with the live conflicts** (since vNEXT). When
+  Connection serializes `mergeBlockers` (DMD-1988), `detail` keeps every name in that list, unknown
+  kinds included, and adds `conflicts` when its live conflicts list is non-empty. Before, the
+  server list was taken as is, so an MR whose list was empty but which had live conflicts
+  read `mergeable: true`. Any blocker, known or not, makes `mergeable` false.
 - **Every result may carry `warnings[]`** (post-merge cleanup failure, a dropped
   `--change-description` on a delete resolution). A truncated conflict list inside
   `MR_MERGE_CONFLICT` carries `details.api_error_params_truncated: true` -- run `conflicts`.
@@ -7835,6 +7844,13 @@ governed-workspace flow.
   query`). The MCP server's own workspace is created governed in a project with the
   `row-level-security` feature; it gets every policy unless bound (see `rls-workflow.md`, "The MCP server's
   workspace"). A Data App is bound by its configuration `runtime.workspace.rlsPolicies` / `clsPolicies`, not by `rls bind`.
+- **Deploying a Data App with policy lists has two requirements.** The project needs the `row-level-security`
+  feature: without it the deploy is refused with `Row-level security ("runtime.workspace.rlsPolicies") requires
+  the "row-level-security" project feature, which this project does not have.` (`Column-level security` /
+  `Row- and column-level security` for the other lists). One feature covers RLS and CLS. During the free public
+  beta (until 28 February 2027) a project admin turns it on in Project settings → Features. The app must also
+  log in every path with OAuth/OIDC: a `password` provider, a public path or no login rule is refused with
+  `... requires an OAuth/OIDC login ...`.
 - **Rules select readers by `subjects` or `groups`, never by email (since 1.2.0, schema 1.2.0).** A new
   `rls-policy` / `cls-policy` rule has exactly one of `subjects` (`<idp>|<sub>` entries, matched exactly)
   or `groups` (exact strings, any listed group matches); `["*"]` as the sole entry is every identified
