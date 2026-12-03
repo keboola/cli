@@ -1,0 +1,222 @@
+"""The pull-request preview workflows ``kbagent sync ci-init`` writes (#1065 W24).
+
+- ``kbagent-preview.yml`` (``pull_request`` labeled / synchronize / reopened,
+  same repository only, and only while the PR carries the label
+  :data:`PREVIEW_LABEL`): ``sync preview --pr N --format markdown`` puts the
+  pull request's tree into the Keboola dev branch ``kbagent-pr-<N>``, runs the
+  changed transformations there and posts ONE pull request comment whose first
+  line is :data:`PREVIEW_MARKER`, updated in place.
+- ``kbagent-preview-cleanup.yml`` (``pull_request`` ``closed`` of a PR with the
+  label, plus ``workflow_dispatch`` with the PR number): ``sync preview-delete
+  --pr N --yes`` deletes that dev branch. Idempotent: no branch, nothing to do.
+
+Security model (owner decision): a preview runs the pull request's code with
+a WRITE token, and a pull request can edit this workflow file, so the only
+real guard is the one GitHub enforces BEFORE it exposes a secret: the token
+is the secret :data:`PREVIEW_TOKEN_SECRET` of the GitHub Environment
+:data:`PREVIEW_ENVIRONMENT` ONLY (no repository-level fallback), and that
+environment MUST have required reviewers. Both jobs run in it, so every
+preview and every cleanup is reviewer-approved. A preview starts only when a
+reviewer adds the label; the repository variable :data:`PREVIEW_VARIABLE`
+(``1``) turns the workflows on at all.
+
+Both workflows share one concurrency group per pull request and never cancel
+a run in progress: a cleanup waits for a running preview, so the branch is
+not deleted under the push or its jobs. A job a preview left running past its
+``--timeout`` keeps running; ``preview-delete`` then refuses
+(``PREVIEW_BRANCH_BUSY``) and the cleanup can be run again by hand. The branch
+carries kbagent's stamp for ``$GITHUB_REPOSITORY`` and the PR (``--repo``):
+only a stamped branch is ever deleted.
+
+This module only renders text. :mod:`.ci_templates` lists both files in its
+``WORKFLOWS``; this module reads its shared helpers through the module object,
+so either module can be imported first: the import of :mod:`.ci_templates` is at
+the END of this file, after every name ``WORKFLOWS`` reads.
+"""
+
+from __future__ import annotations
+
+# First line of the preview comment; `sync preview --format markdown` starts with it.
+PREVIEW_MARKER = "<!-- kbagent-preview -->"
+PREVIEW_FILENAME = "kbagent-preview.yml"
+PREVIEW_CLEANUP_FILENAME = "kbagent-preview-cleanup.yml"
+# Repository variable that turns the preview workflows on ("1").
+PREVIEW_VARIABLE = "KBAGENT_PREVIEW"
+# The label a reviewer adds to a pull request to preview it.
+PREVIEW_LABEL = "kbagent-preview"
+# The write token: an ENVIRONMENT secret of PREVIEW_ENVIRONMENT only.
+PREVIEW_TOKEN_SECRET = "KBC_TOKEN_PREVIEW"
+PREVIEW_ENVIRONMENT = "kbagent-preview"
+
+_PR_NUMBER = "${{ github.event.pull_request.number || inputs.pr }}"
+_ENABLED = f"vars.{PREVIEW_VARIABLE} == '1'"
+_LABELED = f"contains(github.event.pull_request.labels.*.name, '{PREVIEW_LABEL}')"
+# A `labeled` event of another label must not start a preview.
+_THIS_LABEL = f"(github.event.action != 'labeled' || github.event.label.name == '{PREVIEW_LABEL}')"
+
+
+def _concurrency(params: base.CiTemplateParams) -> str:
+    return (
+        "# One preview or cleanup at a time per pull request, never cancelled\n"
+        "# half-way: a cleanup waits for a running preview.\n"
+        "concurrency:\n"
+        f"  group: kbagent-preview-{params.project_id}-{_PR_NUMBER}\n"
+        "  cancel-in-progress: false\n"
+    )
+
+
+def _job_head(params: base.CiTemplateParams, condition: str) -> str:
+    """Condition, runner, environment and env: the token of the environment only."""
+    return (
+        f"    if: ${{{{ {condition} }}}}\n"
+        "    runs-on: ubuntu-latest\n"
+        "    # REQUIRED: required reviewers on this environment, and the token as its\n"
+        "    # secret only. A pull request can edit this file; GitHub asks the reviewers\n"
+        "    # before it exposes an environment secret to the job.\n"
+        f"    environment: '{PREVIEW_ENVIRONMENT}'\n"
+        "    env:\n"
+        '      KBAGENT_PROJECT_FROM_ENV: "1"\n'
+        f"      KBC_TOKEN: ${{{{ secrets.{PREVIEW_TOKEN_SECRET} }}}}\n"
+        f"      KBC_STORAGE_API_URL: ${{{{ vars.{base.STACK_URL_VARIABLE} }}}}\n"
+        f"{base._base_env(params)}"
+    )
+
+
+def _post_comment_step() -> str:
+    """Upsert the one preview comment found by its first line (like the plan comment).
+
+    When the preview printed no comment (it stopped with an error), the
+    comment names the two refusals a reviewer can act on, from the error code
+    on stderr -- never the error text.
+    """
+    return (
+        "      - name: Post the preview comment\n"
+        "        if: ${{ !cancelled() }}\n"
+        "        env:\n"
+        "          GH_TOKEN: ${{ github.token }}\n"
+        f"          MARKER: '{PREVIEW_MARKER}'\n"
+        f"          RUN_URL: {base._RUN_URL}\n"
+        "          PR_NUMBER: ${{ github.event.pull_request.number }}\n"
+        "        run: |\n"
+        '          out="$RUNNER_TEMP/preview.md"\n'
+        '          err="$RUNNER_TEMP/preview.err"\n'
+        '          body="$RUNNER_TEMP/body.md"\n'
+        '          if [ -s "$out" ] && [ "$(head -n 1 "$out")" = "$MARKER" ]; then\n'
+        "            # Cut on a UTF-8 character boundary, like the plan comment.\n"
+        f'            python3 - "$out" "$body" {base.COMMENT_BYTE_LIMIT} > /dev/null <<\'PY\'\n'
+        # The script and its terminator start the line once YAML strips the block indent.
+        f"{base._indent(base.TRUNCATE_PLAN_PY, 10)}"
+        "          PY\n"
+        '          elif grep -q PREVIEW_BRANCH_BUSY "$err" 2>/dev/null; then\n'
+        '            printf "%s\\n**kbagent preview not run:** a job of an earlier preview still '
+        "runs in the dev branch kbagent-pr-%s (PREVIEW_BRANCH_BUSY). kbagent never kills "
+        'jobs. Run this workflow again when it ends. Run log: %s\\n" '
+        '"$MARKER" "$PR_NUMBER" "$RUN_URL" > "$body"\n'
+        '          elif grep -q PREVIEW_BRANCH_FOREIGN "$err" 2>/dev/null; then\n'
+        '            printf "%s\\n**kbagent preview not run:** a dev branch kbagent-pr-%s exists '
+        "that kbagent did not create for this repository (PREVIEW_BRANCH_FOREIGN); it is "
+        'never deleted. Rename or delete it in Keboola. Run log: %s\\n" '
+        '"$MARKER" "$PR_NUMBER" "$RUN_URL" > "$body"\n'
+        "          else\n"
+        '            printf "%s\\n**kbagent sync preview failed.** See the run log: %s\\n" '
+        '"$MARKER" "$RUN_URL" > "$body"\n'
+        "          fi\n"
+        '          jq -Rs "{body: .}" "$body" > "$RUNNER_TEMP/payload.json"\n'
+        '          id=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \\\n'
+        '            --jq \'.[] | select(.user.login == "github-actions[bot]") '
+        '| select((.body | split("\\n")[0] | rtrimstr("\\r")) == env.MARKER) '
+        "| .id' | head -n 1)\n"
+        '          if [ -n "$id" ]; then\n'
+        '            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" \\\n'
+        '              --input "$RUNNER_TEMP/payload.json" > /dev/null\n'
+        "          else\n"
+        '            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \\\n'
+        '              --input "$RUNNER_TEMP/payload.json" > /dev/null\n'
+        "          fi\n"
+    )
+
+
+def render_preview(params: base.CiTemplateParams) -> str:
+    """``kbagent-preview.yml``."""
+    paths = base._paths_block(params, "    ", extra=(f"{base.WORKFLOWS_DIR}/{PREVIEW_FILENAME}",))
+    condition = f"{_ENABLED} && {base._SAME_REPO} && {_LABELED} && {_THIS_LABEL}"
+    return (
+        "# Generated by `kbagent sync ci-init`. Opt-in (repository variable\n"
+        f"# {PREVIEW_VARIABLE}=1, then a reviewer adds the label {PREVIEW_LABEL} to a PR):\n"
+        "# runs the pull request's changed transformations in the Keboola dev branch\n"
+        "# kbagent-pr-<N> and comments the job results. It runs the PR's code with a\n"
+        f"# WRITE token, so the environment {PREVIEW_ENVIRONMENT} must have required\n"
+        "# reviewers. It writes Keboola (a dev branch, its configs, jobs) and costs job time.\n"
+        "name: kbagent preview\n"
+        '"on":\n'
+        "  pull_request:\n"
+        "    types:\n"
+        "      - labeled\n"
+        "      - synchronize\n"
+        "      - reopened\n"
+        f"{paths}"
+        "permissions:\n"
+        "  contents: read\n"
+        "  issues: write\n"
+        "  pull-requests: write\n"
+        f"{_concurrency(params)}"
+        "jobs:\n"
+        "  preview:\n"
+        "    # Forks never; a new push to a labelled PR previews again.\n"
+        f"{_job_head(params, condition)}"
+        "    steps:\n"
+        f"      - uses: {base._CHECKOUT}\n"
+        f"{base._install_steps(params)}"
+        "      # Exits 1 when a job failed; the comment is posted either way.\n"
+        "      - name: Preview in a Keboola dev branch\n"
+        "        env:\n"
+        "          PR_NUMBER: ${{ github.event.pull_request.number }}\n"
+        "        run: |\n"
+        '          kbagent sync preview --pr "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" '
+        '--project __env__ --directory "$SYNC_DIR" --format markdown '
+        '> "$RUNNER_TEMP/preview.md" 2> >(tee "$RUNNER_TEMP/preview.err" >&2)\n'
+        f"{_post_comment_step()}"
+    )
+
+
+def render_preview_cleanup(params: base.CiTemplateParams) -> str:
+    """``kbagent-preview-cleanup.yml``."""
+    condition = (
+        f"{_ENABLED} && (github.event_name == 'workflow_dispatch' "
+        f"|| ({base._SAME_REPO} && {_LABELED}))"
+    )
+    return (
+        "# Generated by `kbagent sync ci-init`. Deletes the preview dev branch\n"
+        "# kbagent-pr-<N> when a previewed pull request closes (merged or not). Run it\n"
+        "# by hand with the PR number when a preview job was still running then.\n"
+        "name: kbagent preview cleanup\n"
+        '"on":\n'
+        "  pull_request:\n"
+        "    types:\n"
+        "      - closed\n"
+        "  workflow_dispatch:\n"
+        "    inputs:\n"
+        "      pr:\n"
+        "        description: Pull request number whose preview branch to delete\n"
+        "        required: true\n"
+        "        type: number\n"
+        "permissions:\n"
+        "  contents: read\n"
+        f"{_concurrency(params)}"
+        "jobs:\n"
+        "  cleanup:\n"
+        f"{_job_head(params, condition)}"
+        "    steps:\n"
+        f"{base._install_steps(params)}"
+        "      - name: Delete the preview dev branch\n"
+        "        env:\n"
+        f"          PR_NUMBER: {_PR_NUMBER}\n"
+        "        run: |\n"
+        '          kbagent sync preview-delete --pr "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" '
+        "--yes --project __env__\n"
+    )
+
+
+# At the end on purpose (see the module docstring): `ci_templates` builds WORKFLOWS
+# from the names above while it imports this module.
+from . import ci_templates as base  # noqa: E402

@@ -37,11 +37,27 @@ creates configurations twice.
   at a time per project): ``sync drift --open-pr`` on the base branch with the
   READ-ONLY token; changes made outside git (Keboola UI) come back as Drift
   PRs (label ``kbagent-drift``, branches ``kbagent-drift/...``).
-- ``kbagent-drift-reject.yml`` (``pull_request`` ``closed``): a Drift PR
-  closed WITHOUT merging (same repository, label and branch prefix checked)
-  means "keep git": ``sync reconcile --from-pr N --yes`` writes the git state
-  back to Keboola with the write token, in the production environment and the
-  apply concurrency group, then commits back like the apply.
+- ``kbagent-drift-reject.yml`` (``pull_request`` ``closed`` / ``labeled``):
+  rejection is EXPLICIT (#1065 W16, D6 = B). Only a Drift PR closed WITHOUT
+  merging AND labelled :data:`DRIFT_REJECT_LABEL` (same repository, drift label
+  and branch prefix checked) means "keep git"; a plain close changes nothing.
+  The ``preview`` job posts ``sync reconcile --from-pr N --dry-run`` (configs
+  and versions) as a PR comment with the read-only token; the ``apply`` job then
+  waits for the production environment's approval and runs ``sync reconcile
+  --from-pr N --yes`` with the write token, and commits back like the apply.
+  The reject workflow has NO workflow-level concurrency: GitHub admits a run
+  into a group before any job ``if:`` is evaluated, so a group shared with
+  the apply would let every PR ``labeled`` / ``closed`` event replace a
+  waiting apply run (one pending run per group) and leave a merge unapplied.
+  Only the ``apply`` job has a group, job-level (evaluated after its ``if:``
+  and ``needs``), and one per Drift PR (``kbagent-reject-<project>-<PR>``), so
+  a rejection never replaces a pending apply nor another PR's rejection. A
+  rejection may then run beside an apply: both write through ``If-Match`` /
+  the reconcile's version guard, so a config both touch is refused
+  (``SYNC_CONFLICT``), never silently overwritten, and the commit-back
+  rebases and retries. kbagent's own closes (drift rebuild / replace /
+  close_empty, ``drift-merge``) remove the drift label first and never add the
+  reject label, so they never trigger it.
 
 - ``kbagent-digest.yml`` (weekly) and the check's PR label step live in
   :mod:`.ci_templates_digest` (#1065, W21).
@@ -96,6 +112,9 @@ DRIFT_FILENAME = "kbagent-drift.yml"
 DRIFT_REJECT_FILENAME = "kbagent-drift-reject.yml"
 # `sync drift --open-pr` labels its PRs with this and names their branches so.
 DRIFT_LABEL = "kbagent-drift"
+DRIFT_REJECT_LABEL = "kbagent-reject"
+# First line of the reject preview comment.
+REJECT_PREVIEW_MARKER = "<!-- kbagent-reject-preview -->"
 DRIFT_BRANCH_PREFIX = "kbagent-drift/"
 # The repository setting without which github.token cannot open a PR (off by default).
 ACTIONS_PR_SETTING = (
@@ -446,9 +465,41 @@ def _render_check(params: CiTemplateParams) -> str:
 
 
 def _apply_header(
-    params: CiTemplateParams, name: str, trigger: str, comment: str, job_if: str = ""
+    params: CiTemplateParams,
+    name: str,
+    trigger: str,
+    comment: str,
+    job_if: str = "",
+    *,
+    pre_jobs: str = "",
+    needs: str = "",
+    pr_permission: str = "read",
+    job_concurrency: str = "",
+    job_permissions: str = "",
 ) -> str:
     job_condition = f"    if: {job_if}\n" if job_if else ""
+    job_needs = f"    needs: {needs}\n" if needs else ""
+    if job_concurrency:
+        workflow_group = ""
+        job_group = (
+            "    # Job-level: GitHub evaluates it after the job's if/needs, so only a\n"
+            "    # real rejection enters it, and one group per Drift PR never replaces\n"
+            "    # a pending apply run or another PR's rejection.\n"
+            "    concurrency:\n"
+            f"      group: {job_concurrency}\n"
+            "      cancel-in-progress: false\n"
+        )
+    else:
+        workflow_group = (
+            "# One apply at a time per project (both apply workflows share the group),\n"
+            "# never cancelled half-way. GitHub keeps only the newest waiting run and\n"
+            "# cancels an older waiting one; the newest checks out the branch tip, so it\n"
+            "# applies every merge of the replaced run too.\n"
+            "concurrency:\n"
+            f"  group: kbagent-apply-{params.project_id}\n"
+            "  cancel-in-progress: false\n"
+        )
+        job_group = ""
     return (
         f"{comment}"
         f"name: {name}\n"
@@ -456,16 +507,15 @@ def _apply_header(
         f"{trigger}"
         "permissions:\n"
         "  contents: write\n"
-        "  pull-requests: read\n"
-        "# One apply at a time per project (both apply workflows share the group),\n"
-        "# never cancelled half-way. GitHub keeps only the newest waiting run; it\n"
-        "# checks out the branch tip, so it applies every merge before it too.\n"
-        "concurrency:\n"
-        f"  group: kbagent-apply-{params.project_id}\n"
-        "  cancel-in-progress: false\n"
+        f"  pull-requests: {pr_permission}\n"
+        f"{workflow_group}"
         "jobs:\n"
+        f"{pre_jobs}"
         "  apply:\n"
+        f"{job_needs}"
         f"{job_condition}"
+        f"{job_group}"
+        f"{job_permissions}"
         "    runs-on: ubuntu-latest\n"
         "    # Require reviewers on this environment to gate every apply.\n"
         f"    environment: '{params.environment}'\n"
@@ -706,17 +756,92 @@ def _render_drift(params: CiTemplateParams) -> str:
     )
 
 
-def _render_drift_reject(params: CiTemplateParams) -> str:
-    job_if = (
-        "${{ github.event.pull_request.merged == false"
-        f" && contains(github.event.pull_request.labels.*.name, '{DRIFT_LABEL}')"
-        f" && startsWith(github.event.pull_request.head.ref, '{DRIFT_BRANCH_PREFIX}')"
-        f" && {_SAME_REPO} }}}}"
+# An explicit rejection: closed without a merge, the drift and reject labels,
+# a kbagent-drift/ branch of this repository; on `labeled` only the reject label
+# itself (another label added to a rejected PR must not reconcile again).
+_REJECTED = (
+    "github.event.pull_request.state == 'closed'"
+    " && github.event.pull_request.merged == false"
+    f" && contains(github.event.pull_request.labels.*.name, '{DRIFT_LABEL}')"
+    f" && contains(github.event.pull_request.labels.*.name, '{DRIFT_REJECT_LABEL}')"
+    f" && startsWith(github.event.pull_request.head.ref, '{DRIFT_BRANCH_PREFIX}')"
+    f" && {_SAME_REPO}"
+    " && (github.event.action == 'closed'"
+    f" || github.event.label.name == '{DRIFT_REJECT_LABEL}')"
+)
+
+
+def _reject_preview_job(params: CiTemplateParams) -> str:
+    """Post the ``reconcile --dry-run`` plan (configs and versions) on the Drift PR."""
+    script = (
+        "set +e\n"
+        'kbagent --json sync reconcile --from-pr "$PR_NUMBER" --dry-run --project __env__ '
+        '--directory "$SYNC_DIR" > "$RUNNER_TEMP/preview.json"\n'
+        "status=$?\n"
+        "set -e\n"
+        "# Only the outcome in the log, not the whole plan.\n"
+        'jq -r \'.status // "error"\' "$RUNNER_TEMP/preview.json" 2>/dev/null || true\n'
+        "{\n"
+        f'  echo "{REJECT_PREVIEW_MARKER}"\n'
+        '  echo "### Rejecting Drift PR #${PR_NUMBER}"\n'
+        "  echo\n"
+        '  if [ "$status" -eq 0 ]; then\n'
+        '    echo "After an approval of the \\`${ENVIRONMENT}\\` environment in [this run]'
+        '(${RUN_URL}), Keboola gets the base branch version of these configurations back:"\n'
+        "  else\n"
+        '    echo "**Nothing will be written:** the preview failed (exit ${status}); see '
+        '[the run](${RUN_URL}). Fix it and re-run the workflow."\n'
+        "  fi\n"
+        "  echo\n"
+        '  echo "| Configuration | Version now | Version the PR was built from | Action |"\n'
+        '  echo "|---|---|---|---|"\n'
+        "  jq -r '.data.configs[]? | \"| `\\(.config)` | \\(.remote_version) | "
+        '\\(.expected_version) | \\(.action) |"\' "$RUNNER_TEMP/preview.json" '
+        "2>/dev/null || true\n"
+        "  jq -r '(.data.errors // .error.details.errors // [])[]? | "
+        '"- `\\(.config)` refused: \\(.error_code)"\' "$RUNNER_TEMP/preview.json" '
+        "2>/dev/null || true\n"
+        '} > "$RUNNER_TEMP/preview.md"\n'
+        'gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/preview.md"\n'
+        'exit "$status"\n'
     )
+    return (
+        "  # The plan first, with the READ-ONLY token, so the environment reviewers\n"
+        "  # see what the rejection writes before they approve it.\n"
+        "  preview:\n"
+        f"    if: ${{{{ {_REJECTED} }}}}\n"
+        "    runs-on: ubuntu-latest\n"
+        "    # Reads the repository, comments on the PR; nothing else.\n"
+        "    permissions:\n"
+        "      contents: read\n"
+        "      pull-requests: write\n"
+        "    env:\n"
+        f"{_base_env(params)}"
+        f"      BASE_BRANCH: '{params.base_branch}'\n"
+        "    steps:\n"
+        f"      - uses: {_CHECKOUT}\n"
+        "        with:\n"
+        f"          ref: '{params.base_branch}'\n"
+        "          persist-credentials: false\n"
+        f"{_install_steps(params)}"
+        "      - name: Preview the rejection\n"
+        "        env:\n"
+        f"{_headless_env(READONLY_TOKEN_SECRET, '          ')}"
+        "          PR_NUMBER: ${{ github.event.pull_request.number }}\n"
+        "          GH_TOKEN: ${{ github.token }}\n"
+        f"          ENVIRONMENT: '{params.environment}'\n"
+        f"          RUN_URL: {_RUN_URL}\n"
+        "        run: |\n"
+        f"{_indent(script, 10)}"
+    )
+
+
+def _render_drift_reject(params: CiTemplateParams) -> str:
     trigger = (
         "  pull_request:\n"
         "    types:\n"
         "      - closed\n"
+        "      - labeled\n"
         "    branches:\n"
         f"      - '{params.base_branch}'\n"
     )
@@ -725,10 +850,21 @@ def _render_drift_reject(params: CiTemplateParams) -> str:
             params,
             "kbagent drift reject",
             trigger,
-            "# Generated by `kbagent sync ci-init`. A Drift PR closed without merging\n"
-            "# means: keep git. `sync reconcile --from-pr` writes the git state back to\n"
-            "# Keboola, then the state it rewrote is committed back.\n",
-            job_if=job_if,
+            "# Generated by `kbagent sync ci-init`. Rejecting a Drift PR is explicit:\n"
+            f"# add the label `{DRIFT_REJECT_LABEL}` and close it without merging. A plain\n"
+            "# close changes nothing in Keboola. The preview job posts the plan; after\n"
+            "# the environment approval `sync reconcile --from-pr` writes the git state\n"
+            "# back to Keboola, then the state it rewrote is committed back.\n",
+            pre_jobs=_reject_preview_job(params),
+            needs="preview",
+            pr_permission="write",
+            # Least privilege per job: commit back + read the Drift PR, nothing else.
+            job_permissions=(
+                "    permissions:\n      contents: write\n      pull-requests: read\n"
+            ),
+            job_concurrency=(
+                f"kbagent-reject-{params.project_id}-${{{{ github.event.pull_request.number }}}}"
+            ),
         )
         + "      - name: Reconcile Keboola with git\n"
         "        env:\n"
@@ -742,6 +878,10 @@ def _render_drift_reject(params: CiTemplateParams) -> str:
     )
 
 
+# The preview workflows live in their own module, which reads the helpers above
+# through this module object (so either module can be imported first).
+from . import ci_templates_preview as _preview  # noqa: E402
+
 # Every workflow `ci-init` writes, in the order it writes them.
 WORKFLOWS: tuple[WorkflowTemplate, ...] = (
     WorkflowTemplate(name="check", filename=CHECK_FILENAME, render=_render_check),
@@ -752,4 +892,13 @@ WORKFLOWS: tuple[WorkflowTemplate, ...] = (
         name="drift-reject", filename=DRIFT_REJECT_FILENAME, render=_render_drift_reject
     ),
     WorkflowTemplate(name="digest", filename=DIGEST_FILENAME, render=render_digest),
+    # Pull-request preview in a dev branch (#1065 W24), opt-in by repository variable.
+    WorkflowTemplate(
+        name="preview", filename=_preview.PREVIEW_FILENAME, render=_preview.render_preview
+    ),
+    WorkflowTemplate(
+        name="preview-cleanup",
+        filename=_preview.PREVIEW_CLEANUP_FILENAME,
+        render=_preview.render_preview_cleanup,
+    ),
 )

@@ -78,6 +78,23 @@ def is_cli_invocation() -> bool:
     return _CLI_INVOCATION.get()
 
 
+# A `kbagent serve` request (#1065 W17): no local tree governs it, but the
+# project marker does -- a governed route refuses a code-first project, any other
+# write route gets a NOT_GOVERNED warning header. Set by the server's response
+# middleware for each request; an SDK caller or a test calling a service has none.
+_SERVE_REQUEST: ContextVar[bool] = ContextVar("kbagent_code_first_serve", default=False)
+
+
+def mark_serve_request() -> None:
+    """Mark the running ``kbagent serve`` request (its task; the route inherits it)."""
+    _SERVE_REQUEST.set(True)
+
+
+def is_serve_request() -> bool:
+    """True while a ``kbagent serve`` request runs (see :func:`mark_serve_request`)."""
+    return _SERVE_REQUEST.get()
+
+
 def find_sync_root(start: Path) -> Path | None:
     """The nearest directory at or above *start* that holds ``.keboola/manifest.json``."""
     try:

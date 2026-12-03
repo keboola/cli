@@ -5280,6 +5280,30 @@ class TestE2ESyncWorkflow:
         assert digest["data"]["published"] is False
         assert "GH_UNAVAILABLE" in {w["code"] for w in digest.get("warnings", [])}
 
+    def test_sync_gitops_marker(self) -> None:
+        """sync init --gitops writes the project marker, --no-gitops removes it (#1065 W17)."""
+        directory = str(self.project_dir)
+        try:
+            _step(1, "sync init --gitops writes the marker")
+            data = self._run_ok(
+                "sync", "init", "--project", self.alias, "--directory", directory, "--gitops"
+            )["data"]
+            assert data["marker"]["status"] in ("written", "replaced", "unchanged"), data
+            status = self._run_ok(
+                "sync", "gitops-status", "--project", self.alias, "--directory", directory
+            )["data"]
+            assert status["code_first"] is True
+            assert status["tree"]["matches_marker"] is True
+        finally:
+            _step(2, "sync init --adopt-existing --no-gitops removes it")
+            data = self._run_ok(
+                "sync", "init", "--project", self.alias, "--directory", directory,
+                "--adopt-existing", "--no-gitops",
+            )["data"]  # fmt: skip
+        assert data["marker"]["status"] == "removed"
+        status = self._run_ok("sync", "gitops-status", "--project", self.alias)["data"]
+        assert status["code_first"] is False
+
     def test_sync_ci_init(self) -> None:
         """sync ci-init writes the code-first workflows into the git repo (#1065)."""
         _step(1, "sync init")
@@ -5296,7 +5320,7 @@ class TestE2ESyncWorkflow:
             "--dry-run",
         )["data"]
         assert {f["status"] for f in data["files"]} == {"would_create"}
-        assert len(data["files"]) == 6
+        assert len(data["files"]) == 8
         assert not (self.project_dir / ".github").exists()
 
         _step(3, "sync ci-init writes both workflows")
@@ -5508,6 +5532,27 @@ class TestE2ESyncWorkflow:
         # drift-merge needs two different PRs: a usage error before any git or gh call.
         result = self._run("sync", "drift-merge", "--directory", directory, "--pr", "1")
         assert result.exit_code == 2, result.output
+
+    def test_sync_preview_and_preview_delete(self) -> None:
+        """sync preview / preview-delete (#1065 W24): only reads on an unchanged tree."""
+        directory = str(self.project_dir)
+        self._run_ok("sync", "pull", "--project", self.alias, "--directory", directory)
+        manifest_before = (self.project_dir / ".keboola" / "manifest.json").read_bytes()
+
+        # Nothing differs from the pull: no dev branch, no push, no job.
+        data = self._run_ok(
+            "sync", "preview", "--pr", "999999", "--project", self.alias, "--directory", directory,
+        )["data"]  # fmt: skip
+        assert data["status"] == "no_changes"
+        assert data["branch"]["id"] is None
+        assert (self.project_dir / ".keboola" / "manifest.json").read_bytes() == manifest_before
+
+        # No preview branch for that PR: a no-op, exit 0, safe to run on every close.
+        deleted = self._run_ok(
+            "sync", "preview-delete", "--pr", "999999", "--project", self.alias, "--yes",
+        )["data"]  # fmt: skip
+        assert deleted["status"] == "not_found"
+        assert deleted["branch_ids"] == []
 
     def test_sync_force_pull_conflict_aware(self) -> None:
         """`sync pull --force` is conflict-aware (0.53.0+), end-to-end.

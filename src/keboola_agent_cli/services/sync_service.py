@@ -196,6 +196,7 @@ from ._sync_untracked import (
 )
 from ._sync_writeback import reconcile_promote_links
 from .base import BaseService, ClientFactory, find_default_branch_id
+from .code_first_marker import apply_marker, gitops_status
 from .data_app_service import (
     DataScienceClientFactory,
     make_default_ds_client_factory,
@@ -280,7 +281,7 @@ class SyncService(BaseService):
         adopt_existing: bool = False,
         sync_workspaces: bool | None = None,
         sync_snapshots: bool | None = None,
-        gitops: bool = False,
+        gitops: bool | None = None,
     ) -> dict[str, Any]:
         """Initialize a sync working directory for a project.
 
@@ -301,8 +302,10 @@ class SyncService(BaseService):
             For both, on ``adopt_existing`` ``None`` keeps the manifest's value
             and ``True`` / ``False`` turn the key on / off (spec A7).
             gitops: Set the manifest key ``gitops`` (code-first mode, #1065)
-                and enable git-branching. On ``adopt_existing`` it only turns
-                them on, never off.
+                and enable git-branching; ``False`` turns gitops off (git-branching
+                stays). ``True`` also writes the project marker (Storage branch
+                metadata ``KBC.kbagent.codeFirst``) and ``False`` removes it
+                (#1065 W17); the result's ``marker`` says what happened.
 
         Returns:
             Dict with initialization stats and created file paths.
@@ -321,9 +324,10 @@ class SyncService(BaseService):
         manifest_path = keboola_dir / "manifest.json"
         if manifest_path.exists():
             if adopt_existing:
-                return adopt_existing_manifest(
+                adopted = adopt_existing_manifest(
                     self, alias, project_root, project, sync_workspaces, sync_snapshots, gitops
                 )
+                return self._with_marker(adopted, project, project_root, gitops)
             raise FileExistsError(
                 f"Manifest already exists at {manifest_path}. "
                 "Use 'sync pull' to update, 'sync init --adopt-existing' to adopt a "
@@ -344,7 +348,7 @@ class SyncService(BaseService):
         default_branch_name = "main"
 
         # Git branching setup (code-first mode needs it)
-        git_branching = git_branching or gitops
+        git_branching = git_branching or bool(gitops)
         git_branching_config = ManifestGitBranching(enabled=False)
         if git_branching:
             if not is_git_repo(project_root):
@@ -364,7 +368,7 @@ class SyncService(BaseService):
             naming=ManifestNaming(),
             syncWorkspaces=bool(sync_workspaces),
             syncSnapshots=bool(sync_snapshots),
-            gitops=gitops,
+            gitops=bool(gitops),
             branches=[
                 ManifestBranch(
                     id=default_branch_id,
@@ -401,7 +405,7 @@ class SyncService(BaseService):
         if gitops:
             created_files += write_example_owners_file(project_root)
 
-        return {
+        result = {
             "status": "initialized",
             "project_id": project_id,
             "project_alias": alias,
@@ -410,9 +414,23 @@ class SyncService(BaseService):
             "default_branch": default_branch_name,
             "sync_workspaces": bool(sync_workspaces),
             "sync_snapshots": bool(sync_snapshots),
-            "gitops": gitops,
+            "gitops": bool(gitops),
             "files_created": created_files,
         }
+        return self._with_marker(result, project, project_root, gitops)
+
+    def gitops_status(self, alias: str, directory: Path | None) -> dict[str, Any]:
+        """``sync gitops-status``: the project's code-first marker and the local tree (#1065)."""
+        project = self.resolve_projects([alias])[alias]
+        return gitops_status(project, alias, self._client_factory, directory)
+
+    def _with_marker(
+        self, result: dict[str, Any], project: Any, project_root: Path, gitops: bool | None
+    ) -> dict[str, Any]:
+        """Write or remove the code-first project marker after init (#1065 W17)."""
+        if gitops is not None:
+            result["marker"] = apply_marker(self._client_factory, project, project_root, gitops)
+        return result
 
     # ------------------------------------------------------------------
     # pull

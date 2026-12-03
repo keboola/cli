@@ -140,11 +140,20 @@ class ErrorCode(StrEnum):
     CHANGE_REFUSED = "CHANGE_REFUSED"
     # A git or gh command that `kbagent change` ran failed (#1065).
     GIT_COMMAND_FAILED = "GIT_COMMAND_FAILED"
+    # A governed write outside the code-first tree of a project whose marker
+    # (`sync init --gitops`) says it is code first (#1065 W17).
+    CODE_FIRST_PROJECT = "CODE_FIRST_PROJECT"
     # `sync drift` / `reconcile` / `drift-merge` (#1065): the GitHub CLI is missing or
     # not signed in (a failed git / gh command is GIT_COMMAND_FAILED above).
     GH_UNAVAILABLE = "GH_UNAVAILABLE"
     # A new keboola.scheduler config for a flow the project already schedules.
     DUPLICATE_SCHEDULE = "DUPLICATE_SCHEDULE"
+    # `sync preview` / `preview-delete` (#1065 W24): the PR's preview dev branch
+    # still has jobs running, so kbagent neither deletes nor recreates it.
+    PREVIEW_BRANCH_BUSY = "PREVIEW_BRANCH_BUSY"
+    # A dev branch named kbagent-pr-<N> that kbagent did not stamp for this
+    # repository and PR: never deleted, never reused.
+    PREVIEW_BRANCH_FOREIGN = "PREVIEW_BRANCH_FOREIGN"
 
     # Encryption
     ENCRYPTION_FAILED = "ENCRYPTION_FAILED"
@@ -547,8 +556,11 @@ ERROR_CODE_TABLE: dict[str, ErrorClass] = {
     ErrorCode.SCHEMA_UNAVAILABLE: ErrorClass("validation", 1),
     ErrorCode.CHANGE_REFUSED: ErrorClass("conflict", 1),
     ErrorCode.GIT_COMMAND_FAILED: ErrorClass("api", 1),
+    ErrorCode.CODE_FIRST_PROJECT: ErrorClass("conflict", 1),
     ErrorCode.GH_UNAVAILABLE: ErrorClass("configuration", 5),
     ErrorCode.DUPLICATE_SCHEDULE: ErrorClass("validation", 1),
+    ErrorCode.PREVIEW_BRANCH_BUSY: ErrorClass("conflict", 1),
+    ErrorCode.PREVIEW_BRANCH_FOREIGN: ErrorClass("conflict", 1),
     # Encryption
     ErrorCode.ENCRYPTION_FAILED: ErrorClass("api", 1),
     # Job / queue: local --timeout elapsed and the remote job was cancelled.

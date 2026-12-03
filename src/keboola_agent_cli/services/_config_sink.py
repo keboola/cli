@@ -51,6 +51,7 @@ from ..sync.code_first import (
     cached_code_first_tree,
     current_dir,
     is_cli_invocation,
+    is_serve_request,
     tree_matches_project,
 )
 from ..sync.config_format import api_config_to_local, dump_config_yaml, local_config_to_api
@@ -58,6 +59,7 @@ from ..sync.dir_lock import REFUSE, sync_dir_lock
 from ..sync.manifest import ManifestConfiguration
 from ..sync.naming import config_path
 from ..sync.pyproject_identity import refresh_pyproject
+from ._config_sink_marker import outside_tree_choice
 from ._config_sink_rows import LocalRowsMixin
 
 if TYPE_CHECKING:
@@ -348,6 +350,8 @@ class SinkChoice:
     local: LocalTreeSink | None = None
     break_glass: dict[str, Any] | None = None
     not_governed: dict[str, Any] | None = None
+    # The project marker could not be read (#1065 W17): the write went on.
+    marker_unknown: str | None = None
     _hold: contextlib.ExitStack = field(default_factory=contextlib.ExitStack)
 
     def close(self) -> None:
@@ -360,8 +364,8 @@ class SinkChoice:
         """
         self._hold.close()
         glass = self.break_glass
-        if glass is None or glass.get("logged"):
-            return
+        if glass is None or glass.get("logged") or not glass.get("root"):
+            return  # no tree outside it (#1065 W17): the write comes back as drift
         failure = sys.exc_info()[1]
         outcome = "ok"
         if failure is not None:
@@ -395,10 +399,12 @@ class SinkChoice:
             result["break_glass"] = {
                 key: value
                 for key, value in self.break_glass.items()
-                if key in ("reason", "log", "user", "command", "outcome")
+                if key in ("reason", "log", "user", "command", "outcome", "repo")
             }
         elif self.not_governed is not None:
             result["not_governed"] = self.not_governed
+        if self.marker_unknown is not None:
+            result["code_first_marker_unknown"] = self.marker_unknown
         return result
 
 
@@ -448,13 +454,25 @@ def choose_sink(
             status_code=400,
             error_code=ErrorCode.USAGE_ERROR,
         )
-    if not is_cli_invocation():
-        # `kbagent serve` (and an SDK caller) is not governed (D1): the API.
+    cli = is_cli_invocation()
+    if not cli and not is_serve_request():
+        # An SDK caller (or a service called directly) is not governed: the API.
         return SinkChoice(sink=client)
-    where = start or current_dir()
+    where = (start or current_dir()) if cli else None
     tree = cached_code_first_tree(where) if where is not None else None
     if tree is None or not _same_project(service, alias, tree):
-        return SinkChoice(sink=client)
+        # Outside the project's code-first tree (or a `kbagent serve` route):
+        # the project marker decides (#1065 W17).
+        return outside_tree_choice(
+            service,
+            alias,
+            client,
+            branch_id,
+            command=command,
+            direct_reason=direct_reason,
+            dry_run=dry_run,
+            cli=cli,
+        )
     if not _is_production(tree, branch_id):
         # A dev-branch write is not reviewed either: say so (NOT_GOVERNED).
         return SinkChoice(

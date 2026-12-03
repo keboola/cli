@@ -34,6 +34,8 @@ from ._sync_diff_render import (
     print_remote_only_rows,
 )
 from ._sync_errors import sync_errors
+from ._sync_gitops import register as _register_gitops
+from ._sync_gitops import warn_marker as _warn_marker
 from ._sync_push_render import (
     REMOTE_CHANGE_LABELS,
     dry_run_line,
@@ -62,6 +64,7 @@ def _sync_permission_check(ctx: typer.Context) -> None:
 
 # ci-init is declared in _sync_ci_init.py (file-size budget of this module).
 _register_ci_init(sync_app)
+_register_gitops(sync_app)
 
 
 KEBOOLA_DIR = ".keboola"
@@ -141,10 +144,12 @@ def sync_init(
         "and tokens under snapshots/ (never pushed). Omitted with --adopt-existing: "
         "keep the manifest's value.",
     ),
-    gitops: bool = typer.Option(
-        False,
-        "--gitops",
-        help="Code-first mode: writes go through 'kbagent change' (implies --git-branching).",
+    gitops: bool | None = typer.Option(
+        None,
+        "--gitops/--no-gitops",
+        help="Code-first mode: writes go through 'kbagent change' (implies --git-branching) "
+        "and the project gets the code-first marker. --no-gitops turns it off and removes "
+        "the marker.",
     ),
 ) -> None:
     """Initialize a sync working directory for a Keboola project.
@@ -171,9 +176,16 @@ def sync_init(
     Use --gitops for code-first mode: the governed write commands then write
     this tree inside a 'kbagent change', and Keboola gets the change through
     a reviewed pull request and 'sync push'. With --adopt-existing it turns
-    gitops (and git-branching) on in an existing manifest.
+    gitops (and git-branching) on in an existing manifest. --gitops also
+    writes the project marker (Storage branch metadata KBC.kbagent.codeFirst:
+    repository, sync directory, who and when), which every kbagent write
+    outside this tree reads; --no-gitops turns code-first mode off and
+    removes the marker.
     """
     formatter = get_formatter(ctx)
+    if gitops is not None:
+        # The marker is a project write; removing it turns a guard rail off.
+        check_cli_operation(ctx, "sync.init --gitops" if gitops else "sync.init --no-gitops")
     service = get_service(ctx, "sync_service")
     project_root = directory.resolve()
 
@@ -197,6 +209,7 @@ def sync_init(
         emit_api_error(formatter, exc)
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
+    _warn_marker(formatter, result.get("marker"))
     if formatter.json_mode:
         formatter.output(result)
     else:
@@ -222,6 +235,9 @@ def sync_init(
             formatter.console.print(
                 "  Code-first (gitops): on -- start with 'kbagent change create'"
             )
+        marker = result.get("marker")
+        if marker and marker.get("status") != "failed":
+            formatter.console.print(f"  Code-first project marker: {marker['status']}")
         for f in result["files_created"]:
             formatter.console.print(f"  Created: {f}")
 
@@ -1255,3 +1271,10 @@ _register_drift_commands(sync_app)
 from ._sync_github_cmd import register as _register_github_commands  # noqa: E402
 
 _register_github_commands(sync_app)
+
+
+# `sync preview` / `preview-delete` (#1065 W24) live in their own module (this file
+# is near the commands hard ceiling).
+from ._sync_preview_cmd import register as _register_preview_commands  # noqa: E402
+
+_register_preview_commands(sync_app)

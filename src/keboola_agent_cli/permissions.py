@@ -435,6 +435,7 @@ OPERATION_REGISTRY: dict[str, str] = {
     "sync.branch-unlink": "write",
     "sync.branch-status": "read",
     "sync.report": "read",
+    "sync.gitops-status": "read",
     # Code-first changes (#1065): local git only (finish pushes to git, not Keboola).
     "change.create": "write",
     "change.detail": "read",
@@ -452,6 +453,11 @@ OPERATION_REGISTRY: dict[str, str] = {
     "sync.digest-publish": "read",
     "sync.owners": "read",
     "sync.owners.generate-codeowners": "read",
+    # PR preview (#1065 W24): writes a dev branch (configs, jobs), never production.
+    # `preview` also deletes the PR's earlier preview branch before recreating it,
+    # so it implies branch.delete (IMPLIED_OPERATIONS); `preview-delete` deletes it.
+    "sync.preview": "write",
+    "sync.preview-delete": "destructive",
     # Flow operations
     "flow.list": "read",
     "flow.detail": "read",
@@ -535,6 +541,11 @@ FLAG_ESCALATIONS: dict[str, str] = {
     "cls.create --scope organization": "destructive",
     # Deletes every orphaned policy binding it finds.
     "rls.bindings-sweep --yes": "destructive",
+    # Code-first mode (#1065 W17): `sync init --gitops` writes the project marker
+    # (Storage branch metadata); `--no-gitops` removes it, turning the guard
+    # rail off for every kbagent outside the tree.
+    "sync.init --gitops": "write",
+    "sync.init --no-gitops": "destructive",
     # Code-first mode (#1065): `--direct` writes to production without review.
     "config.update --direct": "destructive",
     "flow.update --direct": "destructive",
@@ -554,6 +565,8 @@ FLAG_ESCALATIONS: dict[str, str] = {
 # therefore allow both keys.
 IMPLIED_OPERATIONS: dict[str, tuple[str, ...]] = {
     "flow.run": ("job.run",),
+    "sync.preview": ("sync.push", "job.run", "branch.create", "branch.delete"),
+    "sync.preview-delete": ("branch.delete",),
 }
 
 # Operations that exist ONLY on the `kbagent serve` REST surface. They are real

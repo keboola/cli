@@ -112,6 +112,8 @@ class TestWorkflowRegistry:
             "kbagent-drift.yml",
             "kbagent-drift-reject.yml",
             "kbagent-digest.yml",
+            "kbagent-preview.yml",
+            "kbagent-preview-cleanup.yml",
         }
 
     @pytest.mark.parametrize("plan_comment", [True, False])
@@ -125,7 +127,9 @@ class TestWorkflowRegistry:
         install = next(s for s in job["steps"] if s.get("name") == "Install kbagent")
         assert install["env"]["KBAGENT_VERSION"] == "1.4.0"
         uses = [s["uses"] for s in job["steps"] if "uses" in s]
-        assert "actions/checkout@v5" in uses
+        # The cleanup of a closed PR needs no tree (its merge ref may be gone).
+        if template.name != "preview-cleanup":
+            assert "actions/checkout@v5" in uses
         assert any(u.startswith("astral-sh/setup-uv@") for u in uses)
         # No lock file to key a cache on: a cache would only warn on every run.
         setup_uv = next(s for s in job["steps"] if s.get("name") == "Install uv")
@@ -441,26 +445,149 @@ class TestDriftWorkflows:
         assert "KBAGENT_PUSH_TOKEN" in explain["run"]
         assert "secrets." not in explain["run"]
 
-    def test_reject_runs_only_for_a_closed_unmerged_drift_pr_of_this_repo(self) -> None:
+    def test_reject_runs_only_for_an_explicit_rejection(self) -> None:
+        """D6 = B (#1065 W16): closed unmerged AND labelled kbagent-reject; a plain close does nothing."""
         wf = _render("drift-reject")
-        assert wf["on"] == {"pull_request": {"types": ["closed"], "branches": ["develop"]}}
-        condition = _job(wf)["if"]
+        assert wf["on"] == {
+            "pull_request": {"types": ["closed", "labeled"], "branches": ["develop"]}
+        }
+        condition = wf["jobs"]["preview"]["if"]
+        assert "github.event.pull_request.state == 'closed'" in condition
         assert "github.event.pull_request.merged == false" in condition
         assert "contains(github.event.pull_request.labels.*.name, 'kbagent-drift')" in condition
+        assert "contains(github.event.pull_request.labels.*.name, 'kbagent-reject')" in condition
         assert "startsWith(github.event.pull_request.head.ref, 'kbagent-drift/')" in condition
         assert _SAME_REPO in condition
-        assert condition.count("&&") == 3
+        # On `labeled`, only the reject label itself: another label added to a
+        # rejected PR must not start a second reconcile.
+        assert (
+            "(github.event.action == 'closed' || github.event.label.name == 'kbagent-reject')"
+            in condition
+        )
+
+    @pytest.mark.parametrize(
+        ("event", "expected"),
+        [
+            # A plain close: duplicate, superseded, abandoned.
+            ({"action": "closed", "labels": ["kbagent-drift"]}, False),
+            # kbagent's own closes remove the drift label first.
+            ({"action": "closed", "labels": ["kbagent-reject"]}, False),
+            ({"action": "closed", "labels": ["kbagent-drift", "kbagent-reject"]}, True),
+            # Labelled after the close.
+            (
+                {
+                    "action": "labeled",
+                    "label": "kbagent-reject",
+                    "labels": ["kbagent-drift", "kbagent-reject"],
+                },
+                True,
+            ),
+            # Labelled while still open: the close runs it later.
+            (
+                {
+                    "action": "labeled",
+                    "label": "kbagent-reject",
+                    "state": "open",
+                    "labels": ["kbagent-drift", "kbagent-reject"],
+                },
+                False,
+            ),
+            # Another label on an already rejected PR.
+            (
+                {
+                    "action": "labeled",
+                    "label": "priority",
+                    "labels": ["kbagent-drift", "kbagent-reject", "priority"],
+                },
+                False,
+            ),
+            # Merged: accepted, never reconciled.
+            (
+                {
+                    "action": "closed",
+                    "merged": True,
+                    "labels": ["kbagent-drift", "kbagent-reject"],
+                },
+                False,
+            ),
+            # From a fork.
+            (
+                {
+                    "action": "closed",
+                    "fork": True,
+                    "labels": ["kbagent-drift", "kbagent-reject"],
+                },
+                False,
+            ),
+        ],
+    )
+    def test_reject_condition_on_events(self, event: dict[str, Any], expected: bool) -> None:
+        condition = _render("drift-reject")["jobs"]["preview"]["if"]
+        assert _evaluate(condition, event) is expected
+
+    def test_reject_previews_before_the_approved_reconcile(self) -> None:
+        wf = _render("drift-reject")
+        assert list(wf["jobs"]) == ["preview", "apply"]
+        preview = wf["jobs"]["preview"]
+        apply = wf["jobs"]["apply"]
+        # The preview has no environment and only the read-only token ...
+        assert "environment" not in preview
+        step = next(s for s in preview["steps"] if s.get("name") == "Preview the rejection")
+        assert step["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN_READONLY }}"
+        assert "KBC_TOKEN" not in preview["env"]
+        assert "${{" not in step["run"]
+        command = next(ln for ln in step["run"].splitlines() if ln.startswith("kbagent "))
+        args = command.split()
+        assert args[:4] == ["kbagent", "--json", "sync", "reconcile"]
+        assert "--dry-run" in args and "--yes" not in args
+        assert 'gh pr comment "$PR_NUMBER" --body-file' in step["run"]
+        assert "<!-- kbagent-reject-preview -->" in step["run"]
+        # Least privilege: the preview reads the repo and comments, no persisted token.
+        assert preview["permissions"] == {"contents": "read", "pull-requests": "write"}
+        checkout = preview["steps"][0]
+        assert checkout["uses"].startswith("actions/checkout@")
+        assert checkout["with"]["persist-credentials"] is False
+        # The full plan never goes to the log, only to the comment.
+        assert 'cat "$RUNNER_TEMP/preview.json"' not in step["run"]
+        # ... the reconcile waits for the preview AND the environment approval.
+        assert apply["needs"] == "preview"
+        assert apply["environment"] == "keboola-production"
+        assert wf["permissions"] == {"contents": "write", "pull-requests": "write"}
+
+    def test_reject_never_enters_the_apply_concurrency_group(self) -> None:
+        """GitHub admits a run into a workflow-level group before job if: filters.
+
+        A group shared with the apply would let any PR closed/labeled event
+        replace a waiting apply run (one pending run per group) and drop a merge.
+        """
+        wf = _render("drift-reject")
+        apply = _render("apply")
+        assert "concurrency" not in wf
+        assert "concurrency" not in wf["jobs"]["preview"]
+        group = wf["jobs"]["apply"]["concurrency"]
+        assert group == {
+            "group": "kbagent-reject-4321-${{ github.event.pull_request.number }}",
+            "cancel-in-progress": False,
+        }
+        assert group["group"] != apply["concurrency"]["group"]
+        # Nor the preview workflows' group (#1065 W24).
+        preview_group = _render("preview")["concurrency"]["group"]
+        assert not preview_group.startswith("kbagent-reject-")
+        assert not group["group"].startswith("kbagent-preview-")
+        # Job-level least privilege on both reject jobs.
+        assert wf["jobs"]["apply"]["permissions"] == {"contents": "write", "pull-requests": "read"}
+        # The apply workflows keep their shared workflow-level group.
+        assert apply["concurrency"] == _render("apply-deletions")["concurrency"]
 
     def test_reject_reconciles_like_an_apply(self) -> None:
         wf = _render("drift-reject")
         apply = _render("apply")
-        job = _job(wf)
-        # Same environment and the same concurrency group as the apply.
-        assert wf["concurrency"] == apply["concurrency"]
+        job = wf["jobs"]["apply"]
+        # Same environment as the apply (its own job-level concurrency group).
         assert job["environment"] == "keboola-production"
         assert job["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN }}"
         assert job["steps"][0]["with"]["ref"] == "develop"
-        step = _step(wf, "Reconcile Keboola with git")
+        step = next(s for s in job["steps"] if s.get("name") == "Reconcile Keboola with git")
         # The PR number travels through env, never as an inline expression.
         assert step["env"]["PR_NUMBER"] == "${{ github.event.pull_request.number }}"
         assert "${{" not in step["run"]
@@ -469,15 +596,47 @@ class TestDriftWorkflows:
         assert args[args.index("--from-pr") + 1] == '"$PR_NUMBER"'
         assert "--yes" in args
         assert args[args.index("--project") + 1] == "__env__"
-        names = _names(wf)
+        names = [s.get("name", "") for s in job["steps"]]
         assert (
             names.index("Record the tree before the push")
             < names.index("Reconcile Keboola with git")
             < names.index("Commit back the pushed state")
         )
-        assert _step(wf, "Commit back the pushed state") == _step(
-            apply, "Commit back the pushed state"
-        )
+        commit = next(s for s in job["steps"] if s.get("name") == "Commit back the pushed state")
+        assert commit == _step(apply, "Commit back the pushed state")
+
+
+def _evaluate(condition: str, event: dict[str, Any]) -> bool:
+    """Evaluate the reject ``if:`` for one ``pull_request`` event (the subset it uses)."""
+    expr = condition.strip()
+    assert expr.startswith("${{") and expr.endswith("}}")
+    expr = expr[3:-2].strip()
+    labels = event.get("labels", [])
+    values = {
+        "github.event.pull_request.state": event.get("state", "closed"),
+        "github.event.pull_request.merged": event.get("merged", False),
+        "github.event.pull_request.head.ref": "kbagent-drift/2026-12-01-1",
+        "github.event.pull_request.head.repo.full_name": "acme/fork"
+        if event.get("fork")
+        else "acme/kbc",
+        "github.repository": "acme/kbc",
+        "github.event.action": event["action"],
+        "github.event.label.name": event.get("label", ""),
+    }
+    expr = re.sub(
+        r"contains\(github\.event\.pull_request\.labels\.\*\.name, '([^']+)'\)",
+        lambda m: repr(m.group(1) in labels),
+        expr,
+    )
+    expr = re.sub(
+        r"startsWith\(([\w.]+), '([^']+)'\)",
+        lambda m: repr(str(values[m.group(1)]).startswith(m.group(2))),
+        expr,
+    )
+    for name in sorted(values, key=len, reverse=True):
+        expr = expr.replace(name, repr(values[name]))
+    expr = expr.replace("&&", " and ").replace("||", " or ").replace("false", "False")
+    return bool(eval(expr, {"__builtins__": {}}))
 
 
 # ---------------------------------------------------------------------------
