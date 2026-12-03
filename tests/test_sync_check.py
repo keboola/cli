@@ -1451,7 +1451,7 @@ class TestPlanNeverCarriesASecretValue:
             result["warnings"].append({"message": f"echo {SECRET_VALUE}"})
             return result
 
-        checker.plan = leaky_plan  # type: ignore[method-assign]
+        checker.plan = leaky_plan  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
         with (
             patch("keboola_agent_cli.cli.ConfigStore") as store_cls,
             patch("keboola_agent_cli.cli.ProjectService") as project_cls,
