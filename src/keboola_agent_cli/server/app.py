@@ -63,6 +63,7 @@ from .routers import (
     billing,
     branches,
     cls,
+    code_first,
     components,
     configs,
     data_apps,
@@ -326,6 +327,17 @@ OPENAPI_TAGS: list[dict[str, str]] = [
             "Dev branch lifecycle (create / use / reset / delete / "
             "merge) and branch metadata. "
             "Mirrors `kbagent branch *`."
+        ),
+    },
+    {
+        "name": "code-first",
+        "description": (
+            "**Read-only.** "
+            "Team view of the code-first sync tree the server runs in "
+            "(#1065): who works on what, apply outcomes, drift, break-glass writes "
+            "and control health, plus a Markdown leadership report. Built from "
+            "`sync report`, `sync doctor`, apply receipts and GitHub (`gh`). "
+            "No CLI equivalent."
         ),
     },
     {
@@ -1040,6 +1052,7 @@ def create_app(
     app.include_router(jobs.router)
     app.include_router(branches.router)
     app.include_router(merge_requests.router)
+    app.include_router(code_first.router)
     app.include_router(workspaces.router)
     app.include_router(flows.router)
     app.include_router(schedules.router)

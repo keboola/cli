@@ -22,6 +22,7 @@ import { SearchPage } from "./pages/Search";
 import { SharingPage } from "./pages/Sharing";
 import { StoragePage } from "./pages/Storage";
 import { StreamsPage } from "./pages/Streams";
+import { TeamPage } from "./pages/Team";
 import { TokensPage } from "./pages/Tokens";
 import { TokensAllPage } from "./pages/TokensAll";
 import { WorkspacesPage } from "./pages/Workspaces";
@@ -83,6 +84,8 @@ function Router() {
       return <DoctorPage />;
     case "changelog":
       return <ChangelogPage />;
+    case "team":
+      return <TeamPage />;
     default:
       return <DashboardPage />;
   }

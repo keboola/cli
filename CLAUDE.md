@@ -2382,6 +2382,11 @@ kbagent update [--beta] [--major]
 kbagent changelog [--limit N] [--full]
 # Default shows first sentences: every BREAKING note of a version, plus its first other notes until at least two show; --full expands every note.
 kbagent serve [--host HOST] [--port PORT] [--ui] [--ui-dist PATH] [--reload] [--log-level LVL] [--cors-origin ORIGIN] [--config-dir DIR] [--no-banner]
+# serve code-first team view (#1065 D9): GET /code-first/overview?days=N&refresh= and
+#   GET /code-first/report (Markdown), read-class `sync.report`, serve-only (no CLI command; the
+#   web UI's Code first > Team page). Reads the code-first tree in serve's working directory or one
+#   level below it; joins gh PRs/runs, git, apply receipts, sync report and sync doctor; 5-minute
+#   cache (CODE_FIRST_TEAM_VIEW_CACHE_SECONDS). Unknown sources and controls are never OK.
 # serve REST parity (CLI-49, spec V2/V3/V4/V8/V9): the 26 routes whose command applies the active branch
 #   (storage writes + table-download, job run/terminate, transformation, config variables, component
 #   sync action) call resolve_branch in the service, so an omitted branch_id is the active branch.

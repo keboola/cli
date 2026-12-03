@@ -20,6 +20,7 @@ import {
   Radio,
   Search,
   Terminal,
+  Users,
   Workflow,
 } from "lucide-react";
 import { clsx } from "clsx";
@@ -45,6 +46,13 @@ export const SECTIONS: NavSection[] = [
   {
     title: "Home",
     items: [{ id: "dashboard", label: "Dashboard", icon: LayoutDashboard }],
+  },
+  {
+    // Code-first mode (keboola/cli#1065): the read-only team view of the
+    // sync tree `kbagent serve` runs in. Not project-scoped: the tree names
+    // its project.
+    title: "Code first",
+    items: [{ id: "team", label: "Team", icon: Users }],
   },
   {
     title: "Manage",

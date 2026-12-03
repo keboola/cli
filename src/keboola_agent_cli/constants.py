@@ -1262,3 +1262,9 @@ PREVIEW_MAX_JOBS: int = 20
 # `kbagent-preview {"repo": ..., "pr": N}`. Only a branch with this repository's
 # stamp for that PR is ever deleted.
 PREVIEW_BRANCH_STAMP: str = "kbagent-preview"
+
+# How long `kbagent serve` keeps one read of the code-first team view
+# (`GET /code-first/overview`, #1065 D9): its GitHub and Keboola reads take
+# several seconds, so a page switch must not repeat them. `?refresh=true`
+# reads again; the payload's `as_of` says how old the data is.
+CODE_FIRST_TEAM_VIEW_CACHE_SECONDS: float = 300.0

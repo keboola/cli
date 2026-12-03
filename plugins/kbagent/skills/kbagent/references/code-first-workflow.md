@@ -1118,6 +1118,22 @@ raw report JSON (job messages, version descriptions).
 - Without a signed-in `gh`, `pr-labels` and `digest-publish` warn `GH_UNAVAILABLE`, change
   nothing and exit 0; any other failed `gh` call is `GIT_COMMAND_FAILED` (exit 1).
 
+## Team view in the web UI
+
+*(since vNEXT)* `kbagent serve --ui` started in the repository of a code-first tree shows
+**Code first > Team**: needs attention (PRs waiting for review, failing checks, merged but not
+applied, failed or unfinished applies, open Drift PRs, break-glass writes with no PR opened since,
+configurations without an owner), people (by name, no rank, no effort measure), changes (PR ->
+receipt -> config versions -> failed jobs as a *possible link*) and a Markdown report. Read-only:
+no button writes; it links to GitHub and Keboola. REST: `GET /code-first/overview?days=N` and
+`GET /code-first/report?days=N` (read-class `sync.report`; `refresh=true` skips the five-minute
+cache). Gotchas: receipts come from the LOCAL checkout (pull first; a warning names a Keboola apply
+record the checkout lacks); an apply that changed nothing commits no receipt and shows as applied
+from Keboola's record of the last apply, or as "apply ran, no receipt"; a source or control that
+could not be read (no `gh`, no project registered, no admin access to branch protection) is
+`unknown`, never OK. People are matched to emails (break-glass log, Drift PR titles) through the
+merge commits of PRs they merged on GitHub; an unmatched email is shown as the email.
+
 ## Ownership: `OWNERS.yml`
 
 *(since vNEXT)* Ownership as code (W25). `OWNERS.yml` sits at the root of the sync directory, next
