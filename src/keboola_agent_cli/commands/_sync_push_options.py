@@ -57,6 +57,17 @@ ACTIVATE_SCHEDULES_OPTION = typer.Option(
 )
 
 
+INCLUDED_PR_OPTION = typer.Option(
+    None,
+    "--included-pr",
+    min=1,
+    help=(
+        "A pull request this push applies (repeat for each). Recorded in the apply "
+        "receipt a code-first tree writes; `sync receipt prs` lists them."
+    ),
+)
+
+
 def change_description_text(inline: str | None, file: Path | None) -> str | None:
     """The change description of a push, from ``--change-description[-file]``.
 

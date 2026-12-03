@@ -19,7 +19,8 @@ from ._drift_model import DriftChange, parse_time, split_key
 # manual deletions workflow `deletions approved by <actor> in run <url>`. Such a
 # version came from git, so it is not drift. Both workflows commit back, so the
 # last-commit cutoff is the primary rule; the prefixes catch what it misses.
-APPLY_DESCRIPTION = re.compile(r"^PR #\d+\b")
+# An apply that includes several merged PRs writes `PRs #41, #42 <sha> by ...` (W14).
+APPLY_DESCRIPTION = re.compile(r"^PRs? #\d+\b")
 DELETIONS_DESCRIPTION_PREFIX = "deletions approved by "
 # `sync reconcile` writes these (``_drift_reconcile.reconcile_note``): a rejected
 # Drift PR puts the base branch back, which is git's state, not drift.
@@ -30,8 +31,16 @@ DRIFT_REJECTED_PREFIX = "Drift rejected: "
 _LOCAL_CHANGES = frozenset({"modified", "added", "deleted", "conflict"})
 
 
-def git_originated(description: Any) -> bool:
-    """True for a change description a code-first workflow writes (not drift)."""
+def git_originated(description: Any, applied: frozenset[str] = frozenset()) -> bool:
+    """True for a change description a code-first workflow writes (not drift).
+
+    *applied* holds the exact descriptions of the applies the tree has a
+    receipt of, and of the last apply Keboola recorded (W14): a version one of
+    them wrote is git's, also when the apply named no PR (``Commit <sha> ...``)
+    or its commit-back never reached git.
+    """
+    if str(description or "") in applied:
+        return True
     text = str(description or "").lstrip()
     return bool(APPLY_DESCRIPTION.match(text)) or text.startswith(
         (DELETIONS_DESCRIPTION_PREFIX, DRIFT_REJECTED_PREFIX, RECONCILE_DESCRIPTION)
@@ -127,7 +136,10 @@ def as_int(value: Any) -> int | None:
 
 
 def pick_versions(
-    history: list[dict[str, Any]], recorded: int | None, since: datetime | None
+    history: list[dict[str, Any]],
+    recorded: int | None,
+    since: datetime | None,
+    applied: frozenset[str] = frozenset(),
 ) -> VersionPick:
     """Versions newer than the open PR's ``recorded`` one, else than git's last commit ``since``.
 
@@ -147,7 +159,7 @@ def pick_versions(
         elif candidates:
             break
         candidates.append(version)
-    picked = [v for v in candidates if not git_originated(v.get("changeDescription"))]
+    picked = [v for v in candidates if not git_originated(v.get("changeDescription"), applied)]
     return VersionPick(
         picked=picked,
         git_only=bool(candidates) and not picked,

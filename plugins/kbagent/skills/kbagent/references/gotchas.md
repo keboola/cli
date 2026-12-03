@@ -8228,3 +8228,22 @@ request and revision history; the result shape is the same; `serve`'s
 - `gh` missing or signed out, or an `origin` that is not a GitHub repository, is `GH_UNAVAILABLE`
   (exit 5); the message says which. Without `--open-pr`, `sync drift` only
   warns and does not join open PRs.
+
+## Code-first apply receipts, recovery and overlap checks
+
+*(since vNEXT)*
+
+- A production `sync push` in a code-first tree (not `--dry-run`, not a dev branch) refuses with
+  `APPLY_RECOVERY_REQUIRED` (exit 1, nothing written) when the last apply did not finish or its
+  commit-back never reached git. Do not retry the push: run `sync recover` in a change on the base
+  branch and merge it (see `code-first-workflow.md` > "Apply receipts and recovery").
+- With `--change-description` the push writes `.keboola/receipts/<UTC>-<sha>.json` and the record
+  `KBC.kbagent.applyReceipt` (default branch metadata); the apply token must be able to write branch
+  metadata, else the push stops before its first write.
+- An apply of several merged PRs writes `PRs #41, #42 <sha> by alice, bob: ...`; `sync report` reads
+  `pr` (the first) and `prs` (all), `sync drift` treats it as git's.
+- In a code-first tree `sync plan` and `sync validate` exit 1 with `OVERLAPS_OPEN_DRIFT` (a touched
+  config is in an open Drift PR) or `REMOTE_CHANGED_SINCE_BASE` (changed in Keboola since the
+  baseline). Read `skipped_checks` before calling a tree clean: without `gh` or with `--offline`
+  those two checks did not run.
+- `sync drift --open-pr` dismisses the approvals of a Drift PR whose content it changed.

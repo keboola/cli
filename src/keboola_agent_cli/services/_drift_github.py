@@ -298,6 +298,36 @@ class GitHub:
         """Add a comment to a PR."""
         self.run(["gh", "pr", "comment", str(number), "--body-file", str(body_file)])
 
+    def approvals(self, number: int) -> list[int]:
+        """REST ids of the PR's reviews in state APPROVED (the ones a dismissal removes)."""
+        out = self.run(
+            [
+                "gh",
+                "api",
+                "--paginate",
+                f"repos/{{owner}}/{{repo}}/pulls/{number}/reviews",
+                "--jq",
+                '.[] | select(.state == "APPROVED") | .id',
+            ]
+        )
+        return [int(line) for line in out.split() if line.strip().isdigit()]
+
+    def dismiss_review(self, number: int, review_id: int, message: str) -> None:
+        """Dismiss one review of a PR (``PUT .../reviews/{id}/dismissals``)."""
+        self.run(
+            [
+                "gh",
+                "api",
+                "-X",
+                "PUT",
+                f"repos/{{owner}}/{{repo}}/pulls/{number}/reviews/{review_id}/dismissals",
+                "-f",
+                f"message={message}",
+                "-f",
+                "event=DISMISS",
+            ]
+        )
+
     def close_pr(self, number: int, comment: str) -> None:
         """Close a PR with a comment."""
         self.run(["gh", "pr", "close", str(number), "--comment", comment])

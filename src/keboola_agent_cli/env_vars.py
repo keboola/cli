@@ -226,6 +226,13 @@ ENV_VARS: tuple[EnvVar, ...] = (
         added_in="0.80.0",
     ),
     EnvVar(
+        "GITHUB_HEAD_REF",
+        "Set by GitHub Actions on a pull request: 'sync plan' / 'sync validate' do not "
+        "compare that pull request with itself in the open Drift PR check.",
+        secret=False,
+        added_in="vNEXT",
+    ),
+    EnvVar(
         "SSH_TTY",
         "Set in an SSH session: 'auth login' and 'config oauth-url' open no browser.",
         secret=False,

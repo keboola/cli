@@ -1085,6 +1085,7 @@ def sync_push(
     change_description: str | None = push_opts.CHANGE_DESCRIPTION_OPTION,
     change_description_file: Path | None = push_opts.CHANGE_DESCRIPTION_FILE_OPTION,
     activate_schedules: bool = push_opts.ACTIVATE_SCHEDULES_OPTION,
+    included_prs: list[int] | None = push_opts.INCLUDED_PR_OPTION,
 ) -> None:
     """Push local configuration changes to a Keboola project.
 
@@ -1155,6 +1156,7 @@ def sync_push(
             no_name_drift_warnings=no_name_drift_warnings,
             change_description=change_description,
             activate_schedules=activate_schedules,
+            included_prs=included_prs or (),
         )
     except FileNotFoundError as exc:
         formatter.error(message=str(exc), error_code=ErrorCode.NOT_INITIALIZED)
@@ -1246,5 +1248,7 @@ _register_report_command(sync_app)
 # `sync drift` / `reconcile` / `drift-merge` live in their own module (this file
 # is near the commands hard ceiling).
 from ._sync_drift import register as _register_drift_commands  # noqa: E402
+from ._sync_receipt_cmd import register as _register_receipt_commands  # noqa: E402
 
 _register_drift_commands(sync_app)
+_register_receipt_commands(sync_app)

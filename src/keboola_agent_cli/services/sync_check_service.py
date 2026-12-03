@@ -11,6 +11,7 @@ like ``sync diff``, so a concurrent push cannot change the tree under them.
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,7 @@ from ..sync.branch_scope import pending_removal_paths
 from ..sync.dir_lock import REFUSE, locks_tree
 from ..sync.git_utils import get_current_branch
 from ..sync.manifest import Manifest, load_manifest
+from . import _sync_overlap as overlap_ops
 from . import _sync_push_ops as push_ops
 from . import _sync_validate as checks
 from . import _sync_workspace as sql_workspaces
@@ -77,8 +79,10 @@ class SyncCheckService(BaseService):
         client_factory: ClientFactory | None = None,
         ai_client_factory: AiClientFactory | None = None,
         sync_service: SyncService | None = None,
+        runner: overlap_ops.Runner = subprocess.run,
     ) -> None:
         super().__init__(config_store=config_store, client_factory=client_factory)
+        self._runner = runner
         self._sync = sync_service or SyncService(
             config_store=config_store, client_factory=client_factory
         )
@@ -158,6 +162,19 @@ class SyncCheckService(BaseService):
         skipped = _skipped_checks(
             run, targets, local, skip_reason, pending if project is None else []
         )
+        if manifest.gitops:
+            touched = {
+                f"{c.component_id}/{c.config_id}": c.path
+                for c in targets
+                if c.config_id and c.path not in local.held_paths and is_changed(self._sync, c)
+            }
+            if project is None or alias is None:
+                skipped += overlap_ops.offline_notes(skip_reason)
+            else:
+                diff = self._sync.diff(alias, project_root, branch_override=branch_override)
+                found = self.overlaps(project_root, manifest, touched, diff["changes"])
+                findings.errors += found.errors
+                skipped += found.skipped
         if alias is None and not offline:
             # No project is not "all checked": a CI job whose secret or alias is
             # missing must not read as a clean pass.
@@ -240,6 +257,18 @@ class SyncCheckService(BaseService):
             ]
         return second_schedules(new, existing)
 
+    def overlaps(
+        self,
+        project_root: Path,
+        manifest: Manifest,
+        touched: dict[str, str],
+        diff_changes: list[dict[str, Any]],
+    ) -> overlap_ops.OverlapFindings:
+        """W15 (code-first only): touched configs in an open Drift PR, or changed in Keboola."""
+        found = overlap_ops.drift_overlaps(project_root, manifest, touched, self._runner)
+        found.errors += overlap_ops.remote_changed(diff_changes, touched)
+        return found
+
     def schema_lookup(self, project: ProjectConfig, component_id: str) -> SchemaLookup:
         """The component's schema; any failure is "unavailable", never a crash."""
         try:
@@ -301,6 +330,12 @@ class SyncCheckService(BaseService):
             warnings += self.duplicate_schedules(project, branch_id, new)
         report = planned.report()
         actions = [c["action"] for c in changes]
+        skipped_checks: list[dict[str, str]] = []
+        if manifest.gitops:
+            touched = _touched(planned.changes + planned.skipped_deletions + conflicts)
+            found = self.overlaps(project_root, manifest, touched, diff["changes"])
+            errors += found.errors
+            skipped_checks = found.skipped
         return {
             "branch_path": branch_path,
             "changes": changes,
@@ -316,6 +351,7 @@ class SyncCheckService(BaseService):
             "impact": impact.to_dict(),
             "errors": errors,
             "warnings": warnings,
+            "skipped_checks": skipped_checks,
             "summary": {
                 "create": actions.count("create"),
                 "update": actions.count("update"),
@@ -381,6 +417,17 @@ def _skipped_checks(
         if config.component_id == UNKNOWN_COMPONENT and config.path not in local.held_paths
     ]
     return skipped
+
+
+def _touched(changes: list[dict[str, Any]]) -> dict[str, str]:
+    """``component/config`` -> config path of every config a planned change touches."""
+    touched: dict[str, str] = {}
+    for change in changes:
+        key = overlap_ops.config_key(change)
+        if key:
+            path = change.get("parent_path") if change.get("is_row") else change.get("path")
+            touched.setdefault(key, str(path or ""))
+    return touched
 
 
 def _change_key(entry: dict[str, Any]) -> tuple[str, ...]:

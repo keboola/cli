@@ -1462,12 +1462,24 @@ Sync project configurations with local filesystem
       [--dry-run] [--force] [--allow-plaintext-on-encrypt-failure]
       [--branch N] [--no-name-drift-warnings]
       [--change-description DESCRIPTION] [--change-description-file PATH]
-      [--activate-schedules]
+      [--activate-schedules] [--included-pr N ...]
     Push local configuration changes to a Keboola project.
+
+  kbagent sync receipt finalize [--directory PATH]
+      [--persisted/--not-persisted] [--receipt RECEIPT]
+    Record on a receipt whether its state reached git (state_persisted).
+
+  kbagent sync receipt prs [--directory PATH]
+    List the pull requests the next apply includes, and its change
+    description.
 
   kbagent sync reconcile [--project PROJECT] [--directory PATH]
       [--component-id ID] [--config-id ID] [--from-pr N] [--dry-run] [--yes]
     Write the base branch version of configs over production (rejects drift).
+
+  kbagent sync recover [--project PROJECT] [--directory PATH] [--dry-run]
+    Let the next apply adopt what an unfinished apply created
+    (APPLY_RECOVERY_REQUIRED).
 
   kbagent sync report [--directory PATH] [--project PROJECT] [--days N]
       [--stale-days N] [--format text|markdown]

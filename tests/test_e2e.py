@@ -5426,6 +5426,33 @@ class TestE2ESyncWorkflow:
         assert result.exit_code == 0, result.output
         assert result.stdout.splitlines()[0] == "<!-- kbagent-sync-plan -->"
 
+    def test_sync_receipt_and_recover(self) -> None:
+        """sync receipt prs / finalize and sync recover --dry-run (#1065, W14): no write."""
+        directory = str(self.project_dir)
+        # The code-first base branch (gitBranching.defaultBranch) is `main`.
+        _git(self.project_dir, "checkout", "-q", "-B", "main")
+        self._run_ok(
+            "sync", "init", "--project", self.alias, "--directory", directory, "--gitops"
+        )  # fmt: skip
+        _git(self.project_dir, "add", "-A")
+        _git(self.project_dir, "commit", "-m", "Init tree (#7)")
+
+        # No receipt yet: only HEAD is read; no GitHub remote, so gh degrades to a warning.
+        data = self._run_ok("sync", "receipt", "prs", "--directory", directory)["data"]
+        assert [p["number"] for p in data["prs"]] == [7]
+        assert data["change_description"].startswith("PR #7 ")
+
+        data = self._run_ok("sync", "receipt", "finalize", "--directory", directory)["data"]
+        assert data["status"] == "no_receipt"
+
+        # Reads the apply record (branch metadata); --dry-run writes nothing.
+        result = self._run("sync", "recover", "--project", self.alias, "-d", directory, "--dry-run")
+        assert result.exit_code in (0, 1), result.output
+        assert json.loads(result.output)["data"]["status"] in (
+            "nothing_to_recover",
+            "dry_run",
+        )
+
     def test_sync_drift_reconcile_and_drift_merge(self) -> None:
         """sync drift / reconcile --dry-run / drift-merge (#1065): read-only against the project."""
         directory = str(self.project_dir)

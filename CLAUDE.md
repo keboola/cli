@@ -1368,7 +1368,7 @@ kbagent sync ci-init [--directory DIR] [--kbagent-version VERSION] [--environmen
 #   (details.files, nothing written) unless --force; no git repo, or .github / .github/workflows / a
 #   target that is a symlink = CONFIG_ERROR exit 5. Version gate in gotchas.md.
 kbagent sync diff [--project ALIAS] [--all-projects] [--directory DIR] [--branch ID]
-kbagent sync push [--project ALIAS] [--all-projects] [--dry-run] [--force] [--allow-plaintext-on-encrypt-failure] [--branch ID] [--no-name-drift-warnings] [--change-description TEXT | --change-description-file PATH] [--activate-schedules]
+kbagent sync push [--project ALIAS] [--all-projects] [--dry-run] [--force] [--allow-plaintext-on-encrypt-failure] [--branch ID] [--no-name-drift-warnings] [--change-description TEXT | --change-description-file PATH] [--activate-schedules] [--included-pr N ...]
 # sync push --change-description / --activate-schedules (#1065, code-first mode): --change-description
 #   (or -file, - = stdin) is the Storage changeDescription of every config/row create and update of that
 #   push (services/_sync_change_note.py, a ContextVar scoped to SyncService.push; cut to 65535 bytes,
@@ -1608,6 +1608,35 @@ kbagent change create TITLE [--directory DIR] [--with-dev-branch] [--project ALI
 kbagent change detail [--directory DIR]
 kbagent change finish [--directory DIR] [--draft] [--no-pr] [--project ALIAS] [--dry-run]
 kbagent change delete [--directory DIR] [--dry-run] [--yes]
+kbagent sync receipt prs [--directory DIR]
+kbagent sync receipt finalize [--directory DIR] [--persisted | --not-persisted] [--receipt NAME]
+kbagent sync recover [--project ALIAS] [--directory DIR] [--dry-run]
+# Apply receipts and recovery (#1065 W14; services/_sync_apply_receipt.py, sync_receipt_service.py,
+#   sync/apply_receipt.py; filesystem-local, no serve route). A production `sync push` in a
+#   code-first tree (gitops: true; not --dry-run, not a dev branch) first reads the apply record
+#   (branch metadata KBC.kbagent.applyReceipt on the default branch). When the last apply did not
+#   finish (status started: killed) or created configs/rows the tree does not track by id or by a
+#   pending_creates record, it refuses with APPLY_RECOVERY_REQUIRED (exit 1, details.missing) before
+#   any write. With --change-description it also writes .keboola/receipts/<UTC>-<sha>.json and the
+#   record: `started` before the first write, then ok/partial/failed (also on an exception or
+#   Ctrl-C) with configs (change type, version, schedule, error), created, included_prs
+#   (--included-pr) and state_persisted. `sync receipt prs` = the PRs merged (first-parent merge and
+#   squash subjects) since the newest ok receipt's source_sha (else HEAD only; RECEIPT_RANGE_UNKNOWN
+#   when that commit is missing) and the change description: `PR #N <sha> by <login>: <title>`,
+#   `PRs #41, #42 <sha> by a, b: <t1>; <t2>`, or `Commit <sha> by <author>: <subject>`. `receipt
+#   finalize` sets state_persisted on a local receipt (read-class like ci-init). `sync recover`
+#   (write) writes pending_creates for each listed create the tree lacks (killed run: matched by
+#   name among configs created since it started; two matches = error, nothing written) and sets
+#   the record to `recovered`; push then adopts each id (#926) instead of creating it. sync drift
+#   ignores versions whose change description a receipt or the record wrote; a 412 in code-first
+#   push says the config changed in Keboola after review. Version gate in gotchas.md.
+# Overlap blocking (#1065 W15, services/_sync_overlap.py, code-first trees only): sync plan and
+#   sync validate (online) add errors OVERLAPS_OPEN_DRIFT (a touched config is in an open Drift PR
+#   of this project + sync dir, read with gh; the PR of GITHUB_HEAD_REF / the current branch is
+#   skipped; gh missing = skipped_checks note) and REMOTE_CHANGED_SINCE_BASE (a touched config is a
+#   conflict / remote change in the diff); --offline notes both. sync drift dismisses the approvals
+#   of a Drift PR whose versions it changed (gh api; failure = DRIFT_APPROVAL_NOT_DISMISSED warning)
+#   and says so in a comment.
 kbagent sync drift [--project ALIAS] [--directory DIR] [--gap-minutes 60] [--open-pr] [--dry-run]
 kbagent sync reconcile [--project ALIAS] [--directory DIR] (--component-id C --config-id ID | --from-pr N [--component-id C --config-id ID]) [--dry-run] [--yes]
 kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]

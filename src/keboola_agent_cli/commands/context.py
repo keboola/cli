@@ -2753,6 +2753,23 @@ remain branch-aware because modifying a dev branch is the expected intent.
     production still has the PR's base version (else errors[] SYNC_CONFLICT); configs added or
     deleted in Keboola, or with a row deleted there, are refused; rows added there are deleted. Dry-run first and confirm with the user. `sync drift-merge --pr N --pr M` folds
     Drift PRs into the first one (refused when a config has two base versions).
+    A Drift PR whose versions a drift run changed loses its approvals (a comment says so).
+
+  sync receipt prs / sync receipt finalize / sync recover
+    (since vNEXT, #1065) Apply receipts. A production `sync push` in a code-first tree first
+    reads the last apply's record (branch metadata KBC.kbagent.applyReceipt) and refuses with
+    APPLY_RECOVERY_REQUIRED (exit 1, nothing written) when that apply did not finish or created
+    configs the tree does not track (its commit-back never reached git). With
+    --change-description it writes .keboola/receipts/<UTC>-<sha>.json (PRs, per config change
+    type + version + schedule + error, created, state_persisted). `receipt prs` lists the PRs
+    merged since the last ok receipt and the change description ("PRs #41, #42 <sha> by ...");
+    `receipt finalize` sets state_persisted (CI helpers of kbagent-apply.yml). `sync recover`
+    (write) lets the next push adopt the created ids instead of creating them twice: run it
+    on the base branch inside `change create`, then `change finish` and merge. Never re-run an
+    apply by hand to "fix" APPLY_RECOVERY_REQUIRED.
+    sync plan / sync validate in a code-first tree also fail with OVERLAPS_OPEN_DRIFT (a
+    touched config is in an open Drift PR: merge that first) and REMOTE_CHANGED_SINCE_BASE
+    (changed in Keboola since the baseline); without gh or with --offline: skipped_checks.
 """,
     "token": """\
 #### Scoped Storage Tokens

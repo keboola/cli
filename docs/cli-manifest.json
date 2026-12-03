@@ -4353,7 +4353,36 @@
         {"kind": "option", "name": "no_name_drift_warnings", "opts": ["--no-name-drift-warnings"], "type": "boolean", "is_flag": true, "default": false, "help": "Suppress the cosmetic name_drift_warnings array in the result envelope (the underlying detection still runs)."},
         {"kind": "option", "name": "change_description", "opts": ["--change-description"], "type": "text", "default": null, "help": "Version changeDescription of every config and row this push creates or updates (e.g. 'PR #42 abc1234: Move revenue to 06:00'). Longer than 65535 bytes is cut, keeping the start. Default: the fixed kbagent texts."},
         {"kind": "option", "name": "change_description_file", "opts": ["--change-description-file"], "type": "path", "default": null, "help": "Read the --change-description text from a UTF-8 file (- for stdin)."},
-        {"kind": "option", "name": "activate_schedules", "opts": ["--activate-schedules"], "type": "boolean", "is_flag": true, "default": false, "help": "After the push, activate every keboola.scheduler config of the tree with the Scheduler service (a disabled one stays registered, paused), also when nothing changed. A schedule not registered before is listed as new: an enabled one starts to run. Production branch only. Needs the flow.schedule permission."}
+        {"kind": "option", "name": "activate_schedules", "opts": ["--activate-schedules"], "type": "boolean", "is_flag": true, "default": false, "help": "After the push, activate every keboola.scheduler config of the tree with the Scheduler service (a disabled one stays registered, paused), also when nothing changed. A schedule not registered before is listed as new: an enabled one starts to run. Production branch only. Needs the flow.schedule permission."},
+        {"kind": "option", "name": "included_prs", "opts": ["--included-pr"], "type": "integer", "multiple": true, "default": null, "help": "A pull request this push applies (repeat for each). Recorded in the apply receipt a code-first tree writes; `sync receipt prs` lists them."}
+      ]
+    },
+    {
+      "path": "sync receipt",
+      "kind": "group",
+      "hidden": false,
+      "help": "Apply receipts of a code-first sync tree (used by the apply workflow)."
+    },
+    {
+      "path": "sync receipt finalize",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "Record on a receipt whether its state reached git (state_persisted).\n\nWrites the local receipt file only.",
+      "params": [
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/)"},
+        {"kind": "option", "name": "persisted", "opts": ["--persisted"], "secondary_opts": ["--not-persisted"], "type": "boolean", "is_flag": true, "default": true, "help": "Whether the apply's state (new IDs, ciphertext, manifest) reached git. The workflow sets it before the commit-back and resets it when that push fails"},
+        {"kind": "option", "name": "receipt", "opts": ["--receipt"], "type": "text", "default": null, "help": "The receipt file name (in .keboola/receipts/); default: the newest"}
+      ]
+    },
+    {
+      "path": "sync receipt prs",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "List the pull requests the next apply includes, and its change description.\n\nThe merge and squash commits of the base branch since the source commit of\nthe newest receipt with status ok (only HEAD without one). Authors and\ntitles come from gh; without it the numbers are still listed. Reads git\nand gh only.",
+      "params": [
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/)"}
       ]
     },
     {
@@ -4370,6 +4399,18 @@
         {"kind": "option", "name": "from_pr", "opts": ["--from-pr"], "type": "integer", "default": null, "help": "Drift PR whose block names the configs and the versions they must still have"},
         {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Check the versions and print the plan, write nothing"},
         {"kind": "option", "name": "yes", "opts": ["--yes", "-y"], "type": "boolean", "is_flag": true, "default": false, "help": "Skip the confirmation prompt"}
+      ]
+    },
+    {
+      "path": "sync recover",
+      "kind": "command",
+      "hidden": false,
+      "category": "write",
+      "help": "Let the next apply adopt what an unfinished apply created (APPLY_RECOVERY_REQUIRED).\n\nReads the last apply's record (branch metadata on the default branch).\nEach config or row it created that the tree does not track gets a\npending_creates record in .keboola/manifest.json: the next sync push\nfinds it by its id and tracks it, never creates it again. After a\nkilled run the creates are matched by name among the configs created\nsince it started; a name with several matches is an error and nothing\nis written for it. Run it in a change on the base branch, then finish\nand merge the change.",
+      "params": [
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/)"},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Print what would be recorded, write nothing"}
       ]
     },
     {

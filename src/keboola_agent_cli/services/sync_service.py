@@ -10,6 +10,7 @@ import json
 import logging
 import shutil
 import subprocess
+from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -74,6 +75,7 @@ from . import _sync_workspace as sql_workspaces
 from ._encryption import (
     encrypt_secrets_in_config,
 )
+from ._sync_apply_receipt import ReceiptRequest, push_with_receipt
 from ._sync_baseline import (
     adopted_skip_detail,
     detect_force_pull_conflicts,
@@ -1328,8 +1330,47 @@ class SyncService(BaseService):
     # ------------------------------------------------------------------
 
     @locks_tree(outside=REFUSE)
-    @scoped_change_note
     def push(
+        self,
+        alias: str,
+        project_root: Path,
+        dry_run: bool = False,
+        force: bool = False,
+        allow_plaintext_fallback: bool = False,
+        branch_override: int | None = None,
+        no_name_drift_warnings: bool = False,
+        *,
+        change_description: str | None = None,
+        activate_schedules: bool = False,
+        included_prs: Sequence[int] = (),
+    ) -> dict[str, Any]:
+        """Push local changes to Keboola (see :meth:`_push`).
+
+        A production push in a code-first tree first passes the apply recovery
+        guard; with ``change_description`` it also writes an apply receipt
+        naming ``included_prs`` (:mod:`._sync_apply_receipt`, #1065 W14).
+        """
+        run = partial(
+            self._push,
+            alias,
+            project_root,
+            dry_run,
+            force,
+            allow_plaintext_fallback,
+            branch_override,
+            no_name_drift_warnings,
+            change_description=change_description,
+            activate_schedules=activate_schedules,
+        )
+        if dry_run:
+            return run()
+        request = ReceiptRequest(
+            alias, project_root, branch_override, change_description, included_prs
+        )
+        return push_with_receipt(self, run, request)
+
+    @scoped_change_note
+    def _push(
         self,
         alias: str,
         project_root: Path,

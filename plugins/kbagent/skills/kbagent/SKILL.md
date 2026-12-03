@@ -299,6 +299,9 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Find changes made in Keboola outside git and group them into Drift PRs | `kbagent sync drift --project PROJECT` |
 | Write the base branch version of configs over production (rejects drift) | `kbagent sync reconcile --project PROJECT` |
 | Combine Drift PRs into the first one and close the others | `kbagent sync drift-merge --pr PR` |
+| Let the next apply adopt what an unfinished apply created (APPLY_RECOVERY_REQUIRED) | `kbagent sync recover --project PROJECT` |
+| List the pull requests the next apply includes, and its change description | `kbagent sync receipt prs` |
+| Record on a receipt whether its state reached git (state_persisted) | `kbagent sync receipt finalize` |
 | Create a change: a git branch from the base branch, checked out | `kbagent change create <TITLE> --project PROJECT` |
 | Show the open change: title, branch, base and the files changed under the sync tree | `kbagent change detail` |
 | Finish the change: encrypt secrets, commit the sync tree, push, open the PR | `kbagent change finish --project PROJECT` |

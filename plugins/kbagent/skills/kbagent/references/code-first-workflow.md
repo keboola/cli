@@ -84,8 +84,31 @@ next drift pull request. Rules:
 | Step | Command | Fails the check when |
 |---|---|---|
 | 1. Validate the changed files | `kbagent sync validate --project ALIAS --changed` | any `errors[]` entry (exit 1) |
-| 2. Post the plan as a PR comment | `kbagent sync plan --project ALIAS --format markdown > plan.md` | a config is held back by an invalid file (exit 1) |
+| 2. Post the plan as a PR comment | `kbagent sync plan --project ALIAS --format markdown > plan.md` | a config is held back by an invalid file, or (code-first) overlaps an open Drift PR or changed in Keboola (exit 1) |
 | 3. After the merge | `kbagent sync push --project ALIAS` (`--force` only when the plan's held-back deletions were approved) | push `errors[]` |
+
+### Overlap with Drift PRs and concurrent edits
+
+*(since vNEXT)* In a code-first tree (`gitops: true`; any other tree is unchanged) both checks
+fail the pull request when a config it touches (a changed config, or a row of it):
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `OVERLAPS_OPEN_DRIFT` | the config is also in an open Drift PR of this project and sync directory (`drift_pr`, `drift_pr_url`) | merge or resolve the Drift PR first, update the branch, change the config again |
+| `REMOTE_CHANGED_SINCE_BASE` | the config changed in Keboola since the tree's baseline (a concurrent UI edit; the diff calls it a conflict or a remote change) | merge the Drift PR that brings it (or `sync pull` on the base branch), update the branch |
+
+- The open Drift PRs are read with `gh` (`gh pr list --label kbagent-drift`). Without `gh`, outside
+  git or with `--offline` the checks are `skipped_checks` notes (`drift_overlap`,
+  `remote_changed_since_base`), never a silent pass. The check workflow gives both steps
+  `GH_TOKEN` and `pull-requests: read`.
+- The pull request being checked is never compared with itself: `GITHUB_HEAD_REF` in CI, else the
+  checked-out branch.
+- Immediately before the apply, `sync push` still updates with `If-Match`; a config changed in
+  Keboola after review is an `errors[]` `SYNC_CONFLICT` that says "Changed in Keboola after review;
+  a Drift PR will bring it". Merge or reject that Drift PR; the next apply retries.
+- When `sync drift` changes what an open Drift PR holds (new versions, a rebuild), it dismisses the
+  PR's approvals and says so in a comment: an approval covers the versions it saw. A dismissal the
+  token may not make is a `DRIFT_APPROVAL_NOT_DISMISSED` warning (the comment is still posted).
 
 ### `sync validate`
 
@@ -433,6 +456,52 @@ Rules for an agent:
   `pr`, `changes[]`), `prs[]` (`action` created / updated / unchanged / would_create /
   would_update, `branch`, `url`, `configs`, `base_versions`), `errors[]`, `summary`.
 
+## Apply receipts and recovery
+
+*(since vNEXT)* Every production `sync push` with `--change-description` in a code-first tree
+(the apply workflows) writes an apply receipt, `.keboola/receipts/<UTC time>-<sha>.json`, and the
+same record in Keboola (branch metadata `KBC.kbagent.applyReceipt` on the default branch):
+
+| Key | What it holds |
+|---|---|
+| `source_sha` | the commit the apply pushed |
+| `included_prs` | the PRs merged since the last receipt with status `ok` (`--included-pr`) |
+| `change_description` | the text every version of the apply carries |
+| `status` | `started` (written before the first write; stays when the run was killed), `ok`, `partial` (some configs failed), `failed` (the push raised or was interrupted) |
+| `configs[]` | per config or row: `change_type`, resulting `version`, `schedule` (`new` / `existing` / `unknown`), `error` |
+| `created[]` | configs and rows the apply created (with `pending: true` when the answer was lost) |
+| `state_persisted` | whether the commit-back carried this state into git |
+
+The workflow commits the receipt back with the state, shows it in the job summary and uploads it
+as the `kbagent-receipt` artifact.
+
+**Recovery.** Before its first write, every production push in a code-first tree reads the record.
+When the last apply did not finish (`started`) or created configs or rows the tree does not track
+(its commit-back never reached git), the push refuses with `APPLY_RECOVERY_REQUIRED` (exit 1,
+`details.missing`, nothing written) -- it never creates a config twice. Fix it on the base branch:
+
+```bash
+git checkout main && git pull
+kbagent change create "Recover the apply of <sha>"
+kbagent sync recover --project ALIAS --dry-run   # what it would record
+kbagent sync recover --project ALIAS             # pending_creates in .keboola/manifest.json
+kbagent change finish                            # review and merge it
+```
+
+`sync recover` writes a `pending_creates` record per created config or row; the next push reads
+each id, finds the object and tracks it instead of creating it. After a killed run the creates are
+not listed anywhere: recover matches the change's new folders by name among the configs created
+since the run started. Two matches are an error (nothing written for that folder; delete the extra
+one in Keboola or set the id by hand). A config that also got new rows has a version above 1, so
+the next push stops with `SYNC_CONFLICT` for it instead of creating anything: then `sync pull`.
+Applying the `kbagent-state` patch by hand fixes it as well.
+
+- `sync drift` ignores versions whose change description a receipt or the record wrote, also
+  `Commit <sha> ...` descriptions of an apply without a PR, so a failed or partial apply never
+  becomes a reverting Drift PR.
+- A dev-branch push, a `--dry-run` and a tree without `gitops` neither check nor write receipts.
+- Agents: never re-run an apply by hand to get past `APPLY_RECOVERY_REQUIRED`.
+
 ## End-to-end quickstart
 
 *(since vNEXT)* Verified 2026-12-03 on a sandbox project. Every command below is a kbagent
@@ -588,11 +657,14 @@ Rules and pitfalls:
   `sync ci-init --kbagent-version X --force` in a PR. Third-party actions are pinned by commit SHA.
 - **The apply jobs check out the branch tip**, not the merged commit, so they see the state the
   previous apply committed back. When several PRs merge while an apply runs, the last waiting run
-  applies all of them, and its change description names only its own PR.
+  applies all of them, and *(since vNEXT)* its change description names all of them
+  (`PRs #41, #42 <sha> by alice, bob: ...`, from `sync receipt prs`).
 - **A commit-back that cannot be pushed** (branch protection, a conflicting commit) fails the job
   with a message that names the fix and uploads the state as the `kbagent-state` artifact (a
-  `git format-patch` file): apply it to the base branch by hand before the next merge, or the next
-  apply creates the new configurations again.
+  `git format-patch` file): apply it to the base branch by hand before the next merge.
+  *(since vNEXT)* Until the state reaches git, the next apply refuses with
+  `APPLY_RECOVERY_REQUIRED` instead of creating the configurations again (see "Apply receipts and
+  recovery").
 - One sync directory per repository: the file names and secret names are fixed.
 - **Rejecting a Drift PR changes Keboola.** Closing it without merging runs
   `sync reconcile` with the production token (after the environment's approval); merge it

@@ -559,6 +559,9 @@
       "sync push": "terminal-only: works on a local directory tree of the caller",
       "sync report": "terminal-only: works on a local directory tree of the caller",
       "sync reconcile": "terminal-only: works on a local directory tree of the caller",
+      "sync receipt finalize": "terminal-only: works on a local directory tree of the caller",
+      "sync receipt prs": "terminal-only: works on a local directory tree of the caller",
+      "sync recover": "terminal-only: works on a local directory tree of the caller",
       "sync status": "terminal-only: works on a local directory tree of the caller",
       "sync validate": "terminal-only: works on a local directory tree of the caller",
       "update": "terminal-only: manages kbagent itself, not Keboola"
