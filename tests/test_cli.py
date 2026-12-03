@@ -8396,17 +8396,9 @@ class TestInit:
         assert output["error"]["code"] == "CONFIG_ERROR"
         assert "not the global config" in output["error"]["message"]
 
-    @pytest.mark.parametrize("options", [("--from-global",), ("--project", "browser-project")])
-    def test_init_from_global_rejects_session_projects(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: tuple[str, ...]
-    ) -> None:
-        monkeypatch.chdir(tmp_path)
-        monkeypatch.delenv("KBAGENT_CONFIG_DIR", raising=False)
-
-        global_dir = tmp_path / "global-config"
-        self._seed_global_with_three(global_dir)
-        global_store = ConfigStore(config_dir=global_dir, source="global")
-        global_store.add_project(
+    @staticmethod
+    def _seed_global_browser_project(global_dir: Path) -> None:
+        ConfigStore(config_dir=global_dir, source="global").add_project(
             "browser-project",
             ProjectConfig(
                 stack_url="https://connection.keboola.com",
@@ -8415,13 +8407,30 @@ class TestInit:
             ),
         )
 
+    @pytest.mark.parametrize(
+        "options", [("--project", "browser-project"), ("-p", "marketing", "-p", "browser-project")]
+    )
+    def test_init_from_global_rejects_explicit_session_projects(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: tuple[str, ...]
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("KBAGENT_CONFIG_DIR", raising=False)
+
+        global_dir = tmp_path / "global-config"
+        self._seed_global_with_three(global_dir)
+        self._seed_global_browser_project(global_dir)
+
         with patch("keboola_agent_cli.cli.resolve_config_dir", return_value=(global_dir, "global")):
             rejected = runner.invoke(app, ["--json", "init", *options])
             assert rejected.exit_code == 5, rejected.output
             error = json.loads(rejected.output)["error"]
-            assert error["code"] == "CONFIG_ERROR"
+            assert error["code"] == "AUTH_NOT_SUPPORTED_ON_STACK"
             assert "browser-project" in error["message"]
-            assert "auth login --stack STACK_URL --register-projects" in error["message"]
+            assert (
+                "auth login --stack https://connection.keboola.com --register-projects"
+                in (error["message"])
+            )
+            assert "--project" not in error["message"]
             assert not (tmp_path / ".kbagent").exists()
             assert not (tmp_path / ".gitignore").exists()
 
@@ -8430,6 +8439,89 @@ class TestInit:
         assert accepted.exit_code == 0, accepted.output
         local_config = ConfigStore(config_dir=tmp_path / ".kbagent").load()
         assert set(local_config.projects) == {"marketing"}
+
+    def test_init_from_global_skips_session_projects(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("KBAGENT_CONFIG_DIR", raising=False)
+        global_dir = tmp_path / "global-config"
+        self._seed_global_browser_project(global_dir)
+        self._seed_global_with_three(global_dir)
+        ConfigStore(config_dir=global_dir, source="global").add_project(
+            "browser-eu",
+            ProjectConfig(
+                stack_url="https://connection.eu-central-1.keboola.com",
+                token=make_session_token(43),
+                project_id=43,
+            ),
+        )
+
+        with patch("keboola_agent_cli.cli.resolve_config_dir", return_value=(global_dir, "global")):
+            result = runner.invoke(app, ["--json", "init", "--from-global"])
+
+        assert result.exit_code == 0, result.output
+        output = json.loads(result.output)
+        assert output["data"]["projects_copied"] == 3
+        assert output["data"]["active_project_cleared"] == "browser-project"
+        warning = next(w for w in output["warnings"] if "Skipped browser-login" in w["message"])
+        assert "browser-project (https://connection.keboola.com)" in warning["message"]
+        assert "browser-eu (https://connection.eu-central-1.keboola.com)" in warning["message"]
+        for stack in ("connection.keboola.com", "connection.eu-central-1.keboola.com"):
+            assert f"auth login --stack https://{stack} --register-projects" in warning["message"]
+        local_config = ConfigStore(config_dir=tmp_path / ".kbagent").load()
+        assert set(local_config.projects) == {"prod", "marketing", "erp"}
+        assert local_config.default_project == ""
+
+    def test_init_prompt_skips_session_projects(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("KBAGENT_CONFIG_DIR", raising=False)
+        global_dir = tmp_path / "global-config"
+        self._seed_global_with_three(global_dir)
+        self._seed_global_browser_project(global_dir)
+
+        with (
+            patch("keboola_agent_cli.cli.resolve_config_dir", return_value=(global_dir, "global")),
+            patch("keboola_agent_cli.commands.init.sys") as mock_sys,
+        ):
+            mock_sys.stdin.isatty.return_value = True
+            result = runner.invoke(app, ["init"], input="\n")
+
+        assert result.exit_code == 0, result.output
+        assert "Copy to local workspace?" in result.stdout
+        assert "Skipped browser-login project(s): browser-project" in result.stderr
+        local_config = ConfigStore(config_dir=tmp_path / ".kbagent").load()
+        assert set(local_config.projects) == {"prod", "marketing", "erp"}
+        assert local_config.default_project == "prod"
+
+    @pytest.mark.parametrize("read_only", [False, True])
+    def test_init_from_global_has_only_session_projects(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_only: bool
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("KBAGENT_CONFIG_DIR", raising=False)
+        global_dir = tmp_path / "global-config"
+        self._seed_global_browser_project(global_dir)
+        options = ["--read-only"] if read_only else []
+
+        with patch("keboola_agent_cli.cli.resolve_config_dir", return_value=(global_dir, "global")):
+            result = runner.invoke(app, ["--json", "init", "--from-global", *options])
+
+        output = json.loads(result.output)
+        assert any("Skipped browser-login" in w["message"] for w in output["warnings"])
+        local_dir = tmp_path / ".kbagent"
+        if read_only:
+            assert result.exit_code == 5, result.output
+            assert output["error"]["code"] == "CONFIG_ERROR"
+            assert not local_dir.exists()
+        else:
+            assert result.exit_code == 0, result.output
+            assert output["data"]["projects_copied"] == 0
+            assert output["data"]["active_project_cleared"] == "browser-project"
+            assert (local_dir / "config.json").is_file()
+            assert not ConfigStore(config_dir=local_dir).load().projects
 
     def test_init_from_global_rejects_ephemeral_env_project(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

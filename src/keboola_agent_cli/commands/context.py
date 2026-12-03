@@ -1136,8 +1136,10 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     --project ALIAS (repeatable) copies only the named project(s) and implies
     --from-global. When the global active project is not copied, the
     workspace has no active project (`active_project_cleared`, since 0.100.0).
-    If the selection includes a browser-login project, init refuses (since vNEXT).
-    Initialize without copying it and run `auth login --stack STACK_URL --register-projects` locally.
+    Without --project, browser-login projects are skipped with a warning (since vNEXT).
+    Explicitly naming one with --project is an error. The warning or error shows
+    the login command(s) to run in a writable local workspace.
+    --read-only still requires at least one project that can be copied.
 """,
     "job": """\
 #### Job History
