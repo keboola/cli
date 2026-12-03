@@ -332,8 +332,8 @@ OPENAPI_TAGS: list[dict[str, str]] = [
     {
         "name": "code-first",
         "description": (
-            "**Develop.** "
-            "Read-only team view of the code-first sync tree the server runs in "
+            "**Read-only.** "
+            "Team view of the code-first sync tree the server runs in "
             "(#1065): who works on what, apply outcomes, drift, break-glass writes "
             "and control health, plus a Markdown leadership report. Built from "
             "`sync report`, `sync doctor`, apply receipts and GitHub (`gh`). "
