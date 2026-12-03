@@ -31,7 +31,14 @@ from ..sync.naming import sanitize_name
 from ._component_schema import fetch_component_schema, validate_body_against_schema
 from ._config_clone import clone_config_method
 from ._config_folder import set_config_folder_method
+from ._config_rows import (
+    create_config_row_method,
+    delete_config_row_method,
+    resolve_row_configuration_method,
+    update_config_row_method,
+)
 from ._config_set_guard import validate_set_paths
+from ._config_sink import SinkChoice, choose_sink, close_sink
 from ._encryption import collect_secrets, encrypt_secrets_in_config, find_plaintext_secret_keys
 from ._flow_config_check import check_flow_configuration
 from ._sync_moves import SKIPPED_OTHER_BRANCH, rename_entries
@@ -669,6 +676,7 @@ class ConfigService(BaseService):
         change_description: str | None = None,
         branch_id: int | None = None,
         allow_plaintext_fallback: bool = False,
+        direct_reason: str | None = None,
     ) -> dict[str, Any]:
         """Update a configuration's metadata and/or content.
 
@@ -693,6 +701,10 @@ class ConfigService(BaseService):
             allow_plaintext_fallback: If True, write ``#``-secrets as plaintext
                 when the Encryption API fails instead of raising. DANGEROUS --
                 see :meth:`_encrypt_secrets_before_write`.
+            direct_reason: ``--direct --reason``: in a code-first tree, write
+                to the API anyway and log it (:func:`._config_sink.choose_sink`).
+                In a code-first tree without it, the update is written to the
+                local ``_config.yml`` of the open change instead.
 
         Returns:
             Dict with the updated configuration from the API.
@@ -721,13 +733,19 @@ class ConfigService(BaseService):
         effective_branch_id = resolve_branch(self._config_store, alias, branch_id)
 
         client = self._client_factory(project.stack_url, project.token)
+        choice: SinkChoice | None = None
         try:
+            choice = choose_sink(
+                self, alias, client, effective_branch_id, command="config update",
+                direct_reason=direct_reason, dry_run=dry_run,
+            )  # fmt: skip
+            sink = choice.sink
             final_config: dict[str, Any] | None = None
             normalizations: list[dict[str, Any]] = []
 
             if has_content:
                 final_config = self._resolve_configuration(
-                    client=client,
+                    client=sink,
                     component_id=component_id,
                     config_id=config_id,
                     configuration=configuration,
@@ -751,13 +769,13 @@ class ConfigService(BaseService):
             )
 
             if dry_run:
-                current = client.get_config_detail(
+                current = sink.get_config_detail(
                     component_id, config_id, branch_id=effective_branch_id
                 )
                 old_cfg = current.get("configuration", {})
                 new_cfg = final_config if final_config is not None else old_cfg
                 changes = compute_diff(old_cfg, new_cfg)
-                return {
+                return choice.annotate({
                     "dry_run": True,
                     "project_alias": alias,
                     "component_id": component_id,
@@ -768,12 +786,13 @@ class ConfigService(BaseService):
                     "old_configuration": old_cfg,
                     "new_configuration": new_cfg,
                     "normalizations": normalizations,
-                }
+                })  # fmt: skip
 
             # Encrypt #-prefixed secrets before they reach Storage (issue #378).
             # Only on a real write -- dry-run keeps plaintext so the diff stays
             # readable and deterministic (ciphertext is non-deterministic).
-            if final_config is not None:
+            # A code-first write keeps them plaintext until `change finish`.
+            if final_config is not None and choice.local is None:
                 final_config = self._encrypt_secrets_before_write(
                     client,
                     project,
@@ -782,7 +801,7 @@ class ConfigService(BaseService):
                     allow_plaintext_fallback=allow_plaintext_fallback,
                 )
 
-            result = client.update_config(
+            result = sink.update_config(
                 component_id=component_id,
                 config_id=config_id,
                 name=name,
@@ -792,8 +811,10 @@ class ConfigService(BaseService):
                 branch_id=effective_branch_id,
             )
         finally:
+            close_sink(choice)
             client.close()
 
+        choice.annotate(result)
         result["project_alias"] = alias
         result["branch_id"] = effective_branch_id
         result["normalizations"] = normalizations
@@ -1774,71 +1795,7 @@ class ConfigService(BaseService):
 
     # ── config row-create ──────────────────────────────────────────────────────
 
-    def create_config_row(
-        self,
-        alias: str,
-        component_id: str,
-        config_id: str,
-        name: str,
-        description: str = "",
-        configuration: dict[str, Any] | None = None,
-        is_disabled: bool = False,
-        branch_id: int | None = None,
-        allow_plaintext_fallback: bool = False,
-    ) -> dict[str, Any]:
-        """Create a new configuration row.
-
-        Args:
-            alias: Project alias.
-            component_id: The component ID.
-            config_id: The configuration ID the row belongs to.
-            name: Row name (required by Storage API).
-            description: Optional row description.
-            configuration: Row-level configuration dict. Defaults to empty dict.
-            is_disabled: Create the row in disabled state (excluded from job runs).
-            branch_id: If set, create in a specific dev branch. Falls back to
-                the project's active branch when None.
-            allow_plaintext_fallback: If True, write ``#``-secrets as plaintext
-                when the Encryption API fails instead of raising. DANGEROUS --
-                see :meth:`_encrypt_secrets_before_write`.
-
-        Returns:
-            The created row dict from the API (includes the new 'id').
-
-        Raises:
-            ConfigError: If the alias is not found.
-            KeboolaApiError: If the API call fails.
-        """
-        projects = self.resolve_projects([alias])
-        project = projects[alias]
-        effective_branch_id = resolve_branch(self._config_store, alias, branch_id)
-        client = self._client_factory(project.stack_url, project.token)
-        try:
-            # Encrypt #-prefixed secrets before they reach Storage (issue #378).
-            row_config = self._encrypt_secrets_before_write(
-                client,
-                project,
-                component_id,
-                configuration if configuration is not None else {},
-                allow_plaintext_fallback=allow_plaintext_fallback,
-            )
-            result = client.create_config_row(
-                component_id=component_id,
-                config_id=config_id,
-                name=name,
-                configuration=row_config if row_config is not None else {},
-                description=description,
-                is_disabled=is_disabled,
-                branch_id=effective_branch_id,
-            )
-        finally:
-            client.close()
-
-        result["project_alias"] = alias
-        result["branch_id"] = effective_branch_id
-        # Structurally surface any plaintext-fallback leak (empty when encrypted).
-        result["plaintext_written"] = find_plaintext_secret_keys(row_config) if row_config else []
-        return result
+    create_config_row = create_config_row_method
 
     # ── config create (one-shot remote create via `config new --push`) ─────────
 
@@ -2019,252 +1976,9 @@ class ConfigService(BaseService):
 
     # ── config row-update ──────────────────────────────────────────────────────
 
-    def update_config_row(
-        self,
-        alias: str,
-        component_id: str,
-        config_id: str,
-        row_id: str,
-        name: str | None = None,
-        description: str | None = None,
-        configuration: dict[str, Any] | None = None,
-        set_paths: list[tuple[str, Any]] | None = None,
-        merge: bool = False,
-        dry_run: bool = False,
-        change_description: str | None = None,
-        is_disabled: bool | None = None,
-        branch_id: int | None = None,
-        allow_plaintext_fallback: bool = False,
-    ) -> dict[str, Any]:
-        """Update an existing configuration row.
-
-        Args:
-            alias: Project alias.
-            component_id: The component ID.
-            config_id: The configuration ID.
-            row_id: The row ID to update.
-            name: New row name (if None, not changed).
-            description: New description (if None, not changed).
-            configuration: Full configuration dict to set/merge.
-            set_paths: List of (path, value) tuples for targeted updates.
-            merge: If True, deep-merge *configuration* into the existing row
-                   config instead of replacing.
-            change_description: Text stored as the new row version's
-                   ``changeDescription``. When ``None`` a default is generated
-                   from what changed.
-            dry_run: If True, compute and return the diff without applying.
-            is_disabled: When True, disable the row; when False, enable it;
-                   when None, leave the current state unchanged.
-            branch_id: If set, update in a specific dev branch. Falls back to
-                the project's active branch when None.
-            allow_plaintext_fallback: If True, write ``#``-secrets as plaintext
-                when the Encryption API fails instead of raising. DANGEROUS --
-                see :meth:`_encrypt_secrets_before_write`.
-
-        Returns:
-            Dict with the updated row from the API.
-            When *dry_run* is True the dict contains ``"dry_run": True``
-            and a ``"changes"`` list instead of the API response.
-
-        Raises:
-            ConfigError: If the alias is not found.
-            KeboolaApiError: If the API call fails or no changes are requested.
-        """
-        has_content = configuration is not None or bool(set_paths)
-        has_metadata = name is not None or description is not None or is_disabled is not None
-
-        if not has_content and not has_metadata:
-            raise KeboolaApiError(
-                status_code=400,
-                error_code=ErrorCode.VALIDATION_ERROR,
-                message=(
-                    "At least one of --name, --description, --configuration, --set, "
-                    "--is-disabled, or --is-enabled must be provided."
-                ),
-            )
-
-        projects = self.resolve_projects([alias])
-        project = projects[alias]
-        effective_branch_id = resolve_branch(self._config_store, alias, branch_id)
-        client = self._client_factory(project.stack_url, project.token)
-
-        try:
-            final_config: dict[str, Any] | None = None
-
-            if has_content:
-                final_config = self._resolve_row_configuration(
-                    client=client,
-                    component_id=component_id,
-                    config_id=config_id,
-                    row_id=row_id,
-                    configuration=configuration,
-                    set_paths=set_paths,
-                    merge=merge,
-                    branch_id=effective_branch_id,
-                )
-
-            change_desc = change_description or _default_change_description(
-                "config row-update", has_metadata=has_metadata, has_content=has_content
-            )
-
-            if dry_run:
-                current_row = client.get_config_row(
-                    component_id, config_id, row_id, branch_id=effective_branch_id
-                )
-                old_cfg = current_row.get("configuration", {})
-                if isinstance(old_cfg, str):
-                    old_cfg = json.loads(old_cfg) if old_cfg else {}
-                new_cfg = final_config if final_config is not None else old_cfg
-                changes = compute_diff(old_cfg, new_cfg)
-                if is_disabled is not None:
-                    old_state = bool(current_row.get("isDisabled", False))
-                    if old_state != is_disabled:
-                        changes.append(f"isDisabled: {old_state} -> {is_disabled}")
-                return {
-                    "dry_run": True,
-                    "project_alias": alias,
-                    "component_id": component_id,
-                    "config_id": config_id,
-                    "row_id": row_id,
-                    "branch_id": effective_branch_id,
-                    "changes": changes,
-                    "change_description": change_desc,
-                    "old_configuration": old_cfg,
-                    "new_configuration": new_cfg,
-                }
-
-            # Encrypt #-prefixed secrets before they reach Storage (issue #378).
-            # Real write only -- dry-run returned above with plaintext diff.
-            if final_config is not None:
-                final_config = self._encrypt_secrets_before_write(
-                    client,
-                    project,
-                    component_id,
-                    final_config,
-                    allow_plaintext_fallback=allow_plaintext_fallback,
-                )
-
-            result = client.update_config_row(
-                component_id=component_id,
-                config_id=config_id,
-                row_id=row_id,
-                name=name,
-                description=description,
-                configuration=final_config,
-                is_disabled=is_disabled,
-                change_description=change_desc,
-                branch_id=effective_branch_id,
-            )
-        finally:
-            client.close()
-
-        result["project_alias"] = alias
-        result["branch_id"] = effective_branch_id
-        # Structurally surface any plaintext-fallback leak (empty when encrypted).
-        result["plaintext_written"] = (
-            find_plaintext_secret_keys(final_config) if final_config else []
-        )
-        return result
-
-    def _resolve_row_configuration(
-        self,
-        client: Any,
-        component_id: str,
-        config_id: str,
-        row_id: str,
-        configuration: dict[str, Any] | None,
-        set_paths: list[tuple[str, Any]] | None,
-        merge: bool,
-        branch_id: int | None,
-    ) -> dict[str, Any]:
-        """Build the final row configuration dict by merging/setting paths.
-
-        Mirrors ``_resolve_configuration`` but operates on a row's config.
-
-        Raises:
-            KeboolaApiError: If *set_paths* targets a top-level API sibling
-                of ``configuration`` (see :func:`validate_set_paths`).
-                Raised before ``client.get_config_row`` so the rejection
-                also covers ``--dry-run`` -- no network call happens first.
-        """
-        validate_set_paths(set_paths)
-        needs_current = merge or bool(set_paths)
-
-        if needs_current:
-            current_row = client.get_config_row(
-                component_id, config_id, row_id, branch_id=branch_id
-            )
-            current_cfg: dict[str, Any] = current_row.get("configuration", {})
-            if isinstance(current_cfg, str):
-                current_cfg = json.loads(current_cfg) if current_cfg else {}
-        else:
-            current_cfg = {}
-
-        if set_paths:
-            result = current_cfg
-            for path, value in set_paths:
-                result = set_nested_value(result, path, value)
-            if configuration:
-                result = deep_merge(result, configuration)
-            return result
-
-        # `--merge '{}'` merges nothing; it must not fall through to the full
-        # replace below, which would write an empty body.
-        if merge and configuration is not None:
-            return deep_merge(current_cfg, configuration)
-
-        return configuration if configuration is not None else current_cfg
-
-    # ── config row-delete ──────────────────────────────────────────────────────
-
-    def delete_config_row(
-        self,
-        alias: str,
-        component_id: str,
-        config_id: str,
-        row_id: str,
-        branch_id: int | None = None,
-    ) -> dict[str, Any]:
-        """Delete a configuration row.
-
-        Args:
-            alias: Project alias.
-            component_id: The component ID.
-            config_id: The configuration ID the row belongs to.
-            row_id: The row ID to delete.
-            branch_id: If set, delete from a specific dev branch. Falls back
-                to the project's active branch when None.
-
-        Returns:
-            Dict with ``deleted: True`` plus identifiers (``project_alias``,
-            ``component_id``, ``config_id``, ``row_id``, ``branch_id``).
-
-        Raises:
-            ConfigError: If the alias is not found.
-            KeboolaApiError: If the API call fails (e.g. row not found = 404).
-        """
-        projects = self.resolve_projects([alias])
-        project = projects[alias]
-        effective_branch_id = resolve_branch(self._config_store, alias, branch_id)
-        client = self._client_factory(project.stack_url, project.token)
-        try:
-            client.delete_config_row(
-                component_id=component_id,
-                config_id=config_id,
-                row_id=row_id,
-                branch_id=effective_branch_id,
-            )
-        finally:
-            client.close()
-
-        return {
-            "deleted": True,
-            "project_alias": alias,
-            "component_id": component_id,
-            "config_id": config_id,
-            "row_id": row_id,
-            "branch_id": effective_branch_id,
-        }
+    update_config_row = update_config_row_method
+    _resolve_row_configuration = resolve_row_configuration_method
+    delete_config_row = delete_config_row_method
 
     # ── config oauth-url ───────────────────────────────────────────────────────
 

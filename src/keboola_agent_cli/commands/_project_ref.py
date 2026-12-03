@@ -62,8 +62,12 @@ NOT_A_TARGET_COMMANDS: frozenset[tuple[str, ...]] = frozenset(
 #   it runs the checks that need no network.
 # - `sync report`: the T1 chain, but when it finds no project only its git
 #   sections run (the Keboola sections are skipped with a warning).
+# - `change create` / `change finish`: they need a project only for a dev
+#   branch or to encrypt secrets; then the sync tree's registered project.
 OWN_PROJECT_DEFAULT_COMMANDS: frozenset[tuple[str, ...]] = frozenset(
     {
+        ("change", "finish"),
+        ("change", "create"),
         ("flow", "schema"),
         ("flow", "validate"),
         ("project", "invite"),

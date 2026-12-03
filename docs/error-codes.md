@@ -168,6 +168,8 @@ A command that fails with an error code exits with the code's `Exit` value below
 | `CONFIG_SCHEMA_INVALID` | 1 | `validation` | `sync validate` found a local configuration body (or a row body, against the component's row schema) that the component's JSON schema rejects (the check `config new --push` makes; `enum: []` is skipped). A `warnings[]` entry; an `errors[]` entry with `--strict`. `details` lists each violation by path, keyword and constraint; a value is never quoted |
 | `INVALID_SCHEDULE` | 1 | `validation` | `sync validate` found a `keboola.scheduler` configuration the Scheduler service would refuse (cron that is not 5 fields or an `@` macro, unknown timezone, bad `state`, missing target key, unknown key), or whose target configuration is in neither the local tree nor the project |
 | `SCHEMA_UNAVAILABLE` | 1 | `validation` | `sync validate` could not use a component's configuration schema (the AI Service lookup failed, the schema is malformed, or no keboola.flow schema came back), so the body was not checked against it. A `warnings[]` entry; an `errors[]` entry with `--strict` |
+| `CHANGE_REFUSED` | 1 | `conflict` | `kbagent change` refused because of the git state: detached HEAD, uncommitted files outside the sync directory, already inside a change (`change create`), or no open change (`status` is fine; `finish` / `abort`). Nothing was changed. Fix the state the message names and run the command again |
+| `GIT_COMMAND_FAILED` | 1 | `api` | A `git` or `gh` command that `kbagent change` ran failed (`details.command`, `details.stderr`). What ran before it stays done: re-running `change finish` reuses the commit, the pushed branch and an open pull request |
 
 ### Encryption
 

@@ -101,8 +101,12 @@ def adopt_existing_manifest(
     project: Any,
     sync_workspaces: bool | None = None,
     sync_snapshots: bool | None = None,
+    gitops: bool = False,
 ) -> dict[str, Any]:
     """Validate and normalise an existing manifest written by kbc or kbagent.
+
+    ``gitops`` turns code-first mode on (#1065), with git-branching, which it
+    needs; neither is ever turned off here.
 
     Idempotent: loads the manifest, confirms project_id matches the alias,
     then saves it back through kbagent's serialiser (fills missing optional
@@ -131,6 +135,8 @@ def adopt_existing_manifest(
         existing.sync_workspaces = sync_workspaces
     if sync_snapshots is not None:
         existing.sync_snapshots = sync_snapshots
+    if gitops:
+        enable_gitops(existing, project_root)
     save_manifest(project_root, existing)
 
     return {
@@ -142,8 +148,21 @@ def adopt_existing_manifest(
         "default_branch": existing.git_branching.default_branch,
         "sync_workspaces": existing.sync_workspaces,
         "sync_snapshots": existing.sync_snapshots,
+        "gitops": existing.gitops,
         "files_created": [],
     }
+
+
+def enable_gitops(manifest: Any, project_root: Path) -> None:
+    """Turn on ``gitops`` and git-branching in *manifest* (a git repo is required)."""
+    from ..sync.git_utils import get_default_branch, is_git_repo
+
+    if not manifest.git_branching.enabled:
+        if not is_git_repo(project_root):
+            raise ConfigError("Git repository not found. Initialize git first: git init")
+        manifest.git_branching.enabled = True
+        manifest.git_branching.default_branch = get_default_branch(project_root)
+    manifest.gitops = True
 
 
 def init_missing_tree(service: SyncService, alias: str, project_root: Path) -> None:

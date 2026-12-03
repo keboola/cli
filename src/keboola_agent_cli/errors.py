@@ -136,6 +136,10 @@ class ErrorCode(StrEnum):
     CONFIG_SCHEMA_INVALID = "CONFIG_SCHEMA_INVALID"
     INVALID_SCHEDULE = "INVALID_SCHEDULE"
     SCHEMA_UNAVAILABLE = "SCHEMA_UNAVAILABLE"
+    # `kbagent change` refused because of the git state (#1065).
+    CHANGE_REFUSED = "CHANGE_REFUSED"
+    # A git or gh command that `kbagent change` ran failed (#1065).
+    GIT_COMMAND_FAILED = "GIT_COMMAND_FAILED"
 
     # Encryption
     ENCRYPTION_FAILED = "ENCRYPTION_FAILED"
@@ -536,6 +540,8 @@ ERROR_CODE_TABLE: dict[str, ErrorClass] = {
     ErrorCode.CONFIG_SCHEMA_INVALID: ErrorClass("validation", 1),
     ErrorCode.INVALID_SCHEDULE: ErrorClass("validation", 1),
     ErrorCode.SCHEMA_UNAVAILABLE: ErrorClass("validation", 1),
+    ErrorCode.CHANGE_REFUSED: ErrorClass("conflict", 1),
+    ErrorCode.GIT_COMMAND_FAILED: ErrorClass("api", 1),
     # Encryption
     ErrorCode.ENCRYPTION_FAILED: ErrorClass("api", 1),
     # Job / queue: local --timeout elapsed and the remote job was cancelled.

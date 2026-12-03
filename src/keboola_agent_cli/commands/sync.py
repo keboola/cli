@@ -149,6 +149,11 @@ def sync_init(
         "and tokens under snapshots/ (never pushed). Omitted with --adopt-existing: "
         "keep the manifest's value.",
     ),
+    gitops: bool = typer.Option(
+        False,
+        "--gitops",
+        help="Code-first mode: writes go through 'kbagent change' (implies --git-branching).",
+    ),
 ) -> None:
     """Initialize a sync working directory for a Keboola project.
 
@@ -170,6 +175,11 @@ def sync_init(
     change made outside git shows up as a git diff. Push never applies them.
     With --adopt-existing, --with-snapshots / --no-with-snapshots turn the key
     on or off; leaving both out keeps it.
+
+    Use --gitops for code-first mode: the governed write commands then write
+    this tree inside a 'kbagent change', and Keboola gets the change through
+    a reviewed pull request and 'sync push'. With --adopt-existing it turns
+    gitops (and git-branching) on in an existing manifest.
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "sync_service")
@@ -183,6 +193,7 @@ def sync_init(
             adopt_existing=adopt_existing,
             sync_workspaces=with_workspaces,
             sync_snapshots=with_snapshots,
+            gitops=gitops,
         )
     except ConfigError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
@@ -215,6 +226,10 @@ def sync_init(
             )
         if result.get("sync_snapshots"):
             formatter.console.print("  Snapshots: enabled (state/, read-only)")
+        if result.get("gitops"):
+            formatter.console.print(
+                "  Code-first (gitops): on -- start with 'kbagent change create'"
+            )
         for f in result["files_created"]:
             formatter.console.print(f"  Created: {f}")
 

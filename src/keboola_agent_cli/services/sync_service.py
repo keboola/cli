@@ -372,6 +372,7 @@ class SyncService(BaseService):
         adopt_existing: bool = False,
         sync_workspaces: bool | None = None,
         sync_snapshots: bool | None = None,
+        gitops: bool = False,
     ) -> dict[str, Any]:
         """Initialize a sync working directory for a project.
 
@@ -391,6 +392,9 @@ class SyncService(BaseService):
                 then writes read-only snapshots under ``snapshots/``.
             For both, on ``adopt_existing`` ``None`` keeps the manifest's value
             and ``True`` / ``False`` turn the key on / off (spec A7).
+            gitops: Set the manifest key ``gitops`` (code-first mode, #1065)
+                and enable git-branching. On ``adopt_existing`` it only turns
+                them on, never off.
 
         Returns:
             Dict with initialization stats and created file paths.
@@ -410,7 +414,7 @@ class SyncService(BaseService):
         if manifest_path.exists():
             if adopt_existing:
                 return adopt_existing_manifest(
-                    self, alias, project_root, project, sync_workspaces, sync_snapshots
+                    self, alias, project_root, project, sync_workspaces, sync_snapshots, gitops
                 )
             raise FileExistsError(
                 f"Manifest already exists at {manifest_path}. "
@@ -431,7 +435,8 @@ class SyncService(BaseService):
         default_branch_id = find_default_branch_id(branches)
         default_branch_name = "main"
 
-        # Git branching setup
+        # Git branching setup (code-first mode needs it)
+        git_branching = git_branching or gitops
         git_branching_config = ManifestGitBranching(enabled=False)
         if git_branching:
             if not is_git_repo(project_root):
@@ -451,6 +456,7 @@ class SyncService(BaseService):
             naming=ManifestNaming(),
             syncWorkspaces=bool(sync_workspaces),
             syncSnapshots=bool(sync_snapshots),
+            gitops=gitops,
             branches=[
                 ManifestBranch(
                     id=default_branch_id,
@@ -494,6 +500,7 @@ class SyncService(BaseService):
             "default_branch": default_branch_name,
             "sync_workspaces": bool(sync_workspaces),
             "sync_snapshots": bool(sync_snapshots),
+            "gitops": gitops,
             "files_created": created_files,
         }
 

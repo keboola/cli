@@ -15536,3 +15536,79 @@ class TestE2EMergeRequestLifecycle:
         # The backend deletes the source branch asynchronously; nothing to assert
         # about its existence at this instant (the RFC's wording rule exists for
         # exactly this reason).
+
+
+# ---------------------------------------------------------------------------
+# Code-first change lifecycle (#1065)
+# ---------------------------------------------------------------------------
+
+
+@skip_without_credentials
+@pytest.mark.e2e
+class TestE2ECodeFirstChange:
+    """`sync init --gitops`, `change create/status/finish/abort` and the governed refusal.
+
+    Nothing is written to Keboola: the change is pushed to a local bare
+    `origin`, `finish` runs with --no-pr, and the governed `config update`
+    on the base branch is refused before any API write.
+    """
+
+    @pytest.fixture(autouse=True)
+    def setup(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        token = os.environ[ENV_TOKEN]
+        raw_url = os.environ.get(ENV_URL, "connection.keboola.com")
+        url = raw_url if raw_url.startswith("https://") else f"https://{raw_url}"
+        self.alias = f"{RUN_ID}-gitops"
+        self.config_dir = tmp_path / "config"
+        self.config_dir.mkdir()
+        self.repo = tmp_path / "repo"
+        self.repo.mkdir()
+        origin = tmp_path / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+        added = _invoke(
+            self.config_dir,
+            ["--json", "project", "add", "--alias", self.alias, "--url", url, "--token", token],
+        )
+        assert added.exit_code == 0, added.output
+        _git(self.repo, "init", "-q", "-b", "main")
+        _git(self.repo, "config", "user.email", "e2e@test.local")
+        _git(self.repo, "config", "user.name", "E2E Test")
+        _git(self.repo, "remote", "add", "origin", str(origin))
+        monkeypatch.chdir(self.repo)
+
+    def _run_ok(self, *args: str) -> dict[str, Any]:
+        return _json_ok(_invoke(self.config_dir, ["--json", *args]))["data"]
+
+    def test_change_lifecycle(self) -> None:
+        _step(1, "sync init --gitops")
+        init = self._run_ok("sync", "init", "--project", self.alias, "--gitops")
+        assert init["gitops"] is True
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "init")
+
+        _step(2, "governed write refused on the base branch")
+        refused = _invoke(
+            self.config_dir,
+            ["--json", "config", "update", "--project", self.alias,
+             "--component-id", "keboola.flow", "--config-id", "0", "--name", "x"],
+        )  # fmt: skip
+        assert refused.exit_code == 2
+        assert _json(refused)["error"]["code"] == "USAGE_ERROR"
+
+        _step(3, "change create / status")
+        started = self._run_ok("change", "create", f"{RUN_ID} e2e change")
+        assert self._run_ok("change", "detail")["open"] is True
+        note = self.repo / "main" / "e2e-note" / "_config.yml"
+        note.parent.mkdir(parents=True)
+        note.write_text("version: 2\nname: note\n", encoding="utf-8")
+
+        _step(4, "change finish --no-pr (twice: idempotent)")
+        finished = self._run_ok("change", "finish", "--no-pr")
+        assert finished["committed"] is True
+        assert self._run_ok("change", "finish", "--no-pr")["committed"] is False
+        assert _git(self.repo, "ls-remote", "origin", started["branch"])
+
+        _step(5, "change delete")
+        aborted = self._run_ok("change", "delete", "--yes")
+        assert aborted["remote_branch_kept"] is True
+        assert _git(self.repo, "branch", "--show-current") == "main"
