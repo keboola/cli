@@ -155,7 +155,8 @@ class TestOwnersCheckStep:
         wf = _render("check")
         step = _step(wf, "Check CODEOWNERS")
         assert step in wf["jobs"]["check"]["steps"]
-        assert "permissions" not in wf["jobs"]["check"]
+        # Read-only: W15 only adds pull-requests: read (the open Drift PRs).
+        assert wf["jobs"]["check"]["permissions"] == {"contents": "read", "pull-requests": "read"}
         # It fails the check (no continue-on-error), but only when OWNERS.yml exists.
         assert "continue-on-error" not in step
         assert 'if [ -f "$SYNC_DIR/OWNERS.yml" ]' in step["run"]

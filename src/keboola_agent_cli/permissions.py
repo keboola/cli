@@ -447,6 +447,14 @@ OPERATION_REGISTRY: dict[str, str] = {
     "sync.drift": "read",
     "sync.reconcile": "destructive",
     "sync.drift-merge": "read",
+    # Apply receipts (#1065, W14): `receipt prs` reads git and gh; `receipt
+    # finalize` writes a local receipt file only, but is write-class so
+    # --deny-writes stops it; `recover` writes the local manifest and the
+    # apply record (branch metadata) in Keboola.
+    "sync.receipt": "read",
+    "sync.receipt.prs": "read",
+    "sync.receipt.finalize": "write",
+    "sync.recover": "write",
     # Leadership visibility and ownership (#1065, W21/W25): GitHub labels, the
     # digest issue and the CODEOWNERS file only -- never Keboola, so `read`.
     "sync.pr-labels": "read",

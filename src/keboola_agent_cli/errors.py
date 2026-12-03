@@ -148,6 +148,12 @@ class ErrorCode(StrEnum):
     GH_UNAVAILABLE = "GH_UNAVAILABLE"
     # A new keboola.scheduler config for a flow the project already schedules.
     DUPLICATE_SCHEDULE = "DUPLICATE_SCHEDULE"
+    # Code-first apply integrity (#1065, W14/W15): the last apply's state did not
+    # reach git; a change touches a config an open Drift PR holds; a touched
+    # config changed in Keboola since the tree's baseline.
+    APPLY_RECOVERY_REQUIRED = "APPLY_RECOVERY_REQUIRED"
+    OVERLAPS_OPEN_DRIFT = "OVERLAPS_OPEN_DRIFT"
+    REMOTE_CHANGED_SINCE_BASE = "REMOTE_CHANGED_SINCE_BASE"
     # `sync preview` / `preview-delete` (#1065 W24): the PR's preview dev branch
     # still has jobs running, so kbagent neither deletes nor recreates it.
     PREVIEW_BRANCH_BUSY = "PREVIEW_BRANCH_BUSY"
@@ -559,6 +565,9 @@ ERROR_CODE_TABLE: dict[str, ErrorClass] = {
     ErrorCode.CODE_FIRST_PROJECT: ErrorClass("conflict", 1),
     ErrorCode.GH_UNAVAILABLE: ErrorClass("configuration", 5),
     ErrorCode.DUPLICATE_SCHEDULE: ErrorClass("validation", 1),
+    ErrorCode.APPLY_RECOVERY_REQUIRED: ErrorClass("conflict", 1),
+    ErrorCode.OVERLAPS_OPEN_DRIFT: ErrorClass("conflict", 1),
+    ErrorCode.REMOTE_CHANGED_SINCE_BASE: ErrorClass("conflict", 1),
     ErrorCode.PREVIEW_BRANCH_BUSY: ErrorClass("conflict", 1),
     ErrorCode.PREVIEW_BRANCH_FOREIGN: ErrorClass("conflict", 1),
     # Encryption

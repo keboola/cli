@@ -9,9 +9,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ._drift_model import DriftChange, parse_time, split_key
+
+if TYPE_CHECKING:
+    from ._sync_apply_record import AppliedVersions
 
 # Change descriptions of the versions the code-first workflows write (`sync ci-init`
 # templates, sync/ci_templates.py, #1067): the apply workflow sends
@@ -19,7 +22,8 @@ from ._drift_model import DriftChange, parse_time, split_key
 # manual deletions workflow `deletions approved by <actor> in run <url>`. Such a
 # version came from git, so it is not drift. Both workflows commit back, so the
 # last-commit cutoff is the primary rule; the prefixes catch what it misses.
-APPLY_DESCRIPTION = re.compile(r"^PR #\d+\b")
+# An apply that includes several merged PRs writes `PRs #41, #42 <sha> by ...` (W14).
+APPLY_DESCRIPTION = re.compile(r"^PRs? #\d+\b")
 DELETIONS_DESCRIPTION_PREFIX = "deletions approved by "
 # `sync reconcile` writes these (``_drift_reconcile.reconcile_note``): a rejected
 # Drift PR puts the base branch back, which is git's state, not drift.
@@ -30,10 +34,17 @@ DRIFT_REJECTED_PREFIX = "Drift rejected: "
 _LOCAL_CHANGES = frozenset({"modified", "added", "deleted", "conflict"})
 
 
-def git_originated(description: Any) -> bool:
-    """True for a change description a code-first workflow writes (not drift)."""
+def git_originated(description: Any, legacy: bool = True) -> bool:
+    """True for a change description a code-first workflow writes (not drift).
+
+    With *legacy* off (a tree with apply receipts, W14) the apply form
+    ``PR #N ...`` no longer counts: anyone can type it in the UI, and the
+    receipts name the versions an apply wrote (:func:`pick_versions`).
+    """
     text = str(description or "").lstrip()
-    return bool(APPLY_DESCRIPTION.match(text)) or text.startswith(
+    if legacy and APPLY_DESCRIPTION.match(text):
+        return True
+    return text.startswith(
         (DELETIONS_DESCRIPTION_PREFIX, DRIFT_REJECTED_PREFIX, RECONCILE_DESCRIPTION)
     )
 
@@ -127,12 +138,18 @@ def as_int(value: Any) -> int | None:
 
 
 def pick_versions(
-    history: list[dict[str, Any]], recorded: int | None, since: datetime | None
+    history: list[dict[str, Any]],
+    recorded: int | None,
+    since: datetime | None,
+    applied: AppliedVersions | None = None,
+    key: str = "",
 ) -> VersionPick:
     """Versions newer than the open PR's ``recorded`` one, else than git's last commit ``since``.
 
     With neither cutoff only the newest version is considered. Versions a
-    code-first workflow wrote are never drift.
+    code-first workflow wrote are never drift: with apply receipts
+    (*applied* active) exactly the ``(key, version)`` pairs they record (NB-7),
+    without them the legacy ``PR #N`` change description.
     """
     candidates: list[dict[str, Any]] = []
     for version in history:
@@ -147,7 +164,14 @@ def pick_versions(
         elif candidates:
             break
         candidates.append(version)
-    picked = [v for v in candidates if not git_originated(v.get("changeDescription"))]
+    legacy = applied is None or not applied.active
+
+    def from_git(version: dict[str, Any]) -> bool:
+        if applied is not None and applied.holds(key, version.get("version")):
+            return True
+        return git_originated(version.get("changeDescription"), legacy)
+
+    picked = [v for v in candidates if not from_git(v)]
     return VersionPick(
         picked=picked,
         git_only=bool(candidates) and not picked,

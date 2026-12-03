@@ -174,6 +174,10 @@ def print_plan(formatter: Any, result: dict[str, Any]) -> None:
         out.print(f"\nImpact ({IMPACT_NOTE}):", markup=False)
         for line in impact:
             out.print(f"  {line}", markup=False)
+    for skipped in result.get("skipped_checks", []):
+        formatter.err_console.print(
+            f"Not checked ({skipped['reason']}): {skipped['check']}", style="dim", markup=False
+        )
     print_ownership(out, result, change_label)
     for warning in result.get("warnings", []):
         formatter.warning(escape(warning["message"]), code=warning.get("code", "WARNING"))
@@ -249,5 +253,12 @@ def plan_markdown(result: dict[str, Any]) -> str:
     if result.get("warnings"):
         lines += ["#### Warnings", ""]
         lines += [f"- {_cell(w.get('message', ''))}" for w in result["warnings"]]
+        lines.append("")
+    if result.get("skipped_checks"):
+        lines += ["#### Not checked", ""]
+        lines += [
+            f"- {_code(s.get('check', ''))}: {_cell(s.get('reason', ''))}"
+            for s in result["skipped_checks"]
+        ]
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"

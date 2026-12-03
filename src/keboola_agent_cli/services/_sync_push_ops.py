@@ -124,6 +124,11 @@ class PushPlan:
         if self.skipped:
             report["skipped"] = len(self.skipped)
             report["skipped_reason"] = SKIPPED_REASON
+            # Local edits push holds back because Keboola changed them too: an
+            # apply receipt is `partial` then, so the PR is named again (#1065).
+            conflicts = sum(1 for c in self.skipped if c.get("change_type") == "conflict")
+            if conflicts:
+                report["skipped_conflicts"] = conflicts
         # Each local delete push refuses, with its own reason and next step (D4).
         refused = [
             {
@@ -1212,3 +1217,34 @@ def push_create(
         pending_refs=remap.pending_refs(component_id, original) if remap is not None else [],
         recovered=planned is not None and planned.existing is not None,
     )
+
+
+def record_push_error(
+    errors: list[dict[str, str]],
+    change_type: str,
+    component_id: str,
+    config_id: str,
+    exc: Exception,
+) -> None:
+    """Log a non-fatal per-change push failure and accumulate it (``SyncService._record_push_error``).
+
+    Callers must re-raise fail-closed encryption errors
+    (:data:`ErrorCode.ENCRYPTION_FAILED`) *before* delegating here so a
+    partial push never silently drops a secret-bearing change.
+    """
+    logger.warning(
+        "Failed to push %s %s/%s: %s",
+        change_type,
+        component_id,
+        config_id,
+        exc,
+    )
+    record: dict[str, str] = {
+        "change_type": change_type,
+        "component_id": component_id,
+        "config_id": config_id,
+        "message": str(exc),
+    }
+    if isinstance(exc, KeboolaApiError) and exc.error_code:
+        record["error_code"] = str(exc.error_code)
+    errors.append(record)

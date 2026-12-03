@@ -11,6 +11,7 @@ import dataclasses
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +28,7 @@ from keboola_agent_cli.services import sync_ci_service
 from keboola_agent_cli.services.sync_ci_service import ci_init
 from keboola_agent_cli.sync.ci_templates import (
     PLAN_MARKER,
+    RECEIPT_SUMMARY_JQ,
     TRUNCATE_PLAN_PY,
     WORKFLOWS,
     CiTemplateParams,
@@ -157,7 +159,8 @@ class TestCheckWorkflow:
         wf = _render("check")
         # Read-only by default; only the publish job (comment, labels) may write.
         assert wf["permissions"] == {"contents": "read"}
-        assert "permissions" not in wf["jobs"]["check"]
+        # Read-only: W15 only adds pull-requests: read (the open Drift PRs).
+        assert wf["jobs"]["check"]["permissions"] == {"contents": "read", "pull-requests": "read"}
         assert wf["jobs"]["publish"]["permissions"] == {
             "contents": "read",
             "issues": "write",
@@ -279,6 +282,8 @@ class TestCheckWorkflow:
         assert wf["permissions"] == {"contents": "read"}
         # The publish job keeps its write permissions for the PR labels (W21).
         assert wf["jobs"]["publish"]["permissions"]["pull-requests"] == "write"
+        # W15: the read-only check job lists the open Drift PRs.
+        assert wf["jobs"]["check"]["permissions"] == {"contents": "read", "pull-requests": "read"}
         assert "Post the plan comment" not in _names(wf)
         summary = _step(wf, "Write the plan to the job summary")
         assert "GITHUB_STEP_SUMMARY" in summary["run"]
@@ -357,8 +362,11 @@ class TestApplyWorkflow:
         assert push["env"]["CHANGE_DESCRIPTION"] == "${{ steps.pr.outputs.description }}"
         assert "${{" not in push["run"]
         assert "allow-delete" not in yaml.safe_dump(wf)
-        pr = _step(wf, "Find the merged pull request")
-        assert "commits/${GITHUB_SHA}/pulls" in pr["run"]
+        pr = _step(wf, "Find the merged pull requests")
+        assert "kbagent --json sync receipt prs" in pr["run"]
+        assert "${{" not in pr["run"]
+        assert push["env"]["INCLUDED_PRS"] == "${{ steps.pr.outputs.included }}"
+        assert "$INCLUDED_PRS" in push["run"]
 
     def test_skipped_deletions_go_to_the_job_summary(self) -> None:
         wf = _render("apply")
@@ -405,6 +413,83 @@ class TestApplyWorkflow:
         keep = _step(wf, "Keep the state that could not be pushed")
         assert keep["if"] == "${{ failure() }}"
         assert keep["uses"] == "actions/upload-artifact@v4"
+
+
+def _job_names(workflow: dict[str, Any], name: str) -> list[str]:
+    """Step names of the job that has step *name* (drift-reject has two jobs)."""
+    for job in workflow["jobs"].values():
+        names = [str(step.get("name") or "") for step in job["steps"]]
+        if name in names:
+            return names
+    raise AssertionError(f"no job has step {name!r}")
+
+
+def _job_step(workflow: dict[str, Any], name: str) -> dict[str, Any]:
+    for job in workflow["jobs"].values():
+        for step in job["steps"]:
+            if step.get("name") == name:
+                return step
+    raise AssertionError(f"no step {name!r}")
+
+
+class TestApplyReceiptSteps:
+    """W14: every apply names its PRs, records state_persisted and keeps its receipt."""
+
+    def test_apply_reads_the_full_history(self) -> None:
+        checkout = _job(_render("apply"))["steps"][0]
+        assert checkout["with"]["fetch-depth"] == 0
+
+    @pytest.mark.parametrize("name", ["apply", "apply-deletions", "drift-reject"])
+    def test_commit_back_sets_state_persisted_around_the_push(self, name: str) -> None:
+        run = _job_step(_render(name), "Commit back the pushed state")["run"]
+        lines = [ln.strip() for ln in run.splitlines()]
+        persisted = lines.index("finalize --persisted")
+        assert persisted < lines.index('xargs -0 git add -A -- < "$rewritten"')
+        patch_line = next(i for i, ln in enumerate(lines) if "format-patch" in ln)
+        assert patch_line < lines.index("finalize --not-persisted")
+        # Only this run's receipt (changed after the marker file), never an older one.
+        assert '-newer "$before"' in run
+
+    @pytest.mark.parametrize("name", ["apply", "apply-deletions", "drift-reject"])
+    def test_receipt_goes_to_the_summary_and_an_artifact(self, name: str) -> None:
+        wf = _render(name)
+        names = _job_names(wf, "Show the apply receipt")
+        assert names.index("Commit back the pushed state") < names.index("Show the apply receipt")
+        show = _job_step(wf, "Show the apply receipt")
+        assert show["if"] == "${{ always() }}"
+        assert "GITHUB_STEP_SUMMARY" in show["run"] and "GITHUB_OUTPUT" in show["run"]
+        keep = _job_step(wf, "Keep the apply receipt")
+        assert keep["uses"] == "actions/upload-artifact@v4"
+        assert keep["with"]["name"] == "kbagent-receipt"
+
+    @pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
+    def test_receipt_summary_jq_renders(self, tmp_path: Path) -> None:
+        receipt = {
+            "receipt": "20261203T100000Z-abcdef123456.json",
+            "status": "partial",
+            "source_sha": "abcdef1234567890",
+            "included_prs": [41, 42],
+            "state_persisted": True,
+            "configs": [
+                {"component_id": "c", "config_id": "1", "change_type": "modified",
+                 "version": 4, "error": ""},
+                {"component_id": "c", "config_id": "2", "change_type": "modified",
+                 "version": None, "error": "boom"},
+            ],
+        }  # fmt: skip
+        path = tmp_path / "r.json"
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+        out = subprocess.run(
+            ["jq", "-r", RECEIPT_SUMMARY_JQ, str(path)], check=True, capture_output=True, text=True
+        ).stdout
+        assert "Status: **partial**, commit abcdef123456, PRs: #41, #42" in out
+        assert "- `c/1` modified version 4" in out
+        assert "- `c/2` modified version ? -- error" in out
+
+    def test_check_steps_can_read_open_drift_prs(self) -> None:
+        wf = _render("check")
+        for name in ("Validate", "Plan"):
+            assert _step(wf, name)["env"]["GH_TOKEN"] == "${{ github.token }}"
 
 
 class TestDriftWorkflows:
