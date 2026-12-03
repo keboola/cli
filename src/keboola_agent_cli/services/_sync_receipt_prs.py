@@ -33,7 +33,7 @@ from ..constants import (
     RECEIPT_PR_VIEW_ATTEMPTS,
     RECEIPT_PR_VIEW_BACKOFF_SECONDS,
 )
-from ..errors import KeboolaApiError
+from ..errors import ErrorCode, KeboolaApiError
 from ..sync import apply_receipt as receipts
 from ._drift_github import GitHub
 
@@ -167,7 +167,12 @@ def _pr_info(
     """Author login and title of one PR, from the first source that has them."""
     info: dict[str, Any] = {"number": number, "login": "", "title": "", "source": "none"}
     error = ""
-    for attempt in range(RECEIPT_PR_VIEW_ATTEMPTS):
+    # Once gh failed for one PR, the others get one try: a coalesced apply of
+    # many PRs must not wait out the back-off for each of them.
+    attempts = (
+        1 if any(w["code"] == "GH_UNAVAILABLE" for w in warnings) else RECEIPT_PR_VIEW_ATTEMPTS
+    )
+    for attempt in range(attempts):
         if attempt:
             sleep(RECEIPT_PR_VIEW_BACKOFF_SECONDS * attempt)
         try:
@@ -175,6 +180,8 @@ def _pr_info(
             data = json.loads(out or "{}")
         except (KeboolaApiError, ValueError) as exc:
             error = getattr(exc, "message", None) or str(exc)
+            if getattr(exc, "error_code", None) == ErrorCode.GH_UNAVAILABLE:
+                break  # not installed or not signed in: a retry cannot help
             continue
         _fill(info, _login_of(data.get("author")) if isinstance(data, dict) else "", data)
         if info["login"] and info["title"]:

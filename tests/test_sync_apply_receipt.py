@@ -711,6 +711,16 @@ class TestIncludedPrs:
         assert result["warnings"] == []
         assert len(_no_sleep) == 2
 
+    def test_signed_out_gh_is_not_retried(self, repo: Path, _no_sleep: list[float]) -> None:
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "Merge pull request #41 from a/x")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "Fix orders (#42)")
+        gh = FakeGh(fail=True)
+        SyncReceiptService(ConfigStore(config_dir=repo / "cfg"), runner=gh).included_prs(
+            repo / "kbc"
+        )
+        assert _no_sleep == []
+        assert len([c for c in gh.calls if c[1] == "pr"]) == 2  # one try per PR
+
     def test_empty_gh_answer_falls_back_to_the_github_api(self, repo: Path) -> None:
         _git(repo, "commit", "-q", "--allow-empty", "-m", "Merge pull request #18 from x/y")
         head = _git(repo, "rev-parse", "HEAD")

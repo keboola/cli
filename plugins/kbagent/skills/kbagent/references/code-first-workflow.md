@@ -642,7 +642,9 @@ each id, finds the object and tracks it instead of creating it. *(since vNEXT)* 
 `change_type: "added"` and gets `pending_create_id`, `sync plan` gives it `action: "adopt"`
 (`= ADOPT`, `summary.adopt`), the config with that id is no longer listed in `remote_only`, and
 the push counts it in `adopted`, not `created` (its `pushed_details[]` entry and receipt item
-carry the real `config_id`, `adopted: true` and the version). After a killed run or an unknown
+carry the real `config_id`, `adopted: true` and the version). The plan reads only the local
+record: if the object with that id is not in Keboola (a POST that never landed), the push
+creates it under that id and counts it in `created`. After a killed run or an unknown
 outcome the creates are not all listed: recover matches the change's new folders (and new rows) by
 name among the objects created since the run started, minus a 10-minute clock margin (Keboola's
 `created` has second precision and comes from the server's clock). This is a heuristic and says so.
