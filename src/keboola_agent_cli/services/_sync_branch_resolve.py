@@ -19,8 +19,17 @@ def resolve_sync_branch_id(
     manifest: Manifest,
     project_root: Path,
     branch_override: int | None = None,
+    *,
+    unlinked_production: bool = False,
 ) -> int | None:
-    """The branch id of a sync command; see ``SyncService._resolve_branch_id``."""
+    """The branch id of a sync command; see ``SyncService._resolve_branch_id``.
+
+    ``unlinked_production``: in a code-first tree (``gitops: true``) a git
+    branch without a dev-branch link targets production, like a ``kbagent
+    change`` branch. ``sync plan`` and ``sync validate`` pass it, so a pull
+    request branch made with plain git (one that adds ``OWNERS.yml``, say) can
+    be planned; pull and push keep refusing such a branch.
+    """
     from ..effective_branch import record_branch, resolve_branch
     from ..sync.branch_mapping import load_branch_mapping
     from ..sync.code_first import is_change_branch
@@ -38,8 +47,10 @@ def resolve_sync_branch_id(
             default_branch = manifest.git_branching.default_branch
             # A `kbagent change` branch of a code-first tree without a
             # dev-branch link works on production, like the governed writes.
-            is_default = git_branch == default_branch or is_change_branch(
-                manifest, project_root, git_branch
+            is_default = (
+                git_branch == default_branch
+                or (unlinked_production and manifest.gitops)
+                or is_change_branch(manifest, project_root, git_branch)
             )
             try:
                 mapping = load_branch_mapping(project_root)

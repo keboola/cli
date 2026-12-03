@@ -174,7 +174,9 @@ class SyncCheckService(BaseService):
             else:
                 found = overlap_ops.drift_overlaps(project_root, manifest, touched, self._runner)
                 try:
-                    diff = self._sync.diff(alias, project_root, branch_override=branch_override)
+                    diff = self._sync.diff(
+                        alias, project_root, branch_override, unlinked_production=True
+                    )
                 except KeboolaApiError as exc:  # never a crash of the PR check (NB-6)
                     overlap_ops.not_checked(
                         overlap_ops.CHECK_REMOTE_CHANGED,
@@ -224,7 +226,7 @@ class SyncCheckService(BaseService):
         """
         if alias is not None:
             branch_id = self._sync._resolve_branch_id(
-                alias, manifest, project_root, branch_override
+                alias, manifest, project_root, branch_override, unlinked_production=True
             )
             return TreeChoice(branch_id, f"project '{alias}'")
         if branch_override is not None:
@@ -300,10 +302,12 @@ class SyncCheckService(BaseService):
         the two steps ``sync push --dry-run`` takes -- so plan never disagrees
         with push. Nothing is written.
         """
-        diff = self._sync.diff(alias, project_root, branch_override=branch_override)
+        diff = self._sync.diff(alias, project_root, branch_override, unlinked_production=True)
         planned = push_ops.plan_push(diff["changes"], force=False)
         manifest = load_manifest(project_root)
-        branch_id = self._sync._resolve_branch_id(alias, manifest, project_root, branch_override)
+        branch_id = self._sync._resolve_branch_id(
+            alias, manifest, project_root, branch_override, unlinked_production=True
+        )
         shown = push_ops.add_select_skips(
             self._sync, manifest, project_root, branch_id, planned.changes, {}
         )

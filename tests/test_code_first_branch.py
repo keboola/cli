@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -73,3 +74,87 @@ def test_unknown_dev_branch_id_still_warns(
     with caplog.at_level(logging.WARNING):
         assert branch_tree_path(manifest, 4242) == "main"
     assert "Branch ID 4242 not found in manifest" in caplog.text
+
+
+# v5 E2E O4: `sync plan` / `sync validate` on a plain git branch of a code-first
+# tree (a PR made without `kbagent change`, e.g. one adding OWNERS.yml) target
+# production; pull and push keep refusing it, and so does a non-gitops tree.
+
+
+def test_plain_branch_is_production_for_plan_and_validate(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    git(repo, "checkout", "-q", "-b", "e2e-v5-owners")
+    service = _service(tmp_path)
+    manifest = load_manifest(repo)
+    assert service._resolve_branch_id("demo", manifest, repo, unlinked_production=True) is None
+    with pytest.raises(ConfigError, match="is not linked to a Keboola branch"):
+        service._resolve_branch_id("demo", manifest, repo)
+
+
+def test_plain_branch_without_gitops_stays_refused_for_plan(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path, gitops=False)
+    git(repo, "checkout", "-q", "-b", "feature")
+    with pytest.raises(ConfigError, match="is not linked to a Keboola branch"):
+        _service(tmp_path)._resolve_branch_id(
+            "demo", load_manifest(repo), repo, unlinked_production=True
+        )
+
+
+def test_plain_branch_with_a_dev_link_keeps_its_link(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    git(repo, "checkout", "-q", "-b", "linked")
+    (repo / ".keboola" / "branch-mapping.json").write_text(
+        json.dumps({"version": 1, "mappings": {"linked": {"id": 4242, "name": "Dev"}}}),
+        encoding="utf-8",
+    )
+    resolved = _service(tmp_path)._resolve_branch_id(
+        "demo", load_manifest(repo), repo, unlinked_production=True
+    )
+    assert resolved == 4242
+
+
+def _plan_tree(tmp_path: Path, *, gitops: bool) -> Any:
+    from keboola_agent_cli.sync.manifest import save_manifest
+
+    from .test_sync_check import Tree
+
+    tree = Tree(tmp_path)
+    manifest = load_manifest(tree.root)
+    manifest.gitops = gitops
+    manifest.git_branching.enabled = True
+    save_manifest(tree.root, manifest)
+    git(tree.root, "init", "-q", "-b", "main")
+    git(tree.root, "config", "user.email", "tester@example.com")
+    git(tree.root, "config", "user.name", "Tester")
+    git(tree.root, "add", "-A")
+    git(tree.root, "commit", "-q", "-m", "pull")
+    git(tree.root, "checkout", "-q", "-b", "e2e-v5-owners")
+    return tree
+
+
+def _checker(tree: Any) -> Any:
+    from .test_sync_overlap import FakeGh
+
+    checker = tree.checker()
+    checker._runner = FakeGh()  # never the real gh
+    return checker
+
+
+def test_sync_plan_on_a_plain_branch_of_a_gitops_tree(tmp_path: Path) -> None:
+    tree = _plan_tree(tmp_path, gitops=True)
+    result = _checker(tree).plan("prod", tree.root)
+    assert result["changes"] == []
+    assert tree.client.list_components_with_configs.call_args.kwargs["branch_id"] is None
+
+
+def test_sync_validate_on_a_plain_branch_of_a_gitops_tree(tmp_path: Path) -> None:
+    tree = _plan_tree(tmp_path, gitops=True)
+    # Without the fix this raises "not linked to a Keboola branch".
+    result = _checker(tree).validate(tree.root, alias="prod")
+    assert "summary" in result
+
+
+def test_sync_plan_on_a_plain_branch_without_gitops_is_refused(tmp_path: Path) -> None:
+    tree = _plan_tree(tmp_path, gitops=False)
+    with pytest.raises(ConfigError, match="is not linked to a Keboola branch"):
+        _checker(tree).plan("prod", tree.root)

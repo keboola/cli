@@ -983,6 +983,8 @@ class SyncService(BaseService):
         alias: str,
         project_root: Path,
         branch_override: int | None = None,
+        *,
+        unlinked_production: bool = False,
     ) -> dict[str, Any]:
         """Compare local configs against the remote API state.
 
@@ -1003,7 +1005,11 @@ class SyncService(BaseService):
         manifest = load_project_manifest(self, alias, project, project_root)
 
         branch_id = self._resolve_branch_id(
-            alias, manifest, project_root, branch_override=branch_override
+            alias,
+            manifest,
+            project_root,
+            branch_override=branch_override,
+            unlinked_production=unlinked_production,
         )
 
         # Fetch remote state
@@ -1971,6 +1977,8 @@ class SyncService(BaseService):
         manifest: "Manifest",
         project_root: Path,
         branch_override: int | None = None,
+        *,
+        unlinked_production: bool = False,
     ) -> int | None:
         """Resolve the Keboola branch ID for sync operations.
 
@@ -1987,9 +1995,17 @@ class SyncService(BaseService):
         if ``branch-mapping.json`` is missing or has no entry for it. This
         guarantees there is always a recovery path when the mapping file is
         lost (issue #267, Bug E).
+
+        ``unlinked_production`` (``sync plan`` / ``validate``): in a code-first
+        tree an unlinked git branch targets production too, like a change branch.
         """
         return resolve_sync_branch_id(
-            self._config_store, alias, manifest, project_root, branch_override
+            self._config_store,
+            alias,
+            manifest,
+            project_root,
+            branch_override,
+            unlinked_production=unlinked_production,
         )
 
     # ------------------------------------------------------------------
