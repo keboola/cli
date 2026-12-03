@@ -154,6 +154,8 @@ class TestCheckWorkflow:
         paths = wf["on"]["pull_request"]["paths"]
         assert "keboola/prod/**" in paths
         assert ".github/workflows/kbagent-check.yml" in paths
+        # A nested sync dir: a CODEOWNERS-only change still runs the check (#1081 Devin).
+        assert {".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"} <= set(paths)
 
     def test_permissions_and_concurrency(self) -> None:
         wf = _render("check")

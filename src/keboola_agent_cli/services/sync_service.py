@@ -1347,7 +1347,7 @@ class SyncService(BaseService):
             ),
             DiffExtras(never_fetched, orphaned, diff_warnings, bad.errors),
         )
-        mark_pending_adoptions(report, manifest, branch_id)
+        mark_pending_adoptions(report, manifest, branch_id, remote_raw)
         return with_not_governed(moves.report(report), project_root, manifest)
 
     # ------------------------------------------------------------------

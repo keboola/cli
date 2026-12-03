@@ -186,6 +186,8 @@ def _run_recorded(
     # file is what the apply workflow commits back, and a no-op apply must
     # not add a state commit. The record in Keboola is still closed as `ok`.
     noop = result.get("status") == "no_changes" and not unapplied
+    if noop:  # the record (not a file) is the start of the next apply's PR range (NB-4)
+        receipt["no_op"] = True
     path = _close(
         client,
         receipt,
@@ -238,8 +240,19 @@ def _close(
         if lost:
             receipt["unknown_creates"] = lost
             receipt["unknown_outcome"] = True
+    # Keboola's record first: the `started` file of a no-op apply is removed only
+    # when the manifest was read and the record is closed; else it stays as the
+    # evidence the record points to (#1081 review NB-3).
+    recorded = True
+    try:
+        write_record(client, compact_record(receipt))
+    except Exception as exc:
+        # The record still says `started`: the next push asks for recovery,
+        # which is the safe side.
+        logger.warning("The apply record could not be updated in Keboola: %s", exc)
+        recorded = False
     path: Path | None = None
-    if not keep_file and not receipt["created"]:
+    if not keep_file and not receipt["created"] and after is not None and recorded:
         started = receipts.receipts_dir(root) / str(receipt["receipt"])
         try:
             if started.is_file() and not started.is_symlink():
@@ -251,12 +264,6 @@ def _close(
             path = receipts.write_receipt(root, receipt)
         except (OSError, ValueError) as exc:
             logger.warning("The apply receipt could not be written: %s", exc)
-    try:
-        write_record(client, compact_record(receipt))
-    except Exception as exc:
-        # The record still says `started`: the next push asks for recovery,
-        # which is the safe side.
-        logger.warning("The apply record could not be updated in Keboola: %s", exc)
     return path
 
 

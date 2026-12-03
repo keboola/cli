@@ -222,10 +222,10 @@ These lists keep `error`, because their entries are not failed items with an err
 
 *(since vNEXT)* (#1065)
 
-- **`OWNERS.yml` and CODEOWNERS belong to a change.** `change create` / `finish` / `delete` treat `OWNERS.yml` of the sync directory and the repository's CODEOWNERS file (`.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS`) like the sync tree: the example `sync init --gitops` writes no longer makes `change create` refuse, and `change finish` commits it. `sync init --gitops` returns `next_step` saying to commit it.
-- **`sync receipt prs` falls back when `gh pr view` fails or answers empty** (3 tries, then the GitHub API, then the merge commit); `prs[].source` says where the author came from and a `PR_INFO_FALLBACK` warning names the fallback. An apply description says `by unknown` only when no source has an author.
-- **A no-op apply writes no receipt file** (`receipt.file_written: false`), so the workflow adds no state commit; Keboola's record is still closed.
-- **After `sync recover`, diff / plan / `push --dry-run` show the folder as adopted** (`pending_create_id`, plan `action: "adopt"`, `summary.adopt`), not a create; the push counts it in `adopted`, with the real `config_id` and version in `pushed_details[]` and the receipt.
+- **`OWNERS.yml` and CODEOWNERS belong to a change.** `change create` / `finish` / `delete` treat `OWNERS.yml` of the sync directory and the one CODEOWNERS file GitHub honours (first of `.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS`) like the sync tree: the example `sync init --gitops` writes no longer makes `change create` refuse, and `change finish` commits it. `sync init --gitops` returns `next_step` saying to commit it. Editing either file adds `OWNERSHIP_FILES_CHANGED` (`change finish`, `sync plan`) and a "Changes who must review" line in the PR body and plan comment: tell the user the review rules change.
+- **`sync receipt prs` takes the PR author only from GitHub's API** (`gh pr view`, then `gh api .../commits/<sha>/pulls`); the merge commit gives only the title, so `by unknown` means the API did not answer (`PR_INFO_FALLBACK`, `prs[].source`). Titles and logins are cleaned and capped.
+- **A no-op apply writes no receipt file** (`receipt.file_written: false`), so the workflow adds no state commit; Keboola's record is closed with `no_op: true` and starts the next apply's PR range.
+- **`sync push` counts a config found by its `pending_creates` id in `adopted`, not `created`** (a narrower `created`; `adopted` is a new key). Diff / plan / `push --dry-run` show it as `adopt` only when that id is in Keboola at version 1; edited since -> a `conflict` naming `sync pull`; not in Keboola -> a create.
 - **`config new` without `--push` adds no `NOT_GOVERNED`** (local files only).
 - **The CLI `CODE_FIRST_PROJECT` envelope names the project** in `error.project` (was `""`), as the REST body does.
 

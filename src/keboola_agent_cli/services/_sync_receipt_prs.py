@@ -1,21 +1,24 @@
 """``sync receipt prs``: the pull requests an apply includes and its change description.
 
 The apply workflow writes the change description of every config it pushes
-from this (``PR #N <sha> by <login>: <title>``). The author and title of each
-PR come from, in order:
+from this (``PR #N <sha> by <login>: <title>``). The author is taken ONLY from
+GitHub's API, never from git data anyone can set:
 
 1. ``gh pr view N`` -- tried a few times: right after a merge, and with a
    workflow token, it can fail or answer without an author (#1065 E2E D2,
-   where an apply wrote ``PR #18 6886439 by unknown:``);
+   where an apply wrote ``PR #18 6886439 by unknown:``). A 404, a rate limit
+   or a signed-out ``gh`` is not retried;
 2. ``gh api repos/{owner}/{repo}/commits/<sha>/pulls`` -- the PRs GitHub
-   associates with the merge commit;
-3. the merge commit itself: ``Merge pull request #N from <login>/<branch>``
-   with the PR title as its body, or a squash commit ``<title> (#N)`` whose
-   author is the PR author (a ``<id>+<login>@users.noreply.github.com``
-   address names the login, else the git author name is used).
+   associates with the merge commit (skipped once ``gh`` is unavailable);
+3. the merge commit gives the TITLE only (a merge commit's body, a squash
+   subject without ``(#N)``). Its ``from <owner>/`` part names the head
+   repository's owner and its git author fields are free text, so neither is
+   an author: the login stays empty and the description says ``unknown``.
 
-Each fallback adds a ``PR_INFO_FALLBACK`` warning, so the apply log says where
-the author came from. ``unknown`` is written only when no source has one.
+Each fallback adds a ``PR_INFO_FALLBACK`` warning and ``prs[].source`` names it.
+Every title and login is cleaned (control and bidi characters removed,
+whitespace collapsed) and capped before it reaches a description, a receipt or
+the ``prs[]`` JSON.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from __future__ import annotations
 import json
 import re
 import time
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,15 +41,20 @@ from ..errors import ErrorCode, KeboolaApiError
 from ..sync import apply_receipt as receipts
 from ._drift_github import GitHub
 
-_MERGE_PR = re.compile(r"^Merge pull request #(\d+) from ([A-Za-z0-9-]+)/")
 _MERGE_PR_NUMBER = re.compile(r"^Merge pull request #(\d+)\b")
 _SQUASH_PR = re.compile(r"\(#(\d+)\)\s*$")
-_NOREPLY = re.compile(r"^(?:\d+\+)?([A-Za-z0-9-]+)@users\.noreply\.github\.com$", re.IGNORECASE)
+# `gh` answers that a retry cannot change.
+_PERMANENT = ("HTTP 404", "Not Found", "rate limit", "HTTP 403", "HTTP 429")
+TITLE_MAX_CHARS = 200
+LOGIN_MAX_CHARS = 100
 _FIELD = "\x1f"
 _RECORD = "\x1e"
 _LOG_FORMAT = "--format=%H%x1f%an%x1f%ae%x1f%s%x1f%b%x1e"
 
-_SOURCE_NAMES = {"github_api": "the GitHub API", "commit": "the merge commit"}
+_SOURCE_NAMES = {
+    "github_api": "the GitHub API",
+    "commit": "the merge commit (title only, author not verified)",
+}
 
 # Seam for tests: the pause between `gh pr view` attempts.
 sleep: Callable[[float], None] = time.sleep
@@ -86,7 +95,8 @@ def describe(short_sha: str, prs: list[dict[str, Any]], head_author: str, head_s
     Without a PR: ``Commit <sha> by <author>: <subject>``.
     """
     if not prs:
-        text = f"Commit {short_sha} by {head_author or 'unknown'}: {head_subject}"
+        author = clean(head_author, LOGIN_MAX_CHARS) or "unknown"
+        text = f"Commit {short_sha} by {author}: {clean(head_subject, TITLE_MAX_CHARS)}"
     elif len(prs) == 1:
         pr = prs[0]
         text = f"PR #{pr['number']} {short_sha} by {pr['login'] or 'unknown'}: {pr['title'][:200]}"
@@ -109,10 +119,13 @@ def _commits(gh: GitHub, revision_range: str) -> list[MergeCommit]:
     return commits
 
 
-def included_pull_requests(project_root: Path, gh: GitHub) -> dict[str, Any]:
+def included_pull_requests(
+    project_root: Path, gh: GitHub, checkpoint: str | None = None
+) -> dict[str, Any]:
     """The pull requests merged since the last ``ok`` receipt, and the change description.
 
-    The range is ``<last ok receipt's source_sha>..HEAD`` on the first-parent
+    The range is ``<last ok receipt's source_sha>..HEAD`` (or *checkpoint*,
+    the ``source_sha`` of Keboola's record, when it is a later commit) on the first-parent
     line (the merge and squash commits of the base branch). Without such a
     receipt only HEAD is read. When that commit is not in this checkout (a
     shallow clone) only HEAD is read too, with a ``RECEIPT_RANGE_UNKNOWN``
@@ -123,6 +136,8 @@ def included_pull_requests(project_root: Path, gh: GitHub) -> dict[str, Any]:
     head = gh.run(["git", "rev-parse", "HEAD"]).strip()
     last = receipts.last_successful(project_root)
     since = str(last["source_sha"]) if last else ""
+    if checkpoint and checkpoint != since and _newer(gh, checkpoint, since):
+        since = checkpoint  # a later `ok` apply that wrote no file (a no-op)
     commits: list[MergeCommit] = []
     if since and since != head:
         if gh.ok(["git", "cat-file", "-e", f"{since}^{{commit}}"]):
@@ -144,7 +159,8 @@ def included_pull_requests(project_root: Path, gh: GitHub) -> dict[str, Any]:
         number = pr_number(commit.subject)
         if number is not None and number not in by_number:
             by_number[number] = commit
-    prs = [_pr_info(gh, number, commit, warnings) for number, commit in by_number.items()]
+    state = _GhState()
+    prs = [_pr_info(gh, number, commit, warnings, state) for number, commit in by_number.items()]
     top = head_commit[0] if head_commit else MergeCommit(head, "", "", "", "")
     return {
         "since_sha": since or None,
@@ -155,23 +171,54 @@ def included_pull_requests(project_root: Path, gh: GitHub) -> dict[str, Any]:
     }
 
 
+def _newer(gh: GitHub, checkpoint: str, since: str) -> bool:
+    """True when *checkpoint* is in this checkout and descends from *since* (or there is none)."""
+    if not gh.ok(["git", "cat-file", "-e", f"{checkpoint}^{{commit}}"]):
+        return False
+    return not since or gh.ok(["git", "merge-base", "--is-ancestor", since, checkpoint])
+
+
 def _commits_head(gh: GitHub) -> list[MergeCommit]:
     out = gh.run(["git", "log", "-1", _LOG_FORMAT, "HEAD"])
     fields = out.split(_RECORD)[0].strip("\n").split(_FIELD)
     return [MergeCommit(*(f.strip() for f in fields))] if len(fields) == 5 else []
 
 
+@dataclass
+class _GhState:
+    """What earlier PRs of one run learned about ``gh``."""
+
+    unavailable: bool = False  # not installed or not signed in: no more gh calls
+    failed: bool = False  # `gh pr view` failed for an earlier PR: one try for the rest
+
+
+def clean(value: Any, cap: int) -> str:
+    """*value* as one line: control and format (bidi) characters removed, whitespace collapsed, capped."""
+    text = "".join(
+        " " if unicodedata.category(ch).startswith("C") else ch for ch in str(value or "")
+    )
+    return " ".join(text.split())[:cap]
+
+
+def _permanent(exc: Exception) -> bool:
+    if getattr(exc, "error_code", None) == ErrorCode.GH_UNAVAILABLE:
+        return True
+    details = getattr(exc, "details", None) or {}
+    stderr = f"{details.get('stderr', '')} {getattr(exc, 'message', '')}"
+    return any(marker.lower() in stderr.lower() for marker in _PERMANENT)
+
+
 def _pr_info(
-    gh: GitHub, number: int, commit: MergeCommit, warnings: list[dict[str, str]]
+    gh: GitHub,
+    number: int,
+    commit: MergeCommit,
+    warnings: list[dict[str, str]],
+    state: _GhState,
 ) -> dict[str, Any]:
     """Author login and title of one PR, from the first source that has them."""
     info: dict[str, Any] = {"number": number, "login": "", "title": "", "source": "none"}
     error = ""
-    # Once gh failed for one PR, the others get one try: a coalesced apply of
-    # many PRs must not wait out the back-off for each of them.
-    attempts = (
-        1 if any(w["code"] == "GH_UNAVAILABLE" for w in warnings) else RECEIPT_PR_VIEW_ATTEMPTS
-    )
+    attempts = 0 if state.unavailable else 1 if state.failed else RECEIPT_PR_VIEW_ATTEMPTS
     for attempt in range(attempts):
         if attempt:
             sleep(RECEIPT_PR_VIEW_BACKOFF_SECONDS * attempt)
@@ -181,43 +228,52 @@ def _pr_info(
         except (KeboolaApiError, ValueError) as exc:
             error = getattr(exc, "message", None) or str(exc)
             if getattr(exc, "error_code", None) == ErrorCode.GH_UNAVAILABLE:
-                break  # not installed or not signed in: a retry cannot help
+                state.unavailable = True
+            if _permanent(exc):
+                break
             continue
-        _fill(info, _login_of(data.get("author")) if isinstance(data, dict) else "", data)
+        if isinstance(data, dict):
+            _fill(info, _login_of(data.get("author")), data.get("title"))
         if info["login"] and info["title"]:
             info["source"] = "gh_pr_view"
             return info
         error = "gh pr view answered without an author or title"
-    if error and not any(w["code"] == "GH_UNAVAILABLE" for w in warnings):
-        warnings.append(
-            {"code": "GH_UNAVAILABLE", "message": f"PR authors and titles not read: {error}"}
-        )
+    if error:
+        state.failed = True
+        if not any(w["code"] == "GH_UNAVAILABLE" for w in warnings):
+            warnings.append(
+                {"code": "GH_UNAVAILABLE", "message": f"PR authors and titles not read: {error}"}
+            )
     used: list[str] = []
-    for source, reader in (("github_api", _from_api), ("commit", _from_commit)):
+    readers = (("github_api", _from_api), ("commit", _from_commit))
+    for source, reader in readers:
         if info["login"] and info["title"]:
             break
+        if source == "github_api" and state.unavailable:
+            continue
         login, title = reader(gh, number, commit)
         if (login and not info["login"]) or (title and not info["title"]):
             used.append(source)
-        _fill(info, login, {"title": title})
+        _fill(info, login, title)
     if used:
         info["source"] = "+".join(used)
         warnings.append(
             {
                 "code": "PR_INFO_FALLBACK",
-                "message": f"PR #{number}: author and title read from "
-                f"{' and '.join(_SOURCE_NAMES[u] for u in used)} (gh pr view did not answer): "
-                f"{info['login'] or 'unknown'}.",
+                "message": f"PR #{number}: read from "
+                f"{' and '.join(_SOURCE_NAMES[u] for u in used)} (gh pr view did not answer); "
+                f"author: {info['login'] or 'unknown'}.",
             }
         )
     return info
 
 
-def _fill(info: dict[str, Any], login: str, data: Any) -> None:
-    """Set the login and title of *info* that are still empty."""
+def _fill(info: dict[str, Any], login: Any, title: Any) -> None:
+    """Set the login and title of *info* that are still empty (cleaned and capped)."""
+    login = clean(login, LOGIN_MAX_CHARS)
+    title = clean(title, TITLE_MAX_CHARS)
     if not info["login"] and login:
         info["login"] = login
-    title = " ".join(str((data or {}).get("title") or "").split()) if isinstance(data, dict) else ""
     if not info["title"] and title:
         info["title"] = title
 
@@ -242,13 +298,9 @@ def _from_api(gh: GitHub, number: int, commit: MergeCommit) -> tuple[str, str]:
 
 
 def _from_commit(_gh: GitHub, number: int, commit: MergeCommit) -> tuple[str, str]:
-    """The merge commit: a merge names the head owner, a squash is authored by the PR author."""
-    merge = _MERGE_PR.search(commit.subject)
-    if merge and int(merge.group(1)) == number:
-        title = next((line.strip() for line in commit.body.splitlines() if line.strip()), "")
-        return merge.group(2), title
-    if _SQUASH_PR.search(commit.subject):
-        title = _SQUASH_PR.sub("", commit.subject).strip()
-        noreply = _NOREPLY.match(commit.email)
-        return (noreply.group(1) if noreply else commit.author), title
-    return "", ""
+    """The merge commit: the PR title only, never an author (B-1, NB-1 of the #1081 review)."""
+    if pr_number(commit.subject) != number:
+        return "", ""
+    if _MERGE_PR_NUMBER.search(commit.subject):
+        return "", next((line for line in commit.body.splitlines() if line.strip()), "")
+    return "", _SQUASH_PR.sub("", commit.subject)

@@ -38,16 +38,17 @@ from ..sync.code_first import (
     BREAK_GLASS_LOG,
     DEV_BRANCH_NOT_LINKED_CODE,
     GH_PR_NOT_OPENED_CODE,
+    OWNERSHIP_LINE,
     CodeFirstTree,
     find_code_first_tree,
     tree_matches_project,
 )
 from ..sync.config_format import dump_config_yaml
 from ..sync.dir_lock import REFUSE, sync_dir_lock
-from ..sync.owners import CODEOWNERS_CANDIDATES, OWNERS_FILENAME
 from . import _change_status as change_status
 from ._encryption import collect_secrets, encrypt_secrets_in_config
 from ._gh_labels import CHANGE_LABEL, apply_labels, areas, label_update
+from ._sync_owners import ownership_pathspecs, ownership_warning
 from .base import BaseService
 
 REMOTE = "origin"
@@ -67,10 +68,14 @@ class ChangeContext:
     base_branch: str
 
     @property
+    def ownership_pathspecs(self) -> list[str]:
+        """``OWNERS.yml`` and the CODEOWNERS file GitHub honours (``ownership_pathspecs``)."""
+        return ownership_pathspecs(self.repo, self.sync_rel)
+
+    @property
     def pathspecs(self) -> list[str]:
         """What a change holds: ``.keboola/`` (receipts included), the branch trees
-        of the manifest, ``OWNERS.yml`` of the sync dir and the CODEOWNERS file
-        that ``sync owners generate-codeowners`` writes from it (#1065 E2E D1:
+        of the manifest and :attr:`ownership_pathspecs` (#1065 E2E D1:
         ``sync init --gitops`` creates ``OWNERS.yml``, and a change that could
         not carry it refused to start).
 
@@ -78,15 +83,14 @@ class ChangeContext:
         holds a README, CI workflows and other files a change never commits.
         """
         prefix = f"{self.sync_rel}/" if self.sync_rel else ""
-        trees = [
-            KEBOOLA_DIR_NAME,
-            OWNERS_FILENAME,
-            *(b.path for b in self.tree.manifest.branches),
-        ]
+        trees = [KEBOOLA_DIR_NAME, *(b.path for b in self.tree.manifest.branches)]
         specs = {f"{prefix}{t.strip('/')}" for t in trees if t.strip("/")}
-        # CODEOWNERS lives at the repository root, wherever the sync dir is.
-        specs.update(CODEOWNERS_CANDIDATES)
+        specs.update(self.ownership_pathspecs)
         return sorted(specs)
+
+    def ownership_files_changed(self, base_commit: str) -> list[str]:
+        """The ownership files this change modifies against its base (committed or not)."""
+        return git_change.changed_since(self.repo, base_commit, self.ownership_pathspecs)
 
     def live_pathspecs(self) -> list[str]:
         """The pathspecs git knows (on disk or tracked): ``git add`` refuses any other."""
@@ -386,6 +390,9 @@ class ChangeService(BaseService):
             "pull_request": None,
             "warnings": [],
         }
+        ownership = ctx.ownership_files_changed(change.base_commit)
+        if ownership:
+            result["warnings"].append(ownership_warning(ownership))
         result["checks"] = checks
         if not no_pr:
             result["pull_request"] = self._pull_request(
@@ -530,7 +537,12 @@ class ChangeService(BaseService):
         existing = json.loads(listed or "[]")
         if existing:
             return {"status": "exists", "url": existing[0]["url"], "number": existing[0]["number"]}
-        body = _pr_body(change.title, configs, plan_provider() if plan_provider else None)
+        body = _pr_body(
+            change.title,
+            configs,
+            plan_provider() if plan_provider else None,
+            ctx.ownership_files_changed(change.base_commit),
+        )
         # A file, not --body: no command-line length limit (Windows: 32767
         # characters, and quoting grows the text) and no quoting of the body.
         with tempfile.TemporaryDirectory(prefix="kbagent-pr-") as folder:
@@ -936,8 +948,17 @@ def _checks_refusal(failed: int, checks: dict[str, Any] | None = None) -> str:
     )
 
 
-def _pr_body(title: str, configs: list[dict[str, Any]], plan_markdown: str | None = None) -> str:
-    lines = [f"Change: {title}", "", "Configurations changed:"]
+def _pr_body(
+    title: str,
+    configs: list[dict[str, Any]],
+    plan_markdown: str | None = None,
+    ownership_files: list[str] | None = None,
+) -> str:
+    lines = [f"Change: {title}", ""]
+    if ownership_files:
+        shown = ", ".join(f"`{f}`" for f in ownership_files)
+        lines += [f"**{OWNERSHIP_LINE}:** {shown}", ""]
+    lines.append("Configurations changed:")
     for cfg in configs:
         ident = f"{cfg.get('component_id') or '?'}/{cfg.get('config_id') or 'new'}"
         name = f" {cfg['name']}" if cfg.get("name") else ""

@@ -101,8 +101,10 @@ def _change_label(change: dict) -> str:
     path = change.get("path", "")
     name = change.get("config_name", "")
     component = change["component_id"]
-    if change.get("pending_create_id"):  # `sync recover`: push adopts, never creates
-        return f"{component}/{path or name} (adopts {change['pending_create_id']} if it exists)"
+    pending = change.get("pending_create_id")
+    if pending and change.get("change_type") == "added":  # `sync recover` / a lost create
+        verb = "adopts existing" if change.get("adopt") else "creates it as"
+        return f"{component}/{path or name} ({verb} {pending})"
     if path:
         return f"{component}/{path}"
     if name:

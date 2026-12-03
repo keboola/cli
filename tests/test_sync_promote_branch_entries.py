@@ -1269,6 +1269,47 @@ def test_lost_create_is_planned_and_reported_as_adopted(
     assert detail["config_id"] == recorded_id
 
 
+def test_pending_id_changed_in_keboola_is_a_conflict_not_an_adoption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1081 review NB-5 / Devin: plan never promises an adoption push would refuse."""
+    from keboola_agent_cli.services._sync_risk import classify
+
+    w = _authored(tmp_path, "extractor")
+    _lose_the_answer_once(monkeypatch, w, "_create", delivered=True)
+    w.svc.push(alias="prod", project_root=w.root)
+    ((recorded_id,),) = [list(r.values()) for r in _pending_creates(w)]
+    (config,) = w.api.remote[PROD].values()
+    config["version"] = 2  # edited in the UI after the lost create
+
+    diff = w.diff()
+    (change,) = diff["changes"]
+    assert change["change_type"] == "conflict"
+    assert "sync pull" in " ".join(change["details"])
+    assert classify(change)["action"] != "adopt"
+    # Drift still sees the remote config: it stays in remote_only.
+    assert any(r["config_id"] == recorded_id for r in diff["remote_only"])
+    assert diff["summary"]["adopt"] == 0 and diff["summary"]["conflict"] == 1
+
+
+def test_pending_id_missing_in_keboola_is_planned_as_a_create(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from keboola_agent_cli.services._sync_risk import classify
+
+    w = _authored(tmp_path, "extractor")
+    _lose_the_answer_once(monkeypatch, w, "_create", delivered=False)
+    w.svc.push(alias="prod", project_root=w.root)
+    ((recorded_id,),) = [list(r.values()) for r in _pending_creates(w)]
+
+    (change,) = w.diff()["changes"]
+    assert change["change_type"] == "added"
+    assert change["pending_create_id"] == recorded_id
+    assert classify(change)["action"] == "create"
+    result = w.push()
+    assert result["created"] == 1 and result["adopted"] == 0
+
+
 def test_row_create_whose_answer_is_lost_is_not_created_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -262,16 +262,25 @@ def tally_create(
 
 
 def mark_pending_adoptions(
-    report: dict[str, Any], manifest: Manifest, branch_id: int | None
+    report: dict[str, Any],
+    manifest: Manifest,
+    branch_id: int | None,
+    remote_raw: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
-    """Name the planned creates that push adopts by a ``pending_creates`` id (#926).
+    """Say what push does with a new folder that has a ``pending_creates`` id (#926).
 
     After ``sync recover`` (or a create whose answer was lost) the folder is
-    still untracked, so the diff calls it ``added``. The next push reads the
-    recorded id and adopts the object instead of creating it, so ``sync diff``,
-    ``sync plan`` and ``push --dry-run`` say so (#1065 E2E O3): the change gets
-    ``pending_create_id``, and the remote config with that id is no longer
-    listed as ``remote_only`` (it is this folder, not a config to pull).
+    still untracked, so the diff calls it ``added``. Push then reads the
+    recorded id (:func:`plan_create`); the diff already holds the remote
+    listing, so it says the same (#1065 E2E O3, #1081 review NB-5):
+
+    - the id is in Keboola at version 1: ``adopt: true`` (plan ``adopt``), and
+      the config leaves ``remote_only`` -- it is this folder, not one to pull;
+    - the id is in Keboola at another version (changed since, e.g. in the UI):
+      push would refuse with ``SYNC_CONFLICT``, so the change is a ``conflict``
+      with that fix in ``details``; the config stays in ``remote_only``, so
+      ``sync drift`` still sees the edit;
+    - the id is not in Keboola: a create under that id (``pending_create_id``).
     """
     records = (pending_config_creates(manifest, branch_id) or {}).get(PENDING_CREATES_KEY) or {}
     if not records:
@@ -280,21 +289,39 @@ def mark_pending_adoptions(
     for change in report.get("changes") or []:
         if change.get("is_row") or change.get("change_type") != "added":
             continue
-        recorded = records.get(f"{change.get('component_id')}/{change.get('path', '')}")
-        if recorded:
-            change["pending_create_id"] = str(recorded)
-            adopting.add((str(change.get("component_id")), str(recorded)))
+        component_id = str(change.get("component_id"))
+        recorded = records.get(f"{component_id}/{change.get('path', '')}")
+        if not recorded:
+            continue
+        change["pending_create_id"] = str(recorded)
+        remote = remote_raw.get(f"{component_id}/{recorded}")
+        if remote is None:
+            continue
+        if remote.get("version") == 1:
+            change["adopt"] = True
+            adopting.add((component_id, str(recorded)))
+            continue
+        change["change_type"] = "conflict"
+        change.setdefault("details", []).append(
+            f"An earlier apply created this config as {recorded} and it changed in Keboola "
+            f"since (version {remote.get('version')}): push would refuse it. Run `kbagent "
+            "sync pull` for this branch (it fetches that config into its own folder), move "
+            "this folder's changes there and delete this folder."
+        )
+    summary = report.get("summary")
+    if isinstance(summary, dict):
+        changes = report.get("changes") or []
+        summary["added"] = sum(1 for c in changes if c.get("change_type") == "added")
+        summary["conflict"] = sum(1 for c in changes if c.get("change_type") == "conflict")
+        summary["adopt"] = len(adopting)
     if adopting and report.get("remote_only"):
-        kept = [
+        report["remote_only"] = [
             r
             for r in report["remote_only"]
             if (str(r.get("component_id")), str(r.get("config_id"))) not in adopting
         ]
-        report["remote_only"] = kept
-        if isinstance(report.get("summary"), dict):
-            report["summary"]["remote_only"] = len(kept)
-    if adopting and isinstance(report.get("summary"), dict):
-        report["summary"]["adopt"] = len(adopting)
+        if isinstance(summary, dict):
+            summary["remote_only"] = len(report["remote_only"])
     return report
 
 

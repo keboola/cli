@@ -83,9 +83,56 @@ class SyncReceiptService(BaseService):
         return self._sync
 
     def included_prs(self, project_root: Path) -> dict[str, Any]:
-        """The PRs merged since the last ``ok`` receipt and the apply's change description."""
-        load_manifest(project_root)  # FileNotFoundError outside a sync tree
-        return receipt_prs.included_pull_requests(project_root, GitHub(project_root, self._runner))
+        """The PRs merged since the last ``ok`` apply and the apply's change description.
+
+        The last apply is the newest ``ok`` receipt file, or Keboola's record
+        of the tree when it is newer: a no-op apply writes no file, only the
+        record (#1081 review NB-4), so the next apply does not name its PRs
+        again, and a first no-op apply still leaves a start for the range.
+        """
+        manifest = load_manifest(project_root)  # FileNotFoundError outside a sync tree
+        warnings: list[dict[str, str]] = []
+        checkpoint = self._record_checkpoint(project_root, manifest, warnings)
+        result = receipt_prs.included_pull_requests(
+            project_root, GitHub(project_root, self._runner), checkpoint
+        )
+        result["warnings"] = warnings + result["warnings"]
+        return result
+
+    def _record_checkpoint(
+        self, project_root: Path, manifest: Manifest, warnings: list[dict[str, str]]
+    ) -> str | None:
+        """``source_sha`` of Keboola's record of this tree when the last apply was ``ok``.
+
+        Read only in a code-first tree whose project resolves (CI: ``__env__``);
+        without one the receipt files alone decide, silently. A record that
+        cannot be read is a ``RECEIPT_RECORD_UNREAD`` warning, never an error.
+        """
+        if not manifest.gitops:
+            return None
+        try:
+            alias = self.resolve_pinned_alias()[0]
+            project = self.resolve_projects([alias])[alias]
+        except ConfigError:
+            return None
+        try:
+            with self._client_factory(project.stack_url, project.token) as client:
+                record = record_ops.read_record(
+                    client, record_ops.sync_directory(project_root), manifest.project.id
+                )
+        except Exception as exc:  # a failed read only narrows the range back to the files
+            message = getattr(exc, "message", None) or str(exc)
+            warnings.append(
+                {
+                    "code": "RECEIPT_RECORD_UNREAD",
+                    "message": f"Keboola's record of the last apply was not read ({message}); "
+                    "the PR range starts at the newest receipt file.",
+                }
+            )
+            return None
+        if not record or record.get("status") != "ok" or not record.get("source_sha"):
+            return None
+        return str(record["source_sha"])
 
     def finalize(
         self, project_root: Path, persisted: bool, name: str | None = None, dry_run: bool = False

@@ -204,6 +204,35 @@ class TestFinish:
         committed = git(repo, "show", "--name-only", "--format=", "HEAD").splitlines()
         assert {"OWNERS.yml", ".github/CODEOWNERS", ".keboola/receipts/r.json"} <= set(committed)
         assert git(repo, "status", "--porcelain") == ""
+        # #1081 review NB-2: the result says the change edits who must review.
+        (warning,) = [w for w in result["warnings"] if w["code"] == "OWNERSHIP_FILES_CHANGED"]
+        assert warning["files"] == [".github/CODEOWNERS", "OWNERS.yml"]
+
+    def test_pr_body_names_ownership_files(self) -> None:
+        body = change_module._pr_body("T", [], None, [".github/CODEOWNERS"])
+        assert body.splitlines()[2].startswith("**Changes who must review: OWNERS.yml / CODEOWNERS")
+        assert "Changes who must review" not in change_module._pr_body("T", [], None, [])
+
+    def test_only_the_honoured_codeowners_is_part_of_a_change(
+        self, service: ChangeService, repo: Path
+    ) -> None:
+        (repo / ".github").mkdir()
+        (repo / ".github" / "CODEOWNERS").write_text("* @team\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "codeowners")
+        (repo / "docs").mkdir()
+        (repo / "docs" / "CODEOWNERS").write_text("* @other\n", encoding="utf-8")
+        with pytest.raises(KeboolaApiError) as exc:
+            service.create(repo, "Stray")  # GitHub ignores docs/ here: not a change's file
+        assert exc.value.details["paths"] == ["docs/CODEOWNERS"]
+
+    def test_finish_without_ownership_edits_has_no_warning(
+        self, service: ChangeService, repo: Path
+    ) -> None:
+        service.create(repo, "Rename")
+        _edit_flow(repo)
+        result = service.finish(repo, no_pr=True)
+        assert not [w for w in result["warnings"] if w["code"] == "OWNERSHIP_FILES_CHANGED"]
 
     def test_owners_edit_alone_is_committed(self, service: ChangeService, repo: Path) -> None:
         (repo / "OWNERS.yml").write_text("version: 1\n", encoding="utf-8")

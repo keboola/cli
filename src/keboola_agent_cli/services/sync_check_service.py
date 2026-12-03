@@ -35,7 +35,7 @@ from . import _sync_validate as checks
 from . import _sync_workspace as sql_workspaces
 from ._component_schema import SchemaLookup, fetch_component_schema
 from ._sync_local_files import LocalFileCheck, check_local_files, load_config_yaml
-from ._sync_owners import plan_ownership
+from ._sync_owners import ownership_files_changed, ownership_warning, plan_ownership
 from ._sync_project_guard import load_project_manifest
 from ._sync_risk import RunConfig, classify, run_impact, run_targets
 from ._sync_schedules import (
@@ -357,6 +357,14 @@ class SyncCheckService(BaseService):
         )
         report = planned.report()
         actions = [c["action"] for c in changes]
+        # The branch edits who must review (#1081 review NB-2): said in the plan.
+        owner_files = (
+            ownership_files_changed(project_root, manifest.git_branching.default_branch or "main")
+            if manifest.gitops
+            else None
+        ) or []
+        if owner_files:
+            warnings.append(ownership_warning(owner_files))
         skipped_checks: list[dict[str, str]] = []
         if manifest.gitops:
             touched = _touched(planned.changes + planned.skipped_deletions + conflicts)
@@ -382,6 +390,7 @@ class SyncCheckService(BaseService):
             "remote_only_rows": diff.get("remote_only_rows") or [],
             "impact": impact.to_dict(),
             "ownership": ownership,
+            "ownership_files_changed": owner_files,
             "errors": errors,
             "warnings": warnings,
             "skipped_checks": skipped_checks,

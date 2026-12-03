@@ -244,6 +244,8 @@ def compact_record(receipt: dict[str, Any]) -> dict[str, Any]:
     }
     if receipt.get("unknown_outcome"):
         record["unknown_outcome"] = True
+    if receipt.get("no_op"):  # no receipt file: `sync receipt prs` starts from here
+        record["no_op"] = True
     created = list(receipt.get("created") or [])
     record["created"] = created[:APPLY_RECORD_MAX_ITEMS]
     if len(created) > APPLY_RECORD_MAX_ITEMS:

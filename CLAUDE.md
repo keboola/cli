@@ -1718,13 +1718,17 @@ kbagent sync recover [--project ALIAS] [--directory DIR] [--dry-run]
 #   APPLY_RECOVER_CLOCK_MARGIN_SECONDS; two matches or no creation time = error; data apps = manual)
 #   and sets the record to `recovered`; push then adopts each id (#926). One record per sync
 #   directory (key suffix = hash of the directory), with project_id, cut to APPLY_RECORD_MAX_CHARS.
-# Live E2E fixes (#1065 v5): `receipt prs` retries `gh pr view` (RECEIPT_PR_VIEW_ATTEMPTS), then
-#   `gh api .../commits/<sha>/pulls`, then the merge commit (services/_sync_receipt_prs.py;
-#   PR_INFO_FALLBACK warning, prs[].source). A no-op apply (push status no_changes, no errors)
-#   removes its started receipt file (receipt.file_written false: no state commit); the record is
-#   still closed. A pending_creates folder is marked in diff (pending_create_id, summary.adopt; its id
-#   leaves remote_only), plan (action adopt) and push (`adopted`, pushed_details adopted + real id).
-#   A change holds OWNERS.yml and the repository CODEOWNERS file too; sync init --gitops returns
+# Live E2E fixes (#1065 v5): `receipt prs` takes the PR author only from GitHub's API (`gh pr view`,
+#   RECEIPT_PR_VIEW_ATTEMPTS, no retry on 404/rate limit/signed out; then `gh api
+#   .../commits/<sha>/pulls`); the merge commit gives the title only (services/_sync_receipt_prs.py;
+#   PR_INFO_FALLBACK, prs[].source; titles/logins cleaned + capped). Its range starts at Keboola's
+#   record when newer than the last ok receipt file (RECEIPT_RECORD_UNREAD). A no-op apply closes
+#   the record (no_op: true) first, then removes its started receipt file (receipt.file_written
+#   false: no state commit); receipt names carry 6 random hex. A pending_creates folder: diff marks
+#   pending_create_id, and adopt (summary.adopt, leaves remote_only) only at remote version 1;
+#   another version is a conflict; push counts it in `adopted`. A change holds OWNERS.yml and the
+#   CODEOWNERS file GitHub honours (OWNERSHIP_FILES_CHANGED warning, PR body and plan markdown
+#   line); the check workflow's paths: filter lists the CODEOWNERS paths. sync init --gitops returns
 #   next_step for the OWNERS.yml example. config new without --push gets no NOT_GOVERNED. The CLI
 #   CODE_FIRST_PROJECT envelope fills error.project (KeboolaApiError.project). Version gate in
 #   gotchas.md.

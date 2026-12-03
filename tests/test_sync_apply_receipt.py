@@ -26,6 +26,7 @@ from keboola_agent_cli.constants import APPLY_RECORD_MAX_ITEMS
 from keboola_agent_cli.errors import ConfigError, ErrorCode, KeboolaApiError
 from keboola_agent_cli.models import ProjectConfig
 from keboola_agent_cli.services import _sync_apply_receipt as apply_ops
+from keboola_agent_cli.services import _sync_apply_record as record_ops
 from keboola_agent_cli.services import _sync_receipt_prs as receipt_prs
 from keboola_agent_cli.services._drift_scan import git_originated, pick_versions
 from keboola_agent_cli.services._sync_apply_receipt import (
@@ -279,6 +280,44 @@ class TestReceipt:
         assert receipts.list_receipts(root) == []
         # Keboola's record is still closed, so the next push is not held back.
         assert [w["status"] for w in client.writes] == ["started", "ok"]
+
+    def test_no_op_keeps_the_file_when_the_record_cannot_be_closed(self, tmp_path: Path) -> None:
+        """#1081 review NB-3: the record is written first; a failed close keeps the evidence."""
+        root = _tree(tmp_path / "kbc")
+        client = FakeClient()
+
+        def run() -> dict[str, Any]:
+            client.fail_write = True  # the `started` write passed; the close fails
+            return {"status": "no_changes", "errors": []}
+
+        result = push_with_receipt(_svc(client), run, _request(root))
+        assert result["receipt"]["file_written"] is True
+        assert len(receipts.list_receipts(root)) == 1
+
+    def test_no_op_keeps_the_file_when_the_manifest_is_unreadable(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path / "kbc")
+
+        def run() -> dict[str, Any]:
+            (root / ".keboola" / "manifest.json").write_text("{not json", encoding="utf-8")
+            return {"status": "no_changes", "errors": []}
+
+        result = push_with_receipt(_svc(FakeClient()), run, _request(root))
+        assert result["receipt"]["file_written"] is True
+        assert [d["status"] for _p, d in receipts.list_receipts(root)] == ["started"]
+
+    def test_no_op_is_marked_in_the_record(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path / "kbc")
+        client = FakeClient()
+        run, _ = _push(root, result={"status": "no_changes", "errors": []})
+        push_with_receipt(_svc(client), run, _request(root))
+        assert client.record is not None and client.record["no_op"] is True
+
+    def test_receipt_names_are_unique_within_one_second(self) -> None:
+        now = receipts.utc_now()
+        names = {receipts.receipt_name(now, "a" * 40) for _ in range(20)}
+        assert len(names) == 20
+        assert all(receipts.is_receipt_name(n) for n in names)
+        assert receipts.is_receipt_name("20261203T155817Z-b0a8e70bc090.json")  # older form
 
     def test_no_op_with_errors_keeps_its_receipt(self, tmp_path: Path) -> None:
         root = _tree(tmp_path / "kbc")
@@ -583,7 +622,9 @@ class FakeGh:
         fail: bool = False,
         view_failures: int = 0,
         pulls: dict[str, list[dict[str, Any]]] | None = None,
+        view_error: str = "HTTP 502 Bad Gateway",
     ) -> None:
+        self.view_error = view_error
         self.views = views or {}
         self.fail = fail  # every gh call fails (signed out)
         self.view_failures = view_failures  # the first N `gh pr view` calls fail
@@ -603,7 +644,7 @@ class FakeGh:
             return subprocess.CompletedProcess(args, 1, "", "run gh auth login")
         if self.view_failures:
             self.view_failures -= 1
-            return subprocess.CompletedProcess(args, 1, "", "HTTP 502 Bad Gateway")
+            return subprocess.CompletedProcess(args, 1, "", self.view_error)
         view = self.views.get(int(args[3]), {})
         return subprocess.CompletedProcess(args, 0, json.dumps(view), "")
 
@@ -685,14 +726,16 @@ class TestIncludedPrs:
         assert [p["number"] for p in result["prs"]] == [42]
         assert result["warnings"][0]["code"] == "RECEIPT_RANGE_UNKNOWN"
 
-    def test_without_gh_the_squash_commit_names_author_and_title(self, repo: Path) -> None:
+    def test_without_gh_the_squash_commit_gives_the_title_never_the_author(
+        self, repo: Path
+    ) -> None:
         _git(repo, "commit", "-q", "--allow-empty", "-m", "Fix orders (#42)")
         result = SyncReceiptService(
             ConfigStore(config_dir=repo / "cfg"), runner=FakeGh(fail=True)
         ).included_prs(repo / "kbc")
         head = _git(repo, "rev-parse", "HEAD")
-        # #1065 E2E D2: never "by unknown:" when the merge commit names the author.
-        assert result["change_description"] == f"PR #42 {head[:7]} by Dev: Fix orders"
+        # #1081 review B-1/NB-1: git author data is free text, never the PR author.
+        assert result["change_description"] == f"PR #42 {head[:7]} by unknown: Fix orders"
         assert [w["code"] for w in result["warnings"]] == ["GH_UNAVAILABLE", "PR_INFO_FALLBACK"]
         assert result["prs"][0]["source"] == "commit"
 
@@ -711,18 +754,29 @@ class TestIncludedPrs:
         assert result["warnings"] == []
         assert len(_no_sleep) == 2
 
-    def test_signed_out_gh_is_not_retried(self, repo: Path, _no_sleep: list[float]) -> None:
+    def test_not_found_is_not_retried(self, repo: Path, _no_sleep: list[float]) -> None:
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "Fix orders (#42)")
+        gh = FakeGh(VIEWS, view_failures=5, view_error="HTTP 404: Not Found")
+        SyncReceiptService(ConfigStore(config_dir=repo / "cfg"), runner=gh).included_prs(
+            repo / "kbc"
+        )
+        assert _no_sleep == []
+        assert len([c for c in gh.calls if c[1] == "pr"]) == 1
+
+    def test_signed_out_gh_is_not_called_again(self, repo: Path, _no_sleep: list[float]) -> None:
         _ok_receipt(repo / "kbc", _git(repo, "rev-parse", "HEAD"))
         _git(repo, "add", "-A")
         _git(repo, "commit", "-q", "-m", "state")
         _git(repo, "commit", "-q", "--allow-empty", "-m", "Merge pull request #41 from a/x")
         _git(repo, "commit", "-q", "--allow-empty", "-m", "Fix orders (#42)")
         gh = FakeGh(fail=True)
-        SyncReceiptService(ConfigStore(config_dir=repo / "cfg"), runner=gh).included_prs(
+        result = SyncReceiptService(ConfigStore(config_dir=repo / "cfg"), runner=gh).included_prs(
             repo / "kbc"
         )
+        assert [p["number"] for p in result["prs"]] == [41, 42]
         assert _no_sleep == []
-        assert len([c for c in gh.calls if c[1] == "pr"]) == 2  # one try per PR
+        # One `gh pr view`, then no gh call at all (no `gh api` either).
+        assert gh.calls == [["gh", "pr", "view", "41", "--json", "number,title,author"]]
 
     def test_empty_gh_answer_falls_back_to_the_github_api(self, repo: Path) -> None:
         _git(repo, "commit", "-q", "--allow-empty", "-m", "Merge pull request #18 from x/y")
@@ -737,14 +791,14 @@ class TestIncludedPrs:
         assert codes == ["GH_UNAVAILABLE", "PR_INFO_FALLBACK"]
         assert result["prs"][0]["source"] == "github_api"
 
-    def test_merge_commit_names_head_owner_and_title(self, repo: Path) -> None:
+    def test_merge_commit_owner_is_not_the_author(self, repo: Path) -> None:
         _git(
             repo,
             "commit",
             "-q",
             "--allow-empty",
             "-m",
-            "Merge pull request #18 from padak/v5-schedule",
+            "Merge pull request #18 from keboola/v5-schedule",
             "-m",
             "v5 schedule flow A",
         )
@@ -752,9 +806,10 @@ class TestIncludedPrs:
         result = SyncReceiptService(
             ConfigStore(config_dir=repo / "cfg"), runner=FakeGh(fail=True)
         ).included_prs(repo / "kbc")
-        assert result["change_description"] == f"PR #18 {head[:7]} by padak: v5 schedule flow A"
+        # `keboola` owns the head repository; it did not write the PR (B-1).
+        assert result["change_description"] == f"PR #18 {head[:7]} by unknown: v5 schedule flow A"
 
-    def test_squash_noreply_email_names_the_login(self, repo: Path) -> None:
+    def test_squash_noreply_email_is_not_trusted(self, repo: Path) -> None:
         _git(
             repo,
             "-c",
@@ -770,7 +825,27 @@ class TestIncludedPrs:
         result = SyncReceiptService(
             ConfigStore(config_dir=repo / "cfg"), runner=FakeGh(fail=True)
         ).included_prs(repo / "kbc")
-        assert result["prs"][0]["login"] == "alice"
+        assert result["prs"][0]["login"] == ""
+        assert result["prs"][0]["title"] == "Fix orders"
+
+    def test_titles_and_logins_are_cleaned_and_capped(self, repo: Path) -> None:
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "Fix orders (#42)")
+        evil = {
+            42: {
+                "number": 42,
+                "title": "Fix\x1b[31m \u202eorders\u202c\n" + "x" * 500,
+                "author": {"login": "bob\u200f" + "y" * 300},
+            }
+        }
+        result = SyncReceiptService(
+            ConfigStore(config_dir=repo / "cfg"), runner=FakeGh(evil)
+        ).included_prs(repo / "kbc")
+        pr = result["prs"][0]
+        assert not any(ord(ch) < 32 or ch in "\u202e\u202c\u200f" for ch in pr["title"])
+        assert pr["title"].startswith("Fix [31m orders ")
+        assert len(pr["title"]) == 200
+        assert len(pr["login"]) == 100 and "\u200f" not in pr["login"]
+        assert "\x1b" not in result["change_description"]
 
     def test_unknown_only_when_no_source_has_the_author(self, repo: Path) -> None:
         _git(repo, "commit", "-q", "--allow-empty", "-m", "Merge pull request #18 from x")
@@ -779,6 +854,53 @@ class TestIncludedPrs:
         ).included_prs(repo / "kbc")
         assert " by unknown: " in result["change_description"]
         assert result["prs"][0]["source"] == "none"
+
+    def test_record_of_a_no_op_apply_starts_the_range(self, repo: Path) -> None:
+        """#1081 review NB-4 / Devin: a no-op apply leaves only Keboola's record."""
+        root = repo / "kbc"
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "Docs (#9)")
+        no_op_sha = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "Fix orders (#41)")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "Fix users (#42)")
+        directory = record_ops.sync_directory(root)
+        client = FakeClient()
+        client.metadata[record_ops.record_key(directory)] = json.dumps(
+            {"status": "ok", "source_sha": no_op_sha, "directory": directory, "no_op": True}
+        )
+        store = ConfigStore(config_dir=repo / "cfg")
+        store.add_project(
+            "prod",
+            ProjectConfig(
+                stack_url="https://connection.keboola.com", token="901-t", project_id=PROJECT_ID
+            ),
+        )
+        service = SyncReceiptService(
+            store, client_factory=lambda url, token: client, runner=FakeGh(VIEWS)
+        )
+        result = service.included_prs(root)
+        # Not HEAD only (the first no-op left no file), and not #9 again.
+        assert [p["number"] for p in result["prs"]] == [41, 42]
+        assert result["since_sha"] == no_op_sha
+
+    def test_unreadable_record_is_a_warning(self, repo: Path) -> None:
+        root = repo / "kbc"
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "Fix orders (#42)")
+        store = ConfigStore(config_dir=repo / "cfg")
+        store.add_project(
+            "prod",
+            ProjectConfig(
+                stack_url="https://connection.keboola.com", token="901-t", project_id=PROJECT_ID
+            ),
+        )
+
+        def broken(url: str, token: str) -> Any:
+            raise KeboolaApiError("down", status_code=503, error_code=ErrorCode.API_ERROR)
+
+        result = SyncReceiptService(
+            store, client_factory=broken, runner=FakeGh(VIEWS)
+        ).included_prs(root)
+        assert result["warnings"][0]["code"] == "RECEIPT_RECORD_UNREAD"
+        assert [p["number"] for p in result["prs"]] == [42]
 
     def test_no_pr_describes_the_commit(self, repo: Path) -> None:
         result = SyncReceiptService(
