@@ -14,16 +14,25 @@ PLAN_MARKER = "<!-- kbagent-sync-plan -->"
 IMPACT_NOTE = "flows and schedules of the local tree only"
 _SYMBOLS = {"create": "+", "update": "~", "delete": "-"}
 # Characters with a meaning in GitHub Markdown; escaped in text from the PR.
-_MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+!~|])")
+# Only what can start markup inside one table cell: emphasis, code, links and
+# images (a `[`), strikethrough and the cell separator. Parentheses, `#`, `+`
+# and `!` alone render as text there.
+_MARKDOWN_SPECIAL = re.compile(r"([\\`*_\[\]~|])")
 
 
 def change_label(change: dict[str, Any]) -> str:
-    """``component/path`` (or the name / ID when there is no path) of one change."""
+    """``component/config id`` of one change; a new config (no id yet) by its path.
+
+    The path is relative to the branch tree (``other/keboola.scheduler/x``), so
+    it is used only when there is no id. A row reads ``component/config row id``.
+    The name is shown next to the label, not in it.
+    """
     component = change.get("component_id", "")
-    where = change.get("path") or change.get("config_name") or change.get("config_id") or ""
-    if change.get("is_row") and change.get("parent_config_id"):
-        where = f"{where} (row of {change['parent_config_id']})"
-    return f"{component}/{where}" if where else component
+    own = change.get("config_id") or change.get("path") or change.get("config_name") or ""
+    if change.get("is_row"):
+        parent = change.get("parent_config_id") or change.get("parent_path") or "?"
+        return f"{component}/{parent} row {own}".rstrip()
+    return f"{component}/{own}" if own else component
 
 
 def risk_text(change: dict[str, Any]) -> str:
@@ -85,6 +94,10 @@ def plan_summary(result: dict[str, Any]) -> str:
     # A plain push deletes nothing: deletions are held back (counted below).
     total = s["create"] + s["update"]
     text = f"{total} change(s) planned: {s['create']} create, {s['update']} update"
+    if s["changes_what_runs"]:
+        # Right after the planned changes, so "them" can only mean those.
+        runs = s["changes_what_runs"]
+        text += f" ({runs} of them change{'s' if runs == 1 else ''} what runs)"
     if s.get("refused_creates"):
         text += f", {s['refused_creates']} create(s) refused"
     if s["skipped_deletions"]:
@@ -95,8 +108,6 @@ def plan_summary(result: dict[str, Any]) -> str:
         text += f", {s['remote_changes']} remote change(s) to pull"
     if s.get("remote_only"):
         text += f", {s['remote_only']} new in Keboola"
-    if s["changes_what_runs"]:
-        text += f"; {s['changes_what_runs']} change(s) what runs"
     return text + "."
 
 

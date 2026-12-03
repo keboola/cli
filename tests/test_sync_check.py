@@ -699,7 +699,7 @@ def test_markdown_table_cells_cannot_break_the_table(name: str, expected: str) -
             "errors": 0,
         },
     }
-    row = next(line for line in plan_markdown(result).splitlines() if "extractor/x" in line)
+    row = next(line for line in plan_markdown(result).splitlines() if f"`{EXTRACTOR}/1`" in line)
     assert expected in row
     assert row.count(" | ") == 2
 
@@ -1276,3 +1276,45 @@ class TestLiveReview:
 
         assert check.status == "skipped"
         warning.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Live GitHub E2E (padak/kbagent-code-first-e2e PR #2): the plan comment
+# ---------------------------------------------------------------------------
+
+
+class TestPlanCommentReadsWell:
+    def test_config_column_is_component_and_id_plus_name(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", lambda d: d.update({"name": "Orders (Daily)"}))
+
+        body = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"]).stdout
+
+        assert f"| `{EXTRACTOR}/cfg-1` Orders (Daily) | update |" in body
+
+    def test_new_config_is_named_by_its_path(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        new_dir = tree.root / "main" / "extractor" / EXTRACTOR / "fresh"
+        new_dir.mkdir(parents=True)
+        (new_dir / CONFIG_FILENAME).write_text(
+            yaml.safe_dump(
+                {
+                    "name": "Fresh",
+                    "parameters": {"db": "y"},
+                    "_keboola": {"component_id": EXTRACTOR},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        body = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"]).stdout
+
+        assert f"| `{EXTRACTOR}/extractor/{EXTRACTOR}/fresh` Fresh | create |" in body
+
+    def test_summary_says_how_many_change_what_runs(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("flow-1", lambda d: d["_configuration_extra"]["tasks"][0].update({"name": "X"}))
+
+        body = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"]).stdout
+
+        assert "1 change(s) planned: 0 create, 1 update (1 of them changes what runs)." in body
