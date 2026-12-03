@@ -31,6 +31,7 @@ from ..sync.dir_lock import REFUSE, sync_dir_lock
 from ..sync.manifest import Manifest, load_manifest, save_manifest
 from . import _sync_apply_receipt as apply_ops
 from . import _sync_apply_record as record_ops
+from . import _sync_receipt_prs as receipt_prs
 from ._data_app_bodies import DATA_APP_COMPONENT_ID
 from ._drift_github import GitHub
 from ._drift_model import parse_time
@@ -84,7 +85,7 @@ class SyncReceiptService(BaseService):
     def included_prs(self, project_root: Path) -> dict[str, Any]:
         """The PRs merged since the last ``ok`` receipt and the apply's change description."""
         load_manifest(project_root)  # FileNotFoundError outside a sync tree
-        return apply_ops.included_pull_requests(project_root, GitHub(project_root, self._runner))
+        return receipt_prs.included_pull_requests(project_root, GitHub(project_root, self._runner))
 
     def finalize(
         self, project_root: Path, persisted: bool, name: str | None = None, dry_run: bool = False

@@ -26,6 +26,7 @@ from keboola_agent_cli.constants import APPLY_RECORD_MAX_ITEMS
 from keboola_agent_cli.errors import ConfigError, ErrorCode, KeboolaApiError
 from keboola_agent_cli.models import ProjectConfig
 from keboola_agent_cli.services import _sync_apply_receipt as apply_ops
+from keboola_agent_cli.services import _sync_receipt_prs as receipt_prs
 from keboola_agent_cli.services._drift_scan import git_originated, pick_versions
 from keboola_agent_cli.services._sync_apply_receipt import (
     CONFLICT_HINT,
@@ -524,18 +525,44 @@ def _git(repo: Path, *args: str) -> str:
 
 
 class FakeGh:
-    """Real git, fake ``gh pr view``."""
+    """Real git, fake ``gh pr view`` and ``gh api .../commits/<sha>/pulls``."""
 
-    def __init__(self, views: dict[int, dict[str, Any]] | None = None, fail: bool = False) -> None:
+    def __init__(
+        self,
+        views: dict[int, dict[str, Any]] | None = None,
+        fail: bool = False,
+        view_failures: int = 0,
+        pulls: dict[str, list[dict[str, Any]]] | None = None,
+    ) -> None:
         self.views = views or {}
-        self.fail = fail
+        self.fail = fail  # every gh call fails (signed out)
+        self.view_failures = view_failures  # the first N `gh pr view` calls fail
+        self.pulls = pulls  # None: `gh api` fails too
+        self.calls: list[list[str]] = []
 
     def __call__(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
         if args[0] != "gh":
             return subprocess.run(args, **kwargs)  # noqa: PLW1510 -- check=False is in kwargs
+        self.calls.append(args)
+        if args[1] == "api":
+            if self.pulls is None:
+                return subprocess.CompletedProcess(args, 1, "", "HTTP 403")
+            sha = args[2].split("/commits/")[1].split("/")[0]
+            return subprocess.CompletedProcess(args, 0, json.dumps(self.pulls.get(sha, [])), "")
         if self.fail:
             return subprocess.CompletedProcess(args, 1, "", "run gh auth login")
-        return subprocess.CompletedProcess(args, 0, json.dumps(self.views[int(args[3])]), "")
+        if self.view_failures:
+            self.view_failures -= 1
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 502 Bad Gateway")
+        view = self.views.get(int(args[3]), {})
+        return subprocess.CompletedProcess(args, 0, json.dumps(view), "")
+
+
+@pytest.fixture(autouse=True)
+def _no_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    slept: list[float] = []
+    monkeypatch.setattr(receipt_prs, "sleep", slept.append)
+    return slept
 
 
 @pytest.fixture
@@ -608,13 +635,87 @@ class TestIncludedPrs:
         assert [p["number"] for p in result["prs"]] == [42]
         assert result["warnings"][0]["code"] == "RECEIPT_RANGE_UNKNOWN"
 
-    def test_without_gh_the_numbers_are_still_named(self, repo: Path) -> None:
+    def test_without_gh_the_squash_commit_names_author_and_title(self, repo: Path) -> None:
         _git(repo, "commit", "-q", "--allow-empty", "-m", "Fix orders (#42)")
         result = SyncReceiptService(
             ConfigStore(config_dir=repo / "cfg"), runner=FakeGh(fail=True)
         ).included_prs(repo / "kbc")
-        assert result["change_description"].startswith("PR #42 ")
-        assert [w["code"] for w in result["warnings"]] == ["GH_UNAVAILABLE"]
+        head = _git(repo, "rev-parse", "HEAD")
+        # #1065 E2E D2: never "by unknown:" when the merge commit names the author.
+        assert result["change_description"] == f"PR #42 {head[:7]} by Dev: Fix orders"
+        assert [w["code"] for w in result["warnings"]] == ["GH_UNAVAILABLE", "PR_INFO_FALLBACK"]
+        assert result["prs"][0]["source"] == "commit"
+
+    def test_gh_pr_view_is_retried(self, repo: Path, _no_sleep: list[float]) -> None:
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "Fix orders (#42)")
+        gh = FakeGh(VIEWS, view_failures=2)
+        result = SyncReceiptService(ConfigStore(config_dir=repo / "cfg"), runner=gh).included_prs(
+            repo / "kbc"
+        )
+        assert result["prs"][0] == {
+            "number": 42,
+            "login": "bob",
+            "title": "Fix orders",
+            "source": "gh_pr_view",
+        }
+        assert result["warnings"] == []
+        assert len(_no_sleep) == 2
+
+    def test_empty_gh_answer_falls_back_to_the_github_api(self, repo: Path) -> None:
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "Merge pull request #18 from x/y")
+        head = _git(repo, "rev-parse", "HEAD")
+        pulls = {head: [{"number": 18, "title": "v5 schedule flow A", "user": {"login": "padak"}}]}
+        # gh pr view exits 0 with no author or title: the E2E case had no warning at all.
+        result = SyncReceiptService(
+            ConfigStore(config_dir=repo / "cfg"), runner=FakeGh(pulls=pulls)
+        ).included_prs(repo / "kbc")
+        assert result["change_description"] == f"PR #18 {head[:7]} by padak: v5 schedule flow A"
+        codes = [w["code"] for w in result["warnings"]]
+        assert codes == ["GH_UNAVAILABLE", "PR_INFO_FALLBACK"]
+        assert result["prs"][0]["source"] == "github_api"
+
+    def test_merge_commit_names_head_owner_and_title(self, repo: Path) -> None:
+        _git(
+            repo,
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "Merge pull request #18 from padak/v5-schedule",
+            "-m",
+            "v5 schedule flow A",
+        )
+        head = _git(repo, "rev-parse", "HEAD")
+        result = SyncReceiptService(
+            ConfigStore(config_dir=repo / "cfg"), runner=FakeGh(fail=True)
+        ).included_prs(repo / "kbc")
+        assert result["change_description"] == f"PR #18 {head[:7]} by padak: v5 schedule flow A"
+
+    def test_squash_noreply_email_names_the_login(self, repo: Path) -> None:
+        _git(
+            repo,
+            "-c",
+            "user.email=12345+alice@users.noreply.github.com",
+            "-c",
+            "user.name=Alice A",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "Fix orders (#42)",
+        )
+        result = SyncReceiptService(
+            ConfigStore(config_dir=repo / "cfg"), runner=FakeGh(fail=True)
+        ).included_prs(repo / "kbc")
+        assert result["prs"][0]["login"] == "alice"
+
+    def test_unknown_only_when_no_source_has_the_author(self, repo: Path) -> None:
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "Merge pull request #18 from x")
+        result = SyncReceiptService(
+            ConfigStore(config_dir=repo / "cfg"), runner=FakeGh(fail=True)
+        ).included_prs(repo / "kbc")
+        assert " by unknown: " in result["change_description"]
+        assert result["prs"][0]["source"] == "none"
 
     def test_no_pr_describes_the_commit(self, repo: Path) -> None:
         result = SyncReceiptService(

@@ -1215,6 +1215,11 @@ APPLY_RECORD_KEY: str = "KBC.kbagent.applyReceipt"
 APPLY_RECORD_MAX_CHARS: int = 60000
 APPLY_RECORD_MAX_ITEMS: int = 200
 APPLY_DESCRIPTION_MAX_CHARS: int = 1000
+# `sync receipt prs` (#1065 E2E D2): `gh pr view` can fail or answer without an
+# author right after a merge; it is tried this many times, pausing
+# attempt x this many seconds, before the GitHub API and the merge commit.
+RECEIPT_PR_VIEW_ATTEMPTS: int = 3
+RECEIPT_PR_VIEW_BACKOFF_SECONDS: float = 2.0
 # `sync recover` adopts by name only objects created after the apply started,
 # minus this margin: Keboola's `created` has second precision and comes from the
 # server clock, the start time from the runner's (clock skew).

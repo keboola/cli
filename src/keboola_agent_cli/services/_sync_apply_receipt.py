@@ -26,9 +26,7 @@ after it (also when the push raises or is interrupted).
 
 from __future__ import annotations
 
-import json
 import logging
-import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -449,107 +447,3 @@ def finalize(
         "receipt": path.name,
         "state_persisted": persisted,
     }
-
-
-# --------------------------------------------------------------------------- #
-# `sync receipt prs`: the pull requests an apply includes
-# --------------------------------------------------------------------------- #
-
-_MERGE_PR = re.compile(r"^Merge pull request #(\d+)\b")
-_SQUASH_PR = re.compile(r"\(#(\d+)\)\s*$")
-_FIELD = "\x1f"
-
-
-def pr_numbers(subjects: Sequence[str]) -> list[int]:
-    """PR numbers of merge (``Merge pull request #N``) and squash (``... (#N)``) subjects, in order."""
-    found: list[int] = []
-    for subject in subjects:
-        match = _MERGE_PR.search(subject) or _SQUASH_PR.search(subject)
-        if match and int(match.group(1)) not in found:
-            found.append(int(match.group(1)))
-    return found
-
-
-def describe(short_sha: str, prs: list[dict[str, Any]], head_author: str, head_subject: str) -> str:
-    """The change description an apply writes; names every included PR.
-
-    One PR keeps the established form ``PR #N <sha> by <login>: <title>``;
-    several become ``PRs #41, #42 <sha> by alice, bob: <title>; <title>``.
-    Without a PR: ``Commit <sha> by <author>: <subject>``.
-    """
-    if not prs:
-        text = f"Commit {short_sha} by {head_author or 'unknown'}: {head_subject}"
-    elif len(prs) == 1:
-        pr = prs[0]
-        text = f"PR #{pr['number']} {short_sha} by {pr['login'] or 'unknown'}: {pr['title'][:200]}"
-    else:
-        numbers = ", ".join(f"#{pr['number']}" for pr in prs)
-        logins = ", ".join(dict.fromkeys(pr["login"] or "unknown" for pr in prs))
-        titles = "; ".join(pr["title"][:100] for pr in prs)
-        text = f"PRs {numbers} {short_sha} by {logins}: {titles}"
-    return text[:APPLY_DESCRIPTION_MAX_CHARS]
-
-
-def included_pull_requests(project_root: Path, gh: GitHub) -> dict[str, Any]:
-    """The pull requests merged since the last ``ok`` receipt, and the change description.
-
-    The range is ``<last ok receipt's source_sha>..HEAD`` on the first-parent
-    line (the merge and squash commits of the base branch). Without such a
-    receipt only HEAD is read. When that commit is not in this checkout (a
-    shallow clone) only HEAD is read too, with a ``RECEIPT_RANGE_UNKNOWN``
-    warning. Each PR's author and title come from ``gh``; when ``gh`` fails
-    they stay empty (one ``GH_UNAVAILABLE`` warning) and the description still
-    names every PR number.
-    """
-    warnings: list[dict[str, str]] = []
-    head = gh.run(["git", "rev-parse", "HEAD"]).strip()
-    last = receipts.last_successful(project_root)
-    since = str(last["source_sha"]) if last else ""
-    subjects: list[str] = []
-    if since and since != head:
-        if gh.ok(["git", "cat-file", "-e", f"{since}^{{commit}}"]):
-            out = gh.run(
-                ["git", "log", "--first-parent", "--reverse", "--format=%s", f"{since}..HEAD"]
-            )
-            subjects = out.splitlines()
-        else:
-            warnings.append(
-                {
-                    "code": "RECEIPT_RANGE_UNKNOWN",
-                    "message": f"The last applied commit {since[:12]} is not in this checkout "
-                    "(a shallow clone?); only the newest commit was read. Check out with "
-                    "fetch-depth: 0.",
-                }
-            )
-    head_line = gh.run(["git", "log", "-1", f"--format=%an{_FIELD}%s", "HEAD"]).strip()
-    author, _, subject = head_line.partition(_FIELD)
-    if not subjects and since != head:
-        subjects = [subject]
-    prs = [_pr_info(gh, number, warnings) for number in pr_numbers(subjects)]
-    return {
-        "since_sha": since or None,
-        "head_sha": head,
-        "prs": prs,
-        "change_description": describe(head[:7], prs, author, subject),
-        "warnings": warnings,
-    }
-
-
-def _pr_info(gh: GitHub, number: int, warnings: list[dict[str, str]]) -> dict[str, Any]:
-    """Author login and title of one PR; empty when ``gh`` cannot read it."""
-    info: dict[str, Any] = {"number": number, "login": "", "title": ""}
-    try:
-        out = gh.run(["gh", "pr", "view", str(number), "--json", "number,title,author"])
-        data = json.loads(out or "{}")
-    except (KeboolaApiError, ValueError) as exc:
-        if not any(w["code"] == "GH_UNAVAILABLE" for w in warnings):
-            message = getattr(exc, "message", None) or str(exc)
-            warnings.append(
-                {"code": "GH_UNAVAILABLE", "message": f"PR authors and titles not read: {message}"}
-            )
-        return info
-    if isinstance(data, dict):
-        author = data.get("author")
-        info["login"] = str(author.get("login") or "") if isinstance(author, dict) else ""
-        info["title"] = " ".join(str(data.get("title") or "").split())
-    return info
