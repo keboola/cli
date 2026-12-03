@@ -108,6 +108,8 @@ of `tasks:`) or the whole `flow detail --json` output is refused with
 with one `flow update` that carries the phases and their tasks together.
 `config new --push` / `config update` / `config clone` on `keboola.flow` refuse
 the same broken bodies (since 1.4.1), but prefer the `flow` commands.
+Unlike `flow new`, `config new --push` does not infer a job's task type;
+include an explicit `type: job` when pushing with the generic command.
 
 ## Conditions cookbook
 
@@ -133,9 +135,11 @@ condition:
 ```yaml
 # A task in another phase succeeded:
 condition:
-  type: task
-  task: "task-extract"
-  value: "success"
+  type: operator
+  operator: EQUALS
+  operands:
+    - { type: task, task: "task-extract", value: "status" }
+    - { type: const, value: "success" }
 
 # Logical AND of two checks:
 condition:

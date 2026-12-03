@@ -544,11 +544,11 @@
               "enum": [
                 "ANY_TASKS_IN_ANY_PHASE"
               ],
-              "description": "True when the condition is true for at least one finished task in any phase. Tasks that have not finished are ignored."
+              "description": "Flow operator type: 'ANY_TASKS_IN_ANY_PHASE' (condition must be true for at least one finished task in any phase, requires 1 operand; tasks that have not finished yet are ignored; evaluates to false when no tasks have finished)"
             },
             "operands": {
               "type": "array",
-              "description": "Conditions to apply to each finished task. Use '*' as the task ID in task conditions.",
+              "description": "Array containing the condition to apply to each finished task in the flow. Use '*' as the task ID in task conditions.",
               "items": {
                 "$ref": "#/definitions/operatorCondition"
               }
@@ -561,7 +561,7 @@
             "phase",
             "tasks"
           ],
-          "description": "Phase-level operator requiring all tasks of a phase to succeed except the tasks listed as allowed to fail",
+          "description": "Phase-level operator requiring all tasks of a phase to succeed, except an explicit list of tasks that are allowed to fail",
           "properties": {
             "type": {
               "type": "string",
@@ -574,15 +574,15 @@
               "enum": [
                 "CONTINUE_ON_FAILURE"
               ],
-              "description": "Evaluates all tasks in the specified phase with the listed exceptions. Takes no operands."
+              "description": "Continue-on-failure operator: true when every task of the phase ended with 'success', except the tasks listed in 'tasks', which are allowed to fail; a phase without tasks (e.g. all of them disabled) evaluates to true. Takes no operands."
             },
             "phase": {
               "type": "string",
-              "description": "ID of the phase whose tasks are evaluated."
+              "description": "ID of the phase whose tasks are evaluated. Must reference an existing phase in the flow."
             },
             "tasks": {
               "type": "array",
-              "description": "IDs of tasks that may fail. May be empty.",
+              "description": "IDs of the tasks that are allowed to fail. May be empty. IDs that do not exist in the phase are ignored.",
               "items": {
                 "type": "string"
               }

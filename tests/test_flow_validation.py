@@ -332,6 +332,49 @@ def test_new_operators_validate_offline_and_against_bundled_schema(condition: di
     assert validate_conditional_flow(phases, tasks, get_bundled_flow_schema()) == []
 
 
+@pytest.mark.parametrize(
+    ("condition", "path_suffix", "message"),
+    [
+        (
+            {
+                "type": "operator",
+                "operator": "CONTINUE_ON_FAILURE",
+                "phase": "p1",
+                "tasks": [],
+                "operands": {},
+            },
+            "",
+            "'operands' must be a list",
+        ),
+        (
+            {"type": "operator", "operator": "CONTINUE_ON_FAILURE", "phase": "", "tasks": []},
+            "",
+            "'phase' must not be empty",
+        ),
+        ({"operator": "AND", "operands": []}, "", "missing condition type"),
+        ({"type": "task", "task": "a", "value": "status"}, "", "expected condition type: operator"),
+        (
+            {
+                "type": "operator",
+                "operator": "ALL_TASKS_IN_PHASE",
+                "phase": "p1",
+                "operands": [_const(True)],
+            },
+            ".operands[0]",
+            "expected condition type: operator",
+        ),
+    ],
+)
+def test_condition_shapes_are_enforced_without_live_schema(
+    condition: dict, path_suffix: str, message: str
+) -> None:
+    errors = validate_conditional_flow(_phase_with_condition(condition), _tasks_two_phases())
+    assert len(errors) == 1
+    assert errors[0].startswith(f"phases[0].next[0].condition{path_suffix}:")
+    assert message in errors[0]
+    assert "Allowed operators:" in errors[0]
+
+
 # ── reachability (warning-level helper) ────────────────────────────────────
 
 

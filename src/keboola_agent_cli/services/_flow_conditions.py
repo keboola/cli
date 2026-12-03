@@ -16,7 +16,9 @@ _OPERATORS = (
     _ANY_PHASE_OPERATOR,
     _FAILURE_OPERATOR,
 )
-_TYPES = ("task", "phase", "const", "constant", "variable", "operator", "function", "array")
+_VALUE_TYPES = ("task", "phase", "const", "constant", "variable", "function", "array")
+_OPERATOR_TYPES = ("operator",)
+_TYPES = (*_VALUE_TYPES, *_OPERATOR_TYPES)
 _STRING_FIELDS = {
     "task": ("task", "value"),
     "phase": ("phase", "value"),
@@ -35,7 +37,9 @@ def transition_condition_errors(phases: list[dict[str, Any]]) -> list[str]:
     return errors
 
 
-def _condition_errors(condition: Any, path: str, *, operators_allowed: bool = True) -> list[str]:
+def _condition_errors(
+    condition: Any, path: str, *, allowed_types: tuple[str, ...] = _OPERATOR_TYPES
+) -> list[str]:
     allowed = f"Allowed operators: {', '.join(_OPERATORS)}. See `kbagent flow schema --full`."
     if not isinstance(condition, dict):
         return [f"{path}: 'condition' must be an object, got {type(condition).__name__}. {allowed}"]
@@ -44,20 +48,23 @@ def _condition_errors(condition: Any, path: str, *, operators_allowed: bool = Tr
     operator = condition.get("operator")
     issues: list[str] = []
     operands: list[Any] = []
-    if condition_type not in _TYPES:
+    if "type" not in condition:
+        issues.append("missing condition type")
+    elif condition_type not in _TYPES:
         issues.append(
             f"unknown condition type {condition_type!r}; expected one of {', '.join(_TYPES)}"
         )
-    elif condition_type == "operator" and not operators_allowed:
-        issues.append("operator conditions are not valid operands of functions or arrays")
-    elif condition_type == "operator":
+    elif condition_type not in allowed_types:
+        issues.append(f"expected condition type: {', '.join(allowed_types)}")
+
+    if condition_type == "operator":
         if not isinstance(operator, str):
             issues.append("'operator' must be a string")
         elif operator not in _OPERATORS:
             issues.append(f"{operator!r} is not a flow operator")
         else:
             issues.extend(_operator_issues(condition, operator))
-    else:
+    elif condition_type in _VALUE_TYPES:
         for key in _STRING_FIELDS.get(condition_type, ()):
             if not isinstance(condition.get(key), str):
                 issues.append(f"'{key}' must be a string")
@@ -69,11 +76,11 @@ def _condition_errors(condition: Any, path: str, *, operators_allowed: bool = Tr
     takes_operands = condition_type in ("function", "array") or (
         condition_type == "operator" and operator != _FAILURE_OPERATOR
     )
-    if takes_operands:
+    if takes_operands or (condition_type == "operator" and "operands" in condition):
         raw_operands = condition.get("operands")
         if not isinstance(raw_operands, list):
             issues.append("'operands' must be a list")
-        else:
+        elif takes_operands:
             operands = raw_operands
             if (
                 condition_type == "operator"
@@ -100,11 +107,15 @@ def _condition_errors(condition: Any, path: str, *, operators_allowed: bool = Tr
             else repr(condition_type)
         )
         errors.append(f"{path}: invalid condition {name}: {'; '.join(issues)}. {allowed}")
+    if condition_type in ("function", "array"):
+        operand_types = _VALUE_TYPES
+    elif operator in (*_PHASE_OPERATORS, _ANY_PHASE_OPERATOR):
+        operand_types = _OPERATOR_TYPES
+    else:
+        operand_types = _TYPES
     for i, child in enumerate(operands):
         errors.extend(
-            _condition_errors(
-                child, f"{path}.operands[{i}]", operators_allowed=condition_type == "operator"
-            )
+            _condition_errors(child, f"{path}.operands[{i}]", allowed_types=operand_types)
         )
     return errors
 
@@ -115,7 +126,7 @@ def _operator_issues(condition: dict[str, Any], operator: str) -> list[str]:
         phase = condition.get("phase")
         if not isinstance(phase, str):
             issues.append("'phase' must be a string")
-        elif operator in _PHASE_OPERATORS and not phase:
+        elif not phase:
             issues.append("'phase' must not be empty")
     if operator == _FAILURE_OPERATOR:
         tasks = condition.get("tasks")
