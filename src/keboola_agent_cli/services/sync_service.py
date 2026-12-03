@@ -26,7 +26,7 @@ from ..constants import (
     KEBOOLA_DIR_NAME,
     MANIFEST_VERSION,
 )
-from ..errors import ConfigError, KeboolaApiError, SyncConflictError
+from ..errors import ConfigError, SyncConflictError
 from ..sync.branch_registry import (
     ScaffoldPlacement,
     ensure_branch_registered,
@@ -162,7 +162,7 @@ from ._sync_push_create import (
     is_fatal_push_error,
     record_created_config,
 )
-from ._sync_push_ops import detect_name_drift, plan_push, push_create
+from ._sync_push_ops import detect_name_drift, plan_push, push_create, record_push_error
 from ._sync_push_rows import RowPhase, push_rows
 from ._sync_push_update import ParentWrite, push_modified
 from ._sync_schedules import (
@@ -1872,36 +1872,8 @@ class SyncService(BaseService):
             disabled=file_disables(local_data),
         )
 
-    def _record_push_error(
-        self,
-        errors: list[dict[str, str]],
-        change_type: str,
-        component_id: str,
-        config_id: str,
-        exc: Exception,
-    ) -> None:
-        """Log a non-fatal per-change push failure and accumulate it.
-
-        Callers must re-raise fail-closed encryption errors
-        (:data:`ErrorCode.ENCRYPTION_FAILED`) *before* delegating here so a
-        partial push never silently drops a secret-bearing change.
-        """
-        logger.warning(
-            "Failed to push %s %s/%s: %s",
-            change_type,
-            component_id,
-            config_id,
-            exc,
-        )
-        record: dict[str, str] = {
-            "change_type": change_type,
-            "component_id": component_id,
-            "config_id": config_id,
-            "message": str(exc),
-        }
-        if isinstance(exc, KeboolaApiError) and exc.error_code:
-            record["error_code"] = str(exc.error_code)
-        errors.append(record)
+    # The per-change push error recorder lives in _sync_push_ops (file-size budget).
+    _record_push_error = staticmethod(record_push_error)
 
     # ------------------------------------------------------------------
     # bulk operations (all projects)

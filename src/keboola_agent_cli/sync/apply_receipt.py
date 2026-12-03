@@ -144,5 +144,3 @@ def latest(project_root: Path) -> tuple[Path, dict[str, Any]] | None:
     """The newest receipt file and its content."""
     receipts = list_receipts(project_root)
     return receipts[-1] if receipts else None
-
-

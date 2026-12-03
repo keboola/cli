@@ -8265,6 +8265,11 @@ request and revision history; the result shape is the same; `serve`'s
   baseline). Read `skipped_checks` before calling a tree clean: without `gh` or with `--offline`
   those two checks did not run.
 - `sync drift --open-pr` dismisses the approvals of a Drift PR whose content it changed.
+- In GitHub Actions the overlap checks fail when they cannot run (`gh` or the API failed); locally they
+  become `skipped_checks` notes.
+- In a tree with receipts, `sync drift` judges by the versions the receipts record, not by the change
+  description: a UI edit described as `PR #1 ...` is drift.
+- `sync recover` never adopts a data app (`manual`): the Data Science API chooses its id.
 ## `sync preview`: a pull request run in a dev branch
 
 *(since vNEXT)*

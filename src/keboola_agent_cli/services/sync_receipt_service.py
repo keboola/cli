@@ -35,6 +35,7 @@ from ._data_app_bodies import DATA_APP_COMPONENT_ID
 from ._drift_github import GitHub
 from ._drift_model import parse_time
 from ._sync_models import PENDING_CREATES_KEY
+from ._sync_project_guard import load_project_manifest
 from ._sync_push_create import pending_config_creates
 from .base import BaseService, ClientFactory
 
@@ -108,10 +109,14 @@ class SyncReceiptService(BaseService):
                 "(and `branch reset`), then run it again."
             )
         project = self.resolve_projects([alias])[alias]
+        # A tree of another project never reads or rewrites this project's record.
+        manifest = load_project_manifest(sync, alias, project, project_root)
         directory = record_ops.sync_directory(project_root)
         with self._client_factory(project.stack_url, project.token) as client:
-            record = record_ops.read_record(client, directory)
+            record = record_ops.read_record(client, directory, manifest.project.id)
             need = record_ops.recovery_need(record, manifest, branch_id)
+            if need is not None and not need.by_name:
+                need = record_ops.drop_absent(client, branch_id, need)
             if record is None or need is None:
                 return _result("nothing_to_recover", record, [], dry_run)
             items = _listed(manifest, project_root, need.missing, branch_id)

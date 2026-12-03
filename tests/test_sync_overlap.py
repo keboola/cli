@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
 from keboola_agent_cli.services import _sync_overlap as overlap
 from keboola_agent_cli.services._drift_github import GitHub
 from keboola_agent_cli.services._drift_model import DriftBlock, DriftScope
@@ -28,6 +29,13 @@ from .test_sync_check import EXTRACTOR, Tree
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 KEY = f"{EXTRACTOR}/cfg-1"
+
+
+@pytest.fixture(autouse=True)
+def _not_in_ci(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Locally by default: these tests set the GitHub Actions variables themselves."""
+    for name in ("GITHUB_ACTIONS", "GITHUB_REF", "GITHUB_EVENT_PATH", "GITHUB_HEAD_REF"):
+        monkeypatch.delenv(name, raising=False)
 
 
 class FakeGh:
@@ -52,6 +60,10 @@ class FakeGh:
             return subprocess.CompletedProcess(args, 1, "", "HTTP 403: Resource not accessible")
         if args[1:3] == ["pr", "list"]:
             return subprocess.CompletedProcess(args, 0, json.dumps(self.prs), "")
+        if args[1] == "api" and any("pulls?state=open" in a for a in args):
+            # `gh api --paginate --jq ... @json`: one PR per line, every page.
+            lines = "".join(json.dumps(pr) + "\n" for pr in self.prs)
+            return subprocess.CompletedProcess(args, 0, lines, "")
         if args[1] == "api" and args[-1].endswith(".id"):
             return subprocess.CompletedProcess(args, 0, self.approvals, "")
         return subprocess.CompletedProcess(args, 0, "", "")
@@ -101,7 +113,6 @@ class TestPlan:
     def test_touched_config_in_an_open_drift_pr_fails(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv("GITHUB_HEAD_REF", raising=False)
         tree = Tree(tmp_path)
         project_id = _code_first(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
@@ -115,16 +126,106 @@ class TestPlan:
         assert "Drift PR #7" in error["message"]
         assert result["skipped_checks"] == []
 
-    def test_the_pull_request_itself_is_not_an_overlap(
+    def test_the_pull_request_itself_is_skipped_by_number(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         tree = Tree(tmp_path)
         project_id = _code_first(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
-        monkeypatch.setenv("GITHUB_HEAD_REF", "kbagent-drift/2026-12-03-7")
+        monkeypatch.setenv("GITHUB_REF", "refs/pull/7/merge")
         gh = FakeGh(prs=[_drift_pr(7, project_id, [KEY])])
 
         assert _checker(tree, gh).plan("prod", tree.root)["errors"] == []
+
+    def test_a_branch_named_like_a_drift_branch_is_not_skipped(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # NB-5: the PR under check is #9; its head branch name says nothing.
+        tree = Tree(tmp_path)
+        project_id = _code_first(tree)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
+        monkeypatch.setenv("GITHUB_REF", "refs/pull/9/merge")
+        monkeypatch.setenv("GITHUB_HEAD_REF", "kbagent-drift/2026-12-03-7")
+        gh = FakeGh(prs=[_drift_pr(7, project_id, [KEY])])
+
+        (error,) = _checker(tree, gh).plan("prod", tree.root)["errors"]
+        assert error["drift_pr"] == 7
+
+    def test_own_number_from_the_event_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        event = tmp_path / "event.json"
+        event.write_text(json.dumps({"pull_request": {"number": 12}}), encoding="utf-8")
+        monkeypatch.setenv("GITHUB_REF", "refs/heads/feature")
+        monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+        assert overlap.own_pr_number() == 12
+
+    def test_a_cross_repository_pr_is_never_a_drift_pr(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        project_id = _code_first(tree)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
+        fork = {**_drift_pr(7, project_id, [KEY]), "isCrossRepository": True}
+
+        assert _checker(tree, FakeGh(prs=[fork])).plan("prod", tree.root)["errors"] == []
+
+    def test_every_page_of_open_prs_is_read(self, tmp_path: Path) -> None:
+        # NB-3: 250 open Drift PRs (three REST pages); the overlap is in the last one.
+        tree = Tree(tmp_path)
+        project_id = _code_first(tree)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
+        prs = [_drift_pr(n, project_id, [f"other/{n}"]) for n in range(1, 250)]
+        prs.append(_drift_pr(250, project_id, [KEY]))
+        gh = FakeGh(prs=prs)
+
+        (error,) = _checker(tree, gh).plan("prod", tree.root)["errors"]
+        assert error["drift_pr"] == 250
+        (call,) = [c for c in gh.calls if c[1] == "api"]
+        assert "--paginate" in call and "--limit" not in call
+
+    def test_a_listing_that_cannot_be_read_whole_is_not_a_pass(self, tmp_path: Path) -> None:
+        def broken(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+            if args[0] != "gh":
+                return subprocess.run(args, **kwargs)  # noqa: PLW1510
+            return subprocess.CompletedProcess(args, 0, '{"number": 1}\nnot json\n', "")
+
+        tree = Tree(tmp_path)
+        _code_first(tree)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
+        checker = tree.checker()
+        checker._runner = broken
+
+        result = checker.plan("prod", tree.root)
+
+        assert [s["check"] for s in result["skipped_checks"]] == [overlap.CHECK_DRIFT_OVERLAP]
+
+    def test_in_ci_an_unreadable_listing_fails_the_check(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # NB-4: a required check must not pass because its token cannot read PRs.
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        tree = Tree(tmp_path)
+        _code_first(tree)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
+
+        result = _checker(tree, FakeGh(fail=("all",))).plan("prod", tree.root)
+
+        (error,) = result["errors"]
+        assert error["code"] == "GH_UNAVAILABLE"
+        assert "pull-requests: read" in error["message"]
+        assert result["skipped_checks"] == []
+
+    def test_an_edit_of_a_config_deleted_in_keboola_fails(self, tmp_path: Path) -> None:
+        # Devin 4786819068: plan used to report no blocking error for it.
+        tree = Tree(tmp_path)
+        _code_first(tree)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "local"}))
+        del tree.components[0]["configurations"][0]
+
+        result = _checker(tree, FakeGh()).plan("prod", tree.root)
+
+        (error,) = result["errors"]
+        assert error["code"] == "REMOTE_CHANGED_SINCE_BASE" and error["config_id"] == "cfg-1"
+        assert "deleted in Keboola" in error["message"]
 
     def test_concurrent_ui_edit_fails_with_remote_changed(self, tmp_path: Path) -> None:
         tree = Tree(tmp_path)
@@ -167,7 +268,6 @@ class TestValidate:
     def test_changed_config_in_an_open_drift_pr_fails(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv("GITHUB_HEAD_REF", raising=False)
         tree = Tree(tmp_path)
         project_id = _code_first(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
@@ -193,6 +293,41 @@ class TestValidate:
         assert gh.calls == []
 
 
+class TestValidateDegrades:
+    def test_a_failed_remote_read_is_a_note_not_a_crash(self, tmp_path: Path) -> None:
+        # NB-6: validate used to raise on a transient API error of the diff.
+        tree = Tree(tmp_path)
+        _code_first(tree)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
+        checker = _checker(tree, FakeGh())
+
+        def failing_diff(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            raise KeboolaApiError("Service Unavailable", 503, ErrorCode.API_ERROR)
+
+        checker._sync.diff = failing_diff  # type: ignore[method-assign]
+        result = checker.validate(tree.root, alias="prod", changed_only=True)
+
+        assert overlap.CHECK_REMOTE_CHANGED in {s["check"] for s in result["skipped_checks"]}
+        assert result["errors"] == []
+
+    def test_in_ci_a_failed_remote_read_fails(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        tree = Tree(tmp_path)
+        _code_first(tree)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
+        checker = _checker(tree, FakeGh())
+
+        def failing_diff(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            raise KeboolaApiError("Service Unavailable", 503, ErrorCode.API_ERROR)
+
+        checker._sync.diff = failing_diff  # type: ignore[method-assign]
+        result = checker.validate(tree.root, alias="prod", changed_only=True)
+
+        assert [e["check"] for e in result["errors"]] == [overlap.CHECK_REMOTE_CHANGED]
+
+
 class TestRemoteChanged:
     def test_only_touched_configs_count_and_rows_count_on_their_config(self) -> None:
         changes = [
@@ -203,8 +338,24 @@ class TestRemoteChanged:
             {"change_type": "modified", "component_id": "c", "config_id": "4"},
         ]  # fmt: skip
         touched = {"c/1": "a", "c/2": "b", "c/4": "d"}
-        errors = overlap.remote_changed(changes, touched)
+        errors = overlap.remote_changed({"changes": changes}, touched)
         assert [(e["config_id"], e["path"]) for e in errors] == [("1", "a"), ("2", "b")]
+
+    def test_a_row_added_in_keboola_counts_on_its_config(self) -> None:
+        diff = {
+            "changes": [],
+            "remote_only_rows": [{"component_id": "c", "parent_config_id": "1", "config_id": "r9"}],
+        }
+        (error,) = overlap.remote_changed(diff, {"c/1": "a"})
+        assert error["code"] == "REMOTE_CHANGED_SINCE_BASE" and error["config_id"] == "1"
+        assert overlap.remote_changed(diff, {"c/2": "b"}) == []
+
+    def test_an_edit_of_a_config_deleted_in_keboola_is_an_error(self) -> None:
+        diff = {
+            "changes": [{"change_type": "remote_deleted", "component_id": "c", "config_id": "1"}]
+        }
+        (error,) = overlap.remote_changed(diff, {"c/1": "a"})
+        assert "deleted in Keboola" in error["message"]
 
 
 def _ctx(tmp_path: Path, gh: FakeGh) -> PublishContext:

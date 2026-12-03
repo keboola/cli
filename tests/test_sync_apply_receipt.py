@@ -22,6 +22,7 @@ from typer.testing import CliRunner
 
 from keboola_agent_cli.cli import app
 from keboola_agent_cli.config_store import ConfigStore
+from keboola_agent_cli.constants import APPLY_RECORD_MAX_ITEMS
 from keboola_agent_cli.errors import ConfigError, ErrorCode, KeboolaApiError
 from keboola_agent_cli.models import ProjectConfig
 from keboola_agent_cli.services import _sync_apply_receipt as apply_ops
@@ -33,6 +34,7 @@ from keboola_agent_cli.services._sync_apply_receipt import (
     push_with_receipt,
     recovery_need,
 )
+from keboola_agent_cli.services._sync_apply_record import AppliedVersions
 from keboola_agent_cli.services._sync_models import PENDING_CREATES_KEY
 from keboola_agent_cli.services.sync_receipt_service import SyncReceiptService
 from keboola_agent_cli.services.sync_report_service import _PR_IN_DESCRIPTION
@@ -137,7 +139,9 @@ class FakeService:
 
     def resolve_projects(self, aliases: list[str]) -> dict[str, Any]:
         return {
-            a: SimpleNamespace(stack_url="https://connection.keboola.com", token=TOKEN)
+            a: SimpleNamespace(
+                stack_url="https://connection.keboola.com", token=TOKEN, project_id=PROJECT_ID
+            )
             for a in aliases
         }
 
@@ -297,10 +301,13 @@ class TestReceipt:
 # --------------------------------------------------------------------------- #
 
 
+ABC_LISTING = [{"id": "keboola.ex-db", "configurations": [{"id": "abc", "version": 1}]}]
+
+
 class TestRecoveryGuard:
     def test_rejected_commit_back_refuses_the_next_push(self, tmp_path: Path) -> None:
         root = _tree(tmp_path / "kbc")
-        client = FakeClient()
+        client = FakeClient(listing=ABC_LISTING)
         before = load_manifest(root)
         run, _ = _push(root, created=("abc",))
         push_with_receipt(_svc(client), run, _request(root))
@@ -350,11 +357,10 @@ class TestRecoveryGuard:
 
     def test_record_lists_at_most_the_cap(self) -> None:
         created = [
-            {"component_id": "c", "config_id": str(i)}
-            for i in range(apply_ops.MAX_RECORD_ITEMS + 5)
+            {"component_id": "c", "config_id": str(i)} for i in range(APPLY_RECORD_MAX_ITEMS + 5)
         ]
         record = apply_ops.compact_record({"created": created, "status": "ok"})
-        assert len(record["created"]) == apply_ops.MAX_RECORD_ITEMS and record["truncated"]
+        assert len(record["created"]) == APPLY_RECORD_MAX_ITEMS and record["truncated"]
 
 
 # --------------------------------------------------------------------------- #
@@ -414,7 +420,17 @@ class TestRecover:
                         "row_path": "rows/r9",
                     },
                 ],
-            }
+            },
+            listing=[
+                {
+                    "id": "keboola.ex-db",
+                    "configurations": [
+                        {"id": "abc"},
+                        {"id": "gone"},
+                        {"id": "201", "rows": [{"id": "r9"}]},
+                    ],
+                }
+            ],
         )
         service = _recover_service(tmp_path, client)
         dry = service.recover("prod", root, dry_run=True)
@@ -658,25 +674,10 @@ class TestDriftIgnoresApplies:
         ]
         plain = pick_versions(history, recorded=3, since=None)
         assert [v["version"] for v in plain.picked] == [5]
-        applied = frozenset({"Commit abc1234 by Dev: direct push"})
-        pick = pick_versions(history, recorded=3, since=None, applied=applied)
+        applied = AppliedVersions(active=True)
+        applied.add({"c/1": [3, 5]})
+        pick = pick_versions(history, recorded=3, since=None, applied=applied, key="c/1")
         assert pick.picked == [] and pick.git_only
-
-    def test_known_descriptions_come_from_receipts_and_the_record(self, tmp_path: Path) -> None:
-        from keboola_agent_cli.services.sync_drift_service import applied_descriptions
-
-        root = tmp_path / "kbc"
-        receipts.write_receipt(
-            root,
-            {"receipt": "20261203T100000Z-aaaaaaa.json", "status": "failed",
-             "change_description": "Commit aaa by x: local"},
-        )  # fmt: skip
-        client = FakeClient(record={"status": "ok", "change_description": "Commit bbb by y: lost"})
-        found = applied_descriptions(client, root)
-        assert found == {"Commit aaa by x: local", "Commit bbb by y: lost"}
-        broken = MagicMock()
-        broken.list_branch_metadata.side_effect = KeboolaApiError("x", 500, ErrorCode.API_ERROR)
-        assert applied_descriptions(broken, root) == {"Commit aaa by x: local"}
 
     def test_report_parses_several_prs(self) -> None:
         match = _PR_IN_DESCRIPTION.search("PRs #41, #42 abc1234 by alice, bob: x")

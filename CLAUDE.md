@@ -1656,16 +1656,21 @@ kbagent sync recover [--project ALIAS] [--directory DIR] [--dry-run]
 #   when that commit is missing) and the change description: `PR #N <sha> by <login>: <title>`,
 #   `PRs #41, #42 <sha> by a, b: <t1>; <t2>`, or `Commit <sha> by <author>: <subject>`. `receipt
 #   finalize` sets state_persisted on a local receipt (read-class like ci-init). `sync recover`
-#   (write) writes pending_creates for each listed create the tree lacks (killed run: matched by
-#   name among configs created since it started; two matches = error, nothing written) and sets
-#   the record to `recovered`; push then adopts each id (#926) instead of creating it. sync drift
-#   ignores versions whose change description a receipt or the record wrote; a 412 in code-first
-#   push says the config changed in Keboola after review. Version gate in gotchas.md.
+#   (write) writes pending_creates for each listed create the tree lacks (killed run or unknown
+#   outcome: matched by name among objects created since it started minus
+#   APPLY_RECOVER_CLOCK_MARGIN_SECONDS; two matches or no creation time = error; data apps = manual)
+#   and sets the record to `recovered`; push then adopts each id (#926). One record per sync
+#   directory (key suffix = hash of the directory), with project_id, cut to APPLY_RECORD_MAX_CHARS.
+#   Creates gone from Keboola need no recovery. Reconcile pushes skip the guard (guard_apply=False).
+#   sync drift trusts only the version ranges receipts record (description rule only without
+#   receipts); a 412 in code-first push says the config changed in Keboola after review.
+#   Version gate in gotchas.md.
 # Overlap blocking (#1065 W15, services/_sync_overlap.py, code-first trees only): sync plan and
 #   sync validate (online) add errors OVERLAPS_OPEN_DRIFT (a touched config is in an open Drift PR
-#   of this project + sync dir, read with gh; the PR of GITHUB_HEAD_REF / the current branch is
-#   skipped; gh missing = skipped_checks note) and REMOTE_CHANGED_SINCE_BASE (a touched config is a
-#   conflict / remote change in the diff); --offline notes both. sync drift dismisses the approvals
+#   of this project + sync dir, all pages via gh api --paginate; the PR of GITHUB_REF / the event
+#   file is skipped by number, cross-repository PRs ignored; gh missing = skipped_checks note,
+#   but an error when GITHUB_ACTIONS=true) and REMOTE_CHANGED_SINCE_BASE (a touched config is a
+#   conflict / remote change / deleted in Keboola / has a row added there); --offline notes both. sync drift dismisses the approvals
 #   of a Drift PR whose versions it changed (gh api; failure = DRIFT_APPROVAL_NOT_DISMISSED warning)
 #   and says so in a comment.
 kbagent sync gitops-status [--project ALIAS] [--directory DIR]

@@ -147,7 +147,7 @@ class Tree:
         # Config IDs the fake push does NOT write to the branch (a conflict, a remote change).
         self.not_written: set[str] = set()
         self.push_mock = MagicMock(side_effect=self._push)
-        self.sync.push = self.push_mock  # type: ignore[method-assign]
+        self.sync.push = self.push_mock  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
         self.jobs = MagicMock()
         self.jobs.run_job.side_effect = self._job
         self.job_results: dict[str, Any] = {}
