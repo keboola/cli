@@ -397,7 +397,8 @@ kbagent change finish                                  # encrypt secrets, commit
   the change, so a new configuration a `component` rule matches never fails the PR's CODEOWNERS
   check. The result's `codeowners` (`status` `written` / `unchanged`, `--dry-run`: `would_change`,
   `codeowners_path`, `rules`) says so; a changed file adds `OWNERSHIP_FILES_CHANGED`. An
-  `OWNERS.yml` it cannot render refuses the finish with `CHANGE_REFUSED` before any commit.
+  `OWNERS.yml` it cannot render refuses the finish with `CHANGE_REFUSED` before any commit. The generated lines of one `component` rule are sorted by path (rule order is
+  kept), so every machine renders the same text and `--check` agrees with `change finish`.
 - **Break-glass:** `--direct --reason TEXT` (or `--reason-file PATH`) on a governed command writes to
   Keboola as before, appends one JSON line (`time`, `command`, `reason`, `user`,
   `outcome`: `ok` or the error code) to `.keboola/break-glass.log` AFTER the
