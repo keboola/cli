@@ -748,6 +748,33 @@ class TestPostLoginHook:
 
 
 class TestStatus:
+    def test_status_renders_rls_without_changing_login_table(self, tmp_path: Path) -> None:
+        config_dir = tmp_path / "c"
+        config_dir.mkdir()
+        svc = MagicMock()
+        projects = [
+            {"id": 101, "name": "Enabled", "role": "admin", "row_level_security": True},
+            {"id": 102, "name": "Disabled", "role": "admin", "row_level_security": False},
+            {"id": 103, "name": "Unavailable", "role": "admin", "row_level_security": None},
+        ]
+        svc.status.return_value = _status_result(accessible_projects=projects)
+        svc.login.return_value = _login_result(accessible_projects=projects)
+
+        status = _invoke(config_dir, svc, ["auth", "status"])
+        assert status.exit_code == 0, status.output
+        assert "Row-level security" in status.stdout
+        for name, value in [("Enabled", "Yes"), ("Disabled", "No"), ("Unavailable", "Unknown")]:
+            assert any(name in line and value in line for line in status.stdout.splitlines())
+
+        status_json = _invoke(config_dir, svc, ["--json", "auth", "status"])
+        assert status_json.exit_code == 0, status_json.output
+        assert json.loads(status_json.stdout)["data"]["accessible_projects"] == projects
+
+        login = _invoke(config_dir, svc, ["auth", "login", "--device-code"])
+        assert login.exit_code == 0, login.output
+        assert "Accessible projects" in login.stdout
+        assert "Row-level security" not in login.stdout
+
     def test_live_exits_zero(self, tmp_path: Path) -> None:
         config_dir = tmp_path / "c"
         config_dir.mkdir()

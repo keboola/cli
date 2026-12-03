@@ -15,6 +15,7 @@ from typing import Any, Self
 from unittest.mock import patch
 
 import pytest
+from pytest_httpx import HTTPXMock
 
 from keboola_agent_cli.auth.environment import BrowserEnvironment
 from keboola_agent_cli.auth.models import (
@@ -49,6 +50,7 @@ from keboola_agent_cli.services.auth_service import (
 )
 
 STACK_URL = "https://connection.keboola.com"
+VERIFY_URL = f"{STACK_URL}/v2/storage/tokens/verify"
 ALIAS = "padak"
 STATIC_TOKEN = "901-55555-fakeTestTokenDoNotUseXXXXXXXX"
 
@@ -1237,11 +1239,12 @@ class TestStatus:
         result = service.status(stack=STACK_URL)
         assert result.status == "missing"
 
-    def test_live_session_not_rotated(self, store, state_store) -> None:
+    def test_live_session_not_rotated(self, store, state_store, httpx_mock: HTTPXMock) -> None:
         state_store.put_session(_existing_session(session_id="sess-1", refresh_token="rt-1"))
         client = _FakeAuthClient()
         client.introspect_response = _introspect(session_id="sess-1")
         service = _make_service(store, state_store, client)
+        httpx_mock.add_response(url=VERIFY_URL, json={"owner": {"id": 101}})
 
         result = service.status(stack=STACK_URL)
 
@@ -1249,8 +1252,63 @@ class TestStatus:
         assert result.session_id == "sess-1"
         assert [c[0] for c in client.calls] == ["introspect"]  # no refresh call
 
+    def test_status_verifies_rls_for_each_accessible_project(
+        self, store, state_store, httpx_mock: HTTPXMock
+    ) -> None:
+        state_store.put_session(_existing_session(session_id="sess-1", refresh_token="rt-1"))
+        client = _FakeAuthClient()
+        client.introspect_response = _introspect(
+            [
+                AuthProject(id=103, name="Unavailable", role="admin"),
+                AuthProject(id=101, name="Governed", role="admin"),
+                AuthProject(id=102, name="Ordinary", role="readOnly"),
+            ]
+        )
+        httpx_mock.add_response(
+            url=VERIFY_URL,
+            status_code=401,
+            match_headers={"X-KBC-ProjectId": "103"},
+        )
+        httpx_mock.add_response(
+            url=VERIFY_URL,
+            json={"owner": {"id": 101, "features": ["row-level-security"]}},
+            match_headers={"X-KBC-ProjectId": "101"},
+        )
+        httpx_mock.add_response(
+            url=VERIFY_URL,
+            json={"owner": {"id": 102, "features": []}},
+            match_headers={"X-KBC-ProjectId": "102"},
+        )
+
+        result = _make_service(store, state_store, client).status(stack=STACK_URL)
+
+        assert result.status == "live"
+        assert result.accessible_projects == [
+            {"id": 103, "name": "Unavailable", "role": "admin", "row_level_security": None},
+            {"id": 101, "name": "Governed", "role": "admin", "row_level_security": True},
+            {"id": 102, "name": "Ordinary", "role": "readOnly", "row_level_security": False},
+        ]
+        assert [c[0] for c in client.calls] == ["introspect"]
+        for request in httpx_mock.get_requests():
+            assert request.method == "GET"
+            assert request.headers["Authorization"] == f"Bearer {client.calls[0][1]}"
+            assert "X-StorageApi-Token" not in request.headers
+
+    def test_status_without_accessible_projects_does_not_verify(
+        self, store, state_store, httpx_mock: HTTPXMock
+    ) -> None:
+        state_store.put_session(_existing_session(session_id="sess-1", refresh_token="rt-1"))
+        client = _FakeAuthClient()
+        client.introspect_response = IntrospectResponse(sessionId="sess-1", projects=[])
+
+        result = _make_service(store, state_store, client).status(stack=STACK_URL)
+
+        assert result.status == "live"
+        assert result.accessible_projects == []
+        assert httpx_mock.get_requests() == []
+
     def test_stale_access_token_triggers_refresh_and_reports_refreshed(
-        self, store, state_store
+        self, store, state_store, httpx_mock: HTTPXMock
     ) -> None:
         from datetime import UTC, datetime, timedelta
 
@@ -1271,6 +1329,11 @@ class TestStatus:
         client.refresh_response = _tokens(access="fresh-at", refresh="fresh-rt")
         client.introspect_response = _introspect(session_id="sess-1")
         service = _make_service(store, state_store, client)
+        httpx_mock.add_response(
+            url=VERIFY_URL,
+            json={"owner": {"id": 101}},
+            match_headers={"Authorization": "Bearer fresh-at", "X-KBC-ProjectId": "101"},
+        )
 
         result = service.status(stack=STACK_URL)
 
@@ -1968,7 +2031,9 @@ class TestProvisionProject:
         assert "No local alias was registered" in result.next_steps[1]
         assert "register-projects" in result.next_steps[1]
 
-    def test_status_resurfaces_the_confirm_link(self, store, state_store) -> None:
+    def test_status_resurfaces_the_confirm_link(
+        self, store, state_store, httpx_mock: HTTPXMock
+    ) -> None:
         client = _FakeAuthClient()
         client.provision_response = _provisioned()
         service = _make_service(store, state_store, client)
@@ -1977,15 +2042,19 @@ class TestProvisionProject:
         client.introspect_response = _introspect(
             [AuthProject(id=9840, name="Agent Project", role="admin")], session_id="sess-9"
         )
+        httpx_mock.add_response(url=VERIFY_URL, json={"owner": {"id": 9840}})
         status = service.status(stack=STACK_URL)
 
         assert status.agent_confirm_url == result.confirm_url
 
-    def test_status_of_an_ordinary_login_has_no_confirm_link(self, store, state_store) -> None:
+    def test_status_of_an_ordinary_login_has_no_confirm_link(
+        self, store, state_store, httpx_mock: HTTPXMock
+    ) -> None:
         client = _FakeAuthClient()
         client.exchange_response = _tokens()
         client.introspect_response = _introspect()
         service = _make_service(store, state_store, client)
         service.login(stack=STACK_URL)
+        httpx_mock.add_response(url=VERIFY_URL, json={"owner": {"id": 101}})
 
         assert service.status(stack=STACK_URL).agent_confirm_url == ""
