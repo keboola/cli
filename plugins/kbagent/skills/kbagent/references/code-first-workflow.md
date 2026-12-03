@@ -175,6 +175,14 @@ Runs on the tree the commands would push from (the active / `--branch` branch, e
 Computed from the same diff and push planning as `sync push --dry-run`, so it never
 disagrees with push; unlike `push --dry-run` it needs no write permission.
 
+In a code-first tree `sync plan` and `sync validate` treat a git branch with no dev-branch link
+as production, like a `change create` branch *(since vNEXT)*: a pull request branch made with
+plain git (one that adds `OWNERS.yml`, which a change cannot carry) can be planned. They say so:
+`sync plan` adds a `UNLINKED_BRANCH_PRODUCTION` warning and `sync validate`'s `tree.chosen_by`
+ends with "unlinked git branch 'X' in a code-first tree -> production". `sync pull` /
+`push` / `diff` still refuse such a branch (`CONFIG_ERROR`, "not linked to a Keboola branch"),
+and so do plan and validate in a tree without `gitops: true`.
+
 - `refused_creates`: new configs (and their rows) push would refuse; the reason is in
   `errors[]`, and the plan exits 1.
 - `changes[]`: what a plain push applies. `action` create/update/delete, `risk`
@@ -585,8 +593,17 @@ Accept or reject:
   from, the action) from `sync reconcile --from-pr N --dry-run` with the read-only token, then waits
   for the production environment's approval and runs `sync reconcile --from-pr N --yes`, which
   writes the base branch version, read from a fresh `origin/<base>` (never the working tree), back
-  over production. A failed preview (a refused config) stops it: nothing is written; fix the cause
-  and re-run the workflow. `sync reconcile --from-pr` takes only a Drift PR closed without a merge
+  over production. When `git fetch` is impossible (the preview checkout keeps no credentials, so a
+  private repository refuses it), the `--dry-run` preview reads the `origin/<base>` that the job's
+  checkout of the base branch just wrote and adds a `BASE_NOT_FETCHED` warning naming the commit
+  *(since vNEXT)*; with no such ref it stays `CONFIG_ERROR`. A real reconcile (`--yes`) never
+  does that: a failed fetch there is always `CONFIG_ERROR` (the apply job's checkout keeps its
+  token, so it can fetch). A failed preview (a refused config) stops it: nothing
+  is written; the job log of step *Preview the rejection* names the status, the error code and
+  message, the warnings and each refused config (control characters removed, at most 300
+  characters, so a config key from the editable PR body cannot start a `::` workflow command), and
+  the PR comment names the exit code and error code only *(since vNEXT)*. Fix the cause and re-run the
+  workflow. `sync reconcile --from-pr` takes only a Drift PR closed without a merge
   AND labelled `kbagent-reject` (else `INVALID_ARGUMENT`), of this repository, on the base branch,
   with a block of this project and sync directory. `sync drift --open-pr` creates the label. kbagent's
   own closes (rebuild, replacement, `closed_empty`, `drift-merge`) never add it. A config is overwritten only while production still has the version the PR was built
@@ -806,7 +823,7 @@ kbagent sync doctor --directory DIR [--project ALIAS] [--environment keboola-pro
 | `git_repository` | no git repository, or `origin` is not on GitHub | add a GitHub `origin` remote |
 | `github` | (`skip`) `gh` missing or cannot read the repository | `gh auth login` |
 | `secrets` | `KBC_TOKEN` or `KBC_TOKEN_READONLY` missing (repository, organization or, for `KBC_TOKEN`, the Environment); `warn` when the organization secrets could not be read | `gh secret set NAME -R OWNER/REPO` |
-| `push_token` | (`warn`) `KBAGENT_PUSH_TOKEN` not set -- the recommended default; or set only in the Environment (the apply workflows see it, the drift workflow does not) | `gh secret set KBAGENT_PUSH_TOKEN ...` |
+| `push_token` | (`warn`) `KBAGENT_PUSH_TOKEN` not set -- the recommended default; or set only in the Environment (the apply workflows see it, the drift workflow does not). For a repository a user (not an organization) owns, it says organization secrets do not apply *(since vNEXT)*; when the organization secrets cannot be read, it names gh's reason once. A secret list gh cannot read (organization, or the Environment's for `KBC_TOKEN` and the apply side of the push token) makes the result `warn` (unknown) with the reason, never `fail` (missing) *(since vNEXT)* | `gh secret set KBAGENT_PUSH_TOKEN ...` |
 | `variable` | `KBC_STORAGE_API_URL` missing or another stack than the manifest | `gh variable set ...` |
 | `environment` | the Environment is missing or has no required reviewers | `gh api -X PUT .../environments/NAME` + reviewers |
 | `actions_pull_requests` | "Allow GitHub Actions to create and approve pull requests" off and no push token | `gh api -X PUT .../actions/permissions/workflow ...` |
@@ -880,7 +897,11 @@ Set up in the GitHub repository before the first run (the command prints these; 
   its PRs with it. On a Drift PR opened with `github.token`, GitHub creates the
   `kbagent-check.yml` run with the conclusion `action_required`: it waits (pending /
   blocked on the PR) until someone approves it in the Actions tab. Approve it by hand, or
-  set `KBAGENT_PUSH_TOKEN` for automatic checks.
+  set `KBAGENT_PUSH_TOKEN` for automatic checks. A Drift PR merged or closed before anyone
+  approved the run leaves it as `failure` with **no jobs** and the annotation "This workflow
+  run required approval but was not approved before it expired". That is the unapproved run,
+  not a broken workflow file (GitHub's "likely failed because of a workflow file issue" note
+  is misleading there); nothing ran, so nothing was checked.
 - Drift PRs: GitHub refuses a pull request opened with `github.token` unless **Settings >
   Actions > General > Workflow permissions > "Allow GitHub Actions to create and approve pull
   requests"** is on, and it is OFF by default. Turn it on, or set `KBAGENT_PUSH_TOKEN` (with it the

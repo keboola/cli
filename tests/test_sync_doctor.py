@@ -59,6 +59,7 @@ class FakeGh:
     def __init__(self, **overrides: Any) -> None:
         self.answers: dict[str, subprocess.CompletedProcess] = {
             f"api repos/{REPO} --jq .full_name": _done(0, REPO),
+            f"api repos/{REPO} --jq .owner.type": _done(0, "Organization"),
             f"secret list -R {REPO} --json name": _done(
                 0, [{"name": "KBC_TOKEN"}, {"name": "KBC_TOKEN_READONLY"}]
             ),
@@ -217,6 +218,68 @@ class TestSecrets:
         assert "--paginate" in org
         assert any("per_page=100" in part for part in org)
 
+    def test_user_owned_repo_says_org_secrets_do_not_apply(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        """v5 E2E O6: GitHub answers 422 for a user repository; that is not "unreadable"."""
+        gh = FakeGh()
+        gh.set(f"api repos/{REPO} --jq .owner.type", _done(0, "User"))
+        validation = _done(1, '{"message":"Validation Failed"}', "gh: Validation Failed (HTTP 422)")
+        gh.set(ORG_SECRETS, validation)
+        gh.set(ORG_VARIABLE, validation)
+        checks = _checks(_service(store, gh).run(repo))
+        message = checks["push_token"]["message"]
+        assert checks["push_token"]["status"] == "warn"
+        assert "Organization secrets do not apply: a user, not an organization, owns" in message
+        assert "could not be read" not in message
+        assert not any("organization-" in " ".join(call) for call in gh.calls)
+        # The owner is read once for both organization listings.
+        owner = [c for c in gh.calls if c[-1] == ".owner.type"]
+        assert len(owner) == 1
+        assert checks["variable"]["status"] == "pass"
+
+    def test_a_failed_owner_read_keeps_the_organization_listing(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        """Review NB-4: user_owned() is False when the repo call fails (old path, safe)."""
+        gh = FakeGh()
+        gh.set(f"api repos/{REPO} --jq .owner.type", _done(1, "", "gh: Server Error (HTTP 502)"))
+        gh.set(ORG_SECRETS, _forbidden())
+        checks = _checks(_service(store, gh).run(repo))
+        assert any("organization-secrets" in " ".join(call) for call in gh.calls)
+        assert checks["push_token"]["status"] == "warn"
+        assert "could not be read" in checks["push_token"]["message"]
+        assert "do not apply" not in checks["push_token"]["message"]
+
+    def test_preview_on_a_user_repo_is_known_not_unknown(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        """Review NB-4: no organization secrets exist, so preview-off is a plain pass."""
+        gh = FakeGh()
+        gh.set(f"api repos/{REPO} --jq .owner.type", _done(0, "User"))
+        # What GitHub answers for a user repository; doctor must not even ask.
+        gh.set(ORG_SECRETS, _done(1, "", "gh: Validation Failed (HTTP 422)"))
+        check = _checks(_service(store, gh).run(repo))["preview"]
+        assert check["status"] == "pass"
+        assert "could not be read" not in check["message"]
+        # A repository copy of the preview token still fails there.
+        gh.set(
+            f"secret list -R {REPO} --json name",
+            _done(0, [{"name": "KBC_TOKEN"}, {"name": "KBC_TOKEN_READONLY"},
+                      {"name": "KBC_TOKEN_PREVIEW"}]),
+        )  # fmt: skip
+        assert _checks(_service(store, gh).run(repo))["preview"]["status"] == "fail"
+
+    def test_unreadable_org_secrets_name_the_reason_once(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        gh = FakeGh()
+        gh.set(ORG_SECRETS, _done(1, '{"message":"x"}', "gh: Server Error (HTTP 500)"))
+        message = _checks(_service(store, gh).run(repo))["push_token"]["message"]
+        assert message.count("could not be read") == 1
+        assert "(gh: Server Error (HTTP 500))" in message
+        assert '{"message"' not in message
+
     def test_unreadable_org_secrets_are_unknown_not_missing(
         self, repo: Path, store: ConfigStore
     ) -> None:
@@ -272,6 +335,36 @@ class TestSecrets:
             _done(0, [{"name": "KBC_TOKEN_READONLY"}]),
         )
         assert _checks(_service(store, gh).run(repo))["secrets"]["status"] == "fail"
+
+    def test_unreadable_environment_secrets_are_unknown_not_missing(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        """Devin 4788001398: KBC_TOKEN only in an Environment gh cannot list (user repo)."""
+        gh = FakeGh()
+        gh.set(f"api repos/{REPO} --jq .owner.type", _done(0, "User"))
+        gh.set(f"secret list -R {REPO} --json name", _done(0, [{"name": "KBC_TOKEN_READONLY"}]))
+        gh.set(f"secret list --env keboola-production -R {REPO} --json name", _forbidden())
+        checks = _checks(_service(store, gh).run(repo))
+        secrets = checks["secrets"]
+        assert secrets["status"] == "warn"
+        assert "KBC_TOKEN" in secrets["message"] and "keboola-production" in secrets["message"]
+        assert "admin access" in secrets["message"]
+        # The apply side is unknown too, not "not set".
+        push = checks["push_token"]
+        assert push["status"] == "warn" and "Environment" in push["message"]
+        assert "is not set" not in push["message"]
+
+    def test_unreadable_environment_does_not_hide_a_missing_readonly_secret(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        # KBC_TOKEN_READONLY is read by the PR check (no Environment): still a failure.
+        gh = FakeGh()
+        gh.set(f"api repos/{REPO} --jq .owner.type", _done(0, "User"))
+        gh.set(f"secret list -R {REPO} --json name", _done(0, [{"name": "KBC_TOKEN"}]))
+        gh.set(f"secret list --env keboola-production -R {REPO} --json name", _forbidden())
+        secrets = _checks(_service(store, gh).run(repo))["secrets"]
+        assert secrets["status"] == "fail"
+        assert "KBC_TOKEN_READONLY" in secrets["message"]
 
     def test_unreadable_secrets_warn_not_pass(self, repo: Path, store: ConfigStore) -> None:
         gh = FakeGh()
