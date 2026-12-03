@@ -19,7 +19,6 @@ def resolve_sync_branch_id(
     manifest: Manifest,
     project_root: Path,
     branch_override: int | None = None,
-    *,
     unlinked_production: bool = False,
 ) -> int | None:
     """The branch id of a sync command; see ``SyncService._resolve_branch_id``.

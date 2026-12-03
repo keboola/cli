@@ -59,6 +59,7 @@ class FakeGh:
     def __init__(self, **overrides: Any) -> None:
         self.answers: dict[str, subprocess.CompletedProcess] = {
             f"api repos/{REPO} --jq .full_name": _done(0, REPO),
+            f"api repos/{REPO} --jq .owner.type": _done(0, "Organization"),
             f"secret list -R {REPO} --json name": _done(
                 0, [{"name": "KBC_TOKEN"}, {"name": "KBC_TOKEN_READONLY"}]
             ),
@@ -216,6 +217,36 @@ class TestSecrets:
         org = next(c for c in gh.calls if "organization-secrets" in " ".join(c))
         assert "--paginate" in org
         assert any("per_page=100" in part for part in org)
+
+    def test_user_owned_repo_says_org_secrets_do_not_apply(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        """v5 E2E O6: GitHub answers 422 for a user repository; that is not "unreadable"."""
+        gh = FakeGh()
+        gh.set(f"api repos/{REPO} --jq .owner.type", _done(0, "User"))
+        validation = _done(1, '{"message":"Validation Failed"}', "gh: Validation Failed (HTTP 422)")
+        gh.set(ORG_SECRETS, validation)
+        gh.set(ORG_VARIABLE, validation)
+        checks = _checks(_service(store, gh).run(repo))
+        message = checks["push_token"]["message"]
+        assert checks["push_token"]["status"] == "warn"
+        assert "Organization secrets do not apply: a user, not an organization, owns" in message
+        assert "could not be read" not in message
+        assert not any("organization-" in " ".join(call) for call in gh.calls)
+        # The owner is read once for both organization listings.
+        owner = [c for c in gh.calls if c[-1] == ".owner.type"]
+        assert len(owner) == 1
+        assert checks["variable"]["status"] == "pass"
+
+    def test_unreadable_org_secrets_name_the_reason_once(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        gh = FakeGh()
+        gh.set(ORG_SECRETS, _done(1, '{"message":"x"}', "gh: Server Error (HTTP 500)"))
+        message = _checks(_service(store, gh).run(repo))["push_token"]["message"]
+        assert message.count("could not be read") == 1
+        assert "(gh: Server Error (HTTP 500))" in message
+        assert '{"message"' not in message
 
     def test_unreadable_org_secrets_are_unknown_not_missing(
         self, repo: Path, store: ConfigStore
