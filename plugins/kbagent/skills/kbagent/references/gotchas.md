@@ -8253,3 +8253,10 @@ request and revision history; the result shape is the same; `serve`'s
   that has none, so its rules win over earlier hand-written lines for the sync tree's paths.
 - Ownership routes reviews and reports; it is not an access control (CODEOWNERS only takes
   effect when branch protection requires code-owner review).
+- `sync digest-publish` refuses a PUBLIC repository (`CONFIG_ERROR`, nothing posted) unless
+  `--allow-public`: the digest names authors, PRs, configuration IDs, break-glass writes and failed
+  jobs. Do not add `--allow-public` to the workflow without the user's explicit decision.
+- In `OWNERS.yml` a rule whose team has no handles writes a line WITHOUT owners: it removes the
+  owners of earlier lines for those paths (nobody is asked to review). A hand-written CODEOWNERS
+  line the kbagent block overrides is a `CODEOWNERS_OVERRIDES_MANUAL` warning -- the block always
+  comes last.

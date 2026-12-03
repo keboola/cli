@@ -57,7 +57,8 @@ def _job(workflow: dict[str, Any]) -> dict[str, Any]:
 
 
 def _steps(workflow: dict[str, Any]) -> list[dict[str, Any]]:
-    return _job(workflow)["steps"]
+    """Every step of the workflow, job after job (the check has a check and a publish job)."""
+    return [step for job in workflow["jobs"].values() for step in job["steps"]]
 
 
 def _step(workflow: dict[str, Any], name: str) -> dict[str, Any]:
@@ -150,11 +151,15 @@ class TestCheckWorkflow:
 
     def test_permissions_and_concurrency(self) -> None:
         wf = _render("check")
-        assert wf["permissions"] == {
+        # Read-only by default; only the publish job (comment, labels) may write.
+        assert wf["permissions"] == {"contents": "read"}
+        assert "permissions" not in wf["jobs"]["check"]
+        assert wf["jobs"]["publish"]["permissions"] == {
             "contents": "read",
             "issues": "write",
             "pull-requests": "write",
         }
+        assert wf["jobs"]["publish"]["needs"] == "check"
         assert wf["concurrency"]["cancel-in-progress"] is True
         assert "pull_request.number" in wf["concurrency"]["group"]
 
@@ -170,8 +175,8 @@ class TestCheckWorkflow:
     ) -> None:
         wf = _render("check", dataclasses.replace(PARAMS, plan_comment=plan_comment))
         with_token = [s["name"] for s in _steps(wf) if "KBC_TOKEN" in s.get("env", {})]
-        # The label step computes the plan too (W21).
-        assert with_token == ["Validate", "Plan", "Label the pull request"]
+        # The label step reads the plan file: the job that writes has no Keboola token.
+        assert with_token == ["Validate", "Plan"]
         for name in with_token:
             step = _step(wf, name)
             assert step["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN_READONLY }}"
@@ -207,10 +212,12 @@ class TestCheckWorkflow:
         assert args[:3] == ["kbagent", "sync", "validate"]
         assert {"--changed", "--offline"} <= set(args)
         assert "--project" not in args
-        # Everything after validation is same-repository only.
-        after = _names(wf)[_names(wf).index("Plan") :]
-        for name in after:
+        # Everything after validation is same-repository only: the rest of the
+        # check job by step, the whole publish job by its job condition.
+        check_names = [s.get("name", "") for s in wf["jobs"]["check"]["steps"]]
+        for name in check_names[check_names.index("Plan") :]:
             assert _SAME_REPO in _step(wf, name)["if"], name
+        assert _SAME_REPO in wf["jobs"]["publish"]["if"]
 
     def test_plan_and_publish_run_unless_cancelled(self) -> None:
         wf = _render("check")
@@ -223,12 +230,16 @@ class TestCheckWorkflow:
             < names.index("Post the plan comment")
         )
         plan = _step(wf, "Plan")
-        args = plan["run"].split()
-        assert args[:3] == ["kbagent", "sync", "plan"]
+        command = next(line for line in plan["run"].splitlines() if "sync plan" in line)
+        args = command.split()
+        # One plan run: JSON for the labels, its `markdown` for the comment.
+        assert args[:4] == ["kbagent", "--json", "sync", "plan"]
         assert args[args.index("--format") + 1] == "markdown"
         assert args[args.index("--project") + 1] == "__env__"
-        for name in ("Plan", "Prepare the plan", "Keep the full plan", "Post the plan comment"):
+        assert ".data.markdown" in plan["run"] and 'exit "$status"' in plan["run"]
+        for name in ("Plan", "Prepare the plan", "Keep the full plan"):
             assert _step(wf, name)["if"].startswith("${{ !cancelled() && "), name
+        assert wf["jobs"]["publish"]["if"].startswith("${{ !cancelled() && ")
         assert all("always()" not in s.get("if", "") for s in _steps(wf))
 
     def test_full_plan_artifact_only_when_truncated_and_linked(self) -> None:
@@ -238,8 +249,12 @@ class TestCheckWorkflow:
         assert "steps.body.outputs.truncated == 'true'" in keep["if"]
         assert keep["with"]["path"] == "${{ runner.temp }}/plan.md"
         comment = _step(wf, "Post the plan comment")
-        assert comment["env"]["ARTIFACT_URL"] == "${{ steps.full_plan.outputs.artifact-url }}"
-        assert comment["env"]["TRUNCATED"] == "${{ steps.body.outputs.truncated }}"
+        # The comment is posted by the publish job: values come as job outputs.
+        assert comment["env"]["ARTIFACT_URL"] == "${{ needs.check.outputs.artifact_url }}"
+        assert comment["env"]["TRUNCATED"] == "${{ needs.check.outputs.truncated }}"
+        outputs = wf["jobs"]["check"]["outputs"]
+        assert outputs["artifact_url"] == "${{ steps.full_plan.outputs.artifact-url }}"
+        assert outputs["truncated"] == "${{ steps.body.outputs.truncated }}"
 
     def test_prepare_step_embeds_the_tested_truncation_script(self) -> None:
         run = _step(_render("check"), "Prepare the plan")["run"]
@@ -257,12 +272,9 @@ class TestCheckWorkflow:
 
     def test_no_plan_comment_writes_the_job_summary(self) -> None:
         wf = _render("check", dataclasses.replace(PARAMS, plan_comment=False))
-        # issues / pull-requests write stay: the PR labels (W21) need them.
-        assert wf["permissions"] == {
-            "contents": "read",
-            "issues": "write",
-            "pull-requests": "write",
-        }
+        assert wf["permissions"] == {"contents": "read"}
+        # The publish job keeps its write permissions for the PR labels (W21).
+        assert wf["jobs"]["publish"]["permissions"]["pull-requests"] == "write"
         assert "Post the plan comment" not in _names(wf)
         summary = _step(wf, "Write the plan to the job summary")
         assert "GITHUB_STEP_SUMMARY" in summary["run"]

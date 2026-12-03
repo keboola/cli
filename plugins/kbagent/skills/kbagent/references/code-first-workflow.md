@@ -607,9 +607,11 @@ opening a terminal.
 **Labels on every kbagent PR.** `change finish` labels its PR `kbagent-change` plus one
 `area:<component type>` per type it touches (`extractor`, `writer`, `transformation`,
 `application`, `other`); a Drift PR gets `kbagent-drift` from `sync drift`. On every push the check
-workflow runs `sync pr-labels --pr N`: it computes `sync plan` and sets `risk:write` (creates or
+workflow runs `sync pr-labels --pr N --file plan.json` on the plan its check job already
+computed (no second plan, no Keboola token in the job that writes) and sets `risk:write` (creates or
 updates) or `risk:destructive` (any delete, also one a plain push holds back), and the `area:*`
-labels of the plan and of the PR's changed files. Rules:
+labels of the plan and of ALL the PR's changed files (read paginated). Without `--file` the
+command computes `sync plan` itself. Rules:
 
 - `risk:*` and `area:*` are kbagent's: a re-label removes the ones that no longer apply. Other
   labels are never touched. `kbagent-change` is never added to a Drift PR.
@@ -617,11 +619,25 @@ labels of the plan and of the PR's changed files. Rules:
   and an existing label keeps the color and description the repository gave it.
 - A failed labelling never fails the check (`continue-on-error`). `change finish` reports it as a
   `GH_LABELS_NOT_SET` warning; the PR stays open.
-- The check workflow therefore always has `issues: write` and `pull-requests: write`, also with
-  `--no-plan-comment`.
+- The check workflow has two jobs. `check` is read-only (workflow `permissions: contents: read`):
+  validate, the CODEOWNERS check, `sync plan` (one `--json --format markdown` run: the data for the
+  labels and its `markdown` for the comment). `publish` (same repository only) is the only job with
+  `issues: write` / `pull-requests: write`: it downloads the plan (artifact `kbagent-plan-data`),
+  posts the comment and sets the labels; it has no Keboola token.
 
-**The weekly digest issue.** `kbagent-digest.yml` runs `sync digest-publish --report report.json`
-on the output of `kbagent --json sync report --project ALIAS --days 7 --format markdown`:
+**The weekly digest issue.** `kbagent-digest.yml` runs `sync digest-publish --file report.json`
+on the output of `kbagent --json sync report --project ALIAS --days 7 --format markdown`
+(`--file -` reads it from stdin).
+
+**What the digest shows** (everyone who can read the repository sees it): commit counts per author
+name and per folder, the merged PRs with their titles, the Drift PR counts, every break-glass
+write (time, user, command, reason, outcome), the failed jobs with their configuration IDs and
+the PR that made the version they ran, the flows without an owner / a trigger / stale, and per
+team and service the commits and failed jobs. No configuration content, no secrets, no tokens.
+**A public repository is refused** (`CONFIG_ERROR`, exit 5, nothing posted; checked with
+`gh repo view --json visibility`) unless `--allow-public`; the workflow never passes it. The
+workflow keeps only the rendered digest (`digest.md`) as the `kbagent-digest` artifact, never the
+raw report JSON (job messages, version descriptions).
 
 - ONE issue per sync directory, titled "kbagent weekly digest" ("kbagent weekly digest: DIR" when
   the sync directory is not the repository root), label `kbagent-digest`, pinned. It is found by
@@ -662,6 +678,11 @@ rules:
     github: ["@alice"]              # optional: else the team's handles
 ```
 
+- `meta_owners` (optional): a team of `teams`, or a list of handles, that owns `OWNERS.yml`, the
+  CODEOWNERS file and `.github/workflows/kbagent-*.yml` in the generated block. Without it those
+  files get no line there.
+- `version` must be the integer `1`; `teams` must be a mapping and `rules` a list (an empty
+  mapping where a list belongs is refused, never read as "no rules").
 - Rules are read in order and the **last matching rule wins** (like CODEOWNERS). A `path` rule
   matches a configuration directory or any of its parents (`extractor` owns all of
   `extractor/`); `*` stops at `/`, `**` does not, `?` is one character. `!`, `[ ]`, backslashes,
@@ -683,15 +704,27 @@ rules:
 ```bash
 kbagent sync owners generate-codeowners --directory ./kbc --dry-run   # the lines
 kbagent sync owners generate-codeowners --directory ./kbc             # write them
+kbagent sync owners generate-codeowners --directory ./kbc --check     # CI: exit 1 when out of date
 ```
 
 `generate-codeowners` writes one block, `# BEGIN kbagent owners: DIR` ... `# END kbagent owners:
 DIR`, into the CODEOWNERS file GitHub reads (`.github/CODEOWNERS`, else `CODEOWNERS`, else
 `docs/CODEOWNERS`; a new `.github/CODEOWNERS` when there is none). Every line outside the block
-is kept as it is (CRLF too); a file without the block gets it appended, so its rules win for the
-sync tree. A `component` rule is written as the directories of that component's configurations
+is kept byte for byte (CRLF, LF or mixed; the block's own lines use CRLF only in a pure CRLF
+file). **The block always comes after every hand-written line**, so its rules win for the sync
+tree: it is appended to a file that has none, replaced in place while nothing hand-written
+follows it, else moved to the end (blocks of other sync directories do not count, so two trees
+in one repository do not swap places). A hand-written line whose path is the same as, or inside, a
+generated pattern stops applying: warning `CODEOWNERS_OVERRIDES_MANUAL` with its line number --
+move that ownership into `OWNERS.yml`. The file's mode is kept. Component rules are expanded
+against the configurations on disk (a new config folder without an id yet is included), not only
+the manifest. A CODEOWNERS file, temp file or parent directory that is a symbolic link, or a path
+that leaves the repository, is refused. A `component` rule is written as the directories of that component's configurations
 (run the command again after a pull adds some). Warnings: `OWNERS_RULE_UNMATCHED` (a rule matches
 no configuration; a path rule is still written for future configs), `OWNERS_NO_GITHUB` (no
-handles; not written). Refused with `SYNC_LOCAL_FILE_INVALID` (exit 1): no or an invalid
+handles: the line is written WITHOUT owners, which in CODEOWNERS clears the owners of earlier
+lines -- "last rule wins" holds there too, and nobody is asked to review those paths). `--check`
+writes nothing and exits 1 (`status: out_of_date`) when the file differs from what `OWNERS.yml`
+generates; the check workflow runs it whenever the tree has an `OWNERS.yml`. Refused with `SYNC_LOCAL_FILE_INVALID` (exit 1): no or an invalid
 `OWNERS.yml`, a CODEOWNERS that is a symbolic link or not UTF-8, unbalanced markers (fix them by
 hand). Ownership routes reviews and reports; it is not an access control.

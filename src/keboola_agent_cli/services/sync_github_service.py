@@ -44,8 +44,9 @@ from ._gh_labels import (
     label_update,
     risk_label,
 )
-from ._sync_owners import generate_codeowners
+from ._sync_owners import generate_codeowners, local_tree_configs
 from .base import BaseService, ClientFactory
+from .sync_service import SyncService
 
 DIGEST_MARKER = "<!-- kbagent-digest -->"
 DIGEST_TITLE = "kbagent weekly digest"
@@ -86,6 +87,23 @@ def no_mentions(text: str) -> str:
     there must not notify that team every week.
     """
     return text.replace("@", "@\u200b")
+
+
+def same_text(a: str, b: str) -> bool:
+    """Equal up to line endings and trailing whitespace (GitHub normalises both)."""
+
+    def norm(text: str) -> str:
+        return "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").split("\n")).rstrip()
+
+    return norm(a) == norm(b)
+
+
+def plan_data(loaded: Any) -> dict[str, Any]:
+    """The plan in a parsed ``kbagent --json sync plan`` output (envelope or bare data)."""
+    data = loaded.get("data", loaded) if isinstance(loaded, dict) else None
+    if not isinstance(data, dict) or not isinstance(data.get("changes"), list):
+        raise _invalid("--file has no plan `changes`: write it with `kbagent --json sync plan`.")
+    return data
 
 
 def digest_meta(body: str) -> dict[str, Any] | None:
@@ -131,22 +149,18 @@ class DigestInput:
     data: dict[str, Any]
 
 
-def read_report_file(path: Path) -> DigestInput:
-    """The ``kbagent --json sync report --format markdown`` output (envelope or bare data)."""
-    try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        raise _invalid(f"{path} is not a readable JSON file ({exc}).") from exc
+def digest_input(loaded: Any) -> DigestInput:
+    """The digest in a parsed ``kbagent --json sync report --format markdown`` output."""
     data = loaded.get("data", loaded) if isinstance(loaded, dict) else None
     if not isinstance(data, dict) or not isinstance(data.get("markdown"), str):
         raise _invalid(
-            f"{path} has no `markdown`: write it with "
+            "--file has no `markdown`: write it with "
             "`kbagent --json sync report --project ALIAS --days 7 --format markdown > FILE`."
         )
     try:
         week = iso_week(str((data.get("window") or {}).get("to")))
     except (TypeError, ValueError) as exc:
-        raise _invalid(f"{path} has no readable window.to timestamp.") from exc
+        raise _invalid("--file has no readable window.to timestamp.") from exc
     return DigestInput(markdown=data["markdown"], week=week, data=data)
 
 
@@ -171,9 +185,19 @@ class SyncGithubService(BaseService):
     # ---- owners generate-codeowners ----------------------------------------
 
     @locks_tree(outside=REFUSE)
-    def generate_codeowners(self, project_root: Path, *, dry_run: bool = False) -> dict[str, Any]:
+    def generate_codeowners(
+        self, project_root: Path, *, dry_run: bool = False, check: bool = False
+    ) -> dict[str, Any]:
         """Write the kbagent block of CODEOWNERS from ``OWNERS.yml`` (see :mod:`._sync_owners`)."""
-        return generate_codeowners(project_root, load_manifest(project_root), dry_run=dry_run)
+        manifest = load_manifest(project_root)
+        sync = SyncService(config_store=self._config_store, client_factory=self._client_factory)
+        return generate_codeowners(
+            project_root,
+            manifest,
+            local_tree_configs(sync, manifest, project_root),
+            dry_run=dry_run,
+            check=check,
+        )
 
     # ---- pr-labels ---------------------------------------------------------
 
@@ -209,7 +233,7 @@ class SyncGithubService(BaseService):
         pr, dry_run = result["pr"], result["dry_run"]
         gh.check_gh()
         view = json.loads(
-            gh.run(["gh", "pr", "view", str(pr), "--json", "number,state,headRefName,labels,files"])
+            gh.run(["gh", "pr", "view", str(pr), "--json", "number,state,headRefName,labels"])
             or "{}"
         )
         current = [str(label.get("name")) for label in view.get("labels") or []]
@@ -220,7 +244,7 @@ class SyncGithubService(BaseService):
         risk = risk_label(plan)
         if risk:
             wanted.add(risk)
-        wanted |= self._areas(gh, project_root, plan, view.get("files") or [])
+        wanted |= self._areas(gh, project_root, plan, pr)
         update = label_update(current, wanted)
         result.update(
             state=view.get("state"),
@@ -241,35 +265,47 @@ class SyncGithubService(BaseService):
             result["applied"] = True
 
     @staticmethod
-    def _areas(
-        gh: GitHub, root: Path, plan: dict[str, Any], files: list[dict[str, Any]]
-    ) -> set[str]:
-        """``area:*`` from the planned changes and from the PR's changed files."""
+    def _areas(gh: GitHub, root: Path, plan: dict[str, Any], pr: int) -> set[str]:
+        """``area:*`` from the planned changes and from ALL the PR's changed files.
+
+        ``gh pr view --json files`` stops at 100 files; the REST listing is
+        paginated (``--paginate``, up to GitHub's 3000-file limit).
+        """
         paths = [
             str(c.get("path", ""))
             for key in ("changes", "skipped_deletions", "refused_creates")
             for c in plan.get(key) or []
         ]
         tree = str(plan.get("branch_path") or "")
-        if tree and files:
+        if tree:
+            files = gh.run(
+                ["gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/pulls/{pr}/files",
+                 "--jq", ".[].filename"]
+            ).splitlines()  # fmt: skip
             repo = gh.toplevel().resolve()
             resolved = root.resolve()
             directory = resolved.relative_to(repo).as_posix() if resolved != repo else ""
             prefix = f"{directory}/{tree}/" if directory else f"{tree}/"
-            paths += [
-                str(f.get("path", ""))[len(prefix) :]
-                for f in files
-                if str(f.get("path", "")).startswith(prefix)
-            ]
+            paths += [f[len(prefix) :] for f in files if f.startswith(prefix)]
         return {f"area:{a}" for a in (area_of(p) for p in paths) if a}
 
     # ---- digest-publish ----------------------------------------------------
 
     def digest_publish(
-        self, project_root: Path, report_file: Path, *, dry_run: bool = False
+        self,
+        project_root: Path,
+        report: Any,
+        *,
+        dry_run: bool = False,
+        allow_public: bool = False,
     ) -> dict[str, Any]:
-        """Create or update the pinned weekly digest issue from a ``sync report`` JSON file."""
-        digest = read_report_file(report_file)
+        """Create or update the pinned weekly digest issue from a parsed ``sync report`` JSON.
+
+        The digest names commit authors, merged PRs, configuration paths,
+        break-glass writes and failed jobs. A PUBLIC repository is refused
+        (``CONFIG_ERROR``, nothing posted) unless ``allow_public``.
+        """
+        digest = digest_input(report)
         result: dict[str, Any] = {
             "week": digest.week,
             "dry_run": dry_run,
@@ -278,6 +314,7 @@ class SyncGithubService(BaseService):
             "issue": None,
             "archived_week": None,
             "pinned": False,
+            "allow_public": allow_public,
             "summary": digest_summary(digest.data, digest.week, "."),
             "warnings": [],
         }
@@ -295,6 +332,7 @@ class SyncGithubService(BaseService):
         dry_run = result["dry_run"]
         gh.check_gh()
         repo = gh.toplevel().resolve()
+        self._refuse_public(gh, result["allow_public"])
         resolved = project_root.resolve()
         directory = resolved.relative_to(repo).as_posix() if resolved != repo else "."
         title = DIGEST_TITLE if directory == "." else f"{DIGEST_TITLE}: {directory}"
@@ -328,7 +366,7 @@ class SyncGithubService(BaseService):
                 )
                 if existing.get("state") != "OPEN":
                     gh.run(["gh", "issue", "reopen", str(number)])
-                if existing.get("body", "").replace("\r\n", "\n") == body and (
+                if same_text(str(existing.get("body") or ""), body) and (
                     existing.get("title") == title
                 ):
                     result["status"] = "unchanged"
@@ -340,6 +378,22 @@ class SyncGithubService(BaseService):
                     result["status"] = "updated"
         result["published"] = True
         result["pinned"] = self._pin(gh, number, result["warnings"])
+
+    @staticmethod
+    def _refuse_public(gh: GitHub, allow_public: bool) -> None:
+        """``CONFIG_ERROR`` for a public repository unless ``allow_public``."""
+        out = gh.run(["gh", "repo", "view", "--json", "visibility"])
+        visibility = str((json.loads(out or "{}") or {}).get("visibility", "")).upper()
+        if visibility == "PUBLIC" and not allow_public:
+            raise KeboolaApiError(
+                message="The repository is PUBLIC: the digest would show everyone commit "
+                "authors, merged PRs, configuration paths, break-glass writes and failed jobs. "
+                "Nothing was posted. Run it in a private repository, or pass --allow-public.",
+                status_code=0,
+                error_code=ErrorCode.CONFIG_ERROR,
+                retryable=False,
+                details={"visibility": visibility},
+            )
 
     def _find_issue(
         self, gh: GitHub, directory: str, warnings: list[dict[str, str]]
@@ -381,8 +435,12 @@ class SyncGithubService(BaseService):
         view = json.loads(
             gh.run(["gh", "issue", "view", str(issue["number"]), "--json", "comments"]) or "{}"
         )
+        trusted = publisher_logins(gh)
         for comment in view.get("comments") or []:
-            if str(comment.get("body") or "").lstrip().startswith(marker):
+            # Anyone can comment: a marker posted by someone else must not stop
+            # the archive (it would silently drop a week of the history).
+            author = str((comment.get("author") or {}).get("login") or "")
+            if author in trusted and str(comment.get("body") or "").lstrip().startswith(marker):
                 return None
         lines = body.replace("\r\n", "\n").split("\n")
         content = "\n".join(line for line in lines[2:]).strip()
@@ -410,6 +468,22 @@ class SyncGithubService(BaseService):
             )
             return False
         return True
+
+
+# How the Actions bot appears: GraphQL (`gh issue view`) drops the `[bot]` suffix.
+BOT_LOGINS = frozenset({"github-actions[bot]", "github-actions"})
+
+
+def publisher_logins(gh: GitHub) -> frozenset[str]:
+    """Logins whose archive markers count: the Actions bot and the token's own user.
+
+    ``GITHUB_TOKEN`` cannot read ``/user`` (403): then only the bot counts.
+    """
+    try:
+        login = gh.run(["gh", "api", "user", "--jq", ".login"]).strip()
+    except KeboolaApiError:
+        return BOT_LOGINS
+    return BOT_LOGINS | {login} if login else BOT_LOGINS
 
 
 def _issue_ref(issue: dict[str, Any] | None) -> dict[str, Any] | None:

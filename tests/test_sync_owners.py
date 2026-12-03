@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -111,7 +111,15 @@ class TestParse:
         ("data", "fragment"),
         [
             ([1, 2], "must be a mapping"),
-            ({"version": 2}, "`version` must be 1"),
+            ({"version": 2}, "`version` must be the integer 1"),
+            ({"version": True}, "`version` must be the integer 1"),
+            # Never read a wrong type as "no rules": that would drop every reviewer.
+            ({"rules": {}}, "`rules` must be a list"),
+            ({"rules": "x"}, "`rules` must be a list"),
+            ({"teams": []}, "`teams` must be a mapping"),
+            ({"version": "1"}, "`version` must be the integer 1"),
+            ({"meta_owners": "ghosts"}, "not a team listed"),
+            ({"teams": {"a": None}, "meta_owners": "a"}, "has no `github` handles"),
             ({"extra": 1}, "unknown top-level"),
             ({"rules": [{"team": "x"}]}, "exactly one of `path` or `component`"),
             ({"rules": [{"path": "a", "component": "b", "team": "x"}]}, "exactly one"),
@@ -266,11 +274,18 @@ class TestCodeowners:
         assert result["lines"] == []
         assert result["warnings"][0]["code"] == "OWNERS_RULE_UNMATCHED"
 
-    def test_team_without_handles_is_not_written(self, tmp_path: Path) -> None:
+    def test_team_without_handles_writes_a_bare_line(self, tmp_path: Path) -> None:
         repo = _git_repo(tmp_path / "repo")
-        tree = _tree(repo / "kbc", {"rules": [{"path": "extractor", "team": "nobody"}]})
+        owners = {
+            "rules": [
+                {"path": "**", "team": "all", "github": ["@acme/all"]},
+                {"path": "extractor", "team": "nobody"},
+            ]
+        }
+        tree = _tree(repo / "kbc", owners)
         result = generate_codeowners(tree, load_manifest(tree))
-        assert result["lines"] == []
+        # A bare pattern clears the earlier owner: "last rule wins" holds in CODEOWNERS too.
+        assert result["lines"] == ["/kbc/main/** @acme/all", "/kbc/main/extractor"]
         assert [w["code"] for w in result["warnings"]] == ["OWNERS_NO_GITHUB"]
 
     def test_unbalanced_markers_are_refused(self, tmp_path: Path) -> None:
@@ -489,3 +504,172 @@ class TestGenerateCodeownersCli:
         )  # fmt: skip
         assert result.exit_code == 1, result.output
         assert json.loads(result.output)["error"]["code"] == "SYNC_LOCAL_FILE_INVALID"
+
+
+class TestCodeownersReview:
+    """Review follow-ups: overrides, block position, --check, meta owners, bytes kept."""
+
+    def test_hand_written_line_overridden_by_the_block_warns(self, tmp_path: Path) -> None:
+        repo = _git_repo(tmp_path / "repo")
+        tree = _tree(repo / "kbc")
+        (repo / ".github").mkdir()
+        (repo / ".github" / "CODEOWNERS").write_text(
+            "/kbc/main/extractor/keboola.ex-db/ @old/owner\n/README.md @docs\n",
+            encoding="utf-8",
+        )
+        result = generate_codeowners(tree, load_manifest(tree))
+        overrides = [w for w in result["warnings"] if w["code"] == "CODEOWNERS_OVERRIDES_MANUAL"]
+        assert len(overrides) == 1
+        assert (
+            "Line 1" in overrides[0]["message"] and "/kbc/main/extractor" in overrides[0]["message"]
+        )
+
+    def test_block_followed_by_hand_lines_moves_to_the_end(self, tmp_path: Path) -> None:
+        repo = _git_repo(tmp_path / "repo")
+        tree = _tree(repo / "kbc")
+        generate_codeowners(tree, load_manifest(tree))
+        target = repo / ".github" / "CODEOWNERS"
+        target.write_text(target.read_text(encoding="utf-8") + "/kbc/main/extractor/ @late\n")
+        generate_codeowners(tree, load_manifest(tree))
+        lines = target.read_text(encoding="utf-8").splitlines()
+        assert lines[-1] == "# END kbagent owners: kbc"
+        assert lines.index("/kbc/main/extractor/ @late") < lines.index(
+            "# BEGIN kbagent owners: kbc"
+        )
+        # Stable: the next run changes nothing.
+        assert generate_codeowners(tree, load_manifest(tree))["status"] == "unchanged"
+
+    def test_two_sync_dirs_do_not_flip_flop(self) -> None:
+        a = ["# BEGIN kbagent owners: a", "/a @x", "# END kbagent owners: a"]
+        b = ["# BEGIN kbagent owners: b", "/b @y", "# END kbagent owners: b"]
+        text = merge_block("* @all\n", a, "a", FILE)
+        text = merge_block(text, b, "b", FILE)
+        assert merge_block(text, a, "a", FILE) == text
+        assert merge_block(text, b, "b", FILE) == text
+
+    def test_mixed_line_endings_are_kept(self) -> None:
+        existing = "a @x\r\nb @y\nc @z\r\n"
+        block = ["# BEGIN kbagent owners: kbc", "/k @k", "# END kbagent owners: kbc"]
+        merged = merge_block(existing, block, "kbc", FILE)
+        assert merged.startswith(existing)
+        # Not a pure-CRLF file: the block gets LF, the hand lines keep theirs.
+        assert merged.endswith("/k @k\n# END kbagent owners: kbc\n")
+        assert "\r\n/k" not in merged
+
+    def test_file_mode_is_kept(self, tmp_path: Path) -> None:
+        repo = _git_repo(tmp_path / "repo")
+        tree = _tree(repo / "kbc")
+        (repo / ".github").mkdir()
+        target = repo / ".github" / "CODEOWNERS"
+        target.write_text("* @all\n", encoding="utf-8")
+        target.chmod(0o640)
+        generate_codeowners(tree, load_manifest(tree))
+        assert target.stat().st_mode & 0o777 == 0o640
+
+    def test_check_reports_out_of_date_and_writes_nothing(self, tmp_path: Path) -> None:
+        repo = _git_repo(tmp_path / "repo")
+        tree = _tree(repo / "kbc")
+        result = generate_codeowners(tree, load_manifest(tree), check=True)
+        assert result["status"] == "out_of_date" and result["up_to_date"] is False
+        assert not (repo / ".github").exists()
+        generate_codeowners(tree, load_manifest(tree))
+        assert generate_codeowners(tree, load_manifest(tree), check=True)["up_to_date"] is True
+
+    def test_meta_owners_own_the_ownership_files_and_workflows(self, tmp_path: Path) -> None:
+        repo = _git_repo(tmp_path / "repo")
+        tree = _tree(repo / "kbc", {**OWNERS, "meta_owners": "platform"})
+        result = generate_codeowners(tree, load_manifest(tree))
+        assert result["lines"][-3:] == [
+            "/kbc/OWNERS.yml @acme/platform",
+            "/.github/CODEOWNERS @acme/platform",
+            "/.github/workflows/kbagent-*.yml @acme/platform",
+        ]
+
+
+class TestCheckCli:
+    def _run(self, tmp_path: Path, tree: Path) -> Any:
+        return runner.invoke(
+            app,
+            ["--config-dir", str(tmp_path / "cfg"), "--json", "sync", "owners",
+             "generate-codeowners", "--check", "--directory", str(tree)],
+        )  # fmt: skip
+
+    def test_check_exits_1_then_0(self, tmp_path: Path) -> None:
+        repo = _git_repo(tmp_path / "repo")
+        tree = _tree(repo / "kbc")
+        result = self._run(tmp_path, tree)
+        assert result.exit_code == 1, result.output
+        envelope = json.loads(result.output)
+        assert envelope["data"]["status"] == "out_of_date"
+        assert envelope["exit_code"] == 1
+        generate_codeowners(tree, load_manifest(tree))
+        assert self._run(tmp_path, tree).exit_code == 0
+
+
+class TestDevinReview:
+    """Devin review of #1077: disk configs, rows, symlinks."""
+
+    def test_component_rule_covers_a_new_config_on_disk(self, tmp_path: Path) -> None:
+        from keboola_agent_cli.config_store import ConfigStore
+        from keboola_agent_cli.services.sync_github_service import SyncGithubService
+
+        repo = _git_repo(tmp_path / "repo")
+        owners = {
+            "rules": [{"component": "keboola.ex-new", "team": "new", "github": ["@acme/new"]}]
+        }
+        tree = _tree(repo / "kbc", owners)
+        fresh = tree / "main" / "extractor" / "keboola.ex-new" / "fresh"
+        fresh.mkdir(parents=True)
+        (fresh / "_config.yml").write_text(
+            "name: Fresh\n_keboola:\n  component_id: keboola.ex-new\n", encoding="utf-8"
+        )
+        service = SyncGithubService(ConfigStore(config_dir=tmp_path / "cfg"))
+        result = service.generate_codeowners(tree)
+        # Not in the manifest yet, but its PR needs the owning team as reviewer.
+        assert "/kbc/main/extractor/keboola.ex-new/fresh/ @acme/new" in result["lines"]
+        assert not [w for w in result["warnings"] if w["code"] == "OWNERS_RULE_UNMATCHED"]
+
+    def test_row_change_uses_its_parent_directory(self, tmp_path: Path) -> None:
+        tree = _tree(tmp_path)
+        changes: list[dict[str, Any]] = [
+            {"component_id": "keboola.wr-db", "config_id": "r1", "path": "rows/r1",
+             "is_row": True, "parent_config_id": "4"},
+            {"component_id": "keboola.ex-db", "config_id": "", "path": "rows/new",
+             "is_row": True, "parent_config_id": "", "parent_path": EXTRACTOR},
+        ]  # fmt: skip
+        rules: list[Any] = [*cast(list, OWNERS["rules"]), {"path": "writer", "team": "platform"}]
+        owners = {**OWNERS, "rules": rules}
+        (tree / OWNERS_FILENAME).write_text(yaml.safe_dump(owners), encoding="utf-8")
+        plan_ownership(tree, changes, {"flows": []}, [], {("keboola.wr-db", "4"): WRITER})
+        assert [(c["owner"] or {}).get("team") for c in changes] == ["platform", "ingest"]
+
+    def test_symlinked_parent_directory_is_refused(self, tmp_path: Path) -> None:
+        repo = _git_repo(tmp_path / "repo")
+        tree = _tree(repo / "kbc")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (repo / ".github").symlink_to(outside, target_is_directory=True)
+        with pytest.raises(KeboolaApiError) as exc:
+            generate_codeowners(tree, load_manifest(tree))
+        assert "symbolic link" in exc.value.message
+        assert list(outside.iterdir()) == []
+
+    def test_planted_temp_link_is_not_followed(self, tmp_path: Path) -> None:
+        from keboola_agent_cli.sync.owners import write_text_safely
+
+        repo = _git_repo(tmp_path / "repo")
+        (repo / ".github").mkdir()
+        victim = tmp_path / "victim"
+        victim.write_text("keep\n", encoding="utf-8")
+        # The old fixed temp name: a link there must not redirect the write.
+        (repo / ".github" / ".CODEOWNERS.kbagent-tmp").symlink_to(victim)
+        write_text_safely(repo, repo / ".github" / "CODEOWNERS", "* @a\n")
+        assert victim.read_text(encoding="utf-8") == "keep\n"
+        assert (repo / ".github" / "CODEOWNERS").read_text(encoding="utf-8") == "* @a\n"
+
+    def test_path_outside_the_repo_is_refused(self, tmp_path: Path) -> None:
+        from keboola_agent_cli.sync.owners import write_text_safely
+
+        repo = _git_repo(tmp_path / "repo")
+        with pytest.raises(KeboolaApiError):
+            write_text_safely(repo, tmp_path / "elsewhere" / "CODEOWNERS", "x\n")

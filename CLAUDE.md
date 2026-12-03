@@ -1364,8 +1364,12 @@ kbagent sync ci-init [--directory DIR] [--kbagent-version VERSION] [--environmen
 #   kbagent-digest.yml (W21; Monday 06:00 UTC + workflow_dispatch, concurrency group per project,
 #   fetch-depth 0): sync report --days 7 --format markdown (KBC_TOKEN_READONLY) -> sync digest-publish;
 #   optional Slack post (summary + issue link) when secret SLACK_WEBHOOK_URL is set; a partial report is
-#   published, then the job fails. The check workflow also runs `sync pr-labels` (continue-on-error) and
-#   therefore always has issues: write + pull-requests: write.
+#   published, then the job fails. The digest goes to the job summary and the kbagent-digest artifact
+#   (digest.md only, never the raw report JSON) only in a private/internal repo. kbagent-check.yml has
+#   two jobs: `check` (workflow permissions contents: read; validate, `owners generate-codeowners
+#   --check` when OWNERS.yml exists, one `--json sync plan --format markdown` run) and `publish` (same
+#   repo; the only job with issues/pull-requests write and no Keboola token: artifact kbagent-plan-data
+#   -> comment + `sync pr-labels --file`, continue-on-error).
 #   Templates: sync/ci_templates.py (WORKFLOWS tuple; digest + label step in ci_templates_digest.py);
 #   third-party actions pinned by commit SHA. Local files only, permission class read like sync init, no
 #   serve route. Version pinned (default: running; a dev build must pass --kbagent-version, else
@@ -1614,9 +1618,22 @@ kbagent change create TITLE [--directory DIR] [--with-dev-branch] [--project ALI
 kbagent change detail [--directory DIR]
 kbagent change finish [--directory DIR] [--draft] [--no-pr] [--project ALIAS] [--dry-run]
 kbagent change delete [--directory DIR] [--dry-run] [--yes]
-kbagent sync owners generate-codeowners [--directory DIR] [--dry-run]
-kbagent sync pr-labels --pr N [--project ALIAS] [--directory DIR] [--dry-run]
-kbagent sync digest-publish --report FILE [--directory DIR] [--dry-run]
+kbagent sync owners generate-codeowners [--directory DIR] [--dry-run] [--check]
+kbagent sync pr-labels --pr N [--file FILE | --project ALIAS] [--directory DIR] [--dry-run]
+kbagent sync digest-publish --file FILE [--directory DIR] [--allow-public] [--dry-run]
+# Review follow-ups (#1077): digest-publish --file (`-` = stdin, spec I1/I2) refuses a PUBLIC repo
+#   (gh repo view; CONFIG_ERROR, nothing posted) unless --allow-public (never in the workflow); archive
+#   markers count only in comments of github-actions[bot] or the token's own login. generate-codeowners:
+#   component rules expand against the configs on disk (read_local_tree); a rule without handles = bare
+#   line (clears earlier owners); block kept after every hand-written line (moved to the end if one
+#   follows; other kbagent blocks do not count); CODEOWNERS_OVERRIDES_MANUAL per overridden hand line;
+#   line endings kept per file; mode kept; a symlink at the file, the temp file (mkstemp) or any parent
+#   dir, or a path outside the repo, is refused; --check exits 1 (status out_of_date); `meta_owners`
+#   own OWNERS.yml, CODEOWNERS, .github/workflows/kbagent-*.yml; `version` must be the int 1; `rules` /
+#   `teams` of the wrong type (also an empty mapping) are refused. sync plan: rows are owned by their
+#   parent config dir; held-back deletions get owners and cross-team impact. pr-labels --file
+#   (`-` = stdin) reuses the check job's plan (OWN_PROJECT_DEFAULT_COMMANDS); PR files via
+#   `gh api --paginate .../pulls/N/files`. `sync plan --json --format markdown` adds data.markdown.
 # Ownership + leadership visibility (#1065 W21/W25): read-class (they change GitHub or a local file,
 #   never Keboola), filesystem-local, no serve route. OWNERS.yml at the sync dir root (sync/owners.py):
 #   version 1, teams {name: {github: [...]}}, rules [{path GLOB | component ID-GLOB, team, service,
@@ -1634,7 +1651,7 @@ kbagent sync digest-publish --report FILE [--directory DIR] [--dry-run]
 #   pr-labels: computes sync plan, then gh: kbagent-change (not on kbagent-drift/... or a kbagent-drift
 #   PR), risk:write|risk:destructive (any delete incl. skipped_deletions), area:<type> from the plan and
 #   the PR's files; removes stale risk:*/area:*; creates missing labels ("already exists" = success,
-#   existing colors kept); PR not OPEN = PR_NOT_OPEN warning. digest-publish: --report = the --json
+#   existing colors kept); PR not OPEN = PR_NOT_OPEN warning. digest-publish: --file = the --json
 #   output of `sync report --format markdown`; ONE issue per sync dir, label kbagent-digest, first body
 #   line <!-- kbagent-digest -->, meta line {week, directory}; body replaced, a previous ISO week kept as
 #   ONE comment (archive marker, so a retry never posts it twice), closed issue reopened, pinned

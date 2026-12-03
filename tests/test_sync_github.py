@@ -22,8 +22,10 @@ from keboola_agent_cli.services._gh_labels import label_update, risk_label
 from keboola_agent_cli.services.sync_github_service import (
     DIGEST_MARKER,
     SyncGithubService,
+    digest_input,
     digest_meta,
-    read_report_file,
+    plan_data,
+    same_text,
     truncate,
 )
 
@@ -48,6 +50,7 @@ class FakeGh:
         self.fail: dict[tuple[str, ...], str] = {}
         self.authenticated = True
         self.race_label = False
+        self.visibility = "PRIVATE"
 
     def __call__(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
         if args[0] != "gh":
@@ -71,7 +74,16 @@ class FakeGh:
                 return self._ok(args)
             return subprocess.CompletedProcess(args, 1, stdout="", stderr="run gh auth login")
         if args[:2] == ["pr", "view"]:
-            return self._ok(args, self.pr)
+            return self._ok(args, {k: v for k, v in self.pr.items() if k != "files"})
+        if args[:2] == ["api", "--paginate"] and args[2].endswith(
+            f"/pulls/{self.pr['number']}/files"
+        ):
+            return self._ok(args, "".join(f"{f['path']}\n" for f in self.pr["files"]))
+        if args[:2] == ["api", "user"]:
+            # GITHUB_TOKEN cannot read /user.
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="HTTP 403")
+        if args[:2] == ["repo", "view"]:
+            return self._ok(args, {"visibility": self.visibility})
         if args[:2] == ["label", "create"]:
             if args[2] in self.labels or self.race_label:
                 stderr = f'label with name "{args[2]}" already exists; use `--force`'
@@ -116,7 +128,9 @@ class FakeGh:
             return self._ok(args, {"comments": self._issue(int(args[2]))["comments"]})
         if args[:2] == ["issue", "comment"]:
             body = Path(args[args.index("--body-file") + 1]).read_text(encoding="utf-8")
-            self._issue(int(args[2]))["comments"].append({"body": body})
+            self._issue(int(args[2]))["comments"].append(
+                {"body": body, "author": {"login": "github-actions"}}
+            )
             return self._ok(args)
         if args[:2] == ["issue", "reopen"]:
             self._issue(int(args[2]))["state"] = "OPEN"
@@ -153,7 +167,8 @@ def _plan(*changes: dict[str, Any], skipped: list[dict[str, Any]] | None = None)
 
 def _report_file(
     tmp_path: Path, to: str = "2026-12-07T06:00:00+00:00", text: str = "# Sync report\n"
-) -> Path:
+) -> dict[str, Any]:
+    """The parsed `kbagent --json sync report --format markdown` envelope."""
     data = {
         "markdown": text,
         "window": {"days": 7, "from": "2026-11-30T06:00:00+00:00", "to": to},
@@ -162,8 +177,12 @@ def _report_file(
         "failures": {"checked": True, "jobs": [{}]},
         "break_glass": {"count": 0},
     }
-    path = tmp_path / f"report-{to[:10]}.json"
-    path.write_text(json.dumps({"status": "ok", "data": data}), encoding="utf-8")
+    return {"status": "ok", "data": data}
+
+
+def _report_path(tmp_path: Path) -> Path:
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(_report_file(tmp_path)), encoding="utf-8")
     return path
 
 
@@ -190,6 +209,16 @@ class TestLabelRules:
 
 
 class TestPrLabels:
+    def test_pr_files_are_read_paginated(self, tmp_path: Path, repo: Path, gh: FakeGh) -> None:
+        # 150 files: `gh pr view --json files` would stop at 100.
+        gh.pr["files"] = [{"path": f"docs/{n}.md"} for n in range(149)]
+        gh.pr["files"].append({"path": "kbc/main/writer/keboola.wr-db/out/_config.yml"})
+        result = _service(tmp_path, gh).pr_labels(repo / "kbc", 5, _plan())
+        assert "area:writer" in result["added"]
+        api = next(c for c in gh.calls if c[1] == "api")
+        assert api[2] == "--paginate"
+        assert all("files" not in c for c in gh.calls if c[1:3] == ["pr", "view"])
+
     def test_labels_from_plan_and_pr_files(self, tmp_path: Path, repo: Path, gh: FakeGh) -> None:
         gh.pr["files"] = [
             {"path": "kbc/main/writer/keboola.wr-db/out/_config.yml"},
@@ -286,23 +315,29 @@ class TestPrLabels:
 
 class TestDigestInput:
     def test_reads_the_envelope_and_the_week(self, tmp_path: Path) -> None:
-        digest = read_report_file(_report_file(tmp_path))
+        digest = digest_input(_report_file(tmp_path))
         assert digest.week == "2026-W50"
         assert digest.markdown == "# Sync report\n"
 
-    def test_no_markdown_is_invalid_argument(self, tmp_path: Path) -> None:
-        path = tmp_path / "r.json"
-        path.write_text(json.dumps({"data": {"window": {"to": "2026-12-07T00:00:00"}}}))
+    def test_no_markdown_is_invalid_argument(self) -> None:
         with pytest.raises(KeboolaApiError) as exc:
-            read_report_file(path)
+            digest_input({"data": {"window": {"to": "2026-12-07T00:00:00"}}})
         assert exc.value.error_code == ErrorCode.INVALID_ARGUMENT
         assert "--format markdown" in exc.value.message
 
-    def test_not_json(self, tmp_path: Path) -> None:
-        path = tmp_path / "r.json"
-        path.write_text("Error: something")
+    def test_not_a_mapping(self) -> None:
         with pytest.raises(KeboolaApiError):
-            read_report_file(path)
+            digest_input(["Error: something"])
+
+    def test_plan_data(self) -> None:
+        assert plan_data({"data": {"changes": [], "branch_path": "main"}})["branch_path"] == "main"
+        with pytest.raises(KeboolaApiError) as exc:
+            plan_data({"error": {"code": "CONFIG_ERROR"}})
+        assert exc.value.error_code == ErrorCode.INVALID_ARGUMENT
+
+    def test_same_text_ignores_line_endings_and_trailing_space(self) -> None:
+        assert same_text("a  \r\nb\n\n", "a\nb")
+        assert not same_text("a\nb", "a\nc")
 
     def test_truncate_and_meta(self) -> None:
         assert len(truncate("x" * 70000)) <= 60000
@@ -341,6 +376,29 @@ class TestDigestPublish:
         assert len(gh.issues) == 1
         assert gh.issues[0]["comments"] == []
         assert gh.issues[0]["body"].endswith("second\n")
+
+    def test_public_repository_is_refused_unless_allowed(
+        self, tmp_path: Path, repo: Path, gh: FakeGh
+    ) -> None:
+        gh.visibility = "PUBLIC"
+        service = _service(tmp_path, gh)
+        with pytest.raises(KeboolaApiError) as exc:
+            service.digest_publish(repo / "kbc", _report_file(tmp_path))
+        assert exc.value.error_code == ErrorCode.CONFIG_ERROR
+        assert "--allow-public" in exc.value.message
+        assert gh.issues == [] and gh.labels == set()
+        result = service.digest_publish(repo / "kbc", _report_file(tmp_path), allow_public=True)
+        assert result["status"] == "created"
+
+    def test_github_normalised_body_is_unchanged(
+        self, tmp_path: Path, repo: Path, gh: FakeGh
+    ) -> None:
+        service = _service(tmp_path, gh)
+        report = _report_file(tmp_path)
+        service.digest_publish(repo / "kbc", report)
+        # GitHub hands the body back with CRLF and without the last newline.
+        gh.issues[0]["body"] = gh.issues[0]["body"].rstrip("\n").replace("\n", "\r\n")
+        assert service.digest_publish(repo / "kbc", report)["status"] == "unchanged"
 
     def test_same_report_again_is_unchanged(self, tmp_path: Path, repo: Path, gh: FakeGh) -> None:
         service = _service(tmp_path, gh)
@@ -458,7 +516,7 @@ class TestCli:
         result = runner.invoke(
             app,
             ["--config-dir", str(tmp_path / "cfg"), "--json", "sync", "digest-publish",
-             "--report", str(_report_file(tmp_path)), "--directory", str(repo / "kbc")],
+             "--file", str(_report_path(tmp_path)), "--directory", str(repo / "kbc")],
         )  # fmt: skip
         assert result.exit_code == 0, result.output
         envelope = json.loads(result.output)
@@ -471,7 +529,69 @@ class TestCli:
         result = runner.invoke(
             app,
             ["--config-dir", str(tmp_path / "cfg"), "--json", "sync", "digest-publish",
-             "--report", str(bad), "--directory", str(repo / "kbc")],
+             "--file", str(bad), "--directory", str(repo / "kbc")],
         )  # fmt: skip
         assert result.exit_code == 2, result.output
         assert json.loads(result.output)["error"]["code"] == "INVALID_ARGUMENT"
+
+
+class TestPrLabelsCli:
+    def test_plan_file_needs_no_project(self, tmp_path: Path, repo: Path) -> None:
+        plan = tmp_path / "plan.json"
+        plan.write_text(
+            json.dumps({"data": {"changes": [{"risk": "write"}], "branch_path": "main"}})
+        )
+        (repo / "kbc" / ".keboola" / "manifest.json").write_text("{}", encoding="utf-8")
+        result = runner.invoke(
+            app,
+            ["--config-dir", str(tmp_path / "cfg"), "--json", "sync", "pr-labels", "--pr", "3",
+             "--file", str(plan), "--directory", str(repo / "kbc"), "--dry-run"],
+            env={"PATH": str(tmp_path / "empty-bin"), "KBAGENT_PROJECT": None},
+        )  # fmt: skip
+        assert result.exit_code == 0, result.output
+        envelope = json.loads(result.output)
+        assert envelope["data"]["applied"] is False
+        assert "GH_UNAVAILABLE" in {w["code"] for w in envelope.get("warnings", [])}
+
+
+class TestReview:
+    """Review follow-ups (#1077): stdin input, untrusted archive markers."""
+
+    def test_digest_report_from_stdin(
+        self, tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+        result = runner.invoke(
+            app,
+            ["--config-dir", str(tmp_path / "cfg"), "--json", "sync", "digest-publish",
+             "--file", "-", "--directory", str(repo / "kbc")],
+            input=json.dumps(_report_file(tmp_path)),
+        )  # fmt: skip
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["data"]["week"] == "2026-W50"
+
+    def test_unreadable_report_file_exits_2(self, tmp_path: Path, repo: Path) -> None:
+        result = runner.invoke(
+            app,
+            ["--config-dir", str(tmp_path / "cfg"), "--json", "sync", "digest-publish",
+             "--file", str(tmp_path / "missing.json"), "--directory", str(repo / "kbc")],
+        )  # fmt: skip
+        assert result.exit_code == 2, result.output
+
+    def test_archive_marker_from_another_user_is_ignored(
+        self, tmp_path: Path, repo: Path, gh: FakeGh
+    ) -> None:
+        service = _service(tmp_path, gh)
+        service.digest_publish(repo / "kbc", _report_file(tmp_path, text="week 50\n"))
+        # Someone else posts the archive marker to suppress the archive of week 50.
+        gh.issues[0]["comments"].append(
+            {
+                "body": "<!-- kbagent-digest-archive kbc 2026-W50 -->\nfake",
+                "author": {"login": "mallory"},
+            }
+        )
+        next_week = _report_file(tmp_path, to="2026-12-14T06:00:00+00:00", text="week 51\n")
+        result = service.digest_publish(repo / "kbc", next_week)
+        assert result["archived_week"] == "2026-W50"
+        bot = [c for c in gh.issues[0]["comments"] if c["author"]["login"] == "github-actions"]
+        assert len(bot) == 1 and "week 50" in bot[0]["body"]

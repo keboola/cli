@@ -10,9 +10,12 @@ are imported inside the functions, so the two modules can import each other.
   then an optional Slack post when the ``SLACK_WEBHOOK_URL`` secret is set
   (a count summary and the issue link). A report that could not read part
   of Keboola is still published, then the job fails, so someone looks.
-- :func:`label_step`: the check workflow's ``sync pr-labels`` step, which
-  sets ``kbagent-change`` / ``risk:*`` / ``area:*`` on every push. A failed
+- :func:`label_step`: the ``sync pr-labels --file`` step of the check's
+  publish job (the only job with write permissions), which sets
+  ``kbagent-change`` / ``risk:*`` / ``area:*`` on every push. A failed
   labelling never fails the check (``continue-on-error``).
+- :func:`owners_check_step`: ``sync owners generate-codeowners --check`` in the
+  read-only check job, only when the tree has an ``OWNERS.yml``.
 """
 
 from __future__ import annotations
@@ -29,24 +32,40 @@ DIGEST_CRON = "0 6 * * 1"
 DIGEST_DAYS = 7
 SLACK_SECRET = "SLACK_WEBHOOK_URL"
 DIGEST_ARTIFACT = "kbagent-digest"
+_PRIVATE_IF = "${{ !cancelled() && steps.vis.outputs.private == 'true' }}"
 
 
 def label_step() -> str:
-    """The ``Label the pull request`` step of ``kbagent-check.yml`` (same repository only)."""
-    from .ci_templates import _SAME_REPO, READONLY_TOKEN_SECRET, _headless_env
+    """The ``Label the pull request`` step of the check's publish job.
 
+    Reads the plan the check job computed (``--file``): no second plan,
+    no Keboola token in the job that can write to the pull request.
+    """
     return (
         "      # kbagent-change, risk:* and area:* from the plan (W21). A labelling\n"
         "      # failure never fails the check.\n"
         "      - name: Label the pull request\n"
-        f"        if: ${{{{ !cancelled() && {_SAME_REPO} }}}}\n"
         "        continue-on-error: true\n"
         "        env:\n"
-        f"{_headless_env(READONLY_TOKEN_SECRET, '          ')}"
         "          GH_TOKEN: ${{ github.token }}\n"
         "          PR_NUMBER: ${{ github.event.pull_request.number }}\n"
-        '        run: kbagent sync pr-labels --pr "$PR_NUMBER" --project __env__ '
+        '        run: kbagent sync pr-labels --pr "$PR_NUMBER" --file "$RUNNER_TEMP/plan.json" '
         '--directory "$SYNC_DIR"\n'
+    )
+
+
+def owners_check_step() -> str:
+    """``Check CODEOWNERS`` of the check job: fails only when the tree has an OWNERS.yml."""
+    return (
+        "      # CODEOWNERS must match OWNERS.yml (W25); a tree without one is not checked.\n"
+        "      - name: Check CODEOWNERS\n"
+        "        if: ${{ !cancelled() }}\n"
+        "        run: |\n"
+        '          if [ -f "$SYNC_DIR/OWNERS.yml" ]; then\n'
+        '            kbagent sync owners generate-codeowners --check --directory "$SYNC_DIR"\n'
+        "          else\n"
+        '            echo "No OWNERS.yml in $SYNC_DIR; CODEOWNERS not checked."\n'
+        "          fi\n"
     )
 
 
@@ -70,7 +89,6 @@ def render_digest(params: CiTemplateParams) -> str:
         'echo "status=$status" >> "$GITHUB_OUTPUT"\n'
         "jq -r '.data.markdown // empty' \"$RUNNER_TEMP/report.json\" "
         '> "$RUNNER_TEMP/digest.md" || true\n'
-        'cat "$RUNNER_TEMP/digest.md" >> "$GITHUB_STEP_SUMMARY"\n'
     )
     slack = (
         'if [ -z "$SLACK_WEBHOOK_URL" ]; then\n'
@@ -122,20 +140,34 @@ def render_digest(params: CiTemplateParams) -> str:
         "          GH_TOKEN: ${{ github.token }}\n"
         "        run: |\n"
         + "".join(f"          {line}\n" for line in report.splitlines())
-        + "      - name: Keep the digest\n"
+        + "      # The digest names people and failed jobs: the job summary and the\n"
+        "      # artifact (readable by every repository reader) only in a private repo.\n"
+        "      # The raw report JSON (job messages, version descriptions) is never kept.\n"
+        "      - name: Repository visibility\n"
+        "        id: vis\n"
         "        if: ${{ !cancelled() }}\n"
+        "        env:\n"
+        "          GH_TOKEN: ${{ github.token }}\n"
+        "        run: |\n"
+        "          v=$(gh repo view --json visibility --jq .visibility || echo UNKNOWN)\n"
+        '          if [ "$v" = PRIVATE ] || [ "$v" = INTERNAL ]; then private=true; '
+        "else private=false; fi\n"
+        '          echo "private=$private" >> "$GITHUB_OUTPUT"\n'
+        "      - name: Write the digest to the job summary\n"
+        f"        if: {_PRIVATE_IF}\n"
+        '        run: cat "$RUNNER_TEMP/digest.md" >> "$GITHUB_STEP_SUMMARY"\n'
+        "      - name: Keep the digest\n"
+        f"        if: {_PRIVATE_IF}\n"
         f"        uses: {_UPLOAD_ARTIFACT}\n"
         "        with:\n"
         f"          name: {DIGEST_ARTIFACT}\n"
-        "          path: |\n"
-        "            ${{ runner.temp }}/report.json\n"
-        "            ${{ runner.temp }}/digest.md\n"
+        "          path: ${{ runner.temp }}/digest.md\n"
         "          if-no-files-found: ignore\n"
         "      - name: Publish the digest issue\n"
         "        env:\n"
         "          GH_TOKEN: ${{ github.token }}\n"
         "        run: |\n"
-        '          kbagent --json sync digest-publish --report "$RUNNER_TEMP/report.json" '
+        '          kbagent --json sync digest-publish --file "$RUNNER_TEMP/report.json" '
         '--directory "$SYNC_DIR" > "$RUNNER_TEMP/publish.json"\n'
         '          cat "$RUNNER_TEMP/publish.json"\n'
         "      - name: Post to Slack\n"

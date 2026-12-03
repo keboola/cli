@@ -301,7 +301,14 @@ class SyncCheckService(BaseService):
             project = self.resolve_projects([alias])[alias]
             warnings += self.duplicate_schedules(project, branch_id, new)
         # Owners per change and cross-team impact from OWNERS.yml (W25).
-        ownership = plan_ownership(project_root, changes, impact.to_dict(), warnings)
+        # Held-back deletions too: removing a config another team's flow runs is impact.
+        ownership = plan_ownership(
+            project_root,
+            changes + skipped_deletions,
+            impact.to_dict(),
+            warnings,
+            {(c.component_id, c.config_id): c.path for c in tree.configs if c.config_id},
+        )
         report = planned.report()
         actions = [c["action"] for c in changes]
         return {

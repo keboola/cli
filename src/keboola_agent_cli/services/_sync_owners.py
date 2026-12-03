@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..errors import KeboolaApiError
 from ..sync import git_change
@@ -30,15 +30,22 @@ from ..sync.owners import (
     OWNERS_FILENAME,
     Owners,
     TreeConfigRef,
+    check_inside_repo,
     find_codeowners,
     load_owners,
+    manual_overrides,
     merge_block,
     owners_error,
     render_block,
     write_example_owners,
-    write_text_atomic,
+    write_text_safely,
 )
 
+if TYPE_CHECKING:
+    from .sync_service import SyncService
+
+# The kbagent workflows ci-init writes, owned by `meta_owners` like OWNERS.yml.
+META_WORKFLOWS = ".github/workflows/kbagent-*.yml"
 NO_OWNERS_REASON = f"no {OWNERS_FILENAME} in the sync directory"
 
 
@@ -68,6 +75,28 @@ def tree_configs(manifest: Manifest) -> list[TreeConfigRef]:
     ]
 
 
+def local_tree_configs(service: SyncService, manifest: Manifest, root: Path) -> list[TreeConfigRef]:
+    """The production tree's configurations as found ON DISK (the plan's tree reader).
+
+    Also a new configuration folder with no ID yet, or one moved since the
+    last pull: its reviewers must be in CODEOWNERS before its PR merges.
+    """
+    from ._sync_tree import read_local_tree
+
+    tree = read_local_tree(service, manifest, root, branch_tree_path(manifest, None))
+    return [TreeConfigRef(c.component_id, c.path) for c in tree.configs if c.path]
+
+
+def _change_path(change: dict[str, Any], config_paths: dict[tuple[str, str], str]) -> str:
+    """The configuration directory a change belongs to (a row: its parent's, tree-relative)."""
+    if not change.get("is_row"):
+        return str(change.get("path", ""))
+    if change.get("parent_path"):
+        return str(change["parent_path"])
+    key = (str(change.get("component_id", "")), str(change.get("parent_config_id", "")))
+    return config_paths.get(key, "")
+
+
 def _owner_dict(owners: Owners, component_id: str, path: str) -> dict[str, Any] | None:
     owner = owners.owner_of(component_id, path)
     return owner.to_dict() if owner else None
@@ -78,8 +107,16 @@ def plan_ownership(
     changes: list[dict[str, Any]],
     impact: dict[str, Any],
     warnings: list[dict[str, str]],
+    config_paths: dict[tuple[str, str], str] | None = None,
 ) -> dict[str, Any]:
-    """``ownership`` of a plan; sets ``owner`` on every entry of ``changes`` (None = unowned)."""
+    """``ownership`` of a plan; sets ``owner`` on every entry of ``changes`` (None = unowned).
+
+    ``changes`` includes the deletions a plain push holds back: removing a
+    config another team's flow runs is cross-team impact too.
+    ``config_paths`` maps ``(component_id, config_id)`` to the config dir in
+    the plan's tree, so a row change is owned like its configuration.
+    """
+    config_paths = config_paths or {}
     owners, reason = _load(root, warnings)
     if owners is None:
         for change in changes:
@@ -90,7 +127,7 @@ def plan_ownership(
     unowned = 0
     for change in changes:
         owner = _owner_dict(
-            owners, str(change.get("component_id", "")), str(change.get("path", ""))
+            owners, str(change.get("component_id", "")), _change_path(change, config_paths)
         )
         change["owner"] = owner
         if owner:
@@ -201,8 +238,19 @@ def report_ownership(
     }
 
 
-def generate_codeowners(root: Path, manifest: Manifest, *, dry_run: bool = False) -> dict[str, Any]:
-    """Write (or preview) the kbagent block of the repository's CODEOWNERS file.
+def generate_codeowners(
+    root: Path,
+    manifest: Manifest,
+    configs: list[TreeConfigRef] | None = None,
+    *,
+    dry_run: bool = False,
+    check: bool = False,
+) -> dict[str, Any]:
+    """Write (or preview, or check) the kbagent block of the repository's CODEOWNERS file.
+
+    ``check`` writes nothing and reports ``up_to_date`` (the CI check fails
+    on false). ``meta_owners`` own ``OWNERS.yml``, the CODEOWNERS file and
+    the ``kbagent-*.yml`` workflows.
 
     Raises:
         KeboolaApiError: ``SYNC_LOCAL_FILE_INVALID`` (owners file missing or
@@ -219,24 +267,35 @@ def generate_codeowners(root: Path, manifest: Manifest, *, dry_run: bool = False
     directory = root.resolve().relative_to(repo).as_posix() if root.resolve() != repo else "."
     tree = branch_tree_path(manifest, None)
     prefix = tree if directory == "." else f"{directory}/{tree}"
-    block = render_block(owners, tree_configs(manifest), prefix, directory)
     target = find_codeowners(repo)
-    if target.is_symlink():
-        raise owners_error(target, "is a symbolic link; replace it with a regular file.")
+    owners_file = f"{directory}/{OWNERS_FILENAME}" if directory != "." else OWNERS_FILENAME
+    codeowners_path = target.relative_to(repo).as_posix()
+    meta_paths = (owners_file, codeowners_path, META_WORKFLOWS)
+    configs = tree_configs(manifest) if configs is None else configs
+    block = render_block(owners, configs, prefix, directory, meta_paths)
+    check_inside_repo(repo, target)
     try:
         existing = target.read_bytes().decode("utf-8") if target.exists() else ""
     except (OSError, UnicodeDecodeError) as exc:
         raise owners_error(target, f"cannot be read ({exc}).") from exc
     merged = merge_block(existing, block.lines, directory, target)
     changed = merged != existing
-    if changed and not dry_run:
-        write_text_atomic(target, merged)
+    if changed and not (dry_run or check):
+        write_text_safely(repo, target, merged)
+    if not changed:
+        status = "unchanged"
+    elif check:
+        status = "out_of_date"
+    else:
+        status = "would_change" if dry_run else "written"
     return {
-        "status": ("would_change" if dry_run else "written") if changed else "unchanged",
+        "status": status,
         "dry_run": dry_run,
-        "codeowners_path": target.relative_to(repo).as_posix(),
-        "owners_file": f"{directory}/{OWNERS_FILENAME}" if directory != "." else OWNERS_FILENAME,
+        "check": check,
+        "up_to_date": not changed,
+        "codeowners_path": codeowners_path,
+        "owners_file": owners_file,
         "rules": len(owners.rules),
         "lines": [line for line in block.lines if not line.startswith("#")],
-        "warnings": block.warnings,
+        "warnings": block.warnings + manual_overrides(existing, block.lines),
     }

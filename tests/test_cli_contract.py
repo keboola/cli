@@ -780,6 +780,7 @@ VERDICT_EXITS = {
     "data_app.py:data_app_validate_repo": "the repository check found a blocking problem",
     "flow.py:flow_validate": "the flow definition is not valid",
     "permissions.py:permissions_check": "the operation is denied",
+    "_sync_github_cmd.py:owners_generate_codeowners": "--check: CODEOWNERS is out of date",
 }
 
 

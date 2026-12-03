@@ -5275,7 +5275,7 @@ class TestE2ESyncWorkflow:
         report_file = self.project_dir.parent / "report.json"
         report_file.write_text(report.stdout, encoding="utf-8")
         digest = self._run_ok(
-            "sync", "digest-publish", "--report", str(report_file), "--directory", directory
+            "sync", "digest-publish", "--file", str(report_file), "--directory", directory
         )
         assert digest["data"]["published"] is False
         assert "GH_UNAVAILABLE" in {w["code"] for w in digest.get("warnings", [])}

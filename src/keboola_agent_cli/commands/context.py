@@ -2534,7 +2534,9 @@ remain branch-aware because modifying a dev branch is the expected intent.
     kbagent-apply-deletions.yml (run by hand, approved by the environment reviewers): sync
     push --force. kbagent-drift.yml (hourly): sync drift --open-pr with the read-only
     token. kbagent-digest.yml (Monday 06:00 UTC): sync report + sync digest-publish, optional
-    Slack via secret SLACK_WEBHOOK_URL. The check also runs sync pr-labels. kbagent-drift-reject.yml: a Drift PR closed without merging runs sync reconcile
+    Slack via secret SLACK_WEBHOOK_URL (a PUBLIC repo is refused by digest-publish). The check
+    has a read-only check job (validate, CODEOWNERS --check, one plan run) and a publish job
+    (comment + sync pr-labels --file; the only job that writes, no Keboola token). kbagent-drift-reject.yml: a Drift PR closed without merging runs sync reconcile
     --from-pr N --yes with the write token. Local files only. Existing files with other content: ALREADY_EXISTS (exit
     1) unless --force; no git repo or a symlinked .github: CONFIG_ERROR (exit 5). Tell the
     user to set secrets KBC_TOKEN + KBC_TOKEN_READONLY, variable KBC_STORAGE_API_URL, the
@@ -2752,13 +2754,18 @@ remain branch-aware because modifying a dev branch is the expected intent.
     example (never over an existing file). An invalid file is an OWNERS_FILE_INVALID warning in
     plan/report, SYNC_LOCAL_FILE_INVALID in generate-codeowners. `sync plan` adds owner per
     change and ownership.cross_team (a flow of team A runs a changed config of team B).
-    `sync owners generate-codeowners [--dry-run]` writes one block
+    meta_owners (team or handles) own OWNERS.yml, CODEOWNERS and kbagent-*.yml workflows; a rule
+    without handles is a bare line (clears earlier owners). `sync owners generate-codeowners
+    [--dry-run] [--check]` (--check: exit 1 when out of date) writes one block, always after every
+    hand-written line (CODEOWNERS_OVERRIDES_MANUAL names a hand line it overrides),
     `# BEGIN kbagent owners: DIR` .. `# END kbagent owners: DIR` into the CODEOWNERS GitHub reads
     (.github/, root, docs/; else .github/CODEOWNERS); lines outside the block are kept;
     unbalanced markers are refused; a rule matching nothing warns OWNERS_RULE_UNMATCHED.
-    `sync pr-labels --pr N` (CI, check workflow): plan -> labels kbagent-change (never on a
+    `sync pr-labels --pr N [--file FILE]` (CI, check workflow; --file = the check job's
+    `--json sync plan`, no Keboola call): plan -> labels kbagent-change (never on a
     Drift PR), risk:write | risk:destructive, area:<component type>; stale risk:*/area:* are
-    removed, missing labels created. `sync digest-publish --report FILE` (CI, weekly
+    removed, missing labels created. `sync digest-publish --file FILE [--allow-public]` (refuses a PUBLIC
+    repository, CONFIG_ERROR, nothing posted, unless --allow-public; CI, weekly
     kbagent-digest.yml): FILE = `kbagent --json sync report --project ALIAS --days 7 --format markdown`;
     updates ONE pinned issue "kbagent weekly digest" (label kbagent-digest, first body line
     `<!-- kbagent-digest -->`), the previous week's body kept as one comment; returns a Slack
