@@ -256,7 +256,7 @@ class TestReceipt:
                     "component_id": "keboola.ex-db",
                     "config_id": "xyz",
                     "path": NEW,
-                    "adopted": True,
+                    "adopted_pending": True,
                 }
             ],
         }

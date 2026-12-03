@@ -1265,7 +1265,7 @@ def test_lost_create_is_planned_and_reported_as_adopted(
     assert result["created"] == 0
     assert result["adopted"] == 1
     (detail,) = result["pushed_details"]
-    assert detail["adopted"] is True
+    assert detail["adopted_pending"] is True
     assert detail["config_id"] == recorded_id
 
 

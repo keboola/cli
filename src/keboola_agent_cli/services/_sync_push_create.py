@@ -243,22 +243,21 @@ def tally_create(
     pushed_details: list[dict[str, Any]],
     change: dict[str, Any],
     outcome: CreateOutcome,
-    counts: tuple[int, int],
-) -> tuple[int, int]:
-    """Count one config create of a push; ``(created, adopted)`` after it.
+    created: int,
+) -> int:
+    """Record one config create of a push; the ``created`` count after it.
 
     A config found again by its pending id (#926, ``sync recover``) is
     adopted, not created: its ``pushed_details`` entry carries the real id and
-    ``adopted: true``, so the push summary and the apply receipt never report
-    it as created with an empty id (#1065 E2E O3).
+    ``adopted_pending: true`` (the push counts those in ``adopted``), so the summary and
+    the apply receipt never report it as created with an empty id (#1065 E2E O3).
     """
-    created, adopted = counts
     if not outcome.recovered:
         pushed_details.append(change)
-        return created + 1, adopted
+        return created + 1
     config_id = str(outcome.result.get("id") or "")
-    pushed_details.append({**change, "config_id": config_id, "adopted": True})
-    return created, adopted + 1
+    pushed_details.append({**change, "config_id": config_id, "adopted_pending": True})
+    return created
 
 
 def mark_pending_adoptions(

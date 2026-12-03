@@ -1543,7 +1543,6 @@ class SyncService(BaseService):
 
         client = self._client_factory(project.stack_url, project.token)
         created = 0
-        adopted = 0  # found again from a `pending_creates` record (#926, `sync recover`)
         updated = 0
         deleted = 0
         errors: list[dict[str, str]] = list(invalid_files)
@@ -1660,9 +1659,7 @@ class SyncService(BaseService):
                                 errors=errors,
                             )
                             # #1065 E2E O3: a config found by its pending id is adopted.
-                            created, adopted = tally_create(
-                                pushed_details, change, result, (created, adopted)
-                            )
+                            created = tally_create(pushed_details, change, result, created)
 
                     elif change_type == "modified":
                         parent_writes[(component_id, config_id)] = push_modified(
@@ -1811,7 +1808,7 @@ class SyncService(BaseService):
         result_data: dict[str, Any] = {
             "status": "pushed",
             "created": created,
-            "adopted": adopted,
+            "adopted": sum(1 for d in pushed_details if d.get("adopted_pending")),
             "updated": updated,
             "deleted": deleted,
             "errors": errors,

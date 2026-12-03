@@ -353,7 +353,7 @@ def _item(
         item["schedule"] = schedules[config_id]
     if error and change.get("error_code"):
         item["error_code"] = str(change["error_code"])
-    if change.get("adopted"):  # found by its pending id, not created (`sync recover`)
+    if change.get("adopted_pending"):  # found by its pending id, not created (`sync recover`)
         item["adopted"] = True
     return item
 

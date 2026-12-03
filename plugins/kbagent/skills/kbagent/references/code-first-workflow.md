@@ -686,8 +686,8 @@ the id is in Keboola at version 1 -> `adopt: true`, plan `action: "adopt"` (`= A
 -> a `conflict` whose `details` name the fix (`sync pull`, move the changes, delete the folder),
 the config stays in `remote_only` so `sync drift` still sees the edit; not in Keboola -> a
 create under that id. The push counts an adopted config in `adopted`, not `created` (its
-`pushed_details[]` entry and receipt item carry the real `config_id`, `adopted: true` and the
-version). After a killed run or an unknown
+`pushed_details[]` entry carries the real `config_id` and `adopted_pending: true`, its receipt
+item the id, the version and `adopted: true`). After a killed run or an unknown
 outcome the creates are not all listed: recover matches the change's new folders (and new rows) by
 name among the objects created since the run started, minus a 10-minute clock margin (Keboola's
 `created` has second precision and comes from the server's clock). This is a heuristic and says so.
