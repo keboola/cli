@@ -9,7 +9,7 @@ from pathlib import Path
 
 import typer
 
-from ._helpers import RefuseAtFile, text_input
+from ._helpers import RefuseAtFile, check_cli_operation, text_input
 
 CHANGE_DESCRIPTION = "--change-description"
 
@@ -45,13 +45,14 @@ CHANGE_DESCRIPTION_FILE_OPTION = typer.Option(
 )
 
 ACTIVATE_SCHEDULES_OPTION = typer.Option(
-    None,
-    "--activate-schedules/--no-activate-schedules",
+    False,
+    "--activate-schedules",
     help=(
         "After the push, activate every keboola.scheduler config of the tree "
         "with the Scheduler service (a disabled one stays registered, paused), "
-        "also when nothing changed. Production branch only. Default: on when "
-        "the manifest has gitops: true, else off."
+        "also when nothing changed. A schedule not registered before is listed "
+        "as new: an enabled one starts to run. Production branch only. Needs the "
+        "flow.schedule permission."
     ),
 )
 
@@ -74,3 +75,13 @@ def change_description_text(inline: str | None, file: Path | None) -> str | None
     if not text.strip():
         raise typer.BadParameter("the file has no text.", param_hint=f"{CHANGE_DESCRIPTION}-file")
     return text.strip()
+
+
+def check_schedule_permission(ctx: typer.Context, activate_schedules: bool) -> None:
+    """``--activate-schedules`` registers schedules, as ``flow schedule`` does.
+
+    A policy that denies ``flow.schedule`` therefore denies the option too
+    (``PERMISSION_DENIED``, exit 6, dry run included), before anything is read.
+    """
+    if activate_schedules:
+        check_cli_operation(ctx, "flow.schedule")

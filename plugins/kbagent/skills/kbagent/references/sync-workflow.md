@@ -360,9 +360,9 @@ kbagent --json sync push --project prod --activate-schedules --dry-run   # what 
   schedule is not activated (it would run a config that does not exist), and
   the next push links and activates it. Every failure is an `errors[]` item
   (`change_type` `schedule_activation` or `deleted`), so the push exits 1. The
-  result lists `schedules_activated` (`{config_id, name, state}`) and
+  result lists `schedules_activated` (`{config_id, name, state, registration}`) and
   `schedules_deregistered` (`{config_id, name, reason: deleted}`); `--dry-run`
-  lists the same from the local files and calls nothing.
+  lists the same from the local files and only reads `GET /schedules`.
 - **Production only.** The Scheduler service reads only the default branch, so
   `--activate-schedules` on a dev branch (`--branch`, `branch use`, a linked git
   branch) is `INVALID_ARGUMENT`, exit 2, before anything is written. A numeric
@@ -371,10 +371,20 @@ kbagent --json sync push --project prod --activate-schedules --dry-run   # what 
 - **Ignored components**: when `keboola.scheduler` is in the manifest's
   `ignoredComponents`, its schedules are out of scope like in diff and are
   never activated or deregistered.
-- **`gitops: true`** in `.keboola/manifest.json` makes `--activate-schedules`
-  the default for production pushes (a dev-branch push simply skips it);
-  `--no-activate-schedules` opts out for one run. Without `gitops` nothing
-  changes unless the flag is given. `sync clone` never activates schedules.
+- **New vs already registered.** Push reads `GET /schedules` once and marks
+  every activation `registration: new` (not registered before: an enabled one
+  starts to run), `existing` or `unknown` (the list could not be read, or came
+  back as a full 1,000-item page that may be cut; a `warnings[]` entry
+  `SCHEDULE_LIST_UNAVAILABLE` says so). `schedules_summary` counts `activated`,
+  `new`, `existing`, `unknown` and `deregistered`. A tree pulled from a project
+  holds every scheduler config, also ones nobody registered, so read the dry
+  run before the first `--activate-schedules` push.
+- **Always explicit.** `gitops: true` in `.keboola/manifest.json` does not turn
+  it on (spec S8); the CI apply step passes `--activate-schedules`. `sync clone`
+  never activates schedules. A permission policy that denies `flow.schedule`
+  also blocks `--activate-schedules` (exit 6).
+- A failed activation is not repeated by the HTTP layer (spec R3: a POST is not
+  retried); the next push activates it again.
 - The token needs the right to manage schedules (a project admin's token); a
   scoped token gets a 403 per schedule, reported in `errors[]`.
 

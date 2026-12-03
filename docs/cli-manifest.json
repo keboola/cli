@@ -4222,7 +4222,7 @@
         {"kind": "option", "name": "no_name_drift_warnings", "opts": ["--no-name-drift-warnings"], "type": "boolean", "is_flag": true, "default": false, "help": "Suppress the cosmetic name_drift_warnings array in the result envelope (the underlying detection still runs)."},
         {"kind": "option", "name": "change_description", "opts": ["--change-description"], "type": "text", "default": null, "help": "Version changeDescription of every config and row this push creates or updates (e.g. 'PR #42 abc1234: Move revenue to 06:00'). Longer than 65535 bytes is cut, keeping the start. Default: the fixed kbagent texts."},
         {"kind": "option", "name": "change_description_file", "opts": ["--change-description-file"], "type": "path", "default": null, "help": "Read the --change-description text from a UTF-8 file (- for stdin)."},
-        {"kind": "option", "name": "activate_schedules", "opts": ["--activate-schedules"], "secondary_opts": ["--no-activate-schedules"], "type": "boolean", "is_flag": true, "default": null, "help": "After the push, activate every keboola.scheduler config of the tree with the Scheduler service (a disabled one stays registered, paused), also when nothing changed. Production branch only. Default: on when the manifest has gitops: true, else off."}
+        {"kind": "option", "name": "activate_schedules", "opts": ["--activate-schedules"], "type": "boolean", "is_flag": true, "default": false, "help": "After the push, activate every keboola.scheduler config of the tree with the Scheduler service (a disabled one stays registered, paused), also when nothing changed. A schedule not registered before is listed as new: an enabled one starts to run. Production branch only. Needs the flow.schedule permission."}
       ]
     },
     {

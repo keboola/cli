@@ -90,6 +90,8 @@ class _Env:
             {"id": DEV_ID, "isDefault": False},
         ]
         self.scheduler = _ctx_mock()
+        # GET /schedules: only sch-1 is registered before the push.
+        self.scheduler.list_schedules.return_value = [{"id": "s1", "configurationId": "sch-1"}]
         self.storage_built = 0
         self.scheduler_built = 0
 
@@ -117,19 +119,16 @@ class _Env:
 
 
 class TestPrepare:
-    def test_off_without_flag_and_without_gitops(self, tmp_config_dir: Path) -> None:
+    def test_off_without_the_flag(self, tmp_config_dir: Path) -> None:
         env = _Env(tmp_config_dir)
-        assert prepare_schedule_sync(env.service, "prod", _manifest([]), PROD_ID, None) is None
+        assert prepare_schedule_sync(env.service, "prod", _manifest([]), PROD_ID, False) is None
 
-    def test_gitops_makes_it_the_default(self, tmp_config_dir: Path) -> None:
-        env = _Env(tmp_config_dir)
-        sync = prepare_schedule_sync(env.service, "prod", _manifest([], gitops=True), None, None)
-        assert isinstance(sync, ScheduleSync)
-
-    def test_no_activate_schedules_opts_out_of_gitops(self, tmp_config_dir: Path) -> None:
+    def test_gitops_does_not_turn_it_on(self, tmp_config_dir: Path) -> None:
+        """Spec S8: a wider effect is explicit; ``gitops: true`` changes no push default."""
         env = _Env(tmp_config_dir)
         manifest = _manifest([], gitops=True)
-        assert prepare_schedule_sync(env.service, "prod", manifest, PROD_ID, False) is None
+        assert prepare_schedule_sync(env.service, "prod", manifest, None, False) is None
+        assert env.storage_built == 0
 
     @pytest.mark.parametrize("branch_id", [None, 0, PROD_ID])
     def test_explicit_flag_on_production(self, tmp_config_dir: Path, branch_id: int | None) -> None:
@@ -157,11 +156,6 @@ class TestPrepare:
         env = _Env(tmp_config_dir)
         assert prepare_schedule_sync(env.service, "prod", _manifest([]), None, True) is not None
         assert env.storage_built == 0
-
-    def test_gitops_default_on_dev_branch_is_simply_off(self, tmp_config_dir: Path) -> None:
-        env = _Env(tmp_config_dir)
-        manifest = _manifest([], gitops=True)
-        assert prepare_schedule_sync(env.service, "prod", manifest, DEV_ID, None) is None
 
 
 def test_schedule_state_reads_the_body_defensively() -> None:
@@ -209,10 +203,50 @@ class TestReconcile:
         ]
         env.scheduler.remove_schedule.assert_not_called()
         assert result["schedules_activated"] == [
-            {"config_id": "sch-1", "name": "Nightly", "state": "enabled"},
-            {"config_id": "sch-2", "name": "Paused", "state": "disabled"},
+            {
+                "config_id": "sch-1",
+                "name": "Nightly",
+                "state": "enabled",
+                "registration": "existing",
+            },
+            {"config_id": "sch-2", "name": "Paused", "state": "disabled", "registration": "new"},
         ]
         assert result["schedules_deregistered"] == []
+        assert result["schedules_summary"] == {
+            "activated": 2,
+            "new": 1,
+            "existing": 1,
+            "unknown": 0,
+            "deregistered": 0,
+        }
+        assert result["errors"] == []
+        assert "warnings" not in result
+
+    @pytest.mark.parametrize(
+        "listing",
+        [
+            KeboolaApiError("boom", status_code=500, error_code=ErrorCode.API_ERROR),
+            {"not": "a list"},
+            [{"configurationId": f"c{i}"} for i in range(1000)],
+        ],
+        ids=["read-failed", "not-a-list", "full-page"],
+    )
+    def test_unknown_registrations_warn_but_still_activate(
+        self, tmp_config_dir: Path, listing: Any
+    ) -> None:
+        env = _Env(tmp_config_dir)
+        env.storage.list_component_configs.return_value = [_sched_cfg("sch-1", "N", "enabled")]
+        if isinstance(listing, Exception):
+            env.scheduler.list_schedules.side_effect = listing
+        else:
+            env.scheduler.list_schedules.return_value = listing
+        result: dict[str, Any] = {"errors": []}
+        env.sync().reconcile(result, self._tracked())
+
+        env.scheduler.activate_schedule.assert_called_once_with("sch-1")
+        assert result["schedules_activated"][0]["registration"] == "unknown"
+        assert result["schedules_summary"]["unknown"] == 1
+        assert [w["code"] for w in result["warnings"]] == ["SCHEDULE_LIST_UNAVAILABLE"]
         assert result["errors"] == []
 
     def test_activation_failure_is_an_error_and_the_rest_continue(
@@ -350,7 +384,9 @@ class TestReconcile:
         env.sync().reconcile(result, _manifest([("keboola.flow", "f1", "f", PROD_ID)]))
         assert env.storage_built == 0
         assert env.scheduler_built == 0
-        assert result == {"errors": [], "schedules_activated": [], "schedules_deregistered": []}
+        assert result["errors"] == []
+        assert result["schedules_activated"] == []
+        assert result["schedules_summary"]["activated"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -364,6 +400,7 @@ class TestDeregisterBeforeDelete:
             "change_type": "deleted",
             "component_id": component_id,
             "config_id": "sch-9",
+            "config_name": "Nightly",
             **extra,
         }
 
@@ -379,7 +416,7 @@ class TestDeregisterBeforeDelete:
         sync = env.sync()
         sync.deregister_before_delete(self._change())
         env.scheduler.remove_schedule.assert_called_once_with("sch-9")
-        assert sync.deregistered == [{"config_id": "sch-9", "name": "", "reason": "deleted"}]
+        assert sync.deregistered == [{"config_id": "sch-9", "name": "Nightly", "reason": "deleted"}]
 
     def test_not_registered_is_fine(self, tmp_config_dir: Path) -> None:
         env = _Env(tmp_config_dir)
@@ -432,22 +469,31 @@ def test_preview_lists_what_the_real_run_would_do(tmp_config_dir: Path, tmp_path
         ]
     )
     changes = [
-        {"change_type": "deleted", "component_id": SCHED, "config_id": "sch-del"},
+        {
+            "change_type": "deleted",
+            "component_id": SCHED,
+            "config_id": "sch-del",
+            "config_name": "Old",
+        },
         {"change_type": "added", "component_id": SCHED, "config_id": "new", "path": "s/new"},
     ]
     result: dict[str, Any] = {"status": "dry_run"}
     env.sync().preview(result, changes, manifest, tree)
 
+    # The dry run writes nothing: only GET /schedules is read.
     assert env.storage_built == 0
-    assert env.scheduler_built == 0
+    env.scheduler.list_schedules.assert_called_once()
+    env.scheduler.activate_schedule.assert_not_called()
+    env.scheduler.remove_schedule.assert_not_called()
     assert result["schedules_activated"] == [
-        {"config_id": "new", "name": "Fresh", "state": "enabled"},
-        {"config_id": "sch-1", "name": "Nightly", "state": "enabled"},
-        {"config_id": "sch-2", "name": "Paused", "state": "disabled"},
+        {"config_id": "new", "name": "Fresh", "state": "enabled", "registration": "new"},
+        {"config_id": "sch-1", "name": "Nightly", "state": "enabled", "registration": "existing"},
+        {"config_id": "sch-2", "name": "Paused", "state": "disabled", "registration": "new"},
     ]
     assert result["schedules_deregistered"] == [
-        {"config_id": "sch-del", "name": "", "reason": "deleted"},
+        {"config_id": "sch-del", "name": "Old", "reason": "deleted"},
     ]
+    assert result["schedules_summary"]["new"] == 2
 
 
 def test_preview_reads_a_moved_folder_at_its_new_path(tmp_config_dir: Path, tmp_path: Path) -> None:
@@ -475,7 +521,7 @@ def test_preview_reads_a_moved_folder_at_its_new_path(tmp_config_dir: Path, tmp_
 
     assert [e["config_id"] for e in result["schedules_activated"]] == ["sch-1"]
     assert manifest.configurations[0].path == "s/old"
-    assert env.scheduler_built == 0
+    env.scheduler.activate_schedule.assert_not_called()
 
 
 def test_preview_skips_an_ignored_scheduler(tmp_config_dir: Path, tmp_path: Path) -> None:
@@ -541,6 +587,7 @@ def _push_service(store: Any) -> tuple[SyncService, MagicMock, MagicMock, list[i
         SCHED_COMPONENTS[0]["configurations"]
     )
     scheduler = _ctx_mock()
+    scheduler.list_schedules.return_value = [{"id": "s1", "configurationId": "sch-1"}]
     built: list[int] = []
 
     def scheduler_factory(url: str, token: str) -> MagicMock:
@@ -624,33 +671,34 @@ class TestPushWiring:
         assert "schedules_activated" not in result
         assert "gitops" not in (root / ".keboola" / "manifest.json").read_text(encoding="utf-8")
 
-    def test_gitops_manifest_turns_it_on_and_the_flag_off(
-        self, tmp_config_dir: Path, tmp_path: Path
-    ) -> None:
+    def test_gitops_manifest_does_not_activate(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        """Owner decision 1 (spec S8): only the flag activates, never ``gitops: true``."""
         root = tmp_path / "project"
         root.mkdir()
         store = _pulled_tree(tmp_config_dir, root, gitops=True)
         svc, _storage, scheduler, built = _push_service(store)
 
-        on = svc.push(alias="prod", project_root=root)
-        assert [e["config_id"] for e in on["schedules_activated"]] == ["sch-1", "sch-2"]
+        result = svc.push(alias="prod", project_root=root)
 
-        built.clear()
-        scheduler.reset_mock()
-        off = svc.push(alias="prod", project_root=root, activate_schedules=False)
         assert built == []
-        assert "schedules_activated" not in off
+        scheduler.activate_schedule.assert_not_called()
+        assert "schedules_activated" not in result
 
-    def test_dry_run_calls_no_scheduler(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+    def test_dry_run_marks_new_and_existing(self, tmp_config_dir: Path, tmp_path: Path) -> None:
         root = tmp_path / "project"
         root.mkdir()
         store = _pulled_tree(tmp_config_dir, root)
-        svc, _storage, _scheduler, built = _push_service(store)
+        svc, _storage, scheduler, _built = _push_service(store)
 
         result = svc.push(alias="prod", project_root=root, dry_run=True, activate_schedules=True)
 
-        assert built == []
-        assert [e["config_id"] for e in result["schedules_activated"]] == ["sch-1", "sch-2"]
+        scheduler.activate_schedule.assert_not_called()
+        scheduler.remove_schedule.assert_not_called()
+        assert {e["config_id"]: e["registration"] for e in result["schedules_activated"]} == {
+            "sch-1": "existing",
+            "sch-2": "new",
+        }
+        assert result["schedules_summary"]["new"] == 1
         assert result["schedules_deregistered"] == []
 
     def test_forced_delete_deregisters_before_the_delete(

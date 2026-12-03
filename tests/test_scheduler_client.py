@@ -59,20 +59,29 @@ class TestActivateSchedule:
         assert request.headers["X-StorageApi-Token"] == TOKEN
         assert result["configurationId"] == "77"
 
-    def test_server_error_is_retried_because_activation_is_idempotent(self, httpx_mock) -> None:
-        """POST /schedules re-applies the config, so a 5xx may be repeated (#1065)."""
+    def test_server_error_is_not_repeated(self, httpx_mock) -> None:
+        """Spec R3: a POST is not repeated after a 5xx; the next push retries it."""
         httpx_mock.add_response(
             url=f"{SCHEDULER_URL_US}/schedules", method="POST", status_code=503, json={}
         )
+        with (
+            SchedulerClient(stack_url=STACK_URL_US, token=TOKEN) as client,
+            pytest.raises(KeboolaApiError),
+        ):
+            client.activate_schedule("77")
+        assert len(httpx_mock.get_requests()) == 1
+
+
+class TestListSchedules:
+    def test_lists_the_registered_schedules(self, httpx_mock) -> None:
         httpx_mock.add_response(
             url=f"{SCHEDULER_URL_US}/schedules",
-            method="POST",
-            json={"id": "1", "configurationId": "77"},
+            method="GET",
+            json=[{"id": "1", "configurationId": "77", "schedule": {"state": "enabled"}}],
         )
         with SchedulerClient(stack_url=STACK_URL_US, token=TOKEN) as client:
-            result = client.activate_schedule("77")
-        assert result["configurationId"] == "77"
-        assert len(httpx_mock.get_requests()) == 2
+            listing = client.list_schedules()
+        assert [item["configurationId"] for item in listing] == ["77"]
 
     def test_forbidden_maps_to_access_denied(self, httpx_mock) -> None:
         httpx_mock.add_response(

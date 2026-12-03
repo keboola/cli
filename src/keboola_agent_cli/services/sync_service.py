@@ -1471,7 +1471,7 @@ class SyncService(BaseService):
         no_name_drift_warnings: bool = False,
         *,
         change_description: str | None = None,
-        activate_schedules: bool | None = None,
+        activate_schedules: bool = False,
     ) -> dict[str, Any]:
         """Push local changes to Keboola.
 
@@ -1501,9 +1501,9 @@ class SyncService(BaseService):
             change_description: The Storage changeDescription of every config
                 and row create and update this push makes (``None`` keeps the
                 fixed texts; see :mod:`._sync_change_note`).
-            activate_schedules: Reconcile the Scheduler service after the
-                writes (see :mod:`._sync_schedules`). ``None`` follows the
-                manifest's ``gitops`` flag.
+            activate_schedules: Activate the tree's schedules with the
+                Scheduler service after the writes (see :mod:`._sync_schedules`).
+                Always explicit: the manifest's ``gitops`` flag does not set it.
 
         Returns:
             Dict with push results (created, updated, deleted, errors).
@@ -2016,7 +2016,7 @@ class SyncService(BaseService):
         force: bool = False,
         allow_plaintext_fallback: bool = False,
         change_description: str | None = None,
-        activate_schedules: bool | None = None,
+        activate_schedules: bool = False,
     ) -> dict[str, Any]:
         """Push all registered projects with a local manifest (see ``_sync_bulk.push_all``)."""
         return _bulk_push_all(

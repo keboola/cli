@@ -28,6 +28,14 @@ wins, never a stale copy. Push lists the scheduler configurations once after
 the writes to skip ids Storage does not have (a failed create) and to report
 names and states; a dry run reads the local files instead.
 
+Activating a tracked config that is not registered yet starts it (an enabled
+one fires), so every result -- the dry run first of all -- says for each
+activation whether it is ``new`` or ``existing``. Push reads ``GET /schedules``
+once (the Scheduler service lists what is registered, by ``configurationId``;
+it has no paging and returns at most 1,000 items, so a full page or a failed
+read makes the answer ``unknown`` with a ``warnings[]`` entry
+``SCHEDULE_LIST_UNAVAILABLE``). ``schedules_summary`` counts them.
+
 A schedule whose target is a configuration created in the same push gets the
 new id written by the run-target backfill (Phase D) before this runs. When that
 backfill failed (``schedule_target_link`` error) or is still pending from an
@@ -36,10 +44,11 @@ would run a configuration id that does not exist -- and gets an errors[] item;
 the next push sets the link and activates it.
 
 Production only: the Scheduler service is branch-unaware (it reads the
-default branch), so an explicit ``--activate-schedules`` on a dev branch (by the
-API's ``isDefault``, not the manifest) is refused with ``INVALID_ARGUMENT`` before anything is written; the default that
-``gitops: true`` sets is simply off on a dev branch. Every failure is an
-``errors[]`` item (exit 1), never a warning.
+default branch), so ``--activate-schedules`` on a dev branch (by the API's
+``isDefault``, not the manifest) is refused with ``INVALID_ARGUMENT`` before
+anything is written. The option is always explicit: the manifest's ``gitops``
+flag does not turn it on (spec S8). Every failure is an ``errors[]`` item
+(exit 1), never a warning.
 """
 
 from __future__ import annotations
@@ -76,6 +85,10 @@ def scheduler_factory(config_store: Any) -> SchedulerClientFactory:
 
 ACTIVATION_CHANGE = "schedule_activation"
 TARGET_LINK_CHANGE = "schedule_target_link"
+LIST_UNAVAILABLE = "SCHEDULE_LIST_UNAVAILABLE"
+# GET /schedules has no paging; a page this long may be cut (keboola/connection
+# SchedulerApiConfig::LIST_PAGE_LIMIT), so the registrations are then unknown.
+SCHEDULE_LIST_PAGE_LIMIT = 1000
 
 
 def schedule_state(configuration: Any) -> str:
@@ -92,6 +105,15 @@ def _is_scheduler_config(change: dict[str, Any]) -> bool:
     return change.get("component_id") == SCHEDULER_COMPONENT_ID and not change.get("is_row")
 
 
+def _deleted_entry(change: dict[str, Any]) -> dict[str, str]:
+    """A ``schedules_deregistered`` entry for a scheduler config push deletes."""
+    return {
+        "config_id": str(change.get("config_id", "")),
+        "name": str(change.get("config_name") or ""),
+        "reason": "deleted",
+    }
+
+
 @dataclass
 class ScheduleSync:
     """One push's schedule reconciliation; built only when it is switched on."""
@@ -102,6 +124,9 @@ class ScheduleSync:
     activated: list[dict[str, str]] = field(default_factory=list)
     deregistered: list[dict[str, str]] = field(default_factory=list)
     ignored: frozenset[str] = frozenset()
+    # Config ids registered with the Scheduler service before this push;
+    # ``None`` = could not be read (every activation is then ``unknown``).
+    registered: set[str] | None = None
 
     # ---- before a Phase A delete -------------------------------------
 
@@ -130,7 +155,7 @@ class ScheduleSync:
                 error_code=exc.error_code,
                 retryable=exc.retryable,
             ) from exc
-        self.deregistered.append({"config_id": config_id, "name": "", "reason": "deleted"})
+        self.deregistered.append(_deleted_entry(change))
 
     # ---- dry run -------------------------------------------------------
 
@@ -147,11 +172,12 @@ class ScheduleSync:
         would write. A tracked config whose file is gone is left out.
         """
         ignored = SCHEDULER_COMPONENT_ID in effective_ignored_components(manifest)
-        deleted = {
-            str(c.get("config_id", ""))
+        deletes = {
+            str(c.get("config_id", "")): c
             for c in changes
             if c.get("change_type") == "deleted" and _is_scheduler_config(c) and not ignored
         }
+        deleted = set(deletes)
         local: list[tuple[str, str]] = [
             (entry.id, entry.path) for entry in self._tracked(manifest) if entry.id not in deleted
         ]
@@ -160,14 +186,20 @@ class ScheduleSync:
             for c in changes
             if c.get("change_type") == "added" and _is_scheduler_config(c) and not ignored
         ]
+        planned: list[tuple[str, str, str]] = []
         for config_id, rel_path in sorted(local):
             data = self.service._read_config_file(tree_dir / rel_path) if rel_path else None
             if data is None:
                 continue
             name, _description, configuration = local_config_to_api(data)
-            self._note(config_id, name, schedule_state(configuration))
+            planned.append((config_id, name, schedule_state(configuration)))
+        if planned:
+            with self._scheduler_client() as scheduler:
+                self._read_registered(scheduler, result)
+        for config_id, name, state in planned:
+            self._note(config_id, name, state)
         for config_id in sorted(deleted):
-            self.deregistered.append({"config_id": config_id, "name": "", "reason": "deleted"})
+            self.deregistered.append(_deleted_entry(deletes[config_id]))
         self.report(result)
 
     # ---- after the writes ----------------------------------------------
@@ -187,12 +219,20 @@ class ScheduleSync:
         if tracked:
             remote = self._list_remote(errors)
             if remote is not None:
-                self._apply(remote, tracked, held, errors)
+                self._apply(remote, tracked, held, result)
         self.report(result)
 
     def report(self, result: dict[str, Any]) -> None:
         result["schedules_activated"] = list(self.activated)
         result["schedules_deregistered"] = list(self.deregistered)
+        counts = {"new": 0, "existing": 0, "unknown": 0}
+        for entry in self.activated:
+            counts[entry["registration"]] += 1
+        result["schedules_summary"] = {
+            "activated": len(self.activated),
+            **counts,
+            "deregistered": len(self.deregistered),
+        }
 
     # ---- helpers ---------------------------------------------------------
 
@@ -236,8 +276,9 @@ class ScheduleSync:
         remote: dict[str, dict[str, Any]],
         tracked: set[str],
         held: set[str],
-        errors: list[dict[str, str]],
+        result: dict[str, Any],
     ) -> None:
+        errors: list[dict[str, str]] = result["errors"]
         # A tracked id missing from Storage is a create that failed (already an
         # errors[] item) or a config deleted since: nothing to activate.
         present = [config_id for config_id in sorted(tracked) if config_id in remote]
@@ -259,6 +300,8 @@ class ScheduleSync:
         if not targets:
             return
         with self._scheduler_client() as scheduler:
+            # Before activating: which of them are already registered.
+            self._read_registered(scheduler, result)
             for cfg in targets:
                 config_id = str(cfg.get("id", ""))
                 try:
@@ -275,8 +318,54 @@ class ScheduleSync:
                 self._note(config_id, str(cfg.get("name", "")), state)
 
     def _note(self, config_id: str, name: str, state: str) -> None:
-        """An activated schedule; ``state`` says whether it fires or is paused."""
-        self.activated.append({"config_id": config_id, "name": name, "state": state})
+        """An activated schedule.
+
+        ``state`` says whether it fires or is paused; ``registration`` whether it
+        was registered before this push (``existing``), is registered by it
+        (``new``: an enabled one starts to run), or could not be told (``unknown``).
+        """
+        if self.registered is None:
+            registration = "unknown"
+        else:
+            registration = "existing" if config_id in self.registered else "new"
+        self.activated.append(
+            {"config_id": config_id, "name": name, "state": state, "registration": registration}
+        )
+
+    def _read_registered(self, scheduler: Any, result: dict[str, Any]) -> None:
+        """Read ``GET /schedules`` once; on failure leave ``registered`` unknown."""
+        try:
+            listing = scheduler.list_schedules()
+        except Exception as exc:
+            self._unknown(result, f"the Scheduler service could not be read: {exc}")
+            return
+        if not isinstance(listing, list):
+            self._unknown(result, "the Scheduler service answered with no list")
+            return
+        if len(listing) >= SCHEDULE_LIST_PAGE_LIMIT:
+            self._unknown(
+                result,
+                f"the Scheduler service returned {len(listing)} schedules, its page limit, "
+                "so the list may be cut",
+            )
+            return
+        self.registered = {
+            str(item.get("configurationId", "")) for item in listing if isinstance(item, dict)
+        }
+
+    def _unknown(self, result: dict[str, Any], reason: str) -> None:
+        result.setdefault("warnings", []).append(
+            {
+                "code": LIST_UNAVAILABLE,
+                "change_type": "schedule_registration_unknown",
+                "component_id": SCHEDULER_COMPONENT_ID,
+                "message": (
+                    f"Cannot tell which schedules are already registered: {reason}. "
+                    "Every activation is listed with registration 'unknown'; an enabled "
+                    "schedule that was not registered starts to run when it is activated."
+                ),
+            }
+        )
 
     @staticmethod
     def _remove(scheduler: Any, config_id: str) -> None:
@@ -323,35 +412,31 @@ def prepare_schedule_sync(
     alias: str,
     manifest: Manifest,
     branch_id: int | None,
-    requested: bool | None,
+    requested: bool,
 ) -> ScheduleSync | None:
     """The reconciliation of one push, or ``None`` when it is off.
 
-    *requested* is the CLI choice: ``True`` / ``False`` for
-    ``--activate-schedules`` / ``--no-activate-schedules``, ``None`` when
-    neither was given (then the manifest's ``gitops`` decides).
+    *requested* is ``--activate-schedules``. It is the only switch: the
+    manifest's ``gitops`` flag does not turn it on (spec S8, owner decision).
 
     Raises:
         KeboolaApiError: ``INVALID_ARGUMENT`` when ``--activate-schedules``
             was given for a dev branch, before anything is written.
     """
-    wanted = manifest.gitops if requested is None else requested
-    if not wanted:
+    if not requested:
         return None
     if not _is_default_branch(service, alias, branch_id):
-        if requested:
-            raise KeboolaApiError(
-                message=(
-                    f"--activate-schedules works only for a push to the production branch; "
-                    f"this push targets dev branch {branch_id}. The Scheduler service "
-                    "reads only the default branch, so a dev-branch schedule cannot be "
-                    "activated. Push without --activate-schedules, or push to production."
-                ),
-                status_code=400,
-                error_code=ErrorCode.INVALID_ARGUMENT,
-                retryable=False,
-            )
-        return None
+        raise KeboolaApiError(
+            message=(
+                f"--activate-schedules works only for a push to the production branch; "
+                f"this push targets dev branch {branch_id}. The Scheduler service "
+                "reads only the default branch, so a dev-branch schedule cannot be "
+                "activated. Push without --activate-schedules, or push to production."
+            ),
+            status_code=400,
+            error_code=ErrorCode.INVALID_ARGUMENT,
+            retryable=False,
+        )
     return ScheduleSync(
         service=service,
         alias=alias,

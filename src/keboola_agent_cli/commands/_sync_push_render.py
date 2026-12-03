@@ -114,13 +114,22 @@ def print_schedule_sync(formatter: Any, result: dict[str, Any]) -> None:
     would = "would be " if result.get("status") == "dry_run" else ""
     activated = result.get("schedules_activated") or []
     deregistered = result.get("schedules_deregistered") or []
+    summary = result.get("schedules_summary") or {}
     formatter.console.print(
-        f"  Schedules: {len(activated)} {would}activated, {len(deregistered)} {would}deregistered"
+        f"  Schedules: {len(activated)} {would}activated ({summary.get('new', 0)} new, "
+        f"{summary.get('existing', 0)} already registered, {summary.get('unknown', 0)} "
+        f"unknown), {len(deregistered)} {would}deregistered"
     )
     for entry in activated:
-        # A disabled schedule is activated too: registered, but paused.
-        paused = " [dim](paused)[/dim]" if entry.get("state") != "enabled" else ""
-        formatter.console.print(f"    + {_schedule_label(entry)}{paused}")
+        # A disabled schedule is activated too: registered, but paused. A new
+        # enabled one starts to run -- the line a reviewer must not miss.
+        notes = []
+        if entry.get("registration") == "new":
+            notes.append("[yellow]new[/yellow]")
+        if entry.get("state") != "enabled":
+            notes.append("paused")
+        suffix = f" ({', '.join(notes)})" if notes else ""
+        formatter.console.print(f"    + {_schedule_label(entry)}{suffix}")
     for entry in deregistered:
         reason = escape(str(entry.get("reason", "")))
         formatter.console.print(f"    - {_schedule_label(entry)} [dim]({reason})[/dim]")

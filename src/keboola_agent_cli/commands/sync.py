@@ -12,6 +12,7 @@ import typer
 from ..constants import SYNC_ORPHAN_PREVIEW_LIMIT
 from ..errors import ConfigError, ErrorCode, KeboolaApiError, SyncConflictError, SyncInitError
 from ..sync.branch_scope import REASON_PROMOTED
+from . import _sync_push_options as push_opts
 from ._all_projects import FANOUT_ONE_PROJECT_HELP
 from ._helpers import (
     BRANCH_ONE_PROJECT_MESSAGE,
@@ -28,12 +29,6 @@ from ._project_ref import PROJECT_HELP
 from ._sync_clone_render import clone_summary, clone_total, print_clone_result
 from ._sync_diff_render import covered_suffix, has_remote_only, print_moves, print_remote_only_rows
 from ._sync_errors import sync_errors
-from ._sync_push_options import (
-    ACTIVATE_SCHEDULES_OPTION,
-    CHANGE_DESCRIPTION_FILE_OPTION,
-    CHANGE_DESCRIPTION_OPTION,
-    change_description_text,
-)
 from ._sync_push_render import (
     REMOTE_CHANGE_LABELS,
     dry_run_line,
@@ -1083,9 +1078,9 @@ def sync_push(
             "envelope (the underlying detection still runs)."
         ),
     ),
-    change_description: str | None = CHANGE_DESCRIPTION_OPTION,
-    change_description_file: Path | None = CHANGE_DESCRIPTION_FILE_OPTION,
-    activate_schedules: bool | None = ACTIVATE_SCHEDULES_OPTION,
+    change_description: str | None = push_opts.CHANGE_DESCRIPTION_OPTION,
+    change_description_file: Path | None = push_opts.CHANGE_DESCRIPTION_FILE_OPTION,
+    activate_schedules: bool = push_opts.ACTIVATE_SCHEDULES_OPTION,
 ) -> None:
     """Push local configuration changes to a Keboola project.
 
@@ -1104,7 +1099,10 @@ def sync_push(
     service = get_service(ctx, "sync_service")
     if force:
         check_cli_operation(ctx, "sync.push --force")
-    change_description = change_description_text(change_description, change_description_file)
+    change_description = push_opts.change_description_text(
+        change_description, change_description_file
+    )
+    push_opts.check_schedule_permission(ctx, activate_schedules)
 
     if all_projects and project:
         formatter.error(

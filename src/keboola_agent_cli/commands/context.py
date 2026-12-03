@@ -2559,8 +2559,9 @@ remain branch-aware because modifying a dev branch is the expected intent.
     schedule.state enabled fires, disabled stays registered but paused (the UI's pause). A
     --force delete deregisters first. A schedule whose new target id is not linked yet is not
     activated. Every failure is an errors[] item (exit 1). Read schedules_activated (with state)
-    / schedules_deregistered. A schedule pushed without it never fires. Manifest gitops: true
-    makes it the default; --no-activate-schedules opts out.
+    / schedules_deregistered. Each activation has registration new|existing|unknown (read from
+    GET /schedules; schedules_summary counts them): a NEW enabled schedule starts to run, so run
+    --dry-run first. Always explicit (gitops: true does not set it); needs flow.schedule.
     Every secret is encrypted BEFORE the first write (since 0.99.0, #792 F): an
     ENCRYPTION_FAILED stops the push before anything reaches the remote (message ends
     "Nothing was pushed."), so run the same push again after the fix -- it creates

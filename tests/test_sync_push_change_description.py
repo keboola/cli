@@ -15,7 +15,9 @@ from helpers import setup_single_project
 from keboola_agent_cli.cli import app
 from keboola_agent_cli.config_store import ConfigStore
 from keboola_agent_cli.constants import CONFIG_FILENAME, CONFIG_YML_VERSION
+from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
 from keboola_agent_cli.models import ProjectConfig, TokenVerifyResponse
+from keboola_agent_cli.permissions import PermissionPolicy
 from keboola_agent_cli.services._sync_bindings import put_configuration_only
 from keboola_agent_cli.services._sync_change_note import (
     CHANGE_DESCRIPTION_MAX_BYTES,
@@ -254,7 +256,12 @@ class Invoked(NamedTuple):
     sync: MagicMock
 
 
-def _invoke(tmp_path: Path, *args: str) -> Invoked:
+def _invoke(
+    tmp_path: Path,
+    *args: str,
+    push_error: Exception | None = None,
+    deny: list[str] | None = None,
+) -> Invoked:
     config_dir = tmp_path / "config"
     config_dir.mkdir(parents=True, exist_ok=True)
     store = ConfigStore(config_dir=config_dir)
@@ -267,7 +274,13 @@ def _invoke(tmp_path: Path, *args: str) -> Invoked:
             project_id=1234,
         ),
     )
+    if deny:
+        config = store.load()
+        config.permissions = PermissionPolicy(mode="allow", deny=deny)
+        store.save(config)
     sync = MagicMock()
+    if push_error is not None:
+        sync.push.side_effect = push_error
     sync.push.return_value = {
         "status": "no_changes",
         "created": 0,
@@ -307,15 +320,41 @@ class TestCli:
         assert run.exit_code == 0, run.output
         kwargs = run.sync.push.call_args.kwargs
         assert kwargs["change_description"] is None
-        assert kwargs["activate_schedules"] is None
+        assert kwargs["activate_schedules"] is False
 
-    @pytest.mark.parametrize(
-        ("flag", "value"), [("--activate-schedules", True), ("--no-activate-schedules", False)]
-    )
-    def test_activate_schedules_flag(self, tmp_path: Path, flag: str, value: bool) -> None:
-        run = _invoke(tmp_path, flag)
+    def test_activate_schedules_flag(self, tmp_path: Path) -> None:
+        run = _invoke(tmp_path, "--activate-schedules")
         assert run.exit_code == 0, run.output
-        assert run.sync.push.call_args.kwargs["activate_schedules"] is value
+        assert run.sync.push.call_args.kwargs["activate_schedules"] is True
+
+    def test_no_activate_schedules_does_not_exist(self, tmp_path: Path) -> None:
+        """The option is always explicit: there is no default to turn off."""
+        run = _invoke(tmp_path, "--no-activate-schedules")
+        assert run.exit_code == 2
+        run.sync.push.assert_not_called()
+
+    def test_dev_branch_refusal_exits_2(self, tmp_path: Path) -> None:
+        refusal = KeboolaApiError(
+            "--activate-schedules works only for a push to the production branch",
+            status_code=400,
+            error_code=ErrorCode.INVALID_ARGUMENT,
+        )
+        run = _invoke(tmp_path, "--activate-schedules", "--branch", "999", push_error=refusal)
+        assert run.exit_code == 2, run.output
+        assert "INVALID_ARGUMENT" in run.output
+
+    @pytest.mark.parametrize("denied", ["flow.schedule", "flow.*"])
+    def test_policy_denying_flow_schedule_blocks_activation(
+        self, tmp_path: Path, denied: str
+    ) -> None:
+        run = _invoke(tmp_path, "--activate-schedules", "--dry-run", deny=[denied])
+        assert run.exit_code == 6, run.output
+        run.sync.push.assert_not_called()
+
+    def test_policy_denying_flow_schedule_leaves_a_plain_push(self, tmp_path: Path) -> None:
+        run = _invoke(tmp_path, deny=["flow.schedule"])
+        assert run.exit_code == 0, run.output
+        run.sync.push.assert_called_once()
 
     def test_inline_text(self, tmp_path: Path) -> None:
         run = _invoke(tmp_path, "--change-description", NOTE)

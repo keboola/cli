@@ -71,9 +71,16 @@ class SchedulerClient(BaseHttpClient):
                 schedule-activation privilege, etc.).
         """
         payload = {"configurationId": configuration_id}
-        # Idempotent (the service re-applies the configuration), so a 5xx or a
-        # read timeout may be repeated (#1065).
-        response = self._do_request("POST", "/schedules", json=payload, retry_safe=True)
+        response = self._do_request("POST", "/schedules", json=payload)
+        return response.json()
+
+    def list_schedules(self) -> list[dict[str, Any]]:
+        """List the schedules registered for the project (``GET /schedules``).
+
+        Each item names the ``configurationId`` it was activated from. The
+        endpoint has no paging and returns at most 1,000 items.
+        """
+        response = self._do_request("GET", "/schedules")
         return response.json()
 
     def remove_schedule(self, configuration_id: str) -> None:

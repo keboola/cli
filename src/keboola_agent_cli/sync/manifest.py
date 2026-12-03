@@ -242,8 +242,8 @@ class Manifest(BaseModel):
     # ``save_manifest`` writes the key only while it is true.
     sync_workspaces: bool = Field(default=False, alias="syncWorkspaces")
     # Code-first mode switch (#1065), kbagent-only like ``syncWorkspaces`` and
-    # written only while true. Here it only makes ``sync push
-    # --activate-schedules`` the default (``--no-activate-schedules`` opts out).
+    # written only while true. It changes no ``sync push`` default (spec S8):
+    # ``--activate-schedules`` is always explicit.
     gitops: bool = False
     branches: list[ManifestBranch] = Field(default_factory=list)
     configurations: list[ManifestConfiguration] = Field(default_factory=list)

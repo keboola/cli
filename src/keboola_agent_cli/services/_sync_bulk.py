@@ -175,7 +175,7 @@ def push_all(
     force: bool = False,
     allow_plaintext_fallback: bool = False,
     change_description: str | None = None,
-    activate_schedules: bool | None = None,
+    activate_schedules: bool = False,
 ) -> dict[str, Any]:
     """Push all registered projects that have a local manifest.
 

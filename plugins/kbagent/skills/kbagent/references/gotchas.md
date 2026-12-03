@@ -8066,7 +8066,13 @@ request and revision history; the result shape is the same; `serve`'s
   a warning.
 - **Production only**: on a dev branch the flag is `INVALID_ARGUMENT` (exit 2) before any
   write; the default branch is the one Storage marks `isDefault`, not the manifest's first.
-  An ignored `keboola.scheduler` (`ignoredComponents`) is never touched. `gitops: true` in the manifest makes it the default for production pushes;
-  `--no-activate-schedules` turns it off for one run. `sync clone` never activates.
+  An ignored `keboola.scheduler` (`ignoredComponents`) is never touched. Always explicit:
+  `gitops: true` does not turn it on. A policy denying `flow.schedule` blocks it.
+  `sync clone` never activates.
+- **A tracked schedule nobody registered starts to run.** Every activation carries
+  `registration` `new` / `existing` / `unknown` (one `GET /schedules`); a `new` enabled
+  schedule fires from now on. Run `--dry-run --activate-schedules` first and read
+  `schedules_summary.new`. `unknown` + `warnings[]` `SCHEDULE_LIST_UNAVAILABLE` = the list
+  could not be read (or hit its 1,000-item page).
 - Read `schedules_activated` / `schedules_deregistered` in the result; `--dry-run` lists
-  them from the local files without calling the Scheduler service.
+  them from the local files and only reads `GET /schedules` (no write).
