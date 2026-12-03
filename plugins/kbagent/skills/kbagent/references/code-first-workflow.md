@@ -49,15 +49,18 @@ How changes become PRs:
 
 What `--open-pr` does:
 
-- Refuses (`CONFIG_ERROR`, exit 5) when the checkout is not the base branch or the sync directory
-  has uncommitted changes. Needs `git` and a signed-in `gh` (`GH_UNAVAILABLE`, exit 5); in GitHub
+- Refuses (`CONFIG_ERROR`, exit 5) when the checkout is not the base branch, the sync directory
+  has uncommitted changes, or the checkout differs from `origin/<base>`. Needs `git` and a signed-in `gh` (`GH_UNAVAILABLE`, exit 5); in GitHub
   Actions give the job `contents: write` and `pull-requests: write` and set `GH_TOKEN`.
 - Pulls the remote state into a scratch copy (`sync pull --theirs`, no jobs, no storage), then for
   each cascade builds the branch `kbagent-drift/<UTC date>-<n>` (or the joined PR's branch) in a
-  temporary git worktree, copies only that cascade's config directories and manifest entries,
+  temporary git worktree (new branches start at a fresh `origin/<base>`), copies only that
+  cascade's config directories and manifest entries (only configs actually written go into the
+  block), masks plaintext `#` values (`DRIFT_PLAINTEXT_SECRET`),
   commits `drift: N change(s) by A, B (HH:MM-HH:MM UTC)`, pushes and opens the PR
   `Drift: N changes by A, B (HH:MM-HH:MM UTC)` with the label `kbagent-drift` (created if
-  missing), or edits the joined one. The base checkout and Keboola are never written.
+  missing), or updates the joined one: an unreviewed PR gets its generated section replaced (your
+  text outside it is kept), a reviewed one only its block plus a comment listing the new changes. The base checkout and Keboola are never written.
 - The PR body is a table (config, version, author, time, change description) and a block
   `<!-- kbagent-drift {"configs": [...], "base_versions": {...}, ...} -->`. The block is the source
   of truth: `base_versions` are the remote versions the PR was built from. Do not edit it.
@@ -69,17 +72,21 @@ What `--open-pr` does:
 Accept or reject:
 
 - **Merge** a Drift PR to accept the change. The tree then matches production for those configs.
-- **Close** it without a merge to reject. `sync reconcile --from-pr N` (the reject workflow runs
-  it in the production environment) writes the base branch version back over production. It
-  overwrites a config only while production still has the version the PR was built from; a newer
-  version is an `errors[]` `SYNC_CONFLICT` item (exit 1) and that config stays as it is: run
-  `sync drift` again and decide on the new PR. The write is `sync push --force` limited to those
-  configs (secret encryption, rows, `If-Match`). A config created in Keboola is not deleted and a
-  config deleted in Keboola is not restored (`NOT_FOUND` items): use `config delete` / `config
-  restore`. `reconcile` asks for confirmation unless `--yes` or `--json`.
+- **Close** it without a merge to reject. `sync reconcile --from-pr N` (the reject workflow runs it
+  in the production environment) writes the base branch version, read from a fresh
+  `origin/<base>` (never the working tree), back over production. It takes only a Drift PR closed
+  without a merge, of this repository, on the base branch, with a block of this project and sync
+  directory. A config is overwritten only while production still has the version the PR was built
+  from (else an `errors[]` `SYNC_CONFLICT` item, exit 1) and only when the PR changes its files.
+  The write is `sync push --force` limited to those configs (secret encryption, `If-Match`); rows
+  added in Keboola are deleted. A config created or deleted in Keboola, or one with a row deleted
+  in Keboola, is refused (re-creating a row would give it a new id that flows do not know): use
+  `config delete` / `config restore` or restore the row first. `reconcile` asks for confirmation
+  unless `--yes` or `--json`.
 - **Combine** related Drift PRs with `sync drift-merge --pr N --pr M`: the configs of the others are
   copied into the first PR's branch, the blocks are united, the others are closed with a link.
-  Refused (`SYNC_CONFLICT`) when one config carries two different base versions.
+  Refused (`SYNC_CONFLICT`) when one config carries two base versions or the PRs belong to two
+  sync directories. A failed close is a warning; running it again finishes the job.
 
 Rules for an agent:
 

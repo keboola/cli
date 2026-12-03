@@ -5314,6 +5314,18 @@ class TestE2ESyncWorkflow:
         self._run_ok("sync", "pull", "--project", self.alias, "--directory", directory)
         _git(self.project_dir, "add", "-A")
         _git(self.project_dir, "commit", "--allow-empty", "-m", "pulled configs")
+        # Reconcile reads the base branch from origin, never the working tree.
+        origin = self.project_dir.parent / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+        _git(self.project_dir, "remote", "add", "origin", str(origin))
+        branch = _git(self.project_dir, "branch", "--show-current").strip()
+        _git(self.project_dir, "push", "-q", "origin", branch)
+        manifest_path = self.project_dir / ".keboola" / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest.setdefault("gitBranching", {})["defaultBranch"] = branch
+        manifest_path.write_text(json.dumps(manifest, indent=2))
+        _git(self.project_dir, "commit", "-qam", "base branch")
+        _git(self.project_dir, "push", "-q", "origin", branch)
 
         # Report only (no --open-pr): never writes. No GitHub remote, so gh degrades to a warning.
         data = self._run_ok("sync", "drift", "--project", self.alias, "--directory", directory)
@@ -5323,7 +5335,6 @@ class TestE2ESyncWorkflow:
         assert isinstance(drift["cascades"], list)
 
         # Reconcile plan for one tracked config: production still holds the version read now.
-        manifest = json.loads((self.project_dir / ".keboola" / "manifest.json").read_text())
         tracked = manifest.get("configurations") or []
         if tracked:
             key = f"{tracked[0]['componentId']}/{tracked[0]['id']}"

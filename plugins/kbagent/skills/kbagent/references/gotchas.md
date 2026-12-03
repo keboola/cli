@@ -8050,22 +8050,24 @@ request and revision history; the result shape is the same; `serve`'s
 
 *(since vNEXT)*
 
-- `sync drift` measures drift against the CHECKED-OUT tree. Run it on the base branch
-  (`gitBranching.defaultBranch`, default `main`); `--open-pr` refuses anywhere else and with
-  uncommitted changes in the sync directory.
-- A config changed both in Keboola and in the tree (a merged PR not applied yet) is a
-  `DRIFT_CONFLICT` warning, never a Drift PR. Apply the base branch first.
-- The change times come from the configuration version history. When it cannot be read, the run
-  puts all drift into ONE Drift PR (`DRIFT_HISTORY_UNAVAILABLE`); a deleted config has no history
-  and joins the newest cascade.
-- A version whose change description starts `PR #N ` (apply workflow) or `deletions approved by `
-  (deletions workflow) is not drift; nor is a version older than the config directory's last commit.
-- A drift branch pushed without a PR (opening the PR failed) is reused by the next run, found by the
-  block in its last commit message; a branch whose PR was merged or closed is never reused.
-- A Drift PR body ends with a `<!-- kbagent-drift {...} -->` block. Never edit it by hand:
-  `reconcile --from-pr` and `drift-merge` read the configs and base versions from it.
-- `sync reconcile` overwrites production. It refuses a config whose production version differs
-  from the one the PR was built from (`SYNC_CONFLICT`), and it never deletes a config created in
-  Keboola nor restores one deleted there (`NOT_FOUND`).
-- `gh` missing or signed out is `GH_UNAVAILABLE` (exit 5). Without `--open-pr`, `sync drift`
-  only warns and does not join open PRs.
+- `sync drift` measures drift against the CHECKED-OUT tree, on production = the branch Keboola marks
+  default. `--open-pr` refuses anywhere but a clean checkout of the base branch equal to
+  `origin/<base>`.
+- A config changed in Keboola AND in the tree (or in one of its rows) is a `DRIFT_CONFLICT` warning,
+  never a Drift PR. Apply the base branch first.
+- Versions written by the code-first workflows (change description `PR #N ` or
+  `deletions approved by `) and versions older than the config directory's last commit are not
+  drift. When the version history cannot be read, the run puts all drift into ONE Drift PR
+  (`DRIFT_HISTORY_UNAVAILABLE`).
+- A plaintext value under a `#` key pulled from production is masked in the Drift PR
+  (`DRIFT_PLAINTEXT_SECRET`). Do not merge such a PR before the secret is set again encrypted.
+- A Drift PR body ends with a `<!-- kbagent-drift {...} -->` block. Never edit it by hand. A PR with
+  a malformed block, from a fork, with another base branch or with a head outside `kbagent-drift/`
+  is not used (`DRIFT_PR_SKIPPED`). A reviewed PR is not rewritten: new changes arrive as a comment.
+- `sync reconcile` overwrites production with `origin/<base>`, never with the working tree.
+  `--from-pr` only takes a Drift PR closed WITHOUT a merge. It refuses a config whose production
+  version differs from the PR's, a config the PR does not change, a config with a row deleted in
+  Keboola (restore it first), and never deletes a config created in Keboola nor restores one deleted
+  there. Rows added in Keboola ARE deleted.
+- `gh` missing or signed out is `GH_UNAVAILABLE` (exit 5). Without `--open-pr`, `sync drift` only
+  warns and does not join open PRs.

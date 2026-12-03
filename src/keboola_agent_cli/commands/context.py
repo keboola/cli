@@ -2633,10 +2633,11 @@ remain branch-aware because modifying a dev branch is the expected intent.
     that PR has no submitted review. Read-only without --open-pr. With --open-pr (clean checkout
     of the base branch, git + signed-in gh) it pushes kbagent-drift/<date>-<n> branches and opens
     or updates PRs labelled kbagent-drift; the PR body ends with a `<!-- kbagent-drift {...} -->`
-    block (configs, base_versions). It never writes Keboola. `sync reconcile --from-pr N` is
-    DESTRUCTIVE: it writes the base branch version over production, only where production still
-    has the PR's base version (else errors[] SYNC_CONFLICT); configs added or deleted in Keboola
-    are refused. Dry-run first and confirm with the user. `sync drift-merge --pr N --pr M` folds
+    block (configs, base_versions, project, directory). It never writes Keboola; plaintext `#`
+    values are masked (DRIFT_PLAINTEXT_SECRET). `sync reconcile --from-pr N` (a Drift PR closed
+    without a merge) is DESTRUCTIVE: it writes origin/<base> over production, only where
+    production still has the PR's base version (else errors[] SYNC_CONFLICT); configs added or
+    deleted in Keboola, or with a row deleted there, are refused; rows added there are deleted. Dry-run first and confirm with the user. `sync drift-merge --pr N --pr M` folds
     Drift PRs into the first one (refused when a config has two base versions).
 """,
     "token": """\

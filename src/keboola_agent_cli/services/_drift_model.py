@@ -29,18 +29,35 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-DRIFT_LABEL = "kbagent-drift"
-DRIFT_BRANCH_PREFIX = "kbagent-drift/"
-DRIFT_COMMIT_PREFIX = "drift:"
+from ..constants import (
+    DRIFT_BRANCH_PREFIX,
+    DRIFT_COMMIT_PREFIX,
+    DRIFT_DEFAULT_GAP_MINUTES,
+    DRIFT_LABEL,
+    DRIFT_MAX_CHANGE_ROWS,
+    DRIFT_MAX_DESCRIPTION_CHARS,
+    DRIFT_MAX_TITLE_AUTHORS,
+)
+
+__all__ = ["DRIFT_BRANCH_PREFIX", "DRIFT_COMMIT_PREFIX", "DRIFT_LABEL"]
+
+DEFAULT_GAP_MINUTES = DRIFT_DEFAULT_GAP_MINUTES
+MAX_CHANGE_ROWS = DRIFT_MAX_CHANGE_ROWS
+MAX_DESCRIPTION_CHARS = DRIFT_MAX_DESCRIPTION_CHARS
+MAX_TITLE_AUTHORS = DRIFT_MAX_TITLE_AUTHORS
 DRIFT_KINDS = ("remote_modified", "remote_added", "remote_deleted")
-DEFAULT_GAP_MINUTES = 60
-# Rows kept in the block and shown in the body; GitHub caps a PR body at
-# 65536 characters, and a PR with hundreds of changes is unreviewable anyway.
-MAX_CHANGE_ROWS = 200
-MAX_DESCRIPTION_CHARS = 200
-MAX_TITLE_AUTHORS = 3
+# The generated part of a Drift PR body; text outside the markers is kept on update.
+SECTION_START = "<!-- kbagent-drift:start -->"
+SECTION_END = "<!-- kbagent-drift:end -->"
+_BLOCK_KEYS = frozenset(
+    {"configs", "base_versions", "last_change", "changes", "project_id", "directory"}
+)
+_ROW_TEXT_KEYS = ("config", "component_id", "config_id", "config_name", "kind", "author", "time")
 
 _BLOCK_RE = re.compile(r"<!--\s*kbagent-drift\s+(\{.*?\})\s*-->", re.DOTALL)
+_SECTION_RE = re.compile(re.escape(SECTION_START) + ".*?" + re.escape(SECTION_END), re.DOTALL)
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+_ZWSP = "\u200b"
 _OFFSET_RE = re.compile(r"([+-]\d{2})(\d{2})$")
 
 
@@ -68,12 +85,44 @@ def config_key(component_id: str, config_id: str) -> str:
     return f"{component_id}/{config_id}"
 
 
-def split_key(key: str) -> tuple[str, str]:
+@dataclass(frozen=True)
+class DriftScope:
+    """The project and sync directory a Drift PR belongs to.
+
+    A repository may hold several sync directories (several projects): each
+    command only acts on Drift PRs of its own scope.
+    """
+
+    project_id: int
+    directory: str
+
+
+@dataclass(frozen=True)
+class ConfigRef:
+    """The two parts of a ``component_id/config_id`` key."""
+
+    component_id: str
+    config_id: str
+
+
+def split_key(key: str) -> ConfigRef:
     """``component_id/config_id`` -> its two parts; ValueError when it is not one."""
     component_id, sep, config_id = key.partition("/")
     if not sep or not component_id or not config_id or "/" in config_id:
         raise ValueError(f"'{key}' is not COMPONENT_ID/CONFIG_ID")
-    return component_id, config_id
+    return ConfigRef(component_id, config_id)
+
+
+def clean_text(value: Any) -> str:
+    """Text from Keboola made safe for a commit message, a PR title or body.
+
+    Control characters and newlines become spaces (no forged commit trailers or
+    extra lines), and ``@name`` / ``#123`` get a zero-width space after the
+    sign so GitHub neither mentions a user nor links an issue. Idempotent.
+    """
+    text = " ".join(_CONTROL_RE.sub(" ", str(value if value is not None else "")).split())
+    text = re.sub(f"@(?!{_ZWSP})", f"@{_ZWSP}", text)
+    return re.sub(r"#(?=\d)", f"#{_ZWSP}", text)
 
 
 @dataclass(frozen=True)
@@ -111,12 +160,12 @@ class DriftChange:
             "config": self.key,
             "component_id": self.component_id,
             "config_id": self.config_id,
-            "config_name": self.config_name,
+            "config_name": clean_text(self.config_name),
             "kind": self.kind,
             "version": self.version,
-            "author": self.author,
+            "author": clean_text(self.author),
             "time": _iso(self.time),
-            "change_description": self.change_description[:MAX_DESCRIPTION_CHARS],
+            "change_description": clean_text(self.change_description)[:MAX_DESCRIPTION_CHARS],
         }
 
 
@@ -130,12 +179,21 @@ class DriftBlock:
             (None for a config deleted in Keboola).
         last_change: Time of the newest change in the PR (ISO, UTC).
         changes: Change rows (``DriftChange.to_dict`` minus the split ids).
+        project_id: Keboola project the configs belong to.
+        directory: The sync directory, relative to the repository root (``.`` for the root).
     """
 
     configs: list[str] = field(default_factory=list)
     base_versions: dict[str, int | None] = field(default_factory=dict)
     last_change: str | None = None
     changes: list[dict[str, Any]] = field(default_factory=list)
+    project_id: int = 0
+    directory: str = "."
+
+    @property
+    def scope(self) -> DriftScope:
+        """The project and sync directory the block belongs to."""
+        return DriftScope(self.project_id, self.directory)
 
     def render(self) -> str:
         """The HTML comment; ``--`` and ``>`` are escaped so a value cannot end it."""
@@ -145,6 +203,8 @@ class DriftBlock:
                 "base_versions": self.base_versions,
                 "last_change": self.last_change,
                 "changes": self.changes,
+                "project_id": self.project_id,
+                "directory": self.directory,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -163,27 +223,55 @@ class DriftBlock:
             data = json.loads(match.group(1))
         except json.JSONDecodeError as exc:
             raise ValueError(f"the kbagent-drift block is not valid JSON: {exc}") from None
+        return cls.from_data(data)
+
+    @classmethod
+    def from_data(cls, data: Any) -> DriftBlock:
+        """A block from its JSON data, validated strictly (ValueError on any deviation)."""
         if not isinstance(data, dict):
             raise ValueError("the kbagent-drift block is not a JSON object")
+        unknown = set(data) - _BLOCK_KEYS
+        if unknown:
+            raise ValueError(f"the kbagent-drift block has unknown keys: {sorted(unknown)}")
+        project_id = data.get("project_id")
+        directory = data.get("directory")
+        if not isinstance(project_id, int) or isinstance(project_id, bool) or project_id <= 0:
+            raise ValueError("the kbagent-drift block has no 'project_id'")
+        if not isinstance(directory, str) or not directory or directory.startswith(("/", "..")):
+            raise ValueError("the kbagent-drift block has no relative 'directory'")
         configs = data.get("configs")
-        versions = data.get("base_versions") or {}
+        versions = data.get("base_versions")
         if not isinstance(configs, list) or not all(isinstance(k, str) for k in configs):
             raise ValueError("the kbagent-drift block has no 'configs' list of strings")
         for key in configs:
             split_key(key)
-        if not isinstance(versions, dict) or not all(
-            v is None or (isinstance(v, int) and not isinstance(v, bool)) for v in versions.values()
+        if not isinstance(versions, dict) or set(versions) != set(configs):
+            raise ValueError("'base_versions' must name exactly the configs of the block")
+        if not all(
+            v is None or (isinstance(v, int) and not isinstance(v, bool) and v > 0)
+            for v in versions.values()
         ):
             raise ValueError("'base_versions' of the kbagent-drift block is not {config: int}")
-        changes = data.get("changes") or []
-        if not isinstance(changes, list) or not all(isinstance(c, dict) for c in changes):
-            raise ValueError("'changes' of the kbagent-drift block is not a list of objects")
         last = data.get("last_change")
+        if last is not None and (not isinstance(last, str) or parse_time(last) is None):
+            raise ValueError("'last_change' of the kbagent-drift block is not an ISO time")
+        changes = data.get("changes", [])
+        if not isinstance(changes, list) or len(changes) > MAX_CHANGE_ROWS:
+            raise ValueError("'changes' of the kbagent-drift block is not a list of rows")
+        for row in changes:
+            if not isinstance(row, dict) or not all(
+                isinstance(row.get(k), str | None) for k in (*_ROW_TEXT_KEYS, "change_description")
+            ):
+                raise ValueError("a 'changes' row of the kbagent-drift block is malformed")
+            if row.get("version") is not None and not isinstance(row.get("version"), int):
+                raise ValueError("a 'changes' row of the kbagent-drift block has a bad version")
         return cls(
             configs=[str(k) for k in dict.fromkeys(configs)],
-            base_versions={str(k): v for k, v in versions.items()},
-            last_change=last if isinstance(last, str) else None,
-            changes=changes,
+            base_versions=dict(versions),
+            last_change=last,
+            changes=[dict(row) for row in changes if isinstance(row, dict)],
+            project_id=project_id,
+            directory=directory,
         )
 
 
@@ -196,7 +284,11 @@ class OpenDriftPr:
         branch: Head branch (``kbagent-drift/...``).
         url: PR URL.
         reviewed: True once any review was submitted.
-        block: Its parsed block; None when the body has none.
+        block: Its parsed block; None when the body has none or a malformed one.
+        base: Base branch of the PR.
+        cross_repository: True when the head branch lives in a fork.
+        body: The PR body as it is now.
+        block_error: Why the block could not be read ('' when it could).
     """
 
     number: int
@@ -204,6 +296,14 @@ class OpenDriftPr:
     url: str = ""
     reviewed: bool = False
     block: DriftBlock | None = None
+    base: str = ""
+    cross_repository: bool = False
+    body: str = ""
+    block_error: str = ""
+
+    def refusal(self, base: str) -> str:
+        """Why kbagent must not fetch or push this PR's head ('' when it may)."""
+        return pr_refusal(self.branch, self.base, self.cross_repository, base)
 
     @property
     def last_change(self) -> datetime | None:
@@ -259,7 +359,23 @@ def time_range(times: list[datetime]) -> str:
     return f"{first:%Y-%m-%d %H:%M}-{last:%Y-%m-%d %H:%M} UTC"
 
 
+def pr_refusal(head: str, pr_base: str, cross_repository: bool, base: str) -> str:
+    """Why a Drift PR's head must not be fetched or pushed ('' when it may be).
+
+    Only a branch of THIS repository named ``kbagent-drift/...`` and based on the
+    base branch is ever touched: a fork's branch or another base is not ours.
+    """
+    if not head.startswith(DRIFT_BRANCH_PREFIX):
+        return f"its head branch '{head}' does not start with {DRIFT_BRANCH_PREFIX}"
+    if cross_repository:
+        return "its head branch is in another repository (a fork)"
+    if pr_base != base:
+        return f"its base branch is '{pr_base}', not '{base}'"
+    return ""
+
+
 def _author_list(authors: list[str]) -> str:
+    authors = [clean_text(a) for a in authors]
     shown = authors[:MAX_TITLE_AUTHORS]
     rest = len(authors) - len(shown)
     return ", ".join(shown) + (f" +{rest} more" if rest > 0 else "")
@@ -295,16 +411,62 @@ def commit_message(changes: list[DriftChange]) -> str:
 
 
 def _cell(value: Any) -> str:
-    text = " ".join(str(value if value is not None else "").split())
+    text = clean_text(value)
     for char in ("\\", "|", "`", "<", ">"):
         text = text.replace(char, f"\\{char}")
     return text
 
 
+def changes_table(rows: list[dict[str, Any]]) -> list[str]:
+    """Markdown table lines of change rows (every value sanitised)."""
+    lines = [
+        "| Config | Version | Author | Time (UTC) | Change description |",
+        "| --- | ---: | --- | --- | --- |",
+    ]
+    for row in rows:
+        name = row.get("config_name") or ""
+        config = f"{row.get('config', '')}" + (f" ({name})" if name else "")
+        version = row.get("version")
+        version_text = "deleted" if row.get("kind") == "remote_deleted" else (version or "")
+        lines.append(
+            f"| {_cell(config)} | {_cell(version_text)} | {_cell(row.get('author'))} | "
+            f"{_cell((row.get('time') or '')[:16].replace('T', ' '))} | "
+            f"{_cell(row.get('change_description'))} |"
+        )
+    return lines
+
+
+def update_body(old_body: str, block: DriftBlock) -> str:
+    """``old_body`` with the generated section and the block replaced; text outside kept."""
+    if SECTION_START not in old_body or SECTION_END not in old_body:
+        return render_body(block)
+    section = render_body(block).split(SECTION_END)[0] + SECTION_END
+    new = _SECTION_RE.sub(lambda _: section, old_body, count=1)
+    return replace_block(new, block)
+
+
+def replace_block(old_body: str, block: DriftBlock) -> str:
+    """``old_body`` with only the machine-readable block replaced (a reviewed PR)."""
+    if _BLOCK_RE.search(old_body):
+        return _BLOCK_RE.sub(lambda _: block.render(), old_body, count=1)
+    return f"{old_body.rstrip()}\n\n{block.render()}\n"
+
+
+def changes_comment(rows: list[dict[str, Any]]) -> str:
+    """The comment kbagent adds to a reviewed Drift PR instead of rewriting its body."""
+    lines = [
+        f"kbagent sync drift added {len(rows)} change(s) made in Keboola after the review:",
+        "",
+        *changes_table(rows),
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def render_body(block: DriftBlock) -> str:
-    """The Drift PR body: what happened, a table of the changes and the block."""
+    """The Drift PR body: the generated section (text and change table) and the block."""
     rows = block.changes[-MAX_CHANGE_ROWS:]
     lines = [
+        SECTION_START,
         (
             "Configurations were changed in Keboola outside git. Merging this PR takes the "
             "changes into the base branch. Closing it without a merge runs `kbagent sync "
@@ -312,44 +474,36 @@ def render_body(block: DriftBlock) -> str:
             "base branch version back over production."
         ),
         "",
-        "| Config | Version | Author | Time (UTC) | Change description |",
-        "| --- | ---: | --- | --- | --- |",
+        *changes_table(rows),
     ]
-    for row in rows:
-        name = row.get("config_name") or ""
-        config = f"{row.get('config', '')}" + (f" ({name})" if name else "")
-        kind = row.get("kind")
-        version = row.get("version")
-        version_text = "deleted" if kind == "remote_deleted" else (version or "")
-        lines.append(
-            f"| {_cell(config)} | {_cell(version_text)} | {_cell(row.get('author'))} | "
-            f"{_cell((row.get('time') or '')[:16].replace('T', ' '))} | "
-            f"{_cell(row.get('change_description'))} |"
-        )
     if len(block.changes) > len(rows):
         lines.append(f"\n{len(block.changes) - len(rows)} older change(s) not shown.")
-    lines += ["", block.render(), ""]
+    lines += [SECTION_END, "", block.render(), ""]
     return "\n".join(lines)
 
 
 def block_for(
     cascade: Cascade,
     current_versions: dict[str, int | None],
+    scope: DriftScope,
     previous: DriftBlock | None = None,
+    written: list[str] | None = None,
 ) -> DriftBlock:
     """The block of ``cascade``'s PR: its old block plus the new changes.
 
     The old block is the joined PR's, or ``previous`` (the block a reused
-    branch's last commit carries, when its PR was never opened).
+    branch's last commit carries, when its PR was never opened). ``written``
+    limits the new configs to those actually written into the branch.
     """
     old = previous or (cascade.pr.block if cascade.pr and cascade.pr.block else DriftBlock())
-    configs = list(dict.fromkeys([*old.configs, *cascade.configs]))
+    new_keys = [k for k in cascade.configs if written is None or k in written]
+    configs = list(dict.fromkeys([*old.configs, *new_keys]))
     versions = dict(old.base_versions)
-    for key in cascade.configs:
+    for key in new_keys:
         versions[key] = current_versions.get(key)
     seen = {(r.get("config"), r.get("version"), r.get("kind")) for r in old.changes}
     rows = list(old.changes)
-    for change in cascade.changes:
+    for change in (c for c in cascade.changes if c.key in new_keys):
         row = change.to_dict()
         if (row["config"], row["version"], row["kind"]) not in seen:
             rows.append(row)
@@ -360,6 +514,8 @@ def block_for(
         base_versions={k: versions.get(k) for k in configs},
         last_change=_iso(times[-1]) if times else old.last_change,
         changes=rows[-MAX_CHANGE_ROWS:],
+        project_id=scope.project_id,
+        directory=scope.directory,
     )
 
 
@@ -388,6 +544,8 @@ def merge_blocks(blocks: list[DriftBlock]) -> DriftBlock:
             if ident not in seen:
                 seen.add(ident)
                 rows.append(row)
+    if len({b.scope for b in blocks}) > 1:
+        raise ValueError("the PRs belong to different projects or sync directories")
     if clashes:
         raise ValueError(
             "these configs carry different base versions in the PRs: " + ", ".join(clashes)
@@ -399,6 +557,8 @@ def merge_blocks(blocks: list[DriftBlock]) -> DriftBlock:
         base_versions=versions,
         last_change=_iso(max(lasts)) if lasts else None,
         changes=rows[-MAX_CHANGE_ROWS:],
+        project_id=blocks[0].project_id if blocks else 0,
+        directory=blocks[0].directory if blocks else ".",
     )
 
 
@@ -475,14 +635,16 @@ def group_cascades(
     cascades = [Cascade(changes=g) for g in groups]
     if history_available and cascades:
         first = cascades[0]
-        candidates = [pr for pr in open_prs if not pr.reviewed and pr.last_change and pr.block]
+        # The newest Drift PR with a usable block decides; a reviewed one takes no
+        # new configs, so the cascade opens a new PR instead of joining an older one.
+        candidates = [pr for pr in open_prs if pr.last_change and pr.block]
         start = first.times[0] if first.times else None
         if candidates and start is not None:
             latest = max(
                 candidates, key=lambda p: p.last_change or datetime.min.replace(tzinfo=UTC)
             )
             last = latest.last_change
-            if last is not None and start - last < gap:
+            if not latest.reviewed and last is not None and start - last < gap:
                 target = joined.setdefault(latest.number, Cascade(pr=latest))
                 target.changes.extend(first.changes)
                 cascades = cascades[1:]

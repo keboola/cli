@@ -1174,3 +1174,29 @@ ORCHESTRATION_JOB_COMPONENTS: frozenset[str] = frozenset(
 # the folder under (existing trees and scaffolds use it). Never write it to the
 # metadata API.
 FOLDER_METADATA_KEY: str = "KBC.configuration.folderName"
+
+
+# ---------------------------------------------------------------------------
+# Code-first Drift PRs (`sync drift` / `reconcile` / `drift-merge`, #1065)
+# ---------------------------------------------------------------------------
+
+# GitHub label, branch prefix and commit prefix of a Drift PR; `sync report`
+# (#1068) counts drift by the same three conventions.
+DRIFT_LABEL: str = "kbagent-drift"
+DRIFT_BRANCH_PREFIX: str = "kbagent-drift/"
+DRIFT_COMMIT_PREFIX: str = "drift:"
+# A change this many minutes or more after the previous one starts a new cascade.
+DRIFT_DEFAULT_GAP_MINUTES: int = 60
+DRIFT_MAX_GAP_MINUTES: int = 10080
+# Rows kept in a Drift PR block and body: GitHub caps a body at 65536 characters.
+DRIFT_MAX_CHANGE_ROWS: int = 200
+DRIFT_MAX_DESCRIPTION_CHARS: int = 200
+DRIFT_MAX_TITLE_AUTHORS: int = 3
+# Open Drift PRs one `gh pr list` reads; reaching it is a warning.
+DRIFT_GH_PR_LIMIT: int = 200
+# Seconds one git or gh command may take.
+DRIFT_COMMAND_TIMEOUT: int = 120
+# Drift branches without a PR that one run inspects (a fetch and a gh call each).
+DRIFT_MAX_ORPHAN_BRANCHES: int = 50
+# Configuration versions read per drifted config (newest first).
+DRIFT_VERSION_PAGE_SIZE: int = 100

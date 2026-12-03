@@ -38,7 +38,7 @@ from ..constants import (
     FOLDER_METADATA_KEY,
     KEBOOLA_DIR_NAME,
 )
-from ..sync.branch_scope import branch_tree_path, find_branch_entry
+from ..sync.branch_scope import branch_tree_path, find_branch_entry, same_branch
 from ..sync.config_format import api_config_to_local, api_row_to_local
 from ..sync.diff_engine import config_hash
 from ..sync.manifest import (
@@ -69,8 +69,19 @@ def copy_tree(source: Path, target: Path) -> None:
 
 
 def _production_entry(manifest: Manifest, key: str) -> ManifestConfiguration | None:
-    component_id, config_id = split_key(key)
-    return find_branch_entry(manifest, component_id, config_id, None)
+    ref = split_key(key)
+    return find_branch_entry(manifest, ref.component_id, ref.config_id, None)
+
+
+def has_symlink(directory: Path) -> bool:
+    """True when ``directory`` is a symlink or holds one anywhere below it.
+
+    A symlink in a config directory could point outside the tree; copying it
+    into a Drift PR or pushing what it points at is refused.
+    """
+    if directory.is_symlink():
+        return True
+    return any(path.is_symlink() for path in directory.rglob("*"))
 
 
 def _inside(root: Path, path: Path) -> bool:
@@ -79,6 +90,75 @@ def _inside(root: Path, path: Path) -> bool:
     except ValueError:
         return False
     return True
+
+
+@dataclass
+class ReconcileCopy:
+    """What :func:`reconcile_tree` built.
+
+    Attributes:
+        held: Keys the copy holds (push writes them).
+        refused: Key -> why it was left out.
+    """
+
+    held: list[str] = field(default_factory=list)
+    refused: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class MaskedSecret:
+    """A plaintext ``#`` value found in pulled files and replaced by a placeholder."""
+
+    file: str
+    key: str
+
+
+MASK_PLACEHOLDER = "***PLAINTEXT-SECRET-MASKED-BY-KBAGENT-DRIFT***"
+_ENCRYPTED_PREFIX = "KBC::"
+
+
+def _mask(value: Any, path: str, found: list[str]) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            child = f"{path}.{key}" if path else str(key)
+            if (
+                str(key).startswith("#")
+                and isinstance(item, str)
+                and item
+                and not item.startswith(_ENCRYPTED_PREFIX)
+            ):
+                found.append(child)
+                out[key] = MASK_PLACEHOLDER
+            else:
+                out[key] = _mask(item, child, found)
+        return out
+    if isinstance(value, list):
+        return [_mask(item, f"{path}[{i}]", found) for i, item in enumerate(value)]
+    return value
+
+
+def mask_plaintext_secrets(directory: Path, root: Path) -> list[MaskedSecret]:
+    """Replace plaintext ``#`` values in the ``_config.yml`` files under ``directory``.
+
+    Storage returns encrypted values as ciphertext (``KBC::...``); a plaintext
+    value under a ``#`` key pulled from production must never be committed to a
+    Drift PR. ``root`` makes the reported paths relative.
+    """
+    masked: list[MaskedSecret] = []
+    for path in sorted(directory.rglob(CONFIG_FILENAME)):
+        if path.is_symlink():
+            continue
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        found: list[str] = []
+        cleaned = _mask(data, "", found)
+        if found:
+            path.write_text(
+                yaml.safe_dump(cleaned, sort_keys=False, allow_unicode=True), encoding="utf-8"
+            )
+            relative = path.relative_to(root).as_posix()
+            masked += [MaskedSecret(file=relative, key=key) for key in found]
+    return masked
 
 
 @dataclass
@@ -102,7 +182,9 @@ def _nested(manifest: Manifest, path: str, tree: Path, skip: set[str]) -> set[Pa
     return {
         tree / c.path
         for c in manifest.configurations
-        if c.path.startswith(prefix) and f"{c.component_id}/{c.id}" not in skip
+        if c.path.startswith(prefix)
+        and f"{c.component_id}/{c.id}" not in skip
+        and same_branch(manifest, c.branch_id, None)
     }
 
 
@@ -129,7 +211,7 @@ def copy_config_dir(source: Path, target: Path, skip: set[Path]) -> None:
     def ignore(directory: str, names: list[str]) -> set[str]:
         return {name for name in names if Path(directory) / name in skip}
 
-    shutil.copytree(source, target, ignore=ignore, symlinks=True, dirs_exist_ok=True)
+    shutil.copytree(source, target, ignore=ignore, symlinks=False, dirs_exist_ok=True)
 
 
 def apply_configs(source_root: Path, target_root: Path, keys: list[str]) -> AppliedConfigs:
@@ -152,9 +234,19 @@ def apply_configs(source_root: Path, target_root: Path, keys: list[str]) -> Appl
         new = _production_entry(source, key)
         if new is not None:
             destination = target_tree / new.path
-            taken = any(c is not old and c.path == new.path for c in target.configurations)
+            source_dir = source_tree / new.path
+            taken = any(
+                c is not old and c.path == new.path and same_branch(target, c.branch_id, None)
+                for c in target.configurations
+            )
             if taken or not _inside(target_tree, destination):
                 result.skipped.append({"config": key, "reason": f"path {new.path} is taken"})
+                continue
+            if not _inside(source_tree, source_dir) or not source_dir.is_dir():
+                result.skipped.append({"config": key, "reason": f"path {new.path} is not readable"})
+                continue
+            if has_symlink(source_dir):
+                result.skipped.append({"config": key, "reason": f"path {new.path} holds a symlink"})
                 continue
         position = len(target.configurations)
         if old is not None:
@@ -222,8 +314,13 @@ def reconcile_tree(
     target_root: Path,
     keys: list[str],
     components: list[dict[str, Any]],
-) -> list[str]:
+) -> ReconcileCopy:
     """Build a copy of ``project_root`` with only ``keys``, rebaselined to the remote.
+
+    A config is refused (left out, with the reason) when its directory holds a
+    symlink, or when a row the base branch has was deleted in Keboola: push
+    would re-create it under a NEW id, and flows that point at the old id would
+    break. Restoring a deleted row is a manual step.
 
     Args:
         project_root: The base branch checkout (read only).
@@ -233,8 +330,9 @@ def reconcile_tree(
         components: The production listing (``list_components_with_configs``).
 
     Returns:
-        The keys the copy holds.
+        The keys the copy holds and the refused ones.
     """
+    result = ReconcileCopy()
     manifest = load_manifest(project_root)
     tree = branch_tree_path(manifest, None)
     remote = _remote_lookup(components)
@@ -246,10 +344,22 @@ def reconcile_tree(
         cfg = remote.get(key)
         if entry is None or cfg is None:
             continue
-        component_id, config_id = split_key(key)
+        ref = split_key(key)
+        component_id, config_id = ref.component_id, ref.config_id
         source_dir = project_root / tree / entry.path
         target_dir = target_root / tree / entry.path
         if not _inside(project_root / tree, source_dir) or not source_dir.is_dir():
+            continue
+        if has_symlink(source_dir):
+            result.refused[key] = f"{entry.path} holds a symlink"
+            continue
+        remote_row_ids = {str(r.get("id", "")) for r in cfg.get("rows", []) or []}
+        gone = [row.id for row in entry.rows if row.id not in remote_row_ids]
+        if gone:
+            result.refused[key] = (
+                f"row(s) {', '.join(gone)} were deleted in Keboola; reconcile would re-create "
+                "them under new ids. Restore them in Keboola (or accept the Drift PR) first."
+            )
             continue
         nested = _nested(manifest, entry.path, project_root / tree, set())
         copy_config_dir(source_dir, target_dir, nested)
@@ -262,9 +372,7 @@ def reconcile_tree(
         remote_rows = {str(r.get("id", "")): r for r in cfg.get("rows", []) or []}
         rows: list[ManifestConfigRow] = []
         for row in entry.rows:
-            remote_row = remote_rows.pop(row.id, None)
-            if remote_row is None:
-                continue  # deleted in Keboola: untracked here, so push re-creates it
+            remote_row = remote_rows.pop(row.id)
             row_clone = copy.deepcopy(row)
             row_clone.metadata = {
                 "pull_config_hash": config_hash(api_row_to_local(remote_row, component_id))
@@ -289,4 +397,5 @@ def reconcile_tree(
     copied.configurations = entries
     copied.pending_removals = []
     save_manifest(target_root, copied)
-    return [f"{e.component_id}/{e.id}" for e in entries]
+    result.held = [f"{e.component_id}/{e.id}" for e in entries]
+    return result

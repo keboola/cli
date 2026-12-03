@@ -1455,44 +1455,42 @@ kbagent sync drift [--project ALIAS] [--directory DIR] [--gap-minutes 60] [--ope
 kbagent sync reconcile [--project ALIAS] [--directory DIR] (--config COMPONENT_ID/CONFIG_ID ... | --from-pr N [--config ...]) [--dry-run] [--yes]
 kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]
 # sync drift / reconcile / drift-merge (#1065, code-first mode D2): filesystem-local, no serve route.
-#   drift (read; --open-pr is write via FLAG_ESCALATIONS, GitHub only): run on a checkout of the base
-#   branch (gitBranching.defaultBranch, default main). `sync diff` against production (branches[0]);
-#   remote_modified / remote_deleted configs, rows (counted on their config) and remote_only configs
-#   (kind remote_added) are drift; a `conflict` is a DRIFT_CONFLICT warning, never in a PR. Each
-#   drifted config's history (client list_config_versions, shared with #1068) gives the changes:
-#   versions newer than the open Drift PR's recorded version, else newer than the last commit of
-#   the config dir, else only the newest; versions whose changeDescription starts "PR #N " (apply
-#   workflow, #1069) or "deletions approved by " (deletions workflow, #1067) are not drift. Cascades (services/_drift_model.py): sorted by time, a gap
-#   >= --gap-minutes starts a new one, cascades sharing a config merge, a config already in an OPEN
-#   Drift PR joins it whatever the gap, the first new cascade joins the newest open Drift PR when it
-#   starts within the gap and that PR has no submitted review. A failed history read: one cascade
-#   for the run, warning DRIFT_HISTORY_UNAVAILABLE. --open-pr: refuses (CONFIG_ERROR) off the base
-#   branch or with uncommitted changes in the sync dir; needs gh signed in (GH_UNAVAILABLE, exit 5).
-#   It runs `sync pull --theirs --no-jobs --no-storage` on a scratch copy, then per cascade builds
-#   branch kbagent-drift/<UTC date>-<n> (or the joined PR's branch) in a temporary worktree,
-#   copies only that cascade's config dirs + manifest entries (services/_drift_tree.py), commits
-#   "drift: N change(s) by A (HH:MM-HH:MM UTC)", pushes, and opens (label kbagent-drift, created
-#   with --force) or edits the PR "Drift: N changes by A, B (HH:MM-HH:MM UTC)". Body = change table
-#   + `<!-- kbagent-drift {"configs","base_versions","last_change","changes"} -->`, the source of
-#   truth (base_versions = remote version the PR was built from). A failed git/gh step is an
-#   errors[] item GIT_COMMAND_FAILED, exit 1, other cascades still run. The block also rides in
-#   the commit message, so a branch pushed without a PR is reused by the next run (a branch with
-#   a merged or closed PR never is). The base checkout is never
-#   written; Keboola is never written.
-#   reconcile (destructive): overwrites production with the base-branch files of the listed configs.
-#   --from-pr N reads configs + base_versions from the PR block (a --config outside it is
-#   INVALID_ARGUMENT); a production version other than the recorded one is an errors[] SYNC_CONFLICT
-#   item, exit 1 (without --from-pr the version read now is the precondition). It pushes a scratch
-#   copy holding only those configs, baselined to the current remote, with `sync push --force`
-#   (encryption, rows: remote-only rows deleted, deleted rows re-created; If-Match); the push's own
-#   listing is checked again, a config moved in between stops the push (SYNC_CONFLICT, nothing
-#   written). Configs added or deleted in Keboola are refused (NOT_FOUND), never deleted/restored.
-#   Prompt via _confirm_or_abort (--yes / --json skip); --dry-run prints the plan.
-#   drift-merge (write, GitHub only): copies the other PRs' configs into the first PR's branch
-#   (worktrees, no merge commit), commits "drift: merge Drift PR(s) ...", unites the blocks, edits the
-#   first PR, closes the others with a comment. A config with two different base versions is
-#   refused (SYNC_CONFLICT). New error codes: GH_UNAVAILABLE, GIT_COMMAND_FAILED. Version gate lives
-#   in gotchas.md.
+#   Production = the branch the Storage API marks isDefault (BaseService.production_branch_id), never
+#   manifest.branches[0]. A Drift PR block `<!-- kbagent-drift {...} -->` (configs, base_versions,
+#   last_change, changes, project_id, directory) is validated strictly; each command only uses blocks of
+#   its own project + sync directory, and only PRs whose head is `kbagent-drift/...` in this repository
+#   (not a fork) on the base branch (else a DRIFT_PR_SKIPPED warning, or INVALID_ARGUMENT).
+#   drift (read; --open-pr is write via FLAG_ESCALATIONS, GitHub only; --dry-run needs --open-pr): `sync
+#   diff` vs production; remote_modified / remote_deleted configs and rows and remote_only configs are
+#   drift. A config that also differs locally (config or any row) is DRIFT_CONFLICT, never in a PR.
+#   History (list_config_versions, shared with #1068): versions newer than the open PR's recorded
+#   version, else than the last commit of the config dir; "PR #N " / "deletions approved by " versions
+#   (#1069 / #1067 workflows) are not drift, and a config whose newer versions all are is skipped
+#   (summary.git_originated); a failed history read = one cascade (DRIFT_HISTORY_UNAVAILABLE).
+#   Cascades: gap >= --gap-minutes starts one; a config in an open Drift PR joins it; the first new
+#   cascade joins the NEWEST Drift PR within the gap only if it has no submitted review.
+#   --open-pr: refuses off the base branch, with uncommitted changes, or when HEAD != a fresh
+#   origin/<base>; needs gh (GH_UNAVAILABLE, exit 5). Pull --theirs on a scratch copy, then per
+#   cascade a worktree from origin/<base> (or the PR's / an orphan branch's head), only the configs
+#   actually written go into the commit and the block, plaintext `#` values are masked
+#   (DRIFT_PLAINTEXT_SECRET), commit "drift: N change(s) by A (HH:MM-HH:MM UTC)" + the block, push,
+#   open (label kbagent-drift) or update. An unreviewed PR gets its generated section replaced (text
+#   outside the markers kept); a reviewed one only its block, plus a comment listing the new
+#   changes. A branch pushed whose PR could not be opened is reused next run (found by the block in
+#   its last commit; never a branch with a merged or closed PR). git/gh failures: errors[]
+#   GIT_COMMAND_FAILED (stderr URL credentials redacted, ssh BatchMode), exit 1.
+#   reconcile (destructive): reads the configs from a fresh origin/<base> in a temporary worktree,
+#   never the working tree (ConfigError when it cannot). --from-pr N: only a CLOSED, not merged Drift
+#   PR; a block config the PR's files do not touch is refused. A version other than the PR's (or
+#   unknown) is errors[] SYNC_CONFLICT; configs added/deleted in Keboola and configs with a row deleted
+#   in Keboola are refused (never deleted/restored/re-created); rows added in Keboola are deleted
+#   (the prompt says so). `sync push --force` on a scratch copy holding only those configs, the
+#   push's own listing re-checked (GuardedClient), If-Match.
+#   drift-merge (write, GitHub only): copies the others' configs into the first PR's branch, unites
+#   the blocks (refused on two base versions or two scopes: SYNC_CONFLICT), edits the first PR,
+#   closes the others (a failed close is a DRIFT_PR_NOT_CLOSED warning; a re-run skips a closed PR
+#   whose configs the target holds). New error codes: GH_UNAVAILABLE, GIT_COMMAND_FAILED. Version
+#   gate lives in gotchas.md.
 
 kbagent dev-portal identity add --alias A --username U [--password P | --password-stdin]
                                 [--role-hint vendor|admin] [--vendor V] [--portal-url URL]

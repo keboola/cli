@@ -11,7 +11,7 @@ description: >
   layer, RLS/CLS, Developer Portal,
   first-time setup, logout.
   Triggers: kbagent, Keboola, keboola
-  config, keboola job, keboola lineage, keboola sync, gitops, drift PR, dev branch,
+  config, keboola job, keboola lineage, keboola sync, gitops, dev branch,
   merge request,
   data app, python-js app, semantic layer, sl, dev-portal,
   data stream, OTLP, scoped token, encrypt secrets,

@@ -15,7 +15,8 @@ from typing import Any
 import typer
 from rich.markup import escape
 
-from ..services._drift_model import DEFAULT_GAP_MINUTES
+from ..constants import DRIFT_DEFAULT_GAP_MINUTES, DRIFT_MAX_GAP_MINUTES
+from ..errors import ErrorCode
 from ..services.sync_drift_service import DriftOptions, ReconcileOptions
 from ._helpers import (
     _confirm_or_abort,
@@ -28,8 +29,9 @@ from ._helpers import (
 from ._project_ref import PROJECT_HELP
 from ._sync_errors import sync_errors
 
+DEFAULT_GAP_MINUTES = DRIFT_DEFAULT_GAP_MINUTES
 # One week: a longer quiet period is not a cascade any more.
-MAX_GAP_MINUTES = 10080
+MAX_GAP_MINUTES = DRIFT_MAX_GAP_MINUTES
 
 DIRECTORY_HELP = "Sync directory (must contain .keboola/); a checkout of the base branch"
 
@@ -118,6 +120,12 @@ def register(app: typer.Typer) -> None:
         kbagent-drift). Never writes Keboola.
         """
         formatter = get_formatter(ctx)
+        if dry_run and not open_pr:
+            formatter.error(
+                message="--dry-run needs --open-pr: without it sync drift only reads.",
+                error_code=ErrorCode.USAGE_ERROR,
+            )
+            raise typer.Exit(code=2)
         service = get_service(ctx, "sync_drift_service")
         alias = resolve_project_alias(ctx, formatter, project)
         options = DriftOptions(
@@ -197,11 +205,13 @@ def register(app: typer.Typer) -> None:
             result = plan.to_dict()
         else:
             listed = ", ".join(plan.ready)
+            rows = sum(len(r) for r in plan.removed_rows.values())
+            deleted = f" and delete {rows} row(s) added in Keboola" if rows else ""
             _confirm_or_abort(
                 formatter,
                 yes,
-                f"Overwrite {len(plan.ready)} production config(s) with the base branch "
-                f"version: {listed}?",
+                f"Overwrite {len(plan.ready)} production config(s) with origin/"
+                f"{plan.repo.base}{deleted}: {listed}?",
             )
             with sync_errors(formatter):
                 result = service.apply_reconcile(plan)
@@ -243,6 +253,7 @@ def register(app: typer.Typer) -> None:
         service = get_service(ctx, "sync_drift_service")
         with sync_errors(formatter):
             result = service.drift_merge(directory.resolve(), list(pr), dry_run=dry_run)
+        _emit_warnings(formatter, result)
         if formatter.json_mode:
             formatter.output(result)
             return

@@ -15,18 +15,22 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..constants import DRIFT_COMMAND_TIMEOUT, DRIFT_GH_PR_LIMIT
 from ..errors import ErrorCode, KeboolaApiError
 from ._drift_model import DRIFT_LABEL, DriftBlock, OpenDriftPr
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
-COMMAND_TIMEOUT = 120
-GH_PR_LIMIT = 200
+COMMAND_TIMEOUT = DRIFT_COMMAND_TIMEOUT
+GH_PR_LIMIT = DRIFT_GH_PR_LIMIT
+# `https://user:token@host/...` in a remote URL that git echoes in an error.
+_URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]+@")
 LABEL_COLOR = "d4c5f9"
 LABEL_DESCRIPTION = "Configuration changed in Keboola outside git (kbagent sync drift)"
 _STDERR_CHARS = 2000
@@ -44,9 +48,15 @@ _REPOSITORY_ENV = frozenset(
 )
 
 
+def redact(text: str) -> str:
+    """``text`` with the credentials of any URL in it replaced by ``***``."""
+    return _URL_CREDENTIALS.sub(r"\1***@", text)
+
+
 def _failed(args: list[str], stderr: str, *, code: ErrorCode, message: str) -> KeboolaApiError:
+    stderr = redact(stderr)
     return KeboolaApiError(
-        message=message,
+        message=redact(message),
         status_code=0,
         error_code=code,
         retryable=False,
@@ -64,6 +74,8 @@ class GitHub:
     def _run(self, args: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
         env = {k: v for k, v in os.environ.items() if k not in _REPOSITORY_ENV}
         env.update(GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0")
+        # An ssh remote must fail, never ask for a passphrase or a host key.
+        env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
         try:
             return self._runner(
                 args,
@@ -110,7 +122,7 @@ class GitHub:
                 args,
                 stderr,
                 code=ErrorCode.GIT_COMMAND_FAILED,
-                message=f"`{' '.join(args[:3])}` failed: {stderr.strip()[:300]}",
+                message=f"`{' '.join(args[:3])}` failed: {redact(stderr).strip()[:300]}",
             )
         return result.stdout or ""
 
@@ -196,13 +208,13 @@ class GitHub:
                 "--limit",
                 str(GH_PR_LIMIT),
                 "--json",
-                "number,headRefName,body,url,reviews",
+                "number,headRefName,baseRefName,isCrossRepository,body,url,reviews",
             ]
         )
         return [_open_pr(item) for item in _json_list(out)]
 
     def pr(self, number: int) -> dict[str, Any]:
-        """One PR (any state): number, state, headRefName, baseRefName, body, url, labels."""
+        """One PR (any state) with its labels, fork flag, merge time and changed files."""
         out = self.run(
             [
                 "gh",
@@ -210,7 +222,10 @@ class GitHub:
                 "view",
                 str(number),
                 "--json",
-                "number,state,headRefName,baseRefName,body,url,labels,reviews",
+                (
+                    "number,state,mergedAt,headRefName,baseRefName,isCrossRepository,body,"
+                    "url,labels,reviews,files"
+                ),
             ]
         )
         try:
@@ -231,7 +246,7 @@ class GitHub:
         return self.run(["git", "log", "-1", "--format=%B", ref])
 
     def ensure_label(self) -> None:
-        """Create the ``kbagent-drift`` label, or leave the existing one as it is."""
+        """Create the ``kbagent-drift`` label; ``--force`` resets the color and description of an existing one."""
         self.run(
             [
                 "gh",
@@ -270,6 +285,10 @@ class GitHub:
         """Replace a PR's title and body."""
         self.run(["gh", "pr", "edit", str(number), "--title", title, "--body-file", str(body_file)])
 
+    def comment_pr(self, number: int, body_file: Path) -> None:
+        """Add a comment to a PR."""
+        self.run(["gh", "pr", "comment", str(number), "--body-file", str(body_file)])
+
     def close_pr(self, number: int, comment: str) -> None:
         """Close a PR with a comment."""
         self.run(["gh", "pr", "close", str(number), "--comment", comment])
@@ -293,14 +312,21 @@ def reviewed(item: dict[str, Any]) -> bool:
 
 
 def _open_pr(item: dict[str, Any]) -> OpenDriftPr:
+    error = ""
     try:
         block = DriftBlock.parse(item.get("body"))
-    except ValueError:
-        block = None
+    except ValueError as exc:
+        block, error = None, str(exc)
+    if block is None and not error:
+        error = "its description has no kbagent-drift block"
     return OpenDriftPr(
         number=int(item.get("number") or 0),
         branch=str(item.get("headRefName") or ""),
         url=str(item.get("url") or ""),
         reviewed=reviewed(item),
         block=block,
+        base=str(item.get("baseRefName") or ""),
+        cross_repository=bool(item.get("isCrossRepository")),
+        body=str(item.get("body") or ""),
+        block_error=error,
     )
