@@ -413,7 +413,7 @@ def test_report_links_every_pr_and_says_unknown() -> None:
     text = render_report(_payload(inputs))
     assert f"[#1]({REPO}/pull/1)" in text and f"[#4]({REPO}/pull/4)" in text
     assert "| UNKNOWN |" in text
-    assert "sync doctor (controls): sync doctor failed: x" in text
+    assert "sync doctor \\\\(controls\\\\): sync doctor failed: x" in text
     assert "PR \\#4 merged but not applied" in text
     assert "### Alice A (@alice)" in text
 
