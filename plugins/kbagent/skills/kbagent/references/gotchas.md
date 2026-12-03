@@ -7812,6 +7812,12 @@ enforces anything itself: the actual SQL rewrite happens in the Query Service po
 governed workspace of its own). See [rls-workflow.md](rls-workflow.md) for full recipes, including the end-to-end
 governed-workspace flow.
 
+- **The project feature does not tell you what a particular workspace enforces** (since vNEXT).
+  `project info` and `auth status` report `row_level_security` from the project's feature flags
+  (`auth status` reports `null` on failed project verification). `search` and `storage tables`
+  read Storage metadata, not through a governed workspace, and do not report
+  `tables_hidden_by_policy`. Inspect policies with `kbagent rls list`; Query Service enforces
+  them when `workspace query --workspace-id` targets a governed workspace.
 - **Availability depends on the stack's metastore.** The `rls-policy` and `cls-policy` object types are
   registered by the metastore's `2026-09-29` schema migrations. A stack whose metastore predates them
   answers `rls schema`/`cls schema` with a classified `NOT_FOUND` (schema-fetch failure) -- expected

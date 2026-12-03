@@ -832,6 +832,7 @@ def _format_info_table(console: Console, data: dict[str, Any]) -> None:
         table.add_row("Features", ", ".join(sorted(features)))
     else:
         table.add_row("Features", "[dim](none)[/dim]")
+    table.add_row("Row-level security", "Yes" if data.get("row_level_security") else "No")
 
     limits = data.get("limits", {})
     if limits:
