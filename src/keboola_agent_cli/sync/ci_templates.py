@@ -7,7 +7,7 @@ The workflows:
 
 - ``kbagent-check.yml`` (``pull_request`` touching the sync directory). A
   pull request from a branch of the repository runs ``sync validate
-  --changed --strict`` and ``sync plan --format markdown`` with the READ-ONLY token
+  --changed`` and ``sync plan --format markdown`` with the READ-ONLY token
   (secret ``KBC_TOKEN_READONLY``, set only on those two steps, never on the
   job; the workflow references no write token) and posts the plan as ONE pull
   request comment whose first line is :data:`PLAN_MARKER`, updated in place --
@@ -16,7 +16,7 @@ The workflows:
   :data:`COMMENT_BYTE_LIMIT` is cut at a UTF-8 character boundary and the full
   plan is uploaded as the ``kbagent-plan`` artifact, linked from the cut. A
   pull request from a fork gets no token at all: only ``sync validate
-  --strict --offline``, no plan, no comment.
+  --changed --offline``, no plan, no comment.
 - ``kbagent-apply.yml`` (``push`` to the base branch): one ``concurrency``
   group per project, never cancelled in progress; a GitHub Environment so the
   repository can require reviewers; ``sync push --activate-schedules
@@ -348,7 +348,7 @@ def _render_check(params: CiTemplateParams) -> str:
         f"        if: ${{{{ {_SAME_REPO} }}}}\n"
         "        env:\n"
         f"{_headless_env(READONLY_TOKEN_SECRET, '          ')}"
-        '        run: kbagent sync validate --changed --strict --project __env__ --directory "$SYNC_DIR"\n'
+        '        run: kbagent sync validate --changed --project __env__ --directory "$SYNC_DIR"\n'
         "      # A fork gets no secrets: local checks only, no plan, no comment.\n"
         "      - name: Validate offline (fork)\n"
         f"        if: ${{{{ {_FORK} }}}}\n"

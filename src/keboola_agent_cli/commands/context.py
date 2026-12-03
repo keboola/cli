@@ -2491,7 +2491,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
 
   sync ci-init
     (code-first, #1065) Writes five GitHub Actions workflows into the git repo holding the
-    sync dir. kbagent-check.yml (PR): sync validate --changed --strict + sync plan --format
+    sync dir. kbagent-check.yml (PR): sync validate --changed + sync plan --format
     markdown with the READ-ONLY secret KBC_TOKEN_READONLY on those two steps only; the plan
     is ONE PR comment marked <!-- kbagent-sync-plan --> (or the job summary with
     --no-plan-comment: a comment shows configuration to every reader of the repository).

@@ -61,7 +61,7 @@ def sync_ci_init(
     """Write GitHub Actions workflows that check pull requests and apply merges.
 
     Writes .github/workflows/kbagent-check.yml (pull requests: sync validate
-    --strict and sync plan with a read-only token, posted as one PR comment or,
+    --changed and sync plan with a read-only token, posted as one PR comment or,
     with --no-plan-comment, the job summary; a fork PR gets offline validation
     only) and kbagent-apply.yml (push to the base branch from
     gitBranching.defaultBranch: sync push --activate-schedules in a GitHub

@@ -1343,7 +1343,7 @@ kbagent sync pull [--project ALIAS] [--all-projects] [--force] [--theirs] [--dry
 kbagent sync status [--directory DIR]
 kbagent sync ci-init [--directory DIR] [--kbagent-version VERSION] [--environment NAME] [--no-plan-comment] [--force] [--dry-run]
 # sync ci-init (#1065, code-first): writes five workflows into the git repo holding the sync dir.
-#   kbagent-check.yml (PR): sync validate --changed --strict + sync plan --format markdown with the
+#   kbagent-check.yml (PR): sync validate --changed + sync plan --format markdown with the
 #   READ-ONLY secret KBC_TOKEN_READONLY on those two steps only (no token at job level, no write token
 #   anywhere); plan as ONE PR comment whose first line is <!-- kbagent-sync-plan --> (gh api), or the job
 #   summary with --no-plan-comment (a comment shows configuration to every repo reader); a plan over 60 kB

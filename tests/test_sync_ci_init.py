@@ -179,7 +179,10 @@ class TestCheckWorkflow:
         validate = _step(_render("check"), "Validate")
         args = validate["run"].split()
         assert args[:3] == ["kbagent", "sync", "validate"]
-        assert {"--changed", "--strict"} <= set(args)
+        assert "--changed" in args
+        # A schema violation is a warning without --strict; the PR check must not
+        # fail on schemas (owner decision 3). Secrets, flows, schedules still fail it.
+        assert "--strict" not in args
         assert args[args.index("--project") + 1] == "__env__"
         # No `if: !cancelled()` and no continue-on-error: a failure fails the job.
         assert "!cancelled()" not in validate["if"]
