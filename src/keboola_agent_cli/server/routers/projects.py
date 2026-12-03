@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from ...services.base import resolve_fanout_aliases
 from ..dependencies import ALL_PROJECTS_HELP, ServiceRegistry, get_registry, translate_project_refs
-from ..response_meta import warn_active_choice_shared
+from ..response_meta import add_warning, warn_active_choice_shared
 
 # `{alias}` / `?alias=` name an existing project here, so a project ID works
 # too (CLI-22). The new alias of `POST /projects` is in the body, untouched.
@@ -53,7 +53,10 @@ def add_project(
     body: ProjectCreate, registry: ServiceRegistry = Depends(get_registry)
 ) -> dict[str, Any]:
     """Add a project. Verifies the storage token before persisting."""
-    return registry.project.add_project(body.alias, body.stack_url, body.token)
+    result = registry.project.add_project(body.alias, body.stack_url, body.token)
+    for warning in result.get("warnings", []):
+        add_warning(warning)
+    return result
 
 
 @router.post("/bulk-delete", summary="Remove multiple projects")
@@ -82,13 +85,16 @@ def edit_project(
     alias: str, body: ProjectEdit, registry: ServiceRegistry = Depends(get_registry)
 ) -> dict[str, Any]:
     """Update stack URL, token, or alias of a project. Mirrors `kbagent project edit`."""
-    return registry.project.edit_project(
+    result = registry.project.edit_project(
         alias=alias,
         stack_url=body.stack_url,
         token=body.token,
         new_alias=body.new_alias,
         dry_run=body.dry_run,
     )
+    for warning in result.get("warnings", []):
+        add_warning(warning)
+    return result
 
 
 @router.get("/status", summary="Check project connectivity")
