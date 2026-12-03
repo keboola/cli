@@ -121,8 +121,10 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
     )
     formatter.console.print(
         f"  - Drift PRs: turn on '{s['actions_pr_setting']}' (off by default; without it "
-        f"GitHub refuses the Drift PRs), or set {s['optional_push_secret']}, which also "
-        "runs kbagent-check.yml on them"
+        "GitHub refuses the Drift PRs), or set "
+        f"{s['optional_push_secret']}. With github.token the kbagent-check.yml run on a "
+        "Drift PR waits (action_required) until someone approves it in the Actions tab; "
+        f"{s['optional_push_secret']} runs it without approval"
     )
     if result["dry_run"]:
         if result["conflicts"]:

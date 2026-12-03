@@ -433,6 +433,83 @@ Rules for an agent:
   `pr`, `changes[]`), `prs[]` (`action` created / updated / unchanged / would_create /
   would_update, `branch`, `url`, `configs`, `base_versions`), `errors[]`, `summary`.
 
+## End-to-end quickstart
+
+*(since vNEXT)* Verified 2026-12-03 on a sandbox project. Every command below is a kbagent
+command: run it as `kbagent <command>` (the bare form keeps this page in step with the
+commands of the whole code-first feature). `ALIAS` is the registered project alias, `DIR` the
+sync directory in the git repository (the folder with `.keboola/`, e.g. `<repo>/keboola`),
+`OWNER/REPO` the GitHub repository.
+
+**Run every command from the sync directory** (`cd DIR`) **or pass `--directory DIR`.** The
+code-first rule, the change commands and the sync commands find the tree from the current
+folder; started elsewhere, they work on another folder or none.
+
+### 1. Set up (once per repository)
+
+1. `sync init --project ALIAS --directory DIR --gitops` -- the manifest gets `"gitops": true`, the
+   code-first switch. Then `sync pull --project ALIAS --directory DIR` and commit the tree to the
+   base branch (`gitBranching.defaultBranch`, default `main`).
+2. `sync ci-init --directory DIR` -- writes the five workflows (see "CI" below); commit them.
+3. In the GitHub repository set: secrets `KBC_TOKEN` (Storage token) and `KBC_TOKEN_READONLY`
+   (read-only Storage token), variable `KBC_STORAGE_API_URL` (the stack URL), the GitHub
+   Environment `keboola-production` with **required reviewers**, and either the setting
+   "Allow GitHub Actions to create and approve pull requests" or the secret `KBAGENT_PUSH_TOKEN`
+   (without one of them the Drift PRs are refused). Let `github-actions[bot]` push to the base
+   branch, or use `KBAGENT_PUSH_TOKEN`.
+
+Success: `sync status --directory DIR` prints "No local changes detected."
+
+### 2. Change something (the loop)
+
+Work on the base branch checkout, up to date (`git checkout main && git pull`).
+
+| Step | Command | Success looks like |
+|------|---------|--------------------|
+| Start | `change create "TITLE"` | `Started change 'TITLE' on branch ...` |
+| Edit | the usual governed command, e.g. `flow schedule --project ALIAS --flow-id ID --cron "0 6 * * *"` | `production unchanged; N file(s) changed in change 'TITLE'` -- it wrote the files, not Keboola |
+| Review | `change detail` | the changed files under the sync tree |
+| Check | `sync validate --project ALIAS --changed` | "Success: N config(s) validated", possibly followed by ", N warning(s)" or ", N check(s) not run (see skipped_checks)"; warnings and skipped checks do not fail it |
+| Preview | `sync plan --project ALIAS` | the creates/updates the merge will apply, each with its risk |
+| Submit | `change finish` | `committed and pushed on BRANCH` and `Opened: <PR URL>` |
+
+Then: `kbagent-check.yml` posts the plan on the PR; a reviewer merges; `kbagent-apply.yml` (after
+the environment approval) pushes to Keboola and commits back new IDs with `[skip ci]`. Verify
+in Keboola (e.g. `flow triggers --project ALIAS --flow-id ID`; a read runs anywhere). Finally
+return to the base branch: `git checkout main && git pull`.
+
+A write on the base branch inside the tree is refused and names `change create`. That is the
+rule working, not an error to work around.
+
+### 3. Drift (changes made outside git)
+
+`kbagent-drift.yml` opens a Drift PR (label `kbagent-drift`) within the hour, or at once with
+`gh workflow run kbagent-drift.yml -R OWNER/REPO`.
+
+- **Accept** = merge the Drift PR (git takes the Keboola state).
+- **Reject** = close it without merging: `kbagent-drift-reject.yml` runs `sync reconcile` and
+  Keboola gets the git version back (version history: "Drift rejected: PR #N").
+
+### 4. Rules from the live run
+
+- **Always pass `--project ALIAS`** (except `sync status`, `change *`, `sync ci-init`).
+- **`sync status` is local only**: it never contacts Keboola; use `sync plan` / `sync diff` for
+  the remote.
+- **Run a "UI-like" WRITE (one meant to change Keboola directly, like a colleague in the UI)
+  outside the tree** (e.g. from `~`). Only writes inside a code-first tree are governed: there a
+  write goes to the files of a change, or is refused on the base branch. Reads (`flow detail`,
+  `flow triggers`, ...) are not governed and run anywhere. The only direct write inside the
+  tree is the break-glass form `--direct --reason TEXT`, which is logged and comes back as a
+  Drift PR.
+- **Merge the open Drift PRs (then `git checkout main && git pull`) before changing the same
+  objects.** A change started from a tree that lacks a config the Drift PR adds can create a
+  second copy instead of updating the existing one.
+- **After `change finish`, return to the base branch** (`git checkout main && git pull`); it
+  leaves you on the change branch.
+- **Deletions run only through `kbagent-apply-deletions.yml`** (by hand, approved in the
+  environment). The apply on merge never deletes; it lists the held-back deletions in its job
+  summary.
+
 ## CI: `kbagent sync ci-init`
 
 *(since vNEXT)*
@@ -475,12 +552,14 @@ Set up in the GitHub repository before the first run (the command prints these):
 - branch protection: the apply jobs push their state commit to the base branch. Allow
   `github-actions[bot]` to push, or set the optional secret `KBAGENT_PUSH_TOKEN` to a GitHub App
   or fine-grained token that may push (the checkout then uses it). The drift run also opens
-  its PRs with it: PRs opened with `github.token` start no workflow, so without it the Drift
-  PRs get no `kbagent-check.yml`.
+  its PRs with it. On a Drift PR opened with `github.token`, GitHub creates the
+  `kbagent-check.yml` run with the conclusion `action_required`: it waits (pending /
+  blocked on the PR) until someone approves it in the Actions tab. Approve it by hand, or
+  set `KBAGENT_PUSH_TOKEN` for automatic checks.
 - Drift PRs: GitHub refuses a pull request opened with `github.token` unless **Settings >
   Actions > General > Workflow permissions > "Allow GitHub Actions to create and approve pull
-  requests"** is on, and it is OFF by default. Turn it on, or set `KBAGENT_PUSH_TOKEN` (which also
-  runs `kbagent-check.yml` on the Drift PRs). Without either, the drift run pushes the
+  requests"** is on, and it is OFF by default. Turn it on, or set `KBAGENT_PUSH_TOKEN` (with it the
+  check on the Drift PRs also runs without a manual approval). Without either, the drift run pushes the
   `kbagent-drift/...` branch and then fails; its last step prints an error naming the setting
   and the secret.
 

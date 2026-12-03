@@ -96,7 +96,8 @@ DRIFT_PR_FAILURE_HINT = (
     "If the drift run failed creating or updating a Drift PR: GitHub refuses pull requests "
     f"from github.token unless '{ACTIONS_PR_SETTING}' is on. Turn it on, or set the "
     f"{PUSH_TOKEN_SECRET} secret to a GitHub App or fine-grained token that may open pull "
-    "requests (then kbagent-check.yml also runs on the Drift PRs). The kbagent-drift/... "
+    "requests (then kbagent-check.yml runs on the Drift PRs without a manual approval). "
+    "The kbagent-drift/... "
     "branch may already be pushed; the next run opens its PR."
 )
 # Hourly, off the full hour (GitHub delays runs scheduled at :00 most).
@@ -215,6 +216,9 @@ def _install_steps(params: CiTemplateParams) -> str:
     return (
         "      - name: Install uv\n"
         f"        uses: {_SETUP_UV}\n"
+        "        with:\n"
+        "          # Only `uv tool install` runs here: no lock file to key a cache on.\n"
+        "          enable-cache: false\n"
         "      - name: Install kbagent\n"
         "        env:\n"
         f'          KBAGENT_VERSION: "{params.kbagent_version}"\n'
@@ -622,8 +626,9 @@ def _render_drift(params: CiTemplateParams) -> str:
         f"      - uses: {_CHECKOUT}\n"
         "        with:\n"
         f"          ref: '{params.base_branch}'\n"
-        f"          # {PUSH_TOKEN_SECRET} (optional) lets the Drift PRs start kbagent check;\n"
-        "          # PRs opened with github.token start no workflow.\n"
+        f"          # {PUSH_TOKEN_SECRET} (optional): kbagent check runs on the Drift PRs.\n"
+        "          # On a PR opened with github.token GitHub holds the check run as\n"
+        "          # action_required until someone approves it in the Actions tab.\n"
         f"          token: ${{{{ secrets.{PUSH_TOKEN_SECRET} || github.token }}}}\n"
         f"{_install_steps(params)}"
         "      - name: Open or update Drift PRs\n"
