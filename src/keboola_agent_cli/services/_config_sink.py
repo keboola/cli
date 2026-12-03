@@ -266,8 +266,9 @@ class LocalTreeSink(LocalRowsMixin):
         raise KeboolaApiError(
             message=(
                 f"Configuration '{config_id}' of {component_id} is not tracked in the "
-                f"code-first tree {self.tree_dir}. Run 'kbagent sync pull' on the base branch "
-                "first, or check the id."
+                f"code-first tree {self.tree_dir}, so this change cannot edit it. If an open "
+                "Drift PR brings it, merge that PR first; else run 'kbagent sync pull' on the "
+                "base branch. Or check the id."
             ),
             status_code=404,
             error_code=ErrorCode.NOT_FOUND,
@@ -480,7 +481,7 @@ def choose_sink(
         raise KeboolaApiError(
             message=(
                 f"{tree.root} is a code-first tree: '{command}' writes the files of an "
-                "open change, and none is open here. Start one with "
+                "open change, and none is open here. Create one with "
                 "'kbagent change create \"<title>\"', or pass --direct --reason TEXT to "
                 "write to production without review."
             ),

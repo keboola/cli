@@ -2438,7 +2438,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     change finish            -> encrypt plaintext # values, commit only the sync tree, push, open PR
   Production changes only after the PR is merged and CI runs `sync push`. Never report a governed
   write as applied in Keboola.
-  On the base branch a governed write is USAGE_ERROR naming `kbagent change create`: start a
+  On the base branch a governed write is USAGE_ERROR naming `kbagent change create`: create a
   change, do not reach for --direct. `--direct --reason TEXT` is break-glass (writes to Keboola,
   logged in .keboola/break-glass.log, BREAK_GLASS_WRITE warning): only on the user's explicit ask.
   Every other write inside such a tree still writes to Keboola and adds a NOT_GOVERNED warning:

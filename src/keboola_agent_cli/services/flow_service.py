@@ -223,6 +223,34 @@ def _schedules_targeting_flow(
     return matching
 
 
+def _refuse_untracked_production_schedules(client: Any, config_id: str) -> None:
+    """Refuse a new local schedule when production already schedules the flow (#1065).
+
+    The tree does not track that schedule (its Drift PR is open, or the tree
+    was not pulled since), so a new local one would become a second schedule
+    after the merge. Reads production once.
+    """
+    try:
+        remote = client.list_component_configs(SCHEDULER_COMPONENT_ID, branch_id=None)
+    except KeboolaApiError as exc:
+        if exc.error_code == ErrorCode.NOT_FOUND:
+            return
+        raise
+    ids = [str(s.get("id", "")) for s in _schedules_targeting_flow(remote, config_id)]
+    if ids:
+        raise KeboolaApiError(
+            message=(
+                f"Production already has schedule(s) {', '.join(ids)} for flow {config_id}, "
+                "and the code-first tree does not track them, so a new one would be a second "
+                "schedule after the merge. Merge the open Drift PR that brings them, or run "
+                "'kbagent sync pull' on the base branch, then run this command again."
+            ),
+            status_code=409,
+            error_code=ErrorCode.CHANGE_REFUSED,
+            details={"flow_id": config_id, "schedule_ids": ids},
+        )
+
+
 def _triggers_targeting_config(
     raw_triggers: list[dict[str, Any]], config_id: str
 ) -> list[dict[str, Any]]:
@@ -1051,7 +1079,13 @@ class FlowService(BaseService):
                 direct_reason=direct_reason,
             )  # fmt: skip
             sink = choice.sink
-            if not schedule_name:
+            if choice.local is not None:
+                # Code-first: the flow must be in the tree (NOT_FOUND names
+                # the open Drift PR / `sync pull`); never scaffold from a
+                # remote-only flow.
+                detail = sink.get_config_detail(FLOW_COMPONENT_ID, config_id)
+                schedule_name = schedule_name or f"{detail.get('name', config_id)} (Schedule)"
+            elif not schedule_name:
                 try:
                     detail = sink.get_config_detail(
                         FLOW_COMPONENT_ID, config_id, branch_id=effective_branch
@@ -1086,6 +1120,8 @@ class FlowService(BaseService):
 
             matching = _schedules_targeting_flow(existing, config_id)
             existing_id = str(matching[0].get("id", "")) if matching else None
+            if choice.local is not None and not matching:
+                _refuse_untracked_production_schedules(client, config_id)
 
             if existing_id:
                 result = sink.update_config(

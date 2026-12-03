@@ -1577,7 +1577,7 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   base..HEAD holds a plaintext # value (squash: git reset --soft <base>), and a non-string value
 #   under a # key. `change delete` (destructive; --dry-run, --yes) refuses while a carried file is
 #   uncommitted, keeps .keboola/break-glass.log, resets the tree, returns to the base branch and deletes
-#   the change branch (a pushed branch stays). start/finish/abort refuse (CHANGE_REFUSED, exit 1)
+#   the change branch (a pushed branch stays). create/finish/delete refuse (CHANGE_REFUSED, exit 1)
 #   on a detached HEAD, inside another change / without one, or with uncommitted files outside the
 #   sync tree; a failed git/gh call is GIT_COMMAND_FAILED. All four are local git: no serve route.
 #   Governed commands (the sink, services/_config_sink.py): `config row-create/row-update/
@@ -1601,6 +1601,8 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   `gitops: true` changes no `sync push` default (spec S8): --activate-schedules stays explicit.
 #   In a gitops tree the sync commands resolve a `change create` branch with no dev-branch link to
 #   production (sync/code_first.is_change_branch); other unlinked git branches stay refused.
+#   A governed target the tree does not track is NOT_FOUND (merge the Drift PR / sync pull);
+#   `flow schedule` reads production once and refuses (CHANGE_REFUSED) an untracked schedule.
 #   Version gate lives in gotchas.md.
 kbagent change create TITLE [--directory DIR] [--with-dev-branch] [--project ALIAS] [--dry-run]
 kbagent change detail [--directory DIR]

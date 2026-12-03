@@ -497,7 +497,7 @@ For detailed response parsing rules and common pitfalls, see [gotchas](reference
 | Code-first mode: what git does not govern, read-only `snapshots/` files of triggers, notifications, tokens (`syncSnapshots`) | [code-first-workflow](references/code-first-workflow.md) |
 | **Code-first PR checks** (`sync validate --changed` + `sync plan --format markdown` in CI; plan is read-class, `push --dry-run` is not) | [code-first-workflow](references/code-first-workflow.md) |
 | **Code-first mode** (changes through reviewed PRs; `sync report`: activity, drift, break-glass writes, failures traced to a PR, unowned flows) | [code-first-workflow](references/code-first-workflow.md) |
-| **Code-first changes** (`gitops: true`; `change start` -> governed writes go to files -> `change finish` opens the PR; `NOT_GOVERNED`, `--direct --reason`) | [code-first-workflow](references/code-first-workflow.md) |
+| **Code-first changes** (`gitops: true`; `change create` -> governed writes go to files -> `change finish` opens the PR; `NOT_GOVERNED`, `--direct --reason`) | [code-first-workflow](references/code-first-workflow.md) |
 | **Code-first mode: Drift PRs** (`sync drift`: UI changes grouped into reviewed PRs; `sync reconcile` rejects them by overwriting production; `sync drift-merge`) | [code-first-workflow](references/code-first-workflow.md) |
 | **Code-first mode CI** (`sync ci-init`: PR check with a read-only token + plan comment, apply on merge without deletions, deletions only by a reviewed manual run) | [code-first-workflow](references/code-first-workflow.md) |
 | Sync row-level internals (manifest v3, hoist, encryption) | [sync-rows-workflow](references/sync-rows-workflow.md) |

@@ -406,11 +406,13 @@ class TestGovernedServices:
             client_factory=lambda u, t: client,
             scheduler_client_factory=lambda u, t: scheduler,
         )
+        client.list_component_configs.return_value = []  # production has none
         first = service.set_flow_schedule("demo", "555", "0 6 * * *")
         second = service.set_flow_schedule("demo", "555", "0 7 * * *")
 
         _assert_api_untouched(client)
-        client.list_component_configs.assert_not_called()
+        # Production is read once, before the first local schedule only.
+        client.list_component_configs.assert_called_once_with("keboola.scheduler", branch_id=None)
         scheduler.activate_schedule.assert_not_called()
         assert first["status"] == "created"
         assert second["status"] == "updated"
@@ -419,6 +421,59 @@ class TestGovernedServices:
         assert data["name"] == "My flow (Schedule)"
         assert data["_configuration_extra"]["schedule"]["cronTab"] == "0 7 * * *"
         assert data["_configuration_extra"]["target"]["configurationId"] == "555"
+
+    def test_flow_schedule_refuses_a_flow_the_tree_lacks(
+        self, repo: Path, store: Any, client: MagicMock
+    ) -> None:
+        start_change(repo)
+        service = FlowService(
+            config_store=store,
+            client_factory=lambda u, t: client,
+            scheduler_client_factory=lambda u, t: MagicMock(),
+        )
+        with pytest.raises(KeboolaApiError) as exc:
+            service.set_flow_schedule("demo", "01m8y273xga1rdahcrhj8g86mc", "0 6 * * *")
+        assert exc.value.error_code == ErrorCode.NOT_FOUND
+        assert "Drift PR" in exc.value.message
+        _assert_api_untouched(client)
+        assert not (repo / "main" / "other" / "keboola.scheduler").exists()
+
+    def test_flow_schedule_refuses_an_untracked_production_schedule(
+        self, repo: Path, store: Any, client: MagicMock
+    ) -> None:
+        start_change(repo)
+        client.list_component_configs.return_value = [
+            {
+                "id": "9001",
+                "name": "My flow (Schedule)",
+                "configuration": {
+                    "target": {"componentId": "keboola.flow", "configurationId": "555"}
+                },
+            }
+        ]
+        service = FlowService(
+            config_store=store,
+            client_factory=lambda u, t: client,
+            scheduler_client_factory=lambda u, t: MagicMock(),
+        )
+        with pytest.raises(KeboolaApiError) as exc:
+            service.set_flow_schedule("demo", "555", "0 6 * * *")
+        assert exc.value.error_code == ErrorCode.CHANGE_REFUSED
+        assert exc.value.details["schedule_ids"] == ["9001"]
+        assert "Drift PR" in exc.value.message
+        _assert_api_untouched(client)
+        assert not (repo / "main" / "other" / "keboola.scheduler").exists()
+
+    def test_governed_update_of_an_untracked_config_names_the_drift_pr(
+        self, repo: Path, store: Any, client: MagicMock
+    ) -> None:
+        start_change(repo)
+        service = ConfigService(config_store=store, client_factory=lambda u, t: client)
+        with pytest.raises(KeboolaApiError) as exc:
+            service.update_config("demo", "keboola.flow", "not-pulled", name="X")
+        assert exc.value.error_code == ErrorCode.NOT_FOUND
+        assert "Drift PR" in exc.value.message
+        _assert_api_untouched(client)
 
     def test_flow_update_validates_against_local_body(
         self, repo: Path, store: Any, client: MagicMock

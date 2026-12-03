@@ -3,7 +3,7 @@
 A change is a git branch of the repository that holds a code-first sync tree
 (manifest ``gitops: true``):
 
-- ``start`` creates and checks out a branch from the base branch
+- ``create`` creates and checks out a branch from the base branch
   (``gitBranching.defaultBranch``) named after the title, and records the
   title and the base commit in the branch's git config;
 - the governed write commands then write the tree's files
@@ -12,7 +12,7 @@ A change is a git branch of the repository that holds a code-first sync tree
   ``_config.yml`` files, commits ONLY the sync tree, pushes and opens the pull
   request with ``gh``. Every step is idempotent: a re-run after a partial
   success reuses the commit, the pushed branch and an open pull request;
-- ``abort`` discards the change and deletes its local branch.
+- ``delete`` discards the change and deletes its local branch.
 
 Nothing here writes to Keboola: ``finish`` only calls the Encryption API, and
 only when a changed file holds a plaintext secret.
@@ -102,11 +102,11 @@ def compare_url(remote_url: str, base: str, branch: str) -> str | None:
 
 
 class ChangeService(BaseService):
-    """Start, inspect, finish and abort a code-first change (local git only)."""
+    """Create, inspect, finish and delete a code-first change (local git only)."""
 
-    # ---- start -----------------------------------------------------------
+    # ---- create ----------------------------------------------------------
 
-    def start(
+    def create(
         self,
         directory: Path,
         title: str,
@@ -145,7 +145,7 @@ class ChangeService(BaseService):
         if current is not None:
             raise git_change.refused(
                 f"Already inside change '{current.title}' (branch {current.branch}). "
-                "Finish it ('kbagent change finish') or abort it ('kbagent change delete').",
+                "Finish it ('kbagent change finish') or delete it ('kbagent change delete').",
                 branch=current.branch,
             )
         self._refuse_dirty_outside(ctx)
@@ -180,7 +180,7 @@ class ChangeService(BaseService):
                 repo, "config", "--add", f"branch.{branch}.{git_change.CHANGE_CARRIED_KEY}", path
             )
         result: dict[str, Any] = {
-            "status": "started",
+            "status": "created",
             "title": title,
             "branch": branch,
             "base_branch": ctx.base_branch,
@@ -216,9 +216,9 @@ class ChangeService(BaseService):
                 }
             )
 
-    # ---- status ----------------------------------------------------------
+    # ---- detail ----------------------------------------------------------
 
-    def status(self, directory: Path) -> dict[str, Any]:
+    def detail(self, directory: Path) -> dict[str, Any]:
         """The open change of the checked-out branch and what it changed under the sync tree."""
         ctx = self._context(directory)
         change = git_change.open_change(ctx.repo)
@@ -470,9 +470,9 @@ class ChangeService(BaseService):
                 path.write_text(dump_config_yaml(data), encoding="utf-8", newline="")
         return [path.relative_to(ctx.repo).as_posix() for path, _data, _c in targets]
 
-    # ---- abort -----------------------------------------------------------
+    # ---- delete ----------------------------------------------------------
 
-    def abort(self, directory: Path, *, dry_run: bool = False) -> dict[str, Any]:
+    def delete(self, directory: Path, *, dry_run: bool = False) -> dict[str, Any]:
         """Discard the change: back to the base branch, delete the change branch.
 
         Only the change's own work goes: its commits and the sync-tree files it
@@ -493,13 +493,13 @@ class ChangeService(BaseService):
         if kept:
             raise git_change.refused(
                 f"Uncommitted files that predate change '{change.title}': {', '.join(kept[:10])}. "
-                "Commit or stash them first; abort discards only the change's own work.",
+                "Commit or stash them first; 'change delete' discards only the change's own work.",
                 paths=kept,
             )
         log = ctx.tree.root / KEBOOLA_DIR_NAME / BREAK_GLASS_LOG
         log_rel = log.resolve().relative_to(repo).as_posix() if log.exists() else None
         result: dict[str, Any] = {
-            "status": "dry_run" if dry_run else "aborted",
+            "status": "dry_run" if dry_run else "deleted",
             "title": change.title,
             "branch": change.branch,
             "base_branch": ctx.base_branch,
@@ -561,7 +561,7 @@ class ChangeService(BaseService):
         change = git_change.open_change(ctx.repo)
         if change is None:
             raise git_change.refused(
-                "No change is open on the checked-out branch. Start one with "
+                "No change is open on the checked-out branch. Create one with "
                 "'kbagent change create \"<title>\"'."
             )
         if not change.base_commit:  # the record lost its base: where it left the base branch
