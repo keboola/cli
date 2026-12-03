@@ -218,6 +218,8 @@ def register(app: typer.Typer) -> None:
         )
         with sync_errors(formatter):
             plan = service.plan_reconcile(options)
+        for warning in plan.warnings:
+            formatter.warning(escape(warning["message"]), code=warning["code"])
         if dry_run or not plan.ready:
             result = plan.to_dict(dry_run=dry_run)
         else:

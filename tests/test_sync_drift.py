@@ -1253,6 +1253,27 @@ class TestReconcile:
         with pytest.raises(ConfigError):
             service.plan_reconcile(ReconcileOptions(project_root=tree, alias="prod", configs=(TR,)))
 
+    def test_fetch_impossible_uses_the_present_origin_ref(self, repo: Path, tmp_path: Path) -> None:
+        """v5 E2E D3: a CI checkout without credentials cannot fetch; its origin/main is used."""
+        expected = _git(repo, "rev-parse", "refs/remotes/origin/main").strip()
+        _git(repo, "remote", "set-url", "origin", str(tmp_path / "unreachable.git"))
+        plan = self._plan(repo, self._service(tmp_path))
+        assert plan.source_sha == expected
+        assert plan.ready == [TR]
+        assert [w["code"] for w in plan.warnings] == ["BASE_NOT_FETCHED"]
+        assert expected[:12] in plan.warnings[0]["message"]
+
+    def test_fetch_impossible_without_the_ref_is_a_config_error(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        _git(repo, "remote", "set-url", "origin", str(tmp_path / "unreachable.git"))
+        _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+        with pytest.raises(ConfigError, match="Cannot read origin/main"):
+            self._plan(repo, self._service(tmp_path))
+
+    def test_a_fetch_that_works_has_no_warning(self, repo: Path, tmp_path: Path) -> None:
+        assert self._plan(repo, self._service(tmp_path)).warnings == []
+
     def test_apply_pushes_origin_base_not_the_working_tree(
         self, repo: Path, tmp_path: Path
     ) -> None:
@@ -1484,6 +1505,30 @@ class TestCli:
         done = self._invoke(service._config_store, *base, "--yes")
         assert done.exit_code == 0, done.output
         assert len(sync.pushes) == 1
+
+    def test_reconcile_reports_a_base_not_fetched_warning(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        service = self._reconcile_service(tmp_path, _block({TR: 8}))
+        self._patch(monkeypatch, service)
+        _git(repo, "remote", "set-url", "origin", str(tmp_path / "unreachable.git"))
+        result = self._invoke(
+            service._config_store,
+            "--json",
+            "sync",
+            "reconcile",
+            "-p",
+            "prod",
+            "-d",
+            str(repo / "kbc"),
+            "--from-pr",
+            "42",
+            "--dry-run",
+        )
+        assert result.exit_code == 0, result.output
+        envelope = json.loads(result.stdout)
+        assert "BASE_NOT_FETCHED" in {w["code"] for w in envelope["warnings"]}
+        assert envelope["data"]["status"] == "dry_run"
 
     def test_reconcile_conflict_exits_1(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

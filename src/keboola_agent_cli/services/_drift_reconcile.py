@@ -97,16 +97,51 @@ def base_checkout(repo: RepoContext, sha: str, scratch: Path) -> Iterator[Path]:
         repo.gh.ok(["git", "worktree", "remove", "--force", str(worktree)])
 
 
-def fresh_base_sha(repo: RepoContext) -> str:
-    """Fetch ``origin/<base>`` and return its commit (ConfigError when it cannot be resolved)."""
+@dataclass(frozen=True)
+class BaseRef:
+    """The base branch commit reconcile reads, and a warning when it was not fetched.
+
+    Attributes:
+        sha: The commit of ``origin/<base>``.
+        warning: Empty when the fetch succeeded; else a ``BASE_NOT_FETCHED`` warning.
+    """
+
+    sha: str
+    warning: dict[str, str] = field(default_factory=dict)
+
+
+def fresh_base_sha(repo: RepoContext) -> BaseRef:
+    """Fetch ``origin/<base>`` and return its commit (ConfigError when it cannot be resolved).
+
+    When the fetch fails (a CI checkout with ``persist-credentials: false`` has
+    no git credentials for a private repository), the remote-tracking ref that
+    is already present is used instead -- the CI checkout of the base branch
+    has just written it -- and the result carries a ``BASE_NOT_FETCHED`` warning
+    naming the commit. Without that ref the ConfigError stays. The local
+    working tree is never read either way.
+    """
+    ref = f"refs/remotes/origin/{repo.base}"
     try:
         ref = fetch_branch(repo.gh, repo.base)
-        return repo.gh.run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"]).strip()
+        return BaseRef(repo.gh.run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"]).strip())
     except KeboolaApiError as exc:
+        fetch_error = exc.message
+    try:
+        sha = repo.gh.run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"]).strip()
+    except KeboolaApiError:
         raise ConfigError(
-            f"Cannot read origin/{repo.base}: {exc.message} Reconcile writes the base branch "
+            f"Cannot read origin/{repo.base}: {fetch_error} Reconcile writes the base branch "
             "as it is on the remote, never the local working tree."
         ) from None
+    return BaseRef(
+        sha,
+        {
+            "code": "BASE_NOT_FETCHED",
+            "message": f"Could not fetch origin/{repo.base}, so the local copy of it "
+            f"({sha[:12]}) is used: {fetch_error} In CI the checkout of the base branch "
+            "wrote that copy at the start of the job.",
+        },
+    )
 
 
 @dataclass(frozen=True)
@@ -141,6 +176,7 @@ class ReconcilePlan:
         expected: Version each ready key must still have when push reads it.
         components: The production listing the plan was checked against.
         removed_rows: Ready key -> rows added in Keboola that the push deletes.
+        warnings: ``{code, message}`` the command reports (``BASE_NOT_FETCHED``).
     """
 
     options: ReconcileOptions
@@ -153,6 +189,7 @@ class ReconcilePlan:
     expected: dict[str, int] = field(default_factory=dict)
     components: list[dict[str, Any]] = field(default_factory=list)
     removed_rows: dict[str, list[str]] = field(default_factory=dict)
+    warnings: list[dict[str, str]] = field(default_factory=list)
 
     def refuse(self, key: str, code: ErrorCode, message: str, **extra: Any) -> None:
         """Record a refused config."""
@@ -343,7 +380,8 @@ def plan_reconcile(service: SyncDriftService, options: ReconcileOptions) -> Reco
     )
     scope = DriftScope(local.project.id, repo.directory)
     request = _request(repo.gh, options, repo, scope)
-    sha = fresh_base_sha(repo)
+    base = fresh_base_sha(repo)
+    sha = base.sha
     project = service.resolve_projects([options.alias])[options.alias]
     client = service.client_factory(project.stack_url, project.token)
     with client:
@@ -356,6 +394,8 @@ def plan_reconcile(service: SyncDriftService, options: ReconcileOptions) -> Reco
     ):
         manifest = load_project_manifest(service.sync_service(), options.alias, project, root)
         plan = ReconcilePlan(options, prod, sha, repo, components=components)
+        if base.warning:
+            plan.warnings.append(base.warning)
         copy = reconcile_tree(root, scratch / "probe", request.keys, components)
         for key in request.keys:
             _check(plan, manifest, request, current, key, copy.refused.get(key, ""))

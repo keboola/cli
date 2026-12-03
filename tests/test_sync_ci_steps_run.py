@@ -1,0 +1,205 @@
+"""Run the shell of generated workflow steps with fake ``kbagent`` / ``gh`` (#1065 v5 E2E).
+
+The v5 live E2E found two steps whose log said nothing useful: the reject
+preview printed only ``status: error`` (D4) and the apply dropped the
+``sync receipt prs`` warnings (D2). These tests run the real ``run:`` script
+of each step under bash, with ``kbagent`` and ``gh`` replaced by scripts on
+``PATH``, and check what reaches the job log and the PR comment.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from keboola_agent_cli.sync.ci_templates import WORKFLOWS, CiTemplateParams
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("bash") is None or os.name == "nt",
+    reason="needs bash and jq",
+)
+
+PARAMS = CiTemplateParams(
+    directory="keboola",
+    base_branch="main",
+    kbagent_version="1.4.0",
+    environment="keboola-production",
+    project_id="4321",
+)
+
+
+def _step(workflow: str, name: str) -> dict[str, Any]:
+    template = next(t for t in WORKFLOWS if t.name == workflow)
+    data = yaml.safe_load(template.render(PARAMS))
+    for job in data["jobs"].values():
+        for step in job["steps"]:
+            if step.get("name") == name:
+                return step
+    raise AssertionError(f"no step {name!r}")
+
+
+def _fake(bin_dir: Path, name: str, body: str) -> None:
+    path = bin_dir / name
+    path.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _run(tmp_path: Path, script: str, kbagent_output: str, kbagent_exit: int) -> Any:
+    """Run ``script`` like GitHub does (``bash -e``); ``kbagent`` prints ``kbagent_output``."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    payload = tmp_path / "kbagent-output.json"
+    payload.write_text(kbagent_output, encoding="utf-8")
+    _fake(bin_dir, "kbagent", f'cat "{payload}"\nexit {kbagent_exit}')
+    # `gh pr comment N --body-file F` keeps the comment for the test.
+    _fake(
+        bin_dir,
+        "gh",
+        f'while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" "{tmp_path}/comment.md"; shift; done',
+    )
+    runner_temp = tmp_path / "runner"
+    runner_temp.mkdir()
+    output = tmp_path / "github-output"
+    output.touch()
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_OUTPUT": str(output),
+        "SYNC_DIR": "keboola",
+        "PR_NUMBER": "23",
+        "ENVIRONMENT": "keboola-production",
+        "RUN_URL": "https://github.com/acme/kbc/actions/runs/1",
+    }
+    return subprocess.run(
+        ["bash", "-e", "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        check=False,
+    )
+
+
+def _comment(tmp_path: Path) -> str:
+    return (tmp_path / "comment.md").read_text(encoding="utf-8")
+
+
+class TestRejectPreviewLog:
+    """D4: the log names the error code and message; the comment names the code only."""
+
+    SCRIPT = _step("drift-reject", "Preview the rejection")["run"]
+
+    def test_failed_preview_logs_code_and_message(self, tmp_path: Path) -> None:
+        envelope = {
+            "status": "error",
+            "error": {
+                "code": "CONFIG_ERROR",
+                "message": "Cannot read origin/main: git fetch origin failed:\nfatal: could not "
+                "read Username",
+            },
+        }
+        result = _run(tmp_path, self.SCRIPT, json.dumps(envelope), 5)
+        assert result.returncode == 5
+        lines = result.stdout.splitlines()
+        assert "status: error" in lines
+        assert (
+            "error: CONFIG_ERROR: Cannot read origin/main: git fetch origin failed: fatal: "
+            "could not read Username" in lines
+        )
+        comment = _comment(tmp_path)
+        assert "the preview failed (exit 5, CONFIG_ERROR)" in comment
+        assert "step *Preview the rejection*" in comment
+        # A short generic reason only: no message text, and no empty table.
+        assert "could not read Username" not in comment
+        assert "| Configuration |" not in comment
+
+    def test_long_message_is_cut_and_one_line(self, tmp_path: Path) -> None:
+        envelope = {"status": "error", "error": {"code": "X", "message": "a\r\n" + "b" * 1000}}
+        result = _run(tmp_path, self.SCRIPT, json.dumps(envelope), 1)
+        line = next(ln for ln in result.stdout.splitlines() if ln.startswith("error: X: "))
+        assert len(line) == len("error: X: ") + 300
+        assert "\r" not in line
+
+    def test_error_code_that_is_not_an_identifier_never_reaches_the_comment(
+        self, tmp_path: Path
+    ) -> None:
+        envelope = {"status": "error", "error": {"code": "<b>@team</b>", "message": "m"}}
+        _run(tmp_path, self.SCRIPT, json.dumps(envelope), 1)
+        comment = _comment(tmp_path)
+        assert "the preview failed (exit 1)" in comment
+        assert "@team" not in comment
+
+    def test_unreadable_output_still_comments(self, tmp_path: Path) -> None:
+        result = _run(tmp_path, self.SCRIPT, "Traceback (most recent call last)", 1)
+        assert result.returncode == 1
+        assert "the preview failed (exit 1)" in _comment(tmp_path)
+
+    def test_refused_configs_and_warnings_are_logged(self, tmp_path: Path) -> None:
+        payload = {
+            "status": "ok",
+            "warnings": [{"code": "BASE_NOT_FETCHED", "message": "local copy used"}],
+            "data": {
+                "status": "dry_run",
+                "configs": [
+                    {"config": "c/1", "remote_version": 8, "expected_version": 8,
+                     "action": "overwrite"},
+                    {"config": "c/2", "remote_version": 9, "expected_version": 7,
+                     "action": "refused"},
+                ],
+                "errors": [{"config": "c/2", "error_code": "SYNC_CONFLICT",
+                            "message": "changed again"}],
+            },
+        }  # fmt: skip
+        result = _run(tmp_path, self.SCRIPT, json.dumps(payload), 1)
+        assert "warning: BASE_NOT_FETCHED: local copy used" in result.stdout
+        assert "refused: c/2 SYNC_CONFLICT: changed again" in result.stdout
+        comment = _comment(tmp_path)
+        assert "| `c/1` | 8 | 8 | overwrite |" in comment
+        assert "- `c/2` refused: SYNC_CONFLICT" in comment
+
+    def test_successful_preview_has_the_table(self, tmp_path: Path) -> None:
+        payload = {
+            "status": "ok",
+            "data": {"status": "dry_run", "errors": [], "configs": [
+                {"config": "c/1", "remote_version": 8, "expected_version": 8,
+                 "action": "overwrite"}]},
+        }  # fmt: skip
+        result = _run(tmp_path, self.SCRIPT, json.dumps(payload), 0)
+        assert result.returncode == 0
+        comment = _comment(tmp_path)
+        assert "After an approval of the `keboola-production` environment" in comment
+        assert "| `c/1` | 8 | 8 | overwrite |" in comment
+
+
+class TestApplyPrsWarnings:
+    """D2 (template part): the apply logs why a PR author or title is missing."""
+
+    SCRIPT = _step("apply", "Find the merged pull requests")["run"]
+
+    def test_warnings_reach_the_job_log(self, tmp_path: Path) -> None:
+        payload = {
+            "status": "ok",
+            "warnings": [{"code": "GH_UNAVAILABLE", "message": "gh pr view 18 failed:\nHTTP 403"}],
+            "data": {"change_description": "PR #18 6886439 by unknown:", "prs": [{"number": 18}]},
+        }
+        result = _run(tmp_path, self.SCRIPT, json.dumps(payload), 0)
+        assert result.returncode == 0, result.stderr
+        assert (
+            "warning: GH_UNAVAILABLE: gh pr view 18 failed: HTTP 403" in result.stdout.splitlines()
+        )
+        outputs = (tmp_path / "github-output").read_text(encoding="utf-8")
+        assert "PR #18 6886439 by unknown:" in outputs
+        assert "included=--included-pr 18" in outputs
+
+    def test_no_warnings_prints_nothing_extra(self, tmp_path: Path) -> None:
+        payload = {"status": "ok", "data": {"change_description": "PR #1 a by b: t", "prs": []}}
+        result = _run(tmp_path, self.SCRIPT, json.dumps(payload), 0)
+        assert result.returncode == 0
+        assert "warning:" not in result.stdout
