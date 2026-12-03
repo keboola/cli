@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Self
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..sync.branch_scope import branch_tree_path, find_branch_entry
 from ..sync.manifest import Manifest, load_manifest
-from ._drift_github import GitHub
+from ._drift_github import GitHub, redact
 from ._drift_model import (
     DRIFT_COMMIT_PREFIX,
     DRIFT_LABEL,
@@ -97,16 +97,59 @@ def base_checkout(repo: RepoContext, sha: str, scratch: Path) -> Iterator[Path]:
         repo.gh.ok(["git", "worktree", "remove", "--force", str(worktree)])
 
 
-def fresh_base_sha(repo: RepoContext) -> str:
-    """Fetch ``origin/<base>`` and return its commit (ConfigError when it cannot be resolved)."""
+@dataclass(frozen=True)
+class BaseRef:
+    """The base branch commit reconcile reads, and a warning when it was not fetched.
+
+    Attributes:
+        sha: The commit of ``origin/<base>``.
+        warning: Empty when the fetch succeeded; else a ``BASE_NOT_FETCHED`` warning.
+    """
+
+    sha: str
+    warning: dict[str, str] = field(default_factory=dict)
+
+
+def fresh_base_sha(repo: RepoContext, allow_local: bool = False) -> BaseRef:
+    """Fetch ``origin/<base>`` and return its commit (ConfigError when it cannot be resolved).
+
+    ``allow_local`` (a ``--dry-run``, the CI reject preview only): when the
+    fetch fails (a checkout with ``persist-credentials: false`` has no git
+    credentials for a private repository), the remote-tracking ref already
+    present -- the job's checkout of the base branch has just written it -- is
+    read instead, with a ``BASE_NOT_FETCHED`` warning naming the commit. A real
+    reconcile never does that: it writes production, and a stale local ref
+    would put older content back, so a failed fetch stays a ConfigError there.
+    The local working tree is never read either way.
+    """
+    ref = f"refs/remotes/origin/{repo.base}"
     try:
         ref = fetch_branch(repo.gh, repo.base)
-        return repo.gh.run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"]).strip()
+        return BaseRef(repo.gh.run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"]).strip())
     except KeboolaApiError as exc:
-        raise ConfigError(
-            f"Cannot read origin/{repo.base}: {exc.message} Reconcile writes the base branch "
-            "as it is on the remote, never the local working tree."
-        ) from None
+        fetch_error = exc.message
+    cannot = ConfigError(
+        f"Cannot read origin/{repo.base}: {fetch_error} Reconcile writes the base branch "
+        "as it is on the remote, never the local working tree."
+    )
+    if not allow_local:
+        raise cannot from None
+    try:
+        sha = repo.gh.run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"]).strip()
+    except KeboolaApiError:
+        raise cannot from None
+    # git's stderr: URL credentials masked, one line, capped (it goes into a CI log).
+    reason = " ".join(redact(fetch_error).split())[:300]
+    return BaseRef(
+        sha,
+        {
+            "code": "BASE_NOT_FETCHED",
+            "message": f"Could not fetch origin/{repo.base}, so this dry run reads the local "
+            f"copy of it ({sha[:12]}): {reason} In CI the checkout of the base branch wrote "
+            "that copy at the start of the job. The real reconcile fetches again and stops "
+            "when it cannot.",
+        },
+    )
 
 
 @dataclass(frozen=True)
@@ -118,12 +161,15 @@ class ReconcileOptions:
         alias: Project alias.
         configs: ``component_id/config_id`` keys (``--config``).
         from_pr: Closed Drift PR whose block names the configs and base versions.
+        dry_run: A preview: only then may a failed fetch fall back to the local
+            ``origin/<base>`` (see :func:`fresh_base_sha`).
     """
 
     project_root: Path
     alias: str
     configs: tuple[str, ...] = ()
     from_pr: int | None = None
+    dry_run: bool = False
 
 
 @dataclass
@@ -141,6 +187,7 @@ class ReconcilePlan:
         expected: Version each ready key must still have when push reads it.
         components: The production listing the plan was checked against.
         removed_rows: Ready key -> rows added in Keboola that the push deletes.
+        warnings: ``{code, message}`` the command reports (``BASE_NOT_FETCHED``).
     """
 
     options: ReconcileOptions
@@ -153,6 +200,7 @@ class ReconcilePlan:
     expected: dict[str, int] = field(default_factory=dict)
     components: list[dict[str, Any]] = field(default_factory=list)
     removed_rows: dict[str, list[str]] = field(default_factory=dict)
+    warnings: list[dict[str, str]] = field(default_factory=list)
 
     def refuse(self, key: str, code: ErrorCode, message: str, **extra: Any) -> None:
         """Record a refused config."""
@@ -343,7 +391,8 @@ def plan_reconcile(service: SyncDriftService, options: ReconcileOptions) -> Reco
     )
     scope = DriftScope(local.project.id, repo.directory)
     request = _request(repo.gh, options, repo, scope)
-    sha = fresh_base_sha(repo)
+    base = fresh_base_sha(repo, allow_local=options.dry_run)
+    sha = base.sha
     project = service.resolve_projects([options.alias])[options.alias]
     client = service.client_factory(project.stack_url, project.token)
     with client:
@@ -356,6 +405,8 @@ def plan_reconcile(service: SyncDriftService, options: ReconcileOptions) -> Reco
     ):
         manifest = load_project_manifest(service.sync_service(), options.alias, project, root)
         plan = ReconcilePlan(options, prod, sha, repo, components=components)
+        if base.warning:
+            plan.warnings.append(base.warning)
         copy = reconcile_tree(root, scratch / "probe", request.keys, components)
         for key in request.keys:
             _check(plan, manifest, request, current, key, copy.refused.get(key, ""))
@@ -462,6 +513,12 @@ def reconcile_note(from_pr: int | None) -> str:
 
 def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str, Any]:
     """Push the base branch version of the plan's ready configs over production."""
+    if plan.options.dry_run or any(w["code"] == "BASE_NOT_FETCHED" for w in plan.warnings):
+        # A preview plan may read a local origin/<base>; it never drives a write.
+        raise ConfigError(
+            f"This plan was made for a dry run from a local copy of origin/{plan.repo.base}; "
+            "reconcile again without --dry-run (it fetches origin first)."
+        )
     pushed: dict[str, Any] = {}
     errors = list(plan.errors)
     note = reconcile_note(plan.options.from_pr)

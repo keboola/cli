@@ -34,6 +34,7 @@ from . import _sync_push_ops as push_ops
 from . import _sync_validate as checks
 from . import _sync_workspace as sql_workspaces
 from ._component_schema import SchemaLookup, fetch_component_schema
+from ._sync_branch_resolve import UNLINKED_PRODUCTION_CODE, unlinked_production_note
 from ._sync_local_files import LocalFileCheck, check_local_files, load_config_yaml
 from ._sync_owners import plan_ownership
 from ._sync_project_guard import load_project_manifest
@@ -174,7 +175,9 @@ class SyncCheckService(BaseService):
             else:
                 found = overlap_ops.drift_overlaps(project_root, manifest, touched, self._runner)
                 try:
-                    diff = self._sync.diff(alias, project_root, branch_override=branch_override)
+                    diff = self._sync.diff(
+                        alias, project_root, branch_override, unlinked_production=True
+                    )
                 except KeboolaApiError as exc:  # never a crash of the PR check (NB-6)
                     overlap_ops.not_checked(
                         overlap_ops.CHECK_REMOTE_CHANGED,
@@ -224,9 +227,10 @@ class SyncCheckService(BaseService):
         """
         if alias is not None:
             branch_id = self._sync._resolve_branch_id(
-                alias, manifest, project_root, branch_override
+                alias, manifest, project_root, branch_override, unlinked_production=True
             )
-            return TreeChoice(branch_id, f"project '{alias}'")
+            note = unlinked_production_note(manifest, project_root, branch_override)
+            return TreeChoice(branch_id, f"project '{alias}'" + (f", {note}" if note else ""))
         if branch_override is not None:
             return TreeChoice(branch_override, "--branch")
         if manifest.git_branching.enabled:
@@ -300,10 +304,12 @@ class SyncCheckService(BaseService):
         the two steps ``sync push --dry-run`` takes -- so plan never disagrees
         with push. Nothing is written.
         """
-        diff = self._sync.diff(alias, project_root, branch_override=branch_override)
+        diff = self._sync.diff(alias, project_root, branch_override, unlinked_production=True)
         planned = push_ops.plan_push(diff["changes"], force=False)
         manifest = load_manifest(project_root)
-        branch_id = self._sync._resolve_branch_id(alias, manifest, project_root, branch_override)
+        branch_id = self._sync._resolve_branch_id(
+            alias, manifest, project_root, branch_override, unlinked_production=True
+        )
         shown = push_ops.add_select_skips(
             self._sync, manifest, project_root, branch_id, planned.changes, {}
         )
@@ -326,6 +332,12 @@ class SyncCheckService(BaseService):
         run_configs = _run_configs(self._sync, tree)
         impact = run_impact(changes + skipped_deletions, run_configs)
         warnings = (diff.get("companion_warnings") or []) + (shown.get("companion_warnings") or [])
+        if note := unlinked_production_note(manifest, project_root, branch_override):
+            warnings.append(
+                {"check": "branch", "code": UNLINKED_PRODUCTION_CODE, "message": f"Planned "
+                 f"against production: {note}. Link a dev branch with `sync branch-link` "
+                 "to plan against it instead."}
+            )  # fmt: skip
         # A planned create of a schedule whose flow is already scheduled.
         created = {
             c.get("path", "")

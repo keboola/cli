@@ -691,6 +691,14 @@ def _receipt_steps() -> str:
     )
 
 
+# `sync receipt prs` warnings (top-level `warnings` of the --json envelope) as
+# job-log lines; control characters (CR/LF too) -> space, at most 300 characters.
+RECEIPT_PRS_WARNINGS_JQ = (
+    r'def one: tostring | gsub("[[:cntrl:]]+"; " ") | .[0:300]; '
+    r'.warnings // [] | .[] | "warning: \(.code // "?" | one): \(.message // "" | one)"'
+)
+
+
 def _render_apply(params: CiTemplateParams) -> str:
     trigger = (
         f"  push:\n    branches:\n      - '{params.base_branch}'\n{_paths_block(params, '    ')}"
@@ -699,6 +707,9 @@ def _render_apply(params: CiTemplateParams) -> str:
     # several merges): the change description names them all (W14).
     find_pr = (
         '          kbagent --json sync receipt prs --directory "$SYNC_DIR" > "$RUNNER_TEMP/prs.json"\n'
+        "          # Why an author or title is missing (gh could not read the PR) goes to\n"
+        "          # the job log, one line per warning.\n"
+        f"          jq -r '{RECEIPT_PRS_WARNINGS_JQ}' \"$RUNNER_TEMP/prs.json\" || true\n"
         "          description=$(jq -r '.data.change_description' \"$RUNNER_TEMP/prs.json\")\n"
         '          included=$(jq -r \'[.data.prs[].number | "--included-pr \\(.)"] | join(" ")\' '
         '"$RUNNER_TEMP/prs.json")\n'
@@ -811,7 +822,8 @@ def _render_drift(params: CiTemplateParams) -> str:
         f"          ref: '{params.base_branch}'\n"
         f"          # {PUSH_TOKEN_SECRET} (optional): kbagent check runs on the Drift PRs.\n"
         "          # On a PR opened with github.token GitHub holds the check run as\n"
-        "          # action_required until someone approves it in the Actions tab.\n"
+        "          # action_required until someone approves it in the Actions tab; a PR\n"
+        "          # merged or closed first leaves that run as `failure` with no jobs.\n"
         f"          token: ${{{{ secrets.{PUSH_TOKEN_SECRET} || github.token }}}}\n"
         f"{_install_steps(params)}"
         "      - name: Open or update Drift PRs\n"
@@ -845,6 +857,35 @@ _REJECTED = (
 )
 
 
+# The reject preview's job log (D4) and PR comment. Every value from the
+# reconcile output -- config keys come from the Drift PR body, which anyone with
+# write access can edit -- goes through `one`: control characters (CR/LF too)
+# become a space, at most 300 characters. So each log line starts with its own
+# plain word and never with a `::` workflow command, and a key cannot break out
+# of its comment line. `cell` also replaces the markdown that ends a code span or
+# a table cell (backtick, pipe) with `_`. None of the filters holds a single quote
+# (they sit in single quotes in the shell). The PR comment gets the error code only.
+_JQ_DEFS = (
+    r'def one: tostring | gsub("[[:cntrl:]]+"; " ") | .[0:300]; '
+    r'def cell: one | gsub("[`|]"; "_"); '
+)
+REJECT_LOG_JQ = _JQ_DEFS + (
+    r'"status: \(.data.status? // .status // "error" | one)", '
+    r'(.error // empty | "error: \(.code // "?" | one): \(.message // "" | one)"), '
+    r'(.warnings // [] | .[] | "warning: \(.code // "?" | one): \(.message // "" | one)"), '
+    r"((.data.errors // .error.details.errors // [])[]? | "
+    r'"refused: \(.config // "?" | one) \(.error_code // "?" | one): \(.message // "" | one)")'
+)
+REJECT_TABLE_JQ = _JQ_DEFS + (
+    r'.data.configs[]? | "| `\(.config // "?" | cell)` | \(.remote_version // "?" | cell) | '
+    r'\(.expected_version // "?" | cell) | \(.action // "?" | cell) |"'
+)
+REJECT_REFUSED_JQ = _JQ_DEFS + (
+    r"(.data.errors // .error.details.errors // [])[]? | "
+    r'"- `\(.config // "?" | cell)` refused: \(.error_code // "?" | cell)"'
+)
+
+
 def _reject_preview_job(params: CiTemplateParams) -> str:
     """Post the ``reconcile --dry-run`` plan (configs and versions) on the Drift PR."""
     script = (
@@ -853,8 +894,15 @@ def _reject_preview_job(params: CiTemplateParams) -> str:
         '--directory "$SYNC_DIR" > "$RUNNER_TEMP/preview.json"\n'
         "status=$?\n"
         "set -e\n"
-        "# Only the outcome in the log, not the whole plan.\n"
-        'jq -r \'.status // "error"\' "$RUNNER_TEMP/preview.json" 2>/dev/null || true\n'
+        "# The outcome in the log, not the whole plan: the status, the error code\n"
+        "# and message, the warnings and each refused config (one line each).\n"
+        f"jq -r '{REJECT_LOG_JQ}' \"$RUNNER_TEMP/preview.json\" 2>/dev/null || true\n"
+        "# Only the error code (an upper-case identifier) reaches the PR comment.\n"
+        "code=$(jq -r '.error.code // empty' \"$RUNNER_TEMP/preview.json\" 2>/dev/null "
+        "| grep -E '^[A-Z][A-Z0-9_]{0,63}$' || true)\n"
+        'reason="exit ${status}${code:+, ${code}}"\n'
+        "configs=$(jq '.data.configs // [] | length' \"$RUNNER_TEMP/preview.json\" "
+        "2>/dev/null || echo 0)\n"
         "{\n"
         f'  echo "{REJECT_PREVIEW_MARKER}"\n'
         '  echo "### Rejecting Drift PR #${PR_NUMBER}"\n'
@@ -863,18 +911,18 @@ def _reject_preview_job(params: CiTemplateParams) -> str:
         '    echo "After an approval of the \\`${ENVIRONMENT}\\` environment in [this run]'
         '(${RUN_URL}), Keboola gets the base branch version of these configurations back:"\n'
         "  else\n"
-        '    echo "**Nothing will be written:** the preview failed (exit ${status}); see '
-        '[the run](${RUN_URL}). Fix it and re-run the workflow."\n'
+        '    echo "**Nothing will be written:** the preview failed (${reason}). The reason is '
+        "in the log of [the run](${RUN_URL}), step *Preview the rejection*. Fix it and "
+        're-run the workflow."\n'
+        "  fi\n"
+        '  if [ "${configs:-0}" -gt 0 ]; then\n'
+        "    echo\n"
+        '    echo "| Configuration | Version now | Version the PR was built from | Action |"\n'
+        '    echo "|---|---|---|---|"\n'
+        f"    jq -r '{REJECT_TABLE_JQ}' \"$RUNNER_TEMP/preview.json\" 2>/dev/null || true\n"
         "  fi\n"
         "  echo\n"
-        '  echo "| Configuration | Version now | Version the PR was built from | Action |"\n'
-        '  echo "|---|---|---|---|"\n'
-        "  jq -r '.data.configs[]? | \"| `\\(.config)` | \\(.remote_version) | "
-        '\\(.expected_version) | \\(.action) |"\' "$RUNNER_TEMP/preview.json" '
-        "2>/dev/null || true\n"
-        "  jq -r '(.data.errors // .error.details.errors // [])[]? | "
-        '"- `\\(.config)` refused: \\(.error_code)"\' "$RUNNER_TEMP/preview.json" '
-        "2>/dev/null || true\n"
+        f"  jq -r '{REJECT_REFUSED_JQ}' \"$RUNNER_TEMP/preview.json\" 2>/dev/null || true\n"
         '} > "$RUNNER_TEMP/preview.md"\n'
         'gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/preview.md"\n'
         'exit "$status"\n'
@@ -895,6 +943,8 @@ def _reject_preview_job(params: CiTemplateParams) -> str:
         "    steps:\n"
         f"      - uses: {_CHECKOUT}\n"
         "        with:\n"
+        "          # The base branch tip: it also writes origin/<base>, which reconcile\n"
+        "          # reads when it cannot fetch (no credentials are kept here).\n"
         f"          ref: '{params.base_branch}'\n"
         "          persist-credentials: false\n"
         f"{_install_steps(params)}"

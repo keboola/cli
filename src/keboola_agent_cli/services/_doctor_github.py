@@ -121,10 +121,15 @@ class GhReply:
 
 @dataclass(frozen=True)
 class NameList:
-    """Names from a listing; ``names`` is None when it could not be read (``why`` says why)."""
+    """Names from a listing; ``names`` is None when it could not be read (``why`` says why).
+
+    ``note``: set when the listing does not apply at all (organization secrets
+    of a repository a user owns); ``names`` is then empty.
+    """
 
     names: frozenset[str] | None
     why: str = ""
+    note: str = ""
 
 
 @dataclass(frozen=True)
@@ -158,6 +163,18 @@ def host(url: str) -> str:
     return re.sub(r"^https?://", "", url.strip()).rstrip("/").lower()
 
 
+_GH_REASON = re.compile(r"gh: [^\n{]*?\(HTTP \d{3}\)")
+
+
+def gh_reason(reply: GhReply) -> str:
+    """gh's own ``gh: ... (HTTP n)`` line of a failed call, never the response body."""
+    match = _GH_REASON.search(reply.message)
+    if match:
+        return match.group(0)
+    lines = reply.message.split("{", 1)[0].strip().splitlines()
+    return (lines[0].strip()[:120] if lines else "") or reply.status
+
+
 class GitHubReader:
     """Read-only ``gh`` calls against one repository (``owner/name``)."""
 
@@ -165,6 +182,18 @@ class GitHubReader:
         self.repo = repo
         self.cwd = cwd
         self._runner = runner
+        self._user_owned: bool | None = None
+
+    def user_owned(self) -> bool:
+        """True when a user (not an organization) owns the repository; read once.
+
+        GitHub answers the organization-secrets and -variables listings of
+        such a repository with HTTP 422: they do not apply there.
+        """
+        if self._user_owned is None:
+            reply = self.call("api", f"repos/{self.repo}", "--jq", ".owner.type")
+            self._user_owned = reply.status == "ok" and _text(reply.data).strip() == "User"
+        return self._user_owned
 
     def call(self, *args: str) -> GhReply:
         try:
@@ -211,8 +240,11 @@ class GitHubReader:
         """The value of an organization variable shared with the repository.
 
         ``data`` is None when it is not shared, the value string otherwise;
-        ``status`` is not ok when the listing could not be read.
+        ``status`` is not ok when the listing could not be read. A repository
+        a user owns has no organization variables (None).
         """
+        if self.user_owned():
+            return GhReply("ok", None)
         reply = self.call(
             "api", "--paginate", f"repos/{self.repo}/actions/organization-variables?per_page=100",
             "--jq", f'.variables[] | select(.name == "{name}") | "=" + (.value // "")',
@@ -224,12 +256,18 @@ class GitHubReader:
 
     def org_names(self, kind: str) -> NameList:
         """Organization secrets / variables shared with the repository, every page."""
+        if self.user_owned():
+            return NameList(
+                frozenset(),
+                note=f"organization {kind} do not apply: a user, not an organization, "
+                "owns the repository",
+            )
         reply = self.call(
             "api", "--paginate", f"repos/{self.repo}/actions/organization-{kind}?per_page=100",
             "--jq", f".{kind}[].name",
         )  # fmt: skip
         if reply.status != "ok":
-            return NameList(None, f"organization {kind} could not be read ({reply.status})")
+            return NameList(None, gh_reason(reply))
         text = _text(reply.data)
         return NameList(frozenset(line.strip() for line in text.splitlines() if line.strip()))
 
@@ -250,34 +288,42 @@ def check_secrets(report: DoctorReport, gh: GitHubReader, env: str) -> PushToken
         report.add("push_token", WARN, f"Unknown whether {PUSH_TOKEN_SECRET} is set ({repo.why}).")
         return PushToken(None, None)
     org = gh.org_names("secrets")
-    env_secrets = gh.names("secret", "list", "--env", env).names or frozenset()
+    # Kept as a NameList: an Environment listing gh cannot read is "unknown",
+    # never "empty" (a token without Environment read access is common).
+    env_list = gh.names("secret", "list", "--env", env)
+    env_secrets = env_list.names or frozenset()
     known = repo.names | (org.names or frozenset())
     missing = [s for s in (READONLY_TOKEN_SECRET,) if s not in known]
     # The apply jobs run in the Environment, so its secret counts for KBC_TOKEN.
     missing += [s for s in (TOKEN_SECRET,) if s not in known | env_secrets]
     fix = "; ".join(f"gh secret set {name} -R {gh.repo}" for name in missing)
-    if missing and org.names is None:
+    # Where a missing secret may still be, because that place could not be read.
+    unread = [f"organization secrets ({org.why})"] if missing and org.names is None else []
+    if TOKEN_SECRET in missing and env_list.names is None:
+        unread.append(f"secrets of the Environment '{env}' ({env_list.why})")
+    if unread:
         report.add(
             "secrets",
             WARN,
-            f"Not repository secrets: {', '.join(missing)}; they may be organization secrets, "
-            f"which could not be read ({org.why}).",
+            f"Not repository secrets: {', '.join(missing)}; unknown whether they are set, "
+            f"because these could not be read: {'; '.join(unread)}.",
             fix,
         )
     elif missing:
         report.add("secrets", FAIL, f"Missing secret(s): {', '.join(missing)}.", fix)
     else:
         report.add("secrets", PASS, f"Secrets {TOKEN_SECRET} and {READONLY_TOKEN_SECRET} are set.")
-    return _push_token(report, gh, known, env_secrets, org)
+    return _push_token(report, gh, known, env_list, org)
 
 
 def _push_token(
     report: DoctorReport,
     gh: GitHubReader,
     known: frozenset[str],
-    env_secrets: frozenset[str],
+    env_list: NameList,
     org: NameList,
 ) -> PushToken:
+    env_secrets = env_list.names or frozenset()
     fix = f"gh secret set {PUSH_TOKEN_SECRET} -R {gh.repo}"
     if PUSH_TOKEN_SECRET in known:
         report.add(
@@ -304,13 +350,25 @@ def _push_token(
             fix,
         )
         return PushToken(None, None)
+    if env_list.names is None:
+        # The drift job (no Environment) has no copy; the apply jobs may have one.
+        report.add(
+            "push_token",
+            WARN,
+            f"{PUSH_TOKEN_SECRET} is not a repository secret; whether the apply workflows get "
+            f"it from their Environment is unknown, its secrets could not be read "
+            f"({env_list.why}).",
+            fix,
+        )
+        return PushToken(None, False)
+    note = f" ({org.note[0].upper()}{org.note[1:]}.)" if org.note else ""
     report.add(
         "push_token",
         WARN,
-        f"{PUSH_TOKEN_SECRET} is not set. Recommended: a GitHub App token or a fine-grained "
-        "token that may push to the base branch and open pull requests; with it the state "
-        "commit passes branch protection and Drift PRs get their checks without a manual "
-        "approval.",
+        f"{PUSH_TOKEN_SECRET} is not set.{note} Recommended: a GitHub App token or a "
+        "fine-grained token that may push to the base branch and open pull requests; with it "
+        "the state commit passes branch protection and Drift PRs get their checks without a "
+        "manual approval.",
         fix,
     )
     return PushToken(False, False)

@@ -155,6 +155,8 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         "GitHub refuses the Drift PRs), or set "
         f"{s['optional_push_secret']}. With github.token the kbagent-check.yml run on a "
         "Drift PR waits (action_required) until someone approves it in the Actions tab; "
+        "merged or closed before that, the run ends as 'failure' with no jobs ('required "
+        "approval but was not approved before it expired'), not a workflow error. "
         f"{s['optional_push_secret']} runs it without approval"
     )
     formatter.console.print(
