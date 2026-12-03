@@ -1342,7 +1342,7 @@ kbagent sync pull [--project ALIAS] [--all-projects] [--force] [--theirs] [--dry
 # `sync pull --theirs` (0.72.0+) is the supported reconcile path for a drifted tree: remote wins everywhere -- overwrites locally-modified configs/rows, restores deleted/missing files, resolves conflicts by taking remote (no abort). Since 0.72.0 plain pull also re-materializes a tracked config whose local dir was deleted (manifest<->disk invariant), so delete-dir-then-pull refetches; config-level isDisabled round-trips as sparse `is_disabled: true` in _config.yml (pull/diff/push).
 kbagent sync status [--directory DIR]
 kbagent sync ci-init [--directory DIR] [--kbagent-version VERSION] [--environment NAME] [--no-plan-comment] [--force] [--dry-run]
-# sync ci-init (#1065, code-first): writes three workflows into the git repo holding the sync dir.
+# sync ci-init (#1065, code-first): writes five workflows into the git repo holding the sync dir.
 #   kbagent-check.yml (PR): sync validate --changed --strict + sync plan --format markdown with the
 #   READ-ONLY secret KBC_TOKEN_READONLY on those two steps only (no token at job level, no write token
 #   anywhere); plan as ONE PR comment whose first line is <!-- kbagent-sync-plan --> (gh api), or the job
@@ -1356,7 +1356,11 @@ kbagent sync ci-init [--directory DIR] [--kbagent-version VERSION] [--environmen
 #   environment + concurrency group): sync push --force on the branch tip, approved by the environment
 #   reviewers. Both apply workflows ALWAYS commit back only what the push rewrote under the sync dir plus
 #   its .keboola/ with [skip ci]; optional secret KBAGENT_PUSH_TOKEN when branch protection blocks
-#   github-actions[bot]. Templates: sync/ci_templates.py (WORKFLOWS tuple; drift workflow comes later);
+#   github-actions[bot]. kbagent-drift.yml (hourly + workflow_dispatch, own concurrency group per
+#   project): sync drift --open-pr with KBC_TOKEN_READONLY. kbagent-drift-reject.yml (pull_request
+#   closed, not merged, label kbagent-drift, head ref kbagent-drift/..., not a fork): sync reconcile
+#   --from-pr N --yes with KBC_TOKEN in the environment + apply concurrency group, then commits back.
+#   Templates: sync/ci_templates.py (WORKFLOWS tuple);
 #   third-party actions pinned by commit SHA. Local files only, permission class read like sync init, no
 #   serve route. Version pinned (default: running; a dev build must pass --kbagent-version, else
 #   INVALID_ARGUMENT exit 2). A differing existing file (compared CRLF->LF) = ALREADY_EXISTS exit 1

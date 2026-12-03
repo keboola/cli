@@ -2490,7 +2490,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     copy configs between projects, use sync clone.
 
   sync ci-init
-    (code-first, #1065) Writes three GitHub Actions workflows into the git repo holding the
+    (code-first, #1065) Writes five GitHub Actions workflows into the git repo holding the
     sync dir. kbagent-check.yml (PR): sync validate --changed --strict + sync plan --format
     markdown with the READ-ONLY secret KBC_TOKEN_READONLY on those two steps only; the plan
     is ONE PR comment marked <!-- kbagent-sync-plan --> (or the job summary with
@@ -2500,7 +2500,9 @@ remain branch-aware because modifying a dev branch is the expected intent.
     <sha> by <login>: <title>" in GitHub Environment --environment, NEVER --force (skipped
     deletions listed in the job summary), then commits back what the push rewrote.
     kbagent-apply-deletions.yml (run by hand, approved by the environment reviewers): sync
-    push --force. Local files only. Existing files with other content: ALREADY_EXISTS (exit
+    push --force. kbagent-drift.yml (hourly): sync drift --open-pr with the read-only
+    token. kbagent-drift-reject.yml: a Drift PR closed without merging runs sync reconcile
+    --from-pr N --yes with the write token. Local files only. Existing files with other content: ALREADY_EXISTS (exit
     1) unless --force; no git repo or a symlinked .github: CONFIG_ERROR (exit 5). Tell the
     user to set secrets KBC_TOKEN + KBC_TOKEN_READONLY, variable KBC_STORAGE_API_URL, the
     environment's required reviewers, and to let github-actions[bot] push to the base

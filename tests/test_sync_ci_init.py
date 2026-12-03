@@ -108,6 +108,8 @@ class TestWorkflowRegistry:
             "kbagent-check.yml",
             "kbagent-apply.yml",
             "kbagent-apply-deletions.yml",
+            "kbagent-drift.yml",
+            "kbagent-drift-reject.yml",
         }
 
     @pytest.mark.parametrize("plan_comment", [True, False])
@@ -372,6 +374,72 @@ class TestApplyWorkflow:
         keep = _step(wf, "Keep the state that could not be pushed")
         assert keep["if"] == "${{ failure() }}"
         assert keep["uses"] == "actions/upload-artifact@v4"
+
+
+class TestDriftWorkflows:
+    def test_drift_runs_hourly_and_by_hand_without_overlap(self) -> None:
+        wf = _render("drift")
+        assert set(wf["on"]) == {"schedule", "workflow_dispatch"}
+        cron = wf["on"]["schedule"][0]["cron"].split()
+        assert len(cron) == 5 and cron[1:] == ["*", "*", "*", "*"]
+        assert wf["concurrency"] == {"group": "kbagent-drift-4321", "cancel-in-progress": False}
+        assert wf["permissions"] == {"contents": "write", "pull-requests": "write"}
+
+    def test_drift_opens_prs_with_the_read_only_token_from_the_base_branch(self) -> None:
+        wf = _render("drift")
+        job = _job(wf)
+        assert "KBC_TOKEN" not in job["env"]
+        assert "environment" not in job
+        assert job["steps"][0]["with"]["ref"] == "develop"
+        step = _step(wf, "Open or update Drift PRs")
+        assert step["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN_READONLY }}"
+        assert step["env"]["KBAGENT_PROJECT_FROM_ENV"] == "1"
+        assert "github.token" in step["env"]["GH_TOKEN"]
+        command = next(ln for ln in step["run"].splitlines() if ln.startswith("kbagent "))
+        args = command.split()
+        assert args[:3] == ["kbagent", "sync", "drift"]
+        assert "--open-pr" in args
+        assert args[args.index("--project") + 1] == "__env__"
+        secrets = set(re.findall(r"secrets\.(\w+)", yaml.safe_dump(wf)))
+        assert secrets == {"KBC_TOKEN_READONLY", "KBAGENT_PUSH_TOKEN"}
+
+    def test_reject_runs_only_for_a_closed_unmerged_drift_pr_of_this_repo(self) -> None:
+        wf = _render("drift-reject")
+        assert wf["on"] == {"pull_request": {"types": ["closed"], "branches": ["develop"]}}
+        condition = _job(wf)["if"]
+        assert "github.event.pull_request.merged == false" in condition
+        assert "contains(github.event.pull_request.labels.*.name, 'kbagent-drift')" in condition
+        assert "startsWith(github.event.pull_request.head.ref, 'kbagent-drift/')" in condition
+        assert _SAME_REPO in condition
+        assert condition.count("&&") == 3
+
+    def test_reject_reconciles_like_an_apply(self) -> None:
+        wf = _render("drift-reject")
+        apply = _render("apply")
+        job = _job(wf)
+        # Same environment and the same concurrency group as the apply.
+        assert wf["concurrency"] == apply["concurrency"]
+        assert job["environment"] == "keboola-production"
+        assert job["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN }}"
+        assert job["steps"][0]["with"]["ref"] == "develop"
+        step = _step(wf, "Reconcile Keboola with git")
+        # The PR number travels through env, never as an inline expression.
+        assert step["env"]["PR_NUMBER"] == "${{ github.event.pull_request.number }}"
+        assert "${{" not in step["run"]
+        args = step["run"].split()
+        assert args[:3] == ["kbagent", "sync", "reconcile"]
+        assert args[args.index("--from-pr") + 1] == '"$PR_NUMBER"'
+        assert "--yes" in args
+        assert args[args.index("--project") + 1] == "__env__"
+        names = _names(wf)
+        assert (
+            names.index("Record the tree before the push")
+            < names.index("Reconcile Keboola with git")
+            < names.index("Commit back the pushed state")
+        )
+        assert _step(wf, "Commit back the pushed state") == _step(
+            apply, "Commit back the pushed state"
+        )
 
 
 # ---------------------------------------------------------------------------

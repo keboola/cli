@@ -68,8 +68,10 @@ def sync_ci_init(
     Environment, never deleting; then commits back the state the push rewrote)
     and kbagent-apply-deletions.yml (run by hand: sync push --force, approved
     by the environment's reviewers) into the git repository that holds the sync
-    directory. Only local files are written. Existing files with other content
-    need --force.
+    directory. Also kbagent-drift.yml (hourly: sync drift --open-pr with the
+    read-only token) and kbagent-drift-reject.yml (a Drift PR closed without
+    merging: sync reconcile --from-pr N --yes, then commit back). Only local
+    files are written. Existing files with other content need --force.
     """
     formatter = get_formatter(ctx)
     with sync_errors(formatter):

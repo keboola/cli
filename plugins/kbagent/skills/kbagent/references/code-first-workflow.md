@@ -29,9 +29,11 @@ What it writes (into `<git root>/.github/workflows/`):
 |------|---------|--------------|
 | `kbagent-check.yml` | `pull_request` touching the sync directory | `sync validate --changed --strict` (a failure fails the check), then `sync plan --format markdown`. Both steps get the READ-ONLY token `KBC_TOKEN_READONLY`; no other step and no job-level setting has a token. The plan becomes ONE PR comment whose first line is `<!-- kbagent-sync-plan -->`, updated on every push to the PR (via `gh api`, no third-party action), or with `--no-plan-comment` the job summary. A plan over 60 kB is cut on a UTF-8 character boundary and the full plan is uploaded as the `kbagent-plan` artifact, linked from the cut. A PR from a fork gets no token: `sync validate --changed --offline` only, no plan, no comment. |
 | `kbagent-apply.yml` | `push` to the base branch (`gitBranching.defaultBranch` from the manifest, default `main`) touching the sync directory | Runs in the GitHub Environment `--environment` (default `keboola-production`), one at a time per project (`concurrency: kbagent-apply-<project id>`, never cancelled in progress). Finds the merged PR of the commit and runs `sync push --activate-schedules --change-description "PR #N <sha> by <login>: <title>"`. It NEVER passes `--force`: the deletions push holds back are listed in the job summary. |
+| `kbagent-drift.yml` | `schedule` (hourly) + `workflow_dispatch` | One run at a time per project (`concurrency: kbagent-drift-<project id>`). Checks out the base branch and runs `sync drift --open-pr` with the READ-ONLY token: changes made outside git (Keboola UI) become Drift PRs (label `kbagent-drift`, branches `kbagent-drift/...`). |
+| `kbagent-drift-reject.yml` | `pull_request` `closed` | Only for a Drift PR closed WITHOUT merging (label `kbagent-drift`, head branch `kbagent-drift/...`, not from a fork). In the production environment and the apply concurrency group, runs `sync reconcile --from-pr N --yes` with the write token: Keboola goes back to what git holds. The PR number reaches the script through `env:`. |
 | `kbagent-apply-deletions.yml` | `workflow_dispatch` (run by hand) | Same environment and concurrency group. Runs `sync push --force --activate-schedules --change-description "deletions approved by <actor> in run <url>"` on the base branch tip, so each deletion run waits for the environment's required reviewers. |
 
-Both apply workflows then ALWAYS -- also after a failed or cancelled push -- commit
+The two apply workflows and the drift reject then ALWAYS -- also after a failed or cancelled push -- commit
 back what the push rewrote (new IDs, ciphertext, manifest): only the files that
 changed under the sync directory during the push, plus its `.keboola/`, never
 the rest of the repository. The commit carries `[skip ci]`.
@@ -39,13 +41,15 @@ the rest of the repository. The commit carries `[skip ci]`.
 Set up in the GitHub repository before the first run (the command prints these):
 
 - secret `KBC_TOKEN`: a Storage API token of the project, used only by the two apply workflows;
-- secret `KBC_TOKEN_READONLY`: a READ-ONLY Storage token of the same project, used by the PR check;
+- secret `KBC_TOKEN_READONLY`: a READ-ONLY Storage token of the same project, used by the PR check and the drift run;
 - variable `KBC_STORAGE_API_URL`: the stack URL (the manifest's `apiHost`);
 - environment `keboola-production` (or your `--environment`): add **required reviewers** so every
   apply, and every deletion run, waits for an approval;
 - branch protection: the apply jobs push their state commit to the base branch. Allow
   `github-actions[bot]` to push, or set the optional secret `KBAGENT_PUSH_TOKEN` to a GitHub App
-  or fine-grained token that may push (the checkout then uses it).
+  or fine-grained token that may push (the checkout then uses it). The drift run also opens
+  its PRs with it: PRs opened with `github.token` start no workflow, so without it the Drift
+  PRs get no `kbagent check`.
 
 The workflows run kbagent headless (`KBAGENT_PROJECT_FROM_ENV=1`, `--project __env__`); a token is
 never written to a file or echoed.
@@ -78,5 +82,6 @@ Rules and pitfalls:
   `git format-patch` file): apply it to the base branch by hand before the next merge, or the next
   apply creates the new configurations again.
 - One sync directory per repository: the file names and secret names are fixed.
-- There is no drift workflow yet (changes made in the Keboola UI); a later version adds
-  `kbagent-drift.yml`.
+- **Rejecting a Drift PR changes Keboola.** Closing it without merging runs
+  `sync reconcile` with the production token (after the environment's approval); merge it
+  to keep the change made in Keboola.
