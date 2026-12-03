@@ -222,7 +222,7 @@ def _failed_run(ctx: JobContext, run: JobRun, exc: KeboolaApiError) -> JobRun:
         run.status = "timeout"
         run.message = (
             "Still running when the preview's time ran out. It keeps running in the "
-            f"preview branch (kbagent never kills it): kbagent job detail --job-id {job_id}"
+            f"preview branch (kbagent never kills it): kbagent job detail --project {ctx.alias} --job-id {job_id}"
         )
     else:
         run.message = exc.message

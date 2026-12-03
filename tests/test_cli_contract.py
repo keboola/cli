@@ -693,7 +693,6 @@ CONFIRMING_COMMANDS: dict[str, str] = {
     ),
     "storage truncate-table": "storage truncate-table --project p --table-id in.c-a.b",
     "stream delete": "stream delete --source-id s1 --project p",
-    "sync preview-delete": "sync preview-delete --project p --pr 1",
     "token delete": "token delete --project p --token-id 1",
     "token refresh": "token refresh --project p --token-id 1",
     "workspace delete": "workspace delete --project p --workspace-id 1",
@@ -725,6 +724,8 @@ YES_WITHOUT_OFFLINE_CASE: dict[str, str] = {
     "semantic-layer remove relationship": "reads the orphaned constraints first, then asks",
     "storage describe-migrate": "scans the tables first, then asks",
     "sync reconcile": "reads the git base branch, the Drift PR and production first, then asks",
+    "sync preview-delete": "resolves the registered project first, then asks "
+    "(tests/test_sync_preview.py::TestOutput::test_cli_delete_without_terminal_needs_yes)",
 }
 
 

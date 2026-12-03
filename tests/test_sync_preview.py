@@ -646,6 +646,15 @@ class TestOutput:
         assert error["code"] == "PREVIEW_BRANCH_BUSY"
         assert error["retryable"] is True
 
+    def test_cli_delete_without_terminal_needs_yes(self, tree: Tree) -> None:
+        tree.client.list_dev_branches.return_value = [DEFAULT_BRANCH, OLD_PREVIEW]
+
+        result = _invoke(tree, ["sync", "preview-delete", "--pr", "7", "--project", "prod"])
+
+        assert result.exit_code == 2, result.output
+        assert "CONFIRMATION_REQUIRED" in result.stderr
+        tree.client.delete_dev_branch.assert_not_called()
+
     def test_cli_rejects_a_bad_pr_number(self, tree: Tree) -> None:
         result = _invoke(tree, ["sync", "preview", "--pr", "0", "--project", "prod"])
         assert result.exit_code == 2

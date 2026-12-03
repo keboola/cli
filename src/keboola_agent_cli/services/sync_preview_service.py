@@ -168,7 +168,7 @@ class SyncPreviewService(BaseService):
                 if options.dry_run:
                     base["branch"]["replaces"] = [int(b["id"]) for b in stale]
                     return {**base, "status": "dry_run"}
-                self._refuse_busy(client, stale)
+                _refuse_busy(client, stale, options.alias)
                 for branch in stale:
                     client.delete_dev_branch(int(branch["id"]))
                 created = client.create_dev_branch(
@@ -256,32 +256,6 @@ class SyncPreviewService(BaseService):
         finally:
             client.close()
 
-    @staticmethod
-    def _refuse_busy(client: Any, branches: list[dict[str, Any]]) -> None:
-        """Raise ``PREVIEW_BRANCH_BUSY`` when a job still runs in one of *branches*."""
-        wanted = {str(b["id"]) for b in branches}
-        if not wanted:
-            return
-        running: list[str] = []
-        for status in sorted(KILLABLE_JOB_STATUSES):
-            jobs = client.list_jobs(status=status, limit=PREVIEW_JOB_LOOKUP_LIMIT)
-            running += [str(j.get("id")) for j in jobs if str(j.get("branchId")) in wanted]
-        running = list(dict.fromkeys(running))
-        if running:
-            branch_ids = sorted(int(b) for b in wanted)
-            raise KeboolaApiError(
-                message=(
-                    f"The preview branch ({', '.join(map(str, branch_ids))}) still has "
-                    f"{len(running)} job(s) running: {', '.join(running)}. kbagent never "
-                    "kills them; wait for them to end (or stop them with kbagent job "
-                    "terminate --job-id ID), then run the command again."
-                ),
-                status_code=409,
-                error_code=ErrorCode.PREVIEW_BRANCH_BUSY,
-                retryable=True,
-                details={"branch_id": branch_ids[0], "job_ids": running},
-            )
-
     # ------------------------------------------------------------------
     # preview-delete
     # ------------------------------------------------------------------
@@ -306,7 +280,7 @@ class SyncPreviewService(BaseService):
                 return {**result, "status": "not_found"}
             if dry_run:
                 return {**result, "status": "dry_run"}
-            self._refuse_busy(client, branches)
+            _refuse_busy(client, branches, alias)
             for branch_id in ids:
                 client.delete_dev_branch(branch_id)
         finally:
@@ -321,6 +295,37 @@ def _preview_branches(client: Any, name: str) -> list[dict[str, Any]]:
         for b in client.list_dev_branches()
         if isinstance(b, dict) and b.get("name") == name and not b.get("isDefault")
     ]
+
+
+def _refuse_busy(client: Any, branches: list[dict[str, Any]], alias: str) -> None:
+    """Raise ``PREVIEW_BRANCH_BUSY`` when a job still runs in one of *branches*.
+
+    The Queue search has no branch filter: the active statuses are read one
+    by one and matched on ``branchId`` here, like ``job terminate --branch``.
+    """
+    wanted = {str(b["id"]) for b in branches}
+    if not wanted:
+        return
+    running: list[str] = []
+    for status in sorted(KILLABLE_JOB_STATUSES):
+        jobs = client.list_jobs(status=status, limit=PREVIEW_JOB_LOOKUP_LIMIT)
+        running += [str(j.get("id")) for j in jobs if str(j.get("branchId")) in wanted]
+    running = list(dict.fromkeys(running))
+    if not running:
+        return
+    branch_ids = sorted(int(b) for b in wanted)
+    raise KeboolaApiError(
+        message=(
+            f"The preview branch ({', '.join(map(str, branch_ids))}) still has "
+            f"{len(running)} job(s) running: {', '.join(running)}. kbagent never kills "
+            "them; wait for them to end (or stop them with kbagent job terminate "
+            f"--project {alias} --job-id ID), then run the command again."
+        ),
+        status_code=409,
+        error_code=ErrorCode.PREVIEW_BRANCH_BUSY,
+        retryable=True,
+        details={"branch_id": branch_ids[0], "job_ids": running},
+    )
 
 
 def _copy_tree(source: Path, target: Path) -> None:

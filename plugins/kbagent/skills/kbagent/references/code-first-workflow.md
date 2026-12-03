@@ -645,7 +645,7 @@ Rules and pitfalls:
   together. A job still running then is reported `timeout` (`QUEUE_JOB_TIMEOUT`) and keeps
   running; the jobs after it are `not_started`. While a job runs in the branch, both
   `sync preview` and `sync preview-delete` refuse with `PREVIEW_BRANCH_BUSY` (exit 1,
-  `retryable: true`). Wait, or stop the job with `kbagent job terminate --job-id ID`, then run the
+  `retryable: true`). Wait, or stop the job with `kbagent job terminate --project ALIAS --job-id ID`, then run the
   cleanup workflow again by hand (`workflow_dispatch` with the PR number).
 - **A closed PR waits for its preview.** The preview and the cleanup share one concurrency group
   per PR and never cancel each other, so the branch is not deleted under a running push.
