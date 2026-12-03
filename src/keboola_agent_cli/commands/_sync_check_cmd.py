@@ -161,15 +161,21 @@ def register(app: typer.Typer) -> None:
         with sync_errors(formatter):
             result = service.plan(project, project_root, branch_override=branch)
 
+        def comment() -> str:
+            # Defense in depth (the renderer prints key paths, never values): a
+            # plaintext `#` value of the tree never reaches a PR comment.
+            return mask_secret_values(plan_markdown(result), plaintext_secret_values(project_root))
+
+        if formatter.json_mode and output_format == PlanFormat.MARKDOWN:
+            # One plan run gives CI both the comment and the data (sync pr-labels --file).
+            result["markdown"] = comment()
+
         def render() -> None:
             if output_format == PlanFormat.MARKDOWN:
                 # stdout carries exactly the document (it ends with a newline).
-                # Defense in depth (the renderer prints key paths, never values):
-                # a plaintext `#` value of the tree never reaches a PR comment.
-                text = mask_secret_values(
-                    plan_markdown(result), plaintext_secret_values(project_root)
+                formatter.console.print(
+                    comment(), markup=False, highlight=False, soft_wrap=True, end=""
                 )
-                formatter.console.print(text, markup=False, highlight=False, soft_wrap=True, end="")
             else:
                 print_plan(formatter, result)
 

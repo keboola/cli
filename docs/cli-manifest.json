@@ -4263,6 +4263,19 @@
       ]
     },
     {
+      "path": "sync digest-publish",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "Create or update the pinned 'kbagent weekly digest' issue from a report.\n\nOne issue per sync directory, labelled kbagent-digest and pinned. Its\nbody is replaced by this week's digest; the previous week's body is\nfirst kept as a comment (once). Two runs in one week only replace the\nbody. The digest holds commit authors, merged PRs, configuration\npaths, break-glass writes and failed jobs, so a PUBLIC repository is\nrefused (CONFIG_ERROR) unless --allow-public. Prints a one-line\nsummary (counts and the issue link) for a Slack post. Without a\nsigned-in gh it warns and changes nothing. Writes no Keboola object.",
+      "params": [
+        {"kind": "option", "name": "file", "opts": ["--file"], "type": "path", "required": true, "default": null, "help": "The output of 'kbagent --json sync report --project ALIAS --days 7 --format markdown'; '-' reads stdin"},
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/)"},
+        {"kind": "option", "name": "allow_public", "opts": ["--allow-public"], "type": "boolean", "is_flag": true, "default": false, "help": "Publish also when the repository is public (the digest names people, configurations and failed jobs)"},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Find the issue and say what would change; change nothing"}
+      ]
+    },
+    {
       "path": "sync doctor",
       "kind": "command",
       "hidden": false,
@@ -4329,6 +4342,24 @@
       ]
     },
     {
+      "path": "sync owners",
+      "kind": "group",
+      "hidden": false,
+      "help": "Ownership as code: OWNERS.yml of a sync tree"
+    },
+    {
+      "path": "sync owners generate-codeowners",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "Write the GitHub CODEOWNERS block of this sync tree from its OWNERS.yml.\n\nWrites one block between '# BEGIN kbagent owners: DIR' and '# END\nkbagent owners: DIR' in the CODEOWNERS file GitHub reads (.github/,\nthe repository root or docs/; .github/CODEOWNERS when there is none).\nEvery line outside the block is kept; the block stays after every\nhand-written line, so its rules win (a hand-written line it overrides is\na CODEOWNERS_OVERRIDES_MANUAL warning). A component rule is written as\nthe directories of that component's configurations; meta_owners own\nOWNERS.yml, CODEOWNERS and the kbagent-*.yml workflows. --check exits 1\nwhen the file is out of date. Writes no Keboola object.",
+      "params": [
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/)"},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Show the CODEOWNERS lines; write nothing"},
+        {"kind": "option", "name": "check", "opts": ["--check"], "type": "boolean", "is_flag": true, "default": false, "help": "Write nothing; exit 1 when CODEOWNERS differs from what OWNERS.yml generates (CI)"}
+      ]
+    },
+    {
       "path": "sync plan",
       "kind": "command",
       "hidden": false,
@@ -4339,6 +4370,20 @@
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Project root directory (must contain .keboola/)"},
         {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Dev branch ID: check that branch's tree. Overrides the manifest / 'branch use' active branch for this invocation"},
         {"kind": "option", "name": "output_format", "opts": ["--format"], "type": "choice", "choices": ["text", "markdown"], "default": "text", "help": "text (default) or markdown: a pull-request comment that starts with the line '<!-- kbagent-sync-plan -->'. --json returns the same data structured"}
+      ]
+    },
+    {
+      "path": "sync pr-labels",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "Label a pull request from its plan: kbagent-change, risk:*, area:*.\n\nReads the plan from --file (the check workflow's own 'sync plan'\nJSON), else computes 'sync plan' for the checked-out tree. Sets with\ngh: kbagent-change (not on a Drift PR), risk:write or risk:destructive\n(a delete, also one a plain push holds back), and area:<component\ntype> for every type the plan or the PR's files touch. Removes risk:*\nand area:* labels that no longer apply; creates missing labels.\nWithout a signed-in gh it warns and changes nothing. Writes no Keboola\nobject.",
+      "params": [
+        {"kind": "option", "name": "pr", "opts": ["--pr"], "type": "integer", "required": true, "default": null, "help": "Pull request number"},
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/)"},
+        {"kind": "option", "name": "plan_file", "opts": ["--file"], "type": "path", "default": null, "help": "The output of 'kbagent --json sync plan' ('-' = stdin; no Keboola call, no --project)"},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Compute the labels; change nothing on GitHub"}
       ]
     },
     {

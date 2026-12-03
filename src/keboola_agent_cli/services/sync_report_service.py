@@ -35,6 +35,7 @@ from ..sync.branch_scope import branch_tree_path, entry_tree, promoted_from
 from ..sync.code_extraction import DESCRIPTION_FILENAME
 from ..sync.coverage import COVERAGE_LINE
 from ..sync.manifest import Manifest, ManifestNaming, load_manifest
+from ._sync_owners import report_ownership
 from ._sync_project_guard import load_project_manifest
 from ._sync_report_sources import (
     GH_PR_LIMIT,
@@ -219,6 +220,10 @@ class SyncReportService(BaseService):
                     "failed jobs and flows without a schedule or trigger were not checked.",
                 }
             )
+        # Per team / service, and flows no OWNERS.yml rule owns (W25).
+        report["ownership"] = report_ownership(
+            root, manifest, report, [flow.identity() for flow in flows], warnings
+        )
         report["warnings"] = warnings
         report["errors"] = errors
         return report

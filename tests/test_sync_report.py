@@ -719,3 +719,54 @@ class TestCli:
         assert "Failed: 1 of 2 Keboola report sections. 1 Keboola report section(s) read." in (
             " ".join(result.stdout.split())
         )
+
+
+class TestOwnership:
+    """W25: OWNERS.yml groups the report per team and splits unowned production."""
+
+    def _owners(self, repo: Path) -> None:
+        (repo / "OWNERS.yml").write_text(
+            "version: 1\n"
+            "rules:\n"
+            "  - path: extractor\n"
+            "    team: ingest\n"
+            "    service: CRM\n"
+            "  - path: other/keboola.flow/flow-b\n"
+            "    team: platform\n",
+            encoding="utf-8",
+        )
+
+    def test_without_owners_file_nothing_is_called_ownerless(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+        assert report["ownership"]["checked"] is False
+        assert report["unowned"]["owners_checked"] is False
+        assert report["unowned"]["ownerless_flows"] == []
+        text = render_markdown(report)
+        assert "Flows without an owner (no OWNERS.yml rule): not checked" in text
+        assert "## Teams and services" in text
+
+    def test_per_team_section_and_split_unowned(self, repo: Path, tmp_path: Path) -> None:
+        self._owners(repo)
+        report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+        teams = {row["team"]: row for row in report["ownership"]["teams"]}
+        # The extractor (201, 2 commits) belongs to ingest; flow C (103) to nobody.
+        assert teams["ingest"]["config_commits"] == 2
+        assert teams[""]["config_commits"] == 1
+        unowned = report["unowned"]
+        # Flow A lives under extractor/ (ingest), flow B has its own rule.
+        assert [f["config_id"] for f in unowned["ownerless_flows"]] == ["103"]
+        # The trigger check is unchanged and reported apart.
+        assert [f["config_id"] for f in unowned["untriggered_flows"]] == ["101"]
+        text = render_markdown(report)
+        assert "Flows without an owner (no OWNERS.yml rule): Flow C v2 (103)." in text
+        assert "Flows without a trigger (no schedule, no table trigger): Flow A (101)" in text
+        assert "| ingest | CRM | 2 | 0 |" in text
+
+    def test_invalid_owners_file_is_a_warning(self, repo: Path, tmp_path: Path) -> None:
+        (repo / "OWNERS.yml").write_text("rules: 3\n", encoding="utf-8")
+        report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+        assert "OWNERS_FILE_INVALID" in {w["code"] for w in report["warnings"]}
+        assert report["ownership"]["checked"] is False
+        assert report["errors"] == []

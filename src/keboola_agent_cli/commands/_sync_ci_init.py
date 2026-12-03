@@ -158,6 +158,10 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         f"{s['optional_push_secret']} runs it without approval"
     )
     formatter.console.print(
+        f"  - weekly digest (optional Slack): set the secret {s['optional_slack_secret']} "
+        "to post a summary; the pinned issue 'kbagent weekly digest' is updated either way"
+    )
+    formatter.console.print(
         f"  - optional PR preview (off until variable {s['preview_variable']}=1; a reviewer "
         f"adds the label {s['preview_label']} to preview a PR). It runs the PR's code with a "
         "WRITE token, so before you turn it on, REQUIRED: environment "

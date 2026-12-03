@@ -5238,6 +5238,48 @@ class TestE2ESyncWorkflow:
         # The temp repo has no GitHub remote, so gh degrades to a warning.
         assert "GH_UNAVAILABLE" in {w["code"] for w in data.get("warnings", [])}
 
+    def test_sync_owners_labels_and_digest(self) -> None:
+        """OWNERS.yml, CODEOWNERS, PR labels and the digest issue (#1065, W21/W25)."""
+        directory = str(self.project_dir)
+        _step(1, "sync pull + OWNERS.yml")
+        self._run_ok("sync", "pull", "--project", self.alias, "--directory", directory)
+        (self.project_dir / "OWNERS.yml").write_text(
+            'version: 1\nrules:\n  - path: "**"\n    team: data\n    github: ["@acme/data"]\n',
+            encoding="utf-8",
+        )
+
+        _step(2, "sync owners generate-codeowners")
+        data = self._run_ok(
+            "sync", "owners", "generate-codeowners", "--directory", directory, "--dry-run"
+        )["data"]
+        assert data["status"] == "would_change"
+        assert not (self.project_dir / ".github" / "CODEOWNERS").exists()
+        data = self._run_ok("sync", "owners", "generate-codeowners", "--directory", directory)
+        assert data["data"]["status"] == "written"
+        assert "@acme/data" in (self.project_dir / ".github" / "CODEOWNERS").read_text()
+
+        _step(3, "sync plan carries ownership")
+        plan = self._run_ok("sync", "plan", "--project", self.alias, "--directory", directory)
+        assert plan["data"]["ownership"]["checked"] is True
+
+        _step(4, "pr-labels and digest-publish degrade without a GitHub remote")
+        labels = self._run_ok(
+            "sync", "pr-labels", "--pr", "1", "--project", self.alias,
+            "--directory", directory, "--dry-run",
+        )  # fmt: skip
+        assert labels["data"]["applied"] is False
+        report = self._run(
+            "sync", "report", "--project", self.alias, "--directory", directory,
+            "--format", "markdown",
+        )  # fmt: skip
+        report_file = self.project_dir.parent / "report.json"
+        report_file.write_text(report.stdout, encoding="utf-8")
+        digest = self._run_ok(
+            "sync", "digest-publish", "--file", str(report_file), "--directory", directory
+        )
+        assert digest["data"]["published"] is False
+        assert "GH_UNAVAILABLE" in {w["code"] for w in digest.get("warnings", [])}
+
     def test_sync_gitops_marker(self) -> None:
         """sync init --gitops writes the project marker, --no-gitops removes it (#1065 W17)."""
         directory = str(self.project_dir)
@@ -5278,7 +5320,7 @@ class TestE2ESyncWorkflow:
             "--dry-run",
         )["data"]
         assert {f["status"] for f in data["files"]} == {"would_create"}
-        assert len(data["files"]) == 5
+        assert len(data["files"]) == 8
         assert not (self.project_dir / ".github").exists()
 
         _step(3, "sync ci-init writes both workflows")

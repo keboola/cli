@@ -879,3 +879,15 @@ class TestMarkerShape:
         check = _checks(_service(store, FakeGh(), client).run(repo, alias="demo"))["project_marker"]
         assert check["status"] == "warn"
         assert "boom" in check["message"]
+
+
+class TestEveryWorkflow:
+    @pytest.mark.parametrize("template", WORKFLOWS, ids=lambda t: t.filename)
+    def test_each_workflow_ci_init_writes_is_checked(
+        self, repo: Path, store: ConfigStore, template: Any
+    ) -> None:
+        _workflows(repo)
+        (repo / template.path).unlink()
+        check = _checks(_service(store, FakeGh()).run(repo))["workflows"]
+        assert check["status"] == "fail"
+        assert template.filename in check["message"]

@@ -1463,3 +1463,57 @@ class TestPlanNeverCarriesASecretValue:
             cli = runner.invoke(app, ["sync", "plan", "-d", str(tree.root), "--format", "markdown"])
         assert "echo ***" in cli.stdout
         assert SECRET_VALUE not in cli.stdout
+
+
+_OWNERS_YML = (
+    "version: 1\n"
+    "rules:\n"
+    "  - path: extractor\n"
+    "    team: ingest\n"
+    "  - component: keboola.flow\n"
+    "    team: platform\n"
+)
+
+
+class TestPlanOwnership:
+    """W25 review (#1077): rows are owned like their configuration; held-back deletes count."""
+
+    def test_held_back_delete_reports_cross_team_impact(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        (tree.root / "OWNERS.yml").write_text(_OWNERS_YML, encoding="utf-8")
+        cfg_dir = tree.config_file("cfg-1").parent
+        for path in sorted(cfg_dir.rglob("*"), reverse=True):
+            path.unlink() if path.is_file() else path.rmdir()
+        cfg_dir.rmdir()
+
+        result = tree.checker().plan("prod", tree.root)
+
+        (held,) = result["skipped_deletions"]
+        assert held["owner"]["team"] == "ingest"
+        assert [(c["flow_team"], c["config_team"]) for c in result["ownership"]["cross_team"]] == [
+            ("platform", "ingest")
+        ]
+
+    def test_row_change_is_owned_by_its_configuration(self, tmp_path: Path) -> None:
+        components = _components()
+        components[0]["configurations"][0]["rows"] = [
+            {
+                "id": "row-1",
+                "name": "Users",
+                "description": "",
+                "configuration": {"parameters": {"table": "users"}},
+            }
+        ]
+        tree = Tree(tmp_path, components)
+        (tree.root / "OWNERS.yml").write_text(_OWNERS_YML, encoding="utf-8")
+        row_file = next(tree.config_file("cfg-1").parent.glob("rows/*/_config.yml"))
+        data = yaml.safe_load(row_file.read_text(encoding="utf-8"))
+        data["parameters"]["table"] = "customers"
+        row_file.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+        result = tree.checker().plan("prod", tree.root)
+
+        (change,) = result["changes"]
+        assert change.get("is_row") is True
+        assert change["owner"]["team"] == "ingest"
+        assert [c["config_team"] for c in result["ownership"]["cross_team"]] == ["ingest"]

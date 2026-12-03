@@ -7,6 +7,8 @@ from typing import Any
 
 from rich.markup import escape
 
+from ._sync_owners_render import ownership_markdown, print_ownership
+
 # The first line of `sync plan --format markdown`: CI finds its own earlier
 # comment by it and updates that comment instead of adding a new one.
 PLAN_MARKER = "<!-- kbagent-sync-plan -->"
@@ -172,6 +174,7 @@ def print_plan(formatter: Any, result: dict[str, Any]) -> None:
         out.print(f"\nImpact ({IMPACT_NOTE}):", markup=False)
         for line in impact:
             out.print(f"  {line}", markup=False)
+    print_ownership(out, result, change_label)
     for warning in result.get("warnings", []):
         formatter.warning(escape(warning["message"]), code=warning.get("code", "WARNING"))
     for error in result.get("errors", []):
@@ -224,6 +227,7 @@ def plan_markdown(result: dict[str, Any]) -> str:
     if impact:
         lines += ["#### Impact", "", f"_{IMPACT_NOTE.capitalize()}._", ""]
         lines += [f"- {_cell(line)}" for line in impact] + [""]
+    lines += ownership_markdown(result, change_label, _cell, _code)
     sections = (
         ("Creates push would refuse (see the errors)", result.get("refused_creates", [])),
         ("Deletions held back (need `sync push --force`)", result["skipped_deletions"]),
