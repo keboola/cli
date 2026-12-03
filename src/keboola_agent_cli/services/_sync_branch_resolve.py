@@ -78,3 +78,36 @@ def resolve_sync_branch_id(
     # Non git-branching: use active_branch_id or manifest fallback
     fallback = manifest.branches[0].id if manifest.branches else None
     return resolve_branch(config_store, alias, None, manifest_branch_id=fallback)
+
+
+UNLINKED_PRODUCTION_CODE = "UNLINKED_BRANCH_PRODUCTION"
+
+
+def unlinked_production_note(
+    manifest: Manifest, project_root: Path, branch_override: int | None = None
+) -> str:
+    """Why ``sync plan`` / ``validate`` read production, when ``unlinked_production`` decided it.
+
+    Empty unless the tree is code-first with git-branching, no ``--branch`` was
+    given, and the current git branch is neither the base branch, a change
+    branch nor in ``branch-mapping.json``: exactly the case that used to be
+    "not linked to a Keboola branch". The text goes into the result
+    (``chosen_by`` / a warning) so the user sees the assumption.
+    """
+    from ..sync.branch_mapping import load_branch_mapping
+    from ..sync.code_first import is_change_branch
+    from ..sync.git_utils import get_current_branch
+
+    if branch_override is not None or not manifest.gitops or not manifest.git_branching.enabled:
+        return ""
+    git_branch = get_current_branch(project_root)
+    if not git_branch or git_branch == manifest.git_branching.default_branch:
+        return ""
+    if is_change_branch(manifest, project_root, git_branch):
+        return ""
+    try:
+        if load_branch_mapping(project_root).get(git_branch) is not None:
+            return ""
+    except FileNotFoundError:
+        pass
+    return f"unlinked git branch '{git_branch}' in a code-first tree -> production"

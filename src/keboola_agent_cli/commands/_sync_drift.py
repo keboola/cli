@@ -215,11 +215,14 @@ def register(app: typer.Typer) -> None:
             alias=alias,
             configs=(f"{component_id}/{config_id}",) if component_id and config_id else (),
             from_pr=from_pr,
+            dry_run=dry_run,
         )
         with sync_errors(formatter):
             plan = service.plan_reconcile(options)
         for warning in plan.warnings:
-            formatter.warning(escape(warning["message"]), code=warning["code"])
+            # Escaped for Rich only: in --json an escape would leave a backslash.
+            text = warning["message"] if formatter.json_mode else escape(warning["message"])
+            formatter.warning(text, code=warning["code"])
         if dry_run or not plan.ready:
             result = plan.to_dict(dry_run=dry_run)
         else:

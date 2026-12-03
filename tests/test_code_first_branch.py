@@ -145,13 +145,28 @@ def test_sync_plan_on_a_plain_branch_of_a_gitops_tree(tmp_path: Path) -> None:
     result = _checker(tree).plan("prod", tree.root)
     assert result["changes"] == []
     assert tree.client.list_components_with_configs.call_args.kwargs["branch_id"] is None
+    # Review NB-3: the assumption is stated, not silent.
+    warning = next(w for w in result["warnings"] if w["code"] == "UNLINKED_BRANCH_PRODUCTION")
+    assert (
+        "unlinked git branch 'e2e-v5-owners' in a code-first tree -> production"
+        in (warning["message"])
+    )
+
+
+def test_sync_plan_on_the_base_branch_has_no_unlinked_warning(tmp_path: Path) -> None:
+    tree = _plan_tree(tmp_path, gitops=True)
+    git(tree.root, "checkout", "-q", "main")
+    result = _checker(tree).plan("prod", tree.root)
+    assert all(w.get("code") != "UNLINKED_BRANCH_PRODUCTION" for w in result["warnings"])
 
 
 def test_sync_validate_on_a_plain_branch_of_a_gitops_tree(tmp_path: Path) -> None:
     tree = _plan_tree(tmp_path, gitops=True)
     # Without the fix this raises "not linked to a Keboola branch".
     result = _checker(tree).validate(tree.root, alias="prod")
-    assert "summary" in result
+    assert result["tree"]["chosen_by"] == (
+        "project 'prod', unlinked git branch 'e2e-v5-owners' in a code-first tree -> production"
+    )
 
 
 def test_sync_plan_on_a_plain_branch_without_gitops_is_refused(tmp_path: Path) -> None:

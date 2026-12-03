@@ -177,7 +177,9 @@ disagrees with push; unlike `push --dry-run` it needs no write permission.
 
 In a code-first tree `sync plan` and `sync validate` treat a git branch with no dev-branch link
 as production, like a `change create` branch *(since vNEXT)*: a pull request branch made with
-plain git (one that adds `OWNERS.yml`, which a change cannot carry) can be planned. `sync pull` /
+plain git (one that adds `OWNERS.yml`, which a change cannot carry) can be planned. They say so:
+`sync plan` adds a `UNLINKED_BRANCH_PRODUCTION` warning and `sync validate`'s `tree.chosen_by`
+ends with "unlinked git branch 'X' in a code-first tree -> production". `sync pull` /
 `push` / `diff` still refuse such a branch (`CONFIG_ERROR`, "not linked to a Keboola branch"),
 and so do plan and validate in a tree without `gitops: true`.
 
@@ -569,12 +571,15 @@ Accept or reject:
   for the production environment's approval and runs `sync reconcile --from-pr N --yes`, which
   writes the base branch version, read from a fresh `origin/<base>` (never the working tree), back
   over production. When `git fetch` is impossible (the preview checkout keeps no credentials, so a
-  private repository refuses it), reconcile reads the `origin/<base>` that the job's checkout of the
-  base branch just wrote and adds a `BASE_NOT_FETCHED` warning naming the commit *(since vNEXT)*;
-  with no such ref it stays `CONFIG_ERROR`. A failed preview (a refused config) stops it: nothing
+  private repository refuses it), the `--dry-run` preview reads the `origin/<base>` that the job's
+  checkout of the base branch just wrote and adds a `BASE_NOT_FETCHED` warning naming the commit
+  *(since vNEXT)*; with no such ref it stays `CONFIG_ERROR`. A real reconcile (`--yes`) never
+  does that: a failed fetch there is always `CONFIG_ERROR` (the apply job's checkout keeps its
+  token, so it can fetch). A failed preview (a refused config) stops it: nothing
   is written; the job log of step *Preview the rejection* names the status, the error code and
-  message, the warnings and each refused config (one line each, at most 300 characters), and the PR
-  comment names the exit code and error code only *(since vNEXT)*. Fix the cause and re-run the
+  message, the warnings and each refused config (control characters removed, at most 300
+  characters, so a config key from the editable PR body cannot start a `::` workflow command), and
+  the PR comment names the exit code and error code only *(since vNEXT)*. Fix the cause and re-run the
   workflow. `sync reconcile --from-pr` takes only a Drift PR closed without a merge
   AND labelled `kbagent-reject` (else `INVALID_ARGUMENT`), of this repository, on the base branch,
   with a block of this project and sync directory. `sync drift --open-pr` creates the label. kbagent's

@@ -165,6 +165,26 @@ class TestRejectPreviewLog:
         assert "| `c/1` | 8 | 8 | overwrite |" in comment
         assert "- `c/2` refused: SYNC_CONFLICT" in comment
 
+    def test_a_malicious_config_key_cannot_start_a_workflow_command(self, tmp_path: Path) -> None:
+        """Review NB-2: a Drift PR body is editable; its keys reach the log and the comment."""
+        payload = {
+            "status": "ok",
+            "data": {
+                "status": "dry_run",
+                "configs": [{"config": "x/y\n::add-mask::z`|", "remote_version": 8,
+                             "expected_version": 7, "action": "refused"}],
+                "errors": [{"config": "x/y\r\n::error::forged", "error_code": "A\nB",
+                            "message": "m\u0007"}],
+            },
+        }  # fmt: skip
+        result = _run(tmp_path, self.SCRIPT, json.dumps(payload), 1)
+        assert not any(line.startswith("::") for line in result.stdout.splitlines())
+        assert "refused: x/y ::error::forged A B: m " in result.stdout.splitlines()
+        comment = _comment(tmp_path)
+        assert not any(line.startswith("::") for line in comment.splitlines())
+        assert "| `x/y ::add-mask::z__` | 8 | 7 | refused |" in comment
+        assert "- `x/y ::error::forged` refused: A B" in comment
+
     def test_successful_preview_has_the_table(self, tmp_path: Path) -> None:
         payload = {
             "status": "ok",
@@ -210,12 +230,18 @@ class TestApplyPrsWarnings:
 class TestStepsWithoutJq:
     """The same steps, checked where jq is missing (the jq tests above skip there)."""
 
-    def test_reject_preview_logs_with_the_log_filter(self) -> None:
-        from keboola_agent_cli.sync.ci_templates import REJECT_LOG_JQ
+    def test_reject_preview_uses_the_sanitizing_filters(self) -> None:
+        from keboola_agent_cli.sync import ci_templates
 
         script = _step("drift-reject", "Preview the rejection")["run"]
-        assert f"jq -r '{REJECT_LOG_JQ}' \"$RUNNER_TEMP/preview.json\"" in script
-        assert "'" not in REJECT_LOG_JQ  # it sits inside single quotes in the shell
+        for name in ("REJECT_LOG_JQ", "REJECT_TABLE_JQ", "REJECT_REFUSED_JQ"):
+            jq = getattr(ci_templates, name)
+            assert f"jq -r '{jq}' \"$RUNNER_TEMP/preview.json\"" in script
+            assert "'" not in jq  # it sits inside single quotes in the shell
+            # Every printed value goes through `one` (control characters, length).
+            assert 'gsub("[[:cntrl:]]+"' in jq
+        # No other jq call prints a value from the output into the comment.
+        assert script.count("jq -r ") == 4  # log, error code, table, refused list
 
     def test_reject_preview_checks_out_the_base_branch_without_credentials(self) -> None:
         """D3: reconcile falls back to the origin/<base> this checkout writes."""

@@ -1390,9 +1390,10 @@ kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME]
 #   <!-- kbagent-reject-preview -->: config, version now, version the PR was built from, action); job
 #   `apply` (needs preview, in the environment) runs sync reconcile --from-pr N --yes with KBC_TOKEN,
 #   then commits back. A failed preview (a refused config) stops it. preview: job permissions
-#   contents read + pull-requests write, checkout persist-credentials false (reconcile then reads
-#   the origin/<base> the checkout wrote, warning BASE_NOT_FETCHED, when it cannot fetch); the log
-#   gets status, error code + message, warnings and refused configs (one line each, <=300 chars),
+#   contents read + pull-requests write, checkout persist-credentials false (reconcile --dry-run
+#   then reads the origin/<base> the checkout wrote, warning BASE_NOT_FETCHED, when it cannot
+#   fetch; a real reconcile never does, CONFIG_ERROR); the log gets status, error code + message,
+#   warnings and refused configs (control chars removed, <=300 chars, never a `::` line start),
 #   the PR comment the error code only. No workflow-level concurrency (GitHub admits a run into a group before job if: filters, so
 #   a group shared with apply let any PR event replace a waiting apply); the apply job has a
 #   job-level group per PR, kbagent-reject-<project>-<PR>, and relies on If-Match / the version guard
@@ -1668,7 +1669,8 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   `gitops: true` changes no `sync push` default (spec S8): --activate-schedules stays explicit.
 #   In a gitops tree the sync commands resolve a `change create` branch with no dev-branch link to
 #   production (sync/code_first.is_change_branch); other unlinked git branches stay refused, except
-#   by sync plan / sync validate, which treat every unlinked branch of a gitops tree as production.
+#   by sync plan / sync validate, which treat every unlinked branch of a gitops tree as production
+#   and say so (plan warning UNLINKED_BRANCH_PRODUCTION, validate tree.chosen_by).
 #   A governed target the tree does not track is NOT_FOUND (merge the Drift PR / sync pull);
 #   `flow schedule` reads production once and refuses (CHANGE_REFUSED) an untracked schedule.
 #   Version gate lives in gotchas.md.

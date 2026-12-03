@@ -692,10 +692,10 @@ def _receipt_steps() -> str:
 
 
 # `sync receipt prs` warnings (top-level `warnings` of the --json envelope) as
-# job-log lines; each one line (CR/LF -> space), at most 300 characters.
+# job-log lines; control characters (CR/LF too) -> space, at most 300 characters.
 RECEIPT_PRS_WARNINGS_JQ = (
-    r'.warnings // [] | .[] | "warning: \(.code // "?"): '
-    r'\(.message // "" | tostring | gsub("[\r\n]+"; " ") | .[0:300])"'
+    r'def one: tostring | gsub("[[:cntrl:]]+"; " ") | .[0:300]; '
+    r'.warnings // [] | .[] | "warning: \(.code // "?" | one): \(.message // "" | one)"'
 )
 
 
@@ -857,17 +857,32 @@ _REJECTED = (
 )
 
 
-# The reject preview's job log (D4): status, error code + message, warnings and
-# refused configs. kbagent's own messages, one line each (CR/LF -> space), at
-# most 300 characters, every line starting with a plain word (never a `::`
-# workflow command). The PR comment gets only the error code.
-_ONE_LINE = r'(.message // "" | tostring | gsub("[\r\n]+"; " ") | .[0:300])'
-REJECT_LOG_JQ = (
-    r'"status: \(.data.status? // .status // "error")", '
-    rf'(.error // empty | "error: \(.code // "?"): \{_ONE_LINE}"), '
-    rf'(.warnings // [] | .[] | "warning: \(.code // "?"): \{_ONE_LINE}"), '
+# The reject preview's job log (D4) and PR comment. Every value from the
+# reconcile output -- config keys come from the Drift PR body, which anyone with
+# write access can edit -- goes through `one`: control characters (CR/LF too)
+# become a space, at most 300 characters. So each log line starts with its own
+# plain word and never with a `::` workflow command, and a key cannot break out
+# of its comment line. `cell` also replaces the markdown that ends a code span or
+# a table cell (backtick, pipe) with `_`. None of the filters holds a single quote
+# (they sit in single quotes in the shell). The PR comment gets the error code only.
+_JQ_DEFS = (
+    r'def one: tostring | gsub("[[:cntrl:]]+"; " ") | .[0:300]; '
+    r'def cell: one | gsub("[`|]"; "_"); '
+)
+REJECT_LOG_JQ = _JQ_DEFS + (
+    r'"status: \(.data.status? // .status // "error" | one)", '
+    r'(.error // empty | "error: \(.code // "?" | one): \(.message // "" | one)"), '
+    r'(.warnings // [] | .[] | "warning: \(.code // "?" | one): \(.message // "" | one)"), '
     r"((.data.errors // .error.details.errors // [])[]? | "
-    rf'"refused: \(.config // "?") \(.error_code // "?"): \{_ONE_LINE}")'
+    r'"refused: \(.config // "?" | one) \(.error_code // "?" | one): \(.message // "" | one)")'
+)
+REJECT_TABLE_JQ = _JQ_DEFS + (
+    r'.data.configs[]? | "| `\(.config // "?" | cell)` | \(.remote_version // "?" | cell) | '
+    r'\(.expected_version // "?" | cell) | \(.action // "?" | cell) |"'
+)
+REJECT_REFUSED_JQ = _JQ_DEFS + (
+    r"(.data.errors // .error.details.errors // [])[]? | "
+    r'"- `\(.config // "?" | cell)` refused: \(.error_code // "?" | cell)"'
 )
 
 
@@ -904,14 +919,10 @@ def _reject_preview_job(params: CiTemplateParams) -> str:
         "    echo\n"
         '    echo "| Configuration | Version now | Version the PR was built from | Action |"\n'
         '    echo "|---|---|---|---|"\n'
-        "    jq -r '.data.configs[]? | \"| `\\(.config)` | \\(.remote_version) | "
-        '\\(.expected_version) | \\(.action) |"\' "$RUNNER_TEMP/preview.json" '
-        "2>/dev/null || true\n"
+        f"    jq -r '{REJECT_TABLE_JQ}' \"$RUNNER_TEMP/preview.json\" 2>/dev/null || true\n"
         "  fi\n"
         "  echo\n"
-        "  jq -r '(.data.errors // .error.details.errors // [])[]? | "
-        '"- `\\(.config)` refused: \\(.error_code)"\' "$RUNNER_TEMP/preview.json" '
-        "2>/dev/null || true\n"
+        f"  jq -r '{REJECT_REFUSED_JQ}' \"$RUNNER_TEMP/preview.json\" 2>/dev/null || true\n"
         '} > "$RUNNER_TEMP/preview.md"\n'
         'gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/preview.md"\n'
         'exit "$status"\n'

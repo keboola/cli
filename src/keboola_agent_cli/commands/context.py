@@ -2765,7 +2765,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
     What a plain `sync push` would do, read-only: needs no write permission
     (push --dry-run is write-class) and writes nothing (no write, no encrypt
     call). In a gitops tree plan and validate read an unlinked git branch (not
-    only a change branch) as production; pull/push/diff still refuse it. Each change: action create|update, risk write|destructive (the
+    only a change branch) as production (warning UNLINKED_BRANCH_PRODUCTION / chosen_by);
+    pull/push/diff still refuse it. Each change: action create|update, risk write|destructive (the
     permission vocabulary), changes_what_runs for keboola.flow /
     keboola.scheduler. Creates push would refuse are in refused_creates (reason
     in errors[]). impact (scope local_tree) = flows of the tree whose tasks run a
@@ -2839,8 +2840,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
     production still has the PR's base version (else errors[] SYNC_CONFLICT); configs added or
     deleted in Keboola, or with a row deleted there, are refused; rows added there are deleted. Dry-run first and confirm with the user. `sync drift-merge --pr N --pr M` folds
     Drift PRs into the first one (refused when a config has two base versions).
-    reconcile that cannot fetch origin/<base> (CI checkout without credentials) reads the
-    local origin/<base> ref, with warning BASE_NOT_FETCHED; without that ref CONFIG_ERROR.
+    reconcile --dry-run that cannot fetch origin/<base> (CI checkout without credentials)
+    reads the local origin/<base> ref, warning BASE_NOT_FETCHED; a real reconcile: CONFIG_ERROR.
     A Drift PR whose versions a drift run changed loses its approvals (a comment says so).
 
   sync receipt prs / sync receipt finalize / sync recover

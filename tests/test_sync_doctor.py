@@ -238,6 +238,38 @@ class TestSecrets:
         assert len(owner) == 1
         assert checks["variable"]["status"] == "pass"
 
+    def test_a_failed_owner_read_keeps_the_organization_listing(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        """Review NB-4: user_owned() is False when the repo call fails (old path, safe)."""
+        gh = FakeGh()
+        gh.set(f"api repos/{REPO} --jq .owner.type", _done(1, "", "gh: Server Error (HTTP 502)"))
+        gh.set(ORG_SECRETS, _forbidden())
+        checks = _checks(_service(store, gh).run(repo))
+        assert any("organization-secrets" in " ".join(call) for call in gh.calls)
+        assert checks["push_token"]["status"] == "warn"
+        assert "could not be read" in checks["push_token"]["message"]
+        assert "do not apply" not in checks["push_token"]["message"]
+
+    def test_preview_on_a_user_repo_is_known_not_unknown(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        """Review NB-4: no organization secrets exist, so preview-off is a plain pass."""
+        gh = FakeGh()
+        gh.set(f"api repos/{REPO} --jq .owner.type", _done(0, "User"))
+        # What GitHub answers for a user repository; doctor must not even ask.
+        gh.set(ORG_SECRETS, _done(1, "", "gh: Validation Failed (HTTP 422)"))
+        check = _checks(_service(store, gh).run(repo))["preview"]
+        assert check["status"] == "pass"
+        assert "could not be read" not in check["message"]
+        # A repository copy of the preview token still fails there.
+        gh.set(
+            f"secret list -R {REPO} --json name",
+            _done(0, [{"name": "KBC_TOKEN"}, {"name": "KBC_TOKEN_READONLY"},
+                      {"name": "KBC_TOKEN_PREVIEW"}]),
+        )  # fmt: skip
+        assert _checks(_service(store, gh).run(repo))["preview"]["status"] == "fail"
+
     def test_unreadable_org_secrets_name_the_reason_once(
         self, repo: Path, store: ConfigStore
     ) -> None:
