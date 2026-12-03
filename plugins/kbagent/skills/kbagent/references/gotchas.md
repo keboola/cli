@@ -57,6 +57,13 @@ These lists keep `error`, because their entries are not failed items with an err
 - **Removed short flags** (a usage error, exit 2): `-c` (`permissions list --category`, `lineage show --column`), `-r` (`search` and `config search --regex`, `project invite` and `project member-set-role --role`), `-d` on `http post/patch --body`, `permissions set --deny` and `token create --description`, `-f` on `lineage show --format`, `-l` on `search --limit` and `-n` on `changelog` and `kai history --limit` (use `-L`), `-m` on `permissions set --mode`, and `-v` on `changelog --full` (`-v` is the global `--verbose`).
 - **In documents and agent commands, use the long names.** They work on 0.x and 1.x.
 
+## Code-first: merge the open Drift PRs before changing the same objects
+
+*(since vNEXT)* (#1065)
+
+- **Merge every open Drift PR that touches the objects you want to change, then `git checkout main && git pull`, before `change create`.** A Drift PR adds what was created or changed in Keboola outside git. A change started from a tree without it does not know those configs: in the live run a schedule edited from such a tree was planned (and would have been applied) as a CREATE of a second schedule, not an UPDATE of the existing one. Check the open Drift PRs first (label `kbagent-drift`) and read the `sync plan` output: an unexpected CREATE of something that already exists in Keboola means the tree is stale.
+- **After the change PR is open, return to the base branch** (`git checkout main && git pull`): the change command leaves you on the change branch, and the next change or report would read the old tree.
+
 ## `sync ci-init` writes CI workflows; deletions need a separate approved run
 
 *(since vNEXT)* (#1065)

@@ -484,7 +484,7 @@ For detailed response parsing rules and common pitfalls, see [gotchas](reference
 | Encrypting secrets before a config write | [encrypt-workflow](references/encrypt-workflow.md) |
 | **Authorizing an OAuth component** (`config oauth-url`; no browser under `--json`, always echo the URL in a fenced block, verify by the config `version` bump) | [oauth-workflow](references/oauth-workflow.md) |
 | Sync & Git-branching (GitOps) | [sync-workflow](references/sync-workflow.md) |
-| **Code-first mode CI** (`sync ci-init`: PR check with a read-only token + plan comment, apply on merge without deletions, deletions only by a reviewed manual run) | [code-first-workflow](references/code-first-workflow.md) |
+| **Code-first mode** (end-to-end setup: `sync ci-init`, secrets, environment reviewers; the change loop; Drift PRs: merge = accept, close = reject; deletions only by a reviewed manual run) | [code-first-workflow](references/code-first-workflow.md) |
 | Sync row-level internals (manifest v3, hoist, encryption) | [sync-rows-workflow](references/sync-rows-workflow.md) |
 | **GitOps / CI/CD deploy pipeline** (headless `__env__`, `--branch` everywhere, pinned version, reading results, per-version pitfalls and workarounds) | [gitops-cicd-workflow](references/gitops-cicd-workflow.md) |
 | **Promote configs source -> destination project** (from-scratch GitHub Actions pull -> validate -> push pipeline built on `sync`; PR-gated, cross-project dry-run diff) -- a **separate skill**, not a reference doc | [kbagent-promotion-pipeline](../kbagent-promotion-pipeline/SKILL.md) |
