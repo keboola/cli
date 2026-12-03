@@ -551,6 +551,8 @@ class TestCli:
         error = json.loads(result.stdout)["error"]
         assert error["code"] == "CODE_FIRST_PROJECT"
         assert MARKER.repo in error["message"]
+        # #1065 E2E O5: the envelope names the project, like the REST error body.
+        assert error["project"] == "demo"
         client.update_config.assert_not_called()
 
     def test_direct_reason_outside_the_tree_writes_with_break_glass(

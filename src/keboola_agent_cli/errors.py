@@ -278,6 +278,7 @@ class KeboolaApiError(Exception):
         error_code: str | ErrorCode = ErrorCode.UNKNOWN_ERROR,
         retryable: bool = False,
         details: dict | None = None,
+        project: str = "",
     ) -> None:
         super().__init__(message)
         self.message = message
@@ -285,6 +286,9 @@ class KeboolaApiError(Exception):
         self.error_code = error_code
         self.retryable = retryable
         self.details: dict = details if details is not None else {}
+        # The project alias the error is about, for the CLI envelope's `project`
+        # when the command handler does not name one (#1065 E2E O5).
+        self.project = project
 
 
 def request_outcome_unknown(exc: KeboolaApiError) -> bool:

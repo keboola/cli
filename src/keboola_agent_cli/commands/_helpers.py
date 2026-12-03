@@ -622,7 +622,7 @@ def emit_api_error(formatter: OutputFormatter, exc: KeboolaApiError, *, project:
     formatter.error(
         error_code=exc.error_code,
         message=exc.message,
-        project=project,
+        project=project or getattr(exc, "project", "") or "",
         retryable=exc.retryable,
         details=exc.details,
     )

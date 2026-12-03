@@ -46,6 +46,7 @@ def code_first_project_error(
         error_code=ErrorCode.CODE_FIRST_PROJECT,
         retryable=False,
         details={"marker": marker.to_dict(), "operation": command},
+        project=alias,
     )
 
 
