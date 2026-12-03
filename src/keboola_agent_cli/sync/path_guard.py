@@ -1,7 +1,7 @@
 """Containment check for files sync writes outside a config directory.
 
 Shared by the ``storage/`` export (``services/_sync_storage.py``) and the
-``state/`` snapshots (``services/_sync_state.py``, #1065).
+``snapshots/`` snapshots (``services/_sync_snapshots.py``, #1065).
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ def ensure_path_within(base_dir: Path, target: Path, what: str) -> None:
     """Reject a write whose path escapes *base_dir* (defense-in-depth).
 
     Mirrors ``_ensure_within_branch`` for non-config writes (storage metadata,
-    samples, state snapshots), whose path segments can derive from
+    samples, snapshots), whose path segments can derive from
     API-controlled bucket ids / table names (GHSA-833q-c5wv-26r7) or pass
     through a symlink in the tree. Raises ConfigError on escape so a malformed
     or compromised response cannot write outside the sync workspace.

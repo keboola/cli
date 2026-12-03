@@ -1404,12 +1404,13 @@ Sync project configurations with local filesystem
     Show detailed diff between local and remote configurations.
 
   kbagent sync init [--project PROJECT] [--directory PATH] [--git-branching]
-      [--adopt-existing] [--with-workspaces] [--with-state]
+      [--adopt-existing] [--with-workspaces/--no-with-workspaces]
+      [--with-snapshots/--no-with-snapshots]
     Initialize a sync working directory for a Keboola project.
 
   kbagent sync pull [--project PROJECT] [--all-projects] [--directory PATH]
       [--force] [--theirs] [--dry-run] [--job-limit N] [--no-storage]
-      [--no-state] [--no-jobs] [--with-samples] [--sample-limit N]
+      [--no-snapshots] [--no-jobs] [--with-samples] [--sample-limit N]
       [--max-samples N] [--branch N]
     Download configurations from a Keboola project to local files.
 

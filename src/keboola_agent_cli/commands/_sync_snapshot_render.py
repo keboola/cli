@@ -1,8 +1,8 @@
-"""Human output and warnings for the ``state/`` snapshots of a sync tree (#1065).
+"""Human output and warnings for the ``snapshots/`` snapshots of a sync tree (#1065).
 
-``sync pull`` in a ``syncState`` tree writes read-only snapshots of table
+``sync pull`` in a ``syncSnapshots`` tree writes read-only snapshots of table
 triggers, notification subscriptions and tokens; ``sync status`` and
-``sync diff`` list them as not governed. See ``services/_sync_state.py``.
+``sync diff`` list them as not governed. See ``services/_sync_snapshots.py``.
 """
 
 from __future__ import annotations
@@ -12,10 +12,10 @@ from typing import Any
 from rich.markup import escape
 
 
-def emit_state_warnings(formatter: Any, result: dict[str, Any]) -> None:
-    """Move ``state_warnings`` of a pull result to the command's ``warnings[]``.
+def emit_snapshot_warnings(formatter: Any, result: dict[str, Any]) -> None:
+    """Move ``snapshot_warnings`` of a pull result to the command's ``warnings[]``.
 
-    A source that could not be read (``STATE_SNAPSHOT_SKIPPED``) is a warning
+    A source that could not be read (``SNAPSHOT_SKIPPED``) is a warning
     entry with ``file``, ``reason`` and ``error_code`` in ``--json``, and a
     warning line on stderr in human mode. An ``--all-projects`` result emits
     every project's entries, each with a ``project`` field.
@@ -27,7 +27,7 @@ def emit_state_warnings(formatter: Any, result: dict[str, Any]) -> None:
 
 
 def _emit(formatter: Any, result: dict[str, Any], project: str) -> None:
-    for entry in result.pop("state_warnings", None) or []:
+    for entry in result.pop("snapshot_warnings", None) or []:
         extra = {k: v for k, v in entry.items() if k not in ("code", "message")}
         if project:
             extra["project"] = project
@@ -35,12 +35,12 @@ def _emit(formatter: Any, result: dict[str, Any], project: str) -> None:
         formatter.warning(escape(message), code=entry["code"], **extra)
 
 
-def print_state_written(formatter: Any, result: dict[str, Any]) -> None:
+def print_snapshots_written(formatter: Any, result: dict[str, Any]) -> None:
     """One line naming the snapshot files a pull wrote (human mode)."""
-    written = (result.get("state") or {}).get("written") or []
+    written = (result.get("snapshots") or {}).get("written") or []
     if written:
         formatter.console.print(
-            f"  State snapshots (read-only, never pushed): {escape(', '.join(written))}"
+            f"  Snapshots (read-only, never pushed): {escape(', '.join(written))}"
         )
 
 

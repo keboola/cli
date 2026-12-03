@@ -1,22 +1,22 @@
-"""Read-only state snapshots on ``sync pull`` (manifest key ``syncState``, #1065).
+"""Read-only snapshots on ``sync pull`` (manifest key ``syncSnapshots``, #1065).
 
 Table triggers, notification subscriptions and Storage tokens are not
 component configurations, so the sync tree never saw them: a trigger added in
 the UI, a webhook recipient swapped, a token with ``canManageTokens`` minted --
-none of it reached git. With ``"syncState": true`` in the manifest (set by
-``sync init --with-state``) every ``sync pull`` writes one JSON file per kind
-under ``state/`` at the tree root, next to the ``storage/`` export:
+none of it reached git. With ``"syncSnapshots": true`` in the manifest (set by
+``sync init --with-snapshots``) every ``sync pull`` writes one JSON file per kind
+under ``snapshots/`` at the tree root, next to the ``storage/`` export:
 
-- ``state/table-triggers.json`` -- production only: the Storage triggers route
+- ``snapshots/table-triggers.json`` -- production only: the Storage triggers route
   has no branch-scoped variant, so a pull of a dev branch writes the
   production triggers too, and the file says so.
-- ``state/notifications.json`` -- the project's notification subscriptions.
-- ``state/tokens.json`` -- the project's Storage tokens.
+- ``snapshots/notifications.json`` -- the project's notification subscriptions.
+- ``snapshots/tokens.json`` -- the project's Storage tokens.
 
 The files are a snapshot, not a desired state. ``sync push`` never reads
-them, and while the manifest sets ``syncState`` ``sync status`` / ``sync
-diff`` list them as "not governed: read-only snapshot". Their value is the
-git diff between two pulls.
+them; while the manifest sets ``syncSnapshots``, ``sync status`` and
+``sync diff`` list them under ``not_governed`` with status
+``read_only_snapshot``. Their value is the git diff between two pulls.
 
 Each file must be byte-identical when nothing changed, or every pull is a
 commit: items are reduced to an allowlist of fields, the volatile ones
@@ -30,11 +30,11 @@ is stored as scheme + host plus the first 12 hex digits of the SHA-256 of the
 whole URL: a changed URL still shows in the diff, the URL itself never does.
 Email addresses are kept.
 
-A source that fails -- an API error (a token without ``canManageTokens`` gets
-403 on the token listing), a ``ConfigError``, a transport error or a payload
-of an unexpected shape -- leaves its file as it was and becomes a
-``STATE_SNAPSHOT_SKIPPED`` warning naming the file and the reason; the rest
-of the pull continues.
+A source that fails or would be incomplete -- an API error, a ``ConfigError``,
+a transport error, a payload that is not a list, or a token that can list
+only itself (no ``canManageTokens``: the API answers 200 with that one token,
+not 403) -- leaves its file as it was and becomes a ``SNAPSHOT_SKIPPED``
+warning naming the file and the reason; the rest of the pull continues.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from ..constants import STATE_DIR_NAME
+from ..constants import SNAPSHOTS_DIR_NAME
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..sync.manifest import Manifest
 from ..sync.path_guard import ensure_path_within
@@ -65,12 +65,12 @@ NOTIFICATIONS_FILE = "notifications.json"
 TOKENS_FILE = "tokens.json"
 STATE_FILES = (TRIGGERS_FILE, NOTIFICATIONS_FILE, TOKENS_FILE)
 
-STATE_SNAPSHOT_SKIPPED = "STATE_SNAPSHOT_SKIPPED"
-NOT_GOVERNED = "not governed: read-only snapshot"
+SNAPSHOT_SKIPPED = "SNAPSHOT_SKIPPED"
+NOT_GOVERNED = "read_only_snapshot"
 _FINGERPRINT_HEX = 12
 
 _NOTE = (
-    "Read-only snapshot written by `kbagent sync pull` (manifest syncState). "
+    "Read-only snapshot written by `kbagent sync pull` (manifest syncSnapshots). "
     "Not governed by sync: `sync push` never applies it; change these objects "
     "with their own commands or in the Keboola UI."
 )
@@ -202,16 +202,56 @@ class _Source:
     shape: Callable[[dict], dict]
 
 
-def _fetch_triggers(client: KeboolaClient) -> list[Any]:
+def _fetch_triggers(client: KeboolaClient) -> Any:
     return client.list_triggers()
 
 
-def _fetch_subscriptions(client: KeboolaClient) -> list[Any]:
+def _fetch_subscriptions(client: KeboolaClient) -> Any:
     return client.list_project_subscriptions()
 
 
-def _fetch_tokens(client: KeboolaClient) -> list[Any]:
-    return client.list_tokens()
+class _SourceSkipped(Exception):
+    """A source that must not be written, with the reason and error code to report."""
+
+    def __init__(self, reason: str, error_code: ErrorCode) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.error_code = error_code
+
+
+_PARTIAL_TOKENS = (
+    "the token is neither a master token nor has canManageTokens, so the Storage API "
+    "lists only the calling token; a snapshot would show every other token as deleted. "
+    "Pull with a token that can manage tokens"
+)
+
+
+def _can_list_tokens(token: dict[str, Any]) -> bool:
+    return bool(token.get("isMasterToken") or token.get("canManageTokens"))
+
+
+def _fetch_tokens(client: KeboolaClient) -> Any:
+    """The token listing, refused when it can only be partial.
+
+    The Storage API does not answer 403 to a token without
+    ``canManageTokens``: it answers 200 with a list that holds only the
+    calling token. Writing that would read as "every other token deleted",
+    so the acting token is checked first (``tokens/verify``), and a listing
+    of exactly the calling token without the grant is refused as well.
+    """
+    me = client.get_project_info()
+    if not _can_list_tokens(me):
+        raise _SourceSkipped(_PARTIAL_TOKENS, ErrorCode.ACCESS_DENIED)
+    payload = client.list_tokens_payload()
+    if (
+        isinstance(payload, list)
+        and len(payload) == 1
+        and isinstance(payload[0], dict)
+        and str(payload[0].get("id")) == str(me.get("id"))
+        and not _can_list_tokens(payload[0])
+    ):
+        raise _SourceSkipped(_PARTIAL_TOKENS, ErrorCode.ACCESS_DENIED)
+    return payload
 
 
 _SOURCES = (
@@ -222,15 +262,15 @@ _SOURCES = (
 
 
 def _rel(filename: str) -> str:
-    return f"{STATE_DIR_NAME}/{filename}"
+    return f"{SNAPSHOTS_DIR_NAME}/{filename}"
 
 
 @dataclass
-class StateSnapshots:
-    """What one pull fetched for ``state/``, written after the configs.
+class Snapshots:
+    """What one pull fetched for ``snapshots/``, written after the configs.
 
-    ``enabled`` is False when the manifest has no ``syncState``, under
-    ``--no-state`` and on a dry run: then :meth:`write` writes nothing and adds
+    ``enabled`` is False when the manifest has no ``syncSnapshots``, under
+    ``--no-snapshots`` and on a dry run: then :meth:`write` writes nothing and adds
     no key to the pull result, so a tree without the key sees no change.
     """
 
@@ -241,10 +281,10 @@ class StateSnapshots:
     def write(self, project_root: Path) -> dict[str, Any]:
         """Write the changed files; return the keys to add to the pull result.
 
-        Never follows a link: a ``state`` directory or a snapshot file that is
+        Never follows a link: a ``snapshots`` directory or a snapshot file that is
         a symlink (a checkout can carry one) is refused with a
-        ``STATE_SNAPSHOT_SKIPPED`` warning and nothing is written through it.
-        A file is written to a temp file in the real ``state/`` directory and
+        ``SNAPSHOT_SKIPPED`` warning and nothing is written through it.
+        A file is written to a temp file in the real ``snapshots/`` directory and
         moved over the old one with ``os.replace``, so a crash never leaves a
         half-written snapshot.
         """
@@ -261,20 +301,20 @@ class StateSnapshots:
             except (OSError, ConfigError) as exc:
                 self.warnings.append(_skipped(filename, *_failure(exc)))
         result: dict[str, Any] = {
-            "state": {
+            "snapshots": {
                 "written": written,
                 "unchanged": unchanged,
                 "skipped": [w["file"] for w in self.warnings],
             }
         }
         if self.warnings:
-            result["state_warnings"] = self.warnings
+            result["snapshot_warnings"] = self.warnings
         return result
 
 
 def _write_snapshot(project_root: Path, filename: str, data: bytes) -> bool:
     """Write one snapshot unless it is unchanged; ``False`` when nothing was written."""
-    state_dir = project_root / STATE_DIR_NAME
+    state_dir = project_root / SNAPSHOTS_DIR_NAME
     target = state_dir / filename
     for path in (state_dir, target):
         if path.is_symlink():
@@ -302,7 +342,7 @@ def _write_snapshot(project_root: Path, filename: str, data: bytes) -> bool:
 
 def _skipped(filename: str, reason: str, error_code: str) -> dict[str, Any]:
     return {
-        "code": STATE_SNAPSHOT_SKIPPED,
+        "code": SNAPSHOT_SKIPPED,
         "message": f"{_rel(filename)} not refreshed: {reason}",
         "file": _rel(filename),
         "reason": reason,
@@ -318,6 +358,8 @@ def _failure(exc: Exception) -> tuple[str, str]:
     transport error that escaped the client ``CONNECTION_ERROR``, and anything
     else (a payload of an unexpected shape) ``UNKNOWN_ERROR``.
     """
+    if isinstance(exc, _SourceSkipped):
+        return exc.reason, str(exc.error_code)
     if isinstance(exc, KeboolaApiError):
         return exc.message, str(exc.error_code)
     if isinstance(exc, ConfigError):
@@ -327,20 +369,28 @@ def _failure(exc: Exception) -> tuple[str, str]:
     return f"{type(exc).__name__}: {exc}", str(ErrorCode.UNKNOWN_ERROR)
 
 
-def fetch_state_snapshots(client: KeboolaClient, enabled: bool) -> StateSnapshots:
-    """Fetch and render every state source; a failing source is a warning, not an error.
+def fetch_snapshots(client: KeboolaClient, manifest: Manifest, *, skip: bool) -> Snapshots:
+    """Fetch and render every snapshot source; a failing source is a warning, not an error.
 
     Any exception from one source -- the request or the shaping of its
     payload -- skips that file only: the pull and the other sources go on.
+    Nothing is fetched unless the manifest sets ``syncSnapshots`` and *skip*
+    (``--no-snapshots`` or a dry run) is false.
     """
-    snapshots = StateSnapshots(enabled=enabled)
+    enabled = manifest.sync_snapshots and not skip
+    snapshots = Snapshots(enabled=enabled)
     if not enabled:
         return snapshots
     for source in _SOURCES:
         try:
             items = source.fetch(client)
-            listed = items if isinstance(items, list) else []
-            content = render_snapshot(source.kind, listed, source.shape)
+            if not isinstance(items, list):
+                # A wrapped or empty payload must not empty the snapshot.
+                raise _SourceSkipped(
+                    f"unexpected payload: expected a list, got {type(items).__name__}",
+                    ErrorCode.INVALID_FORMAT,
+                )
+            content = render_snapshot(source.kind, items, source.shape)
         except Exception as exc:  # one source never fails the pull (#1065)
             snapshots.warnings.append(_skipped(source.filename, *_failure(exc)))
             continue
@@ -349,17 +399,17 @@ def fetch_state_snapshots(client: KeboolaClient, enabled: bool) -> StateSnapshot
 
 
 def not_governed(project_root: Path, manifest: Manifest) -> list[dict[str, str]]:
-    """The snapshot files of a ``syncState`` tree (``sync status`` / ``sync diff``).
+    """The snapshot files of a ``syncSnapshots`` tree (``sync status`` / ``sync diff``).
 
-    Empty while the manifest does not set ``syncState``: files left from an
+    Empty while the manifest does not set ``syncSnapshots``: files left from an
     earlier opt-in are then just files in the tree, not reported.
     """
-    if not manifest.sync_state:
+    if not manifest.sync_snapshots:
         return []
     return [
         {"path": _rel(name), "status": NOT_GOVERNED}
         for name in STATE_FILES
-        if (project_root / STATE_DIR_NAME / name).is_file()
+        if (project_root / SNAPSHOTS_DIR_NAME / name).is_file()
     ]
 
 

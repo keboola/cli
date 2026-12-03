@@ -27,7 +27,7 @@ from typing import Any
 
 import yaml
 
-from ..constants import CONFIG_FILENAME, KEBOOLA_DIR_NAME, STATE_DIR_NAME
+from ..constants import CONFIG_FILENAME, KEBOOLA_DIR_NAME, SNAPSHOTS_DIR_NAME
 from .dir_lock import LOCK_DIR
 
 # Duplicated here (not imported from sync_service) to avoid a circular import --
@@ -78,7 +78,7 @@ def is_fresh_target(target_dir: Path) -> bool:
 def copy_reference_tree(source_dir: Path, target_dir: Path) -> None:
     """Copy a reference project tree to a fresh target dir (incl. code files).
 
-    The source's lock folder and its ``state/`` snapshots are never copied,
+    The source's lock folder and its ``snapshots/`` snapshots are never copied,
     and the target's own lock (its clone holds it) is never replaced.
 
     Raises:
@@ -95,11 +95,11 @@ def copy_reference_tree(source_dir: Path, target_dir: Path) -> None:
         here = Path(directory).resolve()
         if here == source_keboola:
             return [LOCK_DIR]
-        # The source's ``state/`` snapshots (#1065) describe the SOURCE
+        # The source's ``snapshots/`` snapshots (#1065) describe the SOURCE
         # project's triggers, notifications and tokens; the target's own pull
         # writes its own, so they are never copied.
-        if here == source_root and STATE_DIR_NAME in names:
-            return [STATE_DIR_NAME]
+        if here == source_root and SNAPSHOTS_DIR_NAME in names:
+            return [SNAPSHOTS_DIR_NAME]
         return []
 
     shutil.copytree(source_dir, target_dir, ignore=skip, dirs_exist_ok=True)

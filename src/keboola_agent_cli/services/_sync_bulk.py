@@ -37,7 +37,7 @@ def pull_all(
     sample_limit: int = DEFAULT_SAMPLE_LIMIT,
     max_samples: int = DEFAULT_MAX_SAMPLES,
     theirs: bool = False,
-    no_state: bool = False,
+    no_snapshots: bool = False,
 ) -> dict[str, Any]:
     """Pull all registered projects in parallel.
 
@@ -68,7 +68,7 @@ def pull_all(
                 sample_limit=sample_limit,
                 max_samples=max_samples,
                 theirs=theirs,
-                no_state=no_state,
+                no_snapshots=no_snapshots,
             )
             results[alias] = result
             success_count += 1

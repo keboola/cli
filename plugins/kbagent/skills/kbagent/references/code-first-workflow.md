@@ -18,22 +18,23 @@ never pushed, and a pull request cannot change them:
 | Storage tokens and their grants | Storage API `/v2/storage/tokens` | `kbagent token create / delete / refresh` |
 | Storage buckets and tables | Storage API | `kbagent storage ...` (`storage/` holds a read-only export) |
 
-*(since vNEXT)* To make the first three VISIBLE in git, turn on read-only state
-snapshots for the tree (manifest key `syncState`):
+*(since vNEXT)* To make the first three VISIBLE in git, turn on read-only
+snapshots for the tree (manifest key `syncSnapshots`):
 
 ```bash
-kbagent sync init --project prod --with-state                    # new tree
-kbagent sync init --project prod --adopt-existing --with-state   # existing tree
+kbagent sync init --project prod --with-snapshots                    # new tree
+kbagent sync init --project prod --adopt-existing --with-snapshots   # existing tree
+kbagent sync init --project prod --adopt-existing --no-with-snapshots  # turn it off
 ```
 
-Every `sync pull` then writes `state/table-triggers.json`,
-`state/notifications.json` and `state/tokens.json` at the tree root. Commit
+Every `sync pull` then writes `snapshots/table-triggers.json`,
+`snapshots/notifications.json` and `snapshots/tokens.json` at the tree root. Commit
 them: a change made outside git (a trigger added in the UI, a webhook swapped,
 a token minted with `canManageTokens`) shows up as a diff of these files in the
 next drift pull request. Rules:
 
 - **Read-only.** Editing a file changes nothing in Keboola; `sync push` never
-  reads them. While the manifest sets `syncState`, `sync status` and
+  reads them. While the manifest sets `syncSnapshots`, `sync status` and
   `sync diff` list them under `not_governed` ("not governed: read-only
   snapshot"); after the key is removed, files left behind are not listed.
   Change the object with its own command, then pull.
@@ -50,20 +51,24 @@ next drift pull request. Rules:
 - **Triggers are production only** (the API has no branch-scoped variant): a
   pull of a dev branch writes the production triggers, and the file says
   `"production_only": true`.
-- **A source that fails is skipped, not fatal.** A token without
-  `canManageTokens` gets 403 on the token listing: the pull continues, keeps
-  the old `state/tokens.json` and adds a `STATE_SNAPSHOT_SKIPPED` warning
-  (`file`, `reason`, `error_code`). The same holds for any other failure of
-  one source (a missing notification service: `CONFIG_ERROR`; a connection
-  error: `CONNECTION_ERROR`; a payload of an unexpected shape:
-  `UNKNOWN_ERROR`). With `--all-projects` each entry also carries `project`.
-  Use a token that can list tokens in the drift job, or accept that file
-  staying stale.
-- `sync pull --no-state` skips the snapshots for one run; `--dry-run` never
+- **A partial or failed source is skipped, never written.** A token that
+  is neither a master token nor has `canManageTokens` does NOT get 403: the
+  Storage API answers 200 with a list that holds only that token. kbagent
+  checks the acting token first (`tokens/verify`) and refuses a listing of
+  exactly the calling token without the grant, so `tokens.json` is never
+  rewritten as "every other token deleted". The pull continues, keeps the old
+  file and adds a `SNAPSHOT_SKIPPED` warning (`file`, `reason`, `error_code`
+  `ACCESS_DENIED`). The same holds for a payload that is not a list
+  (`INVALID_FORMAT`), an API error (its own code), a missing notification
+  service (`CONFIG_ERROR`), a connection error (`CONNECTION_ERROR`) and any
+  other failure (`UNKNOWN_ERROR`). With `--all-projects` each entry also
+  carries `project`. Run the drift pull with a token that can manage tokens,
+  or accept that `tokens.json` stays stale.
+- `sync pull --no-snapshots` skips the snapshots for one run; `--dry-run` never
   writes them.
-- **Never written through a link.** A `state/` directory or snapshot file that
-  is a symbolic link is refused with a `STATE_SNAPSHOT_SKIPPED` warning
+- **Never written through a link.** A `snapshots/` directory or snapshot file that
+  is a symbolic link is refused with a `SNAPSHOT_SKIPPED` warning
   (`CONFIG_ERROR`); replace it with a real directory or file. Files are
   written to a temp file and moved into place.
-- **`sync clone` does not copy `state/`.** The snapshots describe the source
+- **`sync clone` does not copy `snapshots/`.** The snapshots describe the source
   project; the target's own pull writes its own.

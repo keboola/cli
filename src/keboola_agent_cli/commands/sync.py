@@ -44,10 +44,10 @@ from ._sync_push_render import (
     push_summary,
     push_total,
 )
-from ._sync_state_render import (
-    emit_state_warnings,
+from ._sync_snapshot_render import (
+    emit_snapshot_warnings,
     print_not_governed,
-    print_state_written,
+    print_snapshots_written,
 )
 
 sync_app = typer.Typer(help="Sync project configurations with local filesystem")
@@ -134,14 +134,18 @@ def sync_init(
         "instead of failing. Validates the manifest's project_id against the alias "
         "and normalises the file. Idempotent.",
     ),
-    with_workspaces: bool = typer.Option(
-        False, "--with-workspaces", help="Also sync shared SQL workspaces (keboola.sandboxes)."
+    with_workspaces: bool | None = typer.Option(
+        None,
+        "--with-workspaces/--no-with-workspaces",
+        help="Also sync shared SQL workspaces (keboola.sandboxes). Omitted with "
+        "--adopt-existing: keep the manifest's value.",
     ),
-    with_state: bool = typer.Option(
-        False,
-        "--with-state",
+    with_snapshots: bool | None = typer.Option(
+        None,
+        "--with-snapshots/--no-with-snapshots",
         help="Pull also writes read-only snapshots of table triggers, notifications "
-        "and tokens under state/ (never pushed).",
+        "and tokens under snapshots/ (never pushed). Omitted with --adopt-existing: "
+        "keep the manifest's value.",
     ),
 ) -> None:
     """Initialize a sync working directory for a Keboola project.
@@ -155,13 +159,15 @@ def sync_init(
 
     Use --with-workspaces to set syncWorkspaces in the manifest: pull, diff,
     push and clone then also handle shared SQL workspaces. With --adopt-existing
-    it turns the key on in an existing manifest.
+    it turns the key on in an existing manifest, --no-with-workspaces turns it
+    off, and leaving both out keeps it.
 
-    Use --with-state to set syncState in the manifest: every pull then writes
-    read-only JSON snapshots of table triggers (production only), notification
-    subscriptions and Storage tokens under state/, so a change made outside git
-    shows up as a git diff. Push never applies them. With --adopt-existing it
-    turns the key on in an existing manifest.
+    Use --with-snapshots to set syncSnapshots in the manifest: every pull
+    then writes read-only JSON snapshots of table triggers (production only),
+    notification subscriptions and Storage tokens under snapshots/, so a
+    change made outside git shows up as a git diff. Push never applies them.
+    With --adopt-existing, --with-snapshots / --no-with-snapshots turn the key
+    on or off; leaving both out keeps it.
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "sync_service")
@@ -174,7 +180,7 @@ def sync_init(
             git_branching=git_branching,
             adopt_existing=adopt_existing,
             sync_workspaces=with_workspaces,
-            sync_state=with_state,
+            sync_snapshots=with_snapshots,
         )
     except ConfigError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
@@ -205,8 +211,8 @@ def sync_init(
             formatter.console.print(
                 f"  Git-branching: enabled (default branch: {result['default_branch']})"
             )
-        if result.get("sync_state"):
-            formatter.console.print("  State snapshots: enabled (state/, read-only)")
+        if result.get("sync_snapshots"):
+            formatter.console.print("  Snapshots: enabled (state/, read-only)")
         for f in result["files_created"]:
             formatter.console.print(f"  Created: {f}")
 
@@ -231,9 +237,9 @@ def _format_pull_result(formatter: Any, result: dict) -> None:
 
     storage = result.get("storage", {})
     jobs_written = result.get("jobs_written", 0)
-    state_written = (result.get("state") or {}).get("written")
+    snapshots_written = (result.get("snapshots") or {}).get("written")
     has_extra = bool(
-        storage.get("buckets") or storage.get("tables") or jobs_written or state_written
+        storage.get("buckets") or storage.get("tables") or jobs_written or snapshots_written
     )
     # Row-only refetches (e.g. `pull --theirs` restoring an edited row file)
     # produce no config-level detail entries but DO write files -- do not
@@ -267,7 +273,7 @@ def _format_pull_result(formatter: Any, result: dict) -> None:
             formatter.console.print(f"  Samples: {storage['samples']} tables")
         if jobs_written:
             formatter.console.print(f"  Jobs: {jobs_written} configs with job history")
-        print_state_written(formatter, result)
+        print_snapshots_written(formatter, result)
 
     if renamed_cfgs:
         formatter.console.print(f"  [magenta]Renamed or moved ({len(renamed_cfgs)}):[/magenta]")
@@ -528,7 +534,7 @@ def _finish_all_projects(
 ) -> None:
     """End an ``--all-projects`` run: per-project lines, then one headline (HO2)."""
     emit_companion_warnings(formatter, data)
-    emit_state_warnings(formatter, data)
+    emit_snapshot_warnings(formatter, data)
     summary = data["summary"]
     finish_items(
         formatter,
@@ -598,10 +604,10 @@ def sync_pull(
         "--no-storage",
         help="Skip downloading storage bucket/table metadata",
     ),
-    no_state: bool = typer.Option(
+    no_snapshots: bool = typer.Option(
         False,
-        "--no-state",
-        help="Skip the state/ snapshots of a syncState tree for this run",
+        "--no-snapshots",
+        help="Skip the snapshots/ files of a syncSnapshots tree for this run",
     ),
     no_jobs: bool = typer.Option(
         False,
@@ -669,7 +675,7 @@ def sync_pull(
                 sample_limit=sample_limit,
                 max_samples=max_samples,
                 theirs=theirs,
-                no_state=no_state,
+                no_snapshots=no_snapshots,
             )
         except ConfigError as exc:
             formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
@@ -697,7 +703,7 @@ def sync_pull(
             max_samples=max_samples,
             branch_override=branch,
             theirs=theirs,
-            no_state=no_state,
+            no_snapshots=no_snapshots,
         )
     except SyncInitError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.INIT_ERROR)
@@ -723,7 +729,7 @@ def sync_pull(
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
     emit_companion_warnings(formatter, result)
-    emit_state_warnings(formatter, result)
+    emit_snapshot_warnings(formatter, result)
     if formatter.json_mode:
         formatter.output(result)
     else:

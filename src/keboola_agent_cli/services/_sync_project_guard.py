@@ -99,8 +99,8 @@ def adopt_existing_manifest(
     alias: str,
     project_root: Path,
     project: Any,
-    sync_workspaces: bool = False,
-    sync_state: bool = False,
+    sync_workspaces: bool | None = None,
+    sync_snapshots: bool | None = None,
 ) -> dict[str, Any]:
     """Validate and normalise an existing manifest written by kbc or kbagent.
 
@@ -126,8 +126,11 @@ def adopt_existing_manifest(
         )
 
     api_host = project.stack_url.replace("https://", "").rstrip("/")
-    existing.sync_workspaces = existing.sync_workspaces or sync_workspaces
-    existing.sync_state = existing.sync_state or sync_state  # on, never off (#1065)
+    # None (flag left out) keeps the manifest's value; True / False set it (spec A7).
+    if sync_workspaces is not None:
+        existing.sync_workspaces = sync_workspaces
+    if sync_snapshots is not None:
+        existing.sync_snapshots = sync_snapshots
     save_manifest(project_root, existing)
 
     return {
@@ -138,7 +141,7 @@ def adopt_existing_manifest(
         "git_branching": existing.git_branching.enabled,
         "default_branch": existing.git_branching.default_branch,
         "sync_workspaces": existing.sync_workspaces,
-        "sync_state": existing.sync_state,
+        "sync_snapshots": existing.sync_snapshots,
         "files_created": [],
     }
 
