@@ -270,7 +270,12 @@ def test_break_glass_follow_up_is_the_first_pr_opened_after_it() -> None:
         {"time": _iso(timedelta(hours=1)), "command": "config update", "reason": "hotfix",
          "user": "Bob <bob@acme.com>", "outcome": "ok"},
     ]}}  # fmt: skip
-    inputs = _inputs(prs=[_pr(1)], report=report, identities={"alice@acme.com": "alice"})
+    inputs = _inputs(
+        prs=[_pr(1)],
+        receipts=[("r.json", _receipt([1]))],
+        report=report,
+        identities={"alice@acme.com": "alice"},
+    )
     changes = model.build_changes(inputs)
     glass = model.break_glass_entries(inputs, changes)
     assert glass[0]["follow_up_pr"] == 1 and glass[0]["login"] == "alice"
@@ -419,7 +424,9 @@ def test_find_trees_takes_code_first_trees_only(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "a")
     make_repo(tmp_path / "b", gitops=False)
     assert find_trees(repo) == [repo]
-    assert find_trees(tmp_path) == [tmp_path / "a"]
+    # make_repo puts the tree in <dir>/repo: one level below tmp_path / "a".
+    assert find_trees(tmp_path / "a") == [repo]
+    assert find_trees(tmp_path / "b") == []  # gitops: false
     assert find_trees(tmp_path / "missing") == []
 
 
