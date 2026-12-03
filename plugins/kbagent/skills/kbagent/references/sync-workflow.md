@@ -910,6 +910,34 @@ sync skips `keboola.sandboxes` exactly as before.
   `keboola.sandboxes`: it logs a warning for each workspace entry in the
   manifest and skips it.
 
+## Snapshots of triggers, notifications, tokens (read-only)
+
+*(since vNEXT)* Table triggers, notification subscriptions and Storage tokens
+are not configurations, so sync never pushes them. With the manifest key
+`syncSnapshots` (`sync init --with-snapshots`, or `--adopt-existing --with-snapshots` for
+an existing tree; `--no-with-snapshots` turns it off) every `sync pull` writes read-only JSON snapshots of them to
+`snapshots/table-triggers.json`, `snapshots/notifications.json` and `snapshots/tokens.json`
+at the tree root, next to `storage/`. Without the key nothing changes.
+
+- Push never applies them; while `syncSnapshots` is on, `sync status` /
+  `sync diff` list them under `not_governed` (`summary.not_governed` in diff).
+- No token value, no webhook URL (scheme + host + `url_sha256` fingerprint
+  instead); emails stay.
+- Byte-stable: volatile fields (`lastRun`, `lastUsed*`, `isExpired`) are left
+  out and an unchanged file is not rewritten (`snapshots.unchanged` in the pull
+  result, `snapshots.written` for the changed ones).
+- Triggers are production only (`"production_only": true`), also in a
+  dev-branch pull.
+- A failing or partial source (a token without `canManageTokens`, which the API answers
+  with only itself, not 403; a connection error; a payload that is not a list) keeps its
+  old file and is a
+  `SNAPSHOT_SKIPPED` warning (`file`, `reason`, `error_code`) in the
+  `--json` envelope's `warnings[]`; the pull still exits 0. `--no-snapshots` skips
+  the snapshots for one run.
+
+Full rules and the code-first context: `code-first-workflow.md` > "What git
+does not govern".
+
 ## `sync pull --force` is conflict-aware (since 0.53.0)
 
 `--force` no longer blindly overwrites locally-modified configs. It branches on
