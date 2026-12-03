@@ -182,11 +182,23 @@ def _run_recorded(
     receipt["errors"] = errors
     after_versions = _versions(client, branch_id, receipt)
     receipt["skipped_deletions"] = len(result.get("skipped_deletions") or [])
+    # A push with nothing to apply leaves no receipt file (#1065 E2E O1): the
+    # file is what the apply workflow commits back, and a no-op apply must
+    # not add a state commit. The record in Keboola is still closed as `ok`.
+    noop = result.get("status") == "no_changes" and not unapplied
     path = _close(
-        client, receipt, root, before, branch_id, result, (before_versions, after_versions)
+        client,
+        receipt,
+        root,
+        before,
+        branch_id,
+        result,
+        (before_versions, after_versions),
+        keep_file=not noop,
     )
     result["receipt"] = {
         "path": str(path.relative_to(root).as_posix()) if path else None,
+        "file_written": path is not None,
         "status": receipt["status"],
         "source_sha": sha,
         "included_prs": receipt["included_prs"],
@@ -203,8 +215,13 @@ def _close(
     branch_id: int | None,
     result: dict[str, Any] | None = None,
     versions: tuple[dict[str, int], dict[str, int]] | None = None,
+    keep_file: bool = True,
 ) -> Path | None:
-    """Record the outcome in the file and in Keboola; a failure here never hides the push's."""
+    """Record the outcome in the file and in Keboola; a failure here never hides the push's.
+
+    With *keep_file* false (a no-op apply) the ``started`` file is removed
+    instead, unless the push created something after all.
+    """
     receipt["finished_at"] = receipts.utc_now().isoformat()
     try:
         after = load_manifest(root)
@@ -222,10 +239,18 @@ def _close(
             receipt["unknown_creates"] = lost
             receipt["unknown_outcome"] = True
     path: Path | None = None
-    try:
-        path = receipts.write_receipt(root, receipt)
-    except (OSError, ValueError) as exc:
-        logger.warning("The apply receipt could not be written: %s", exc)
+    if not keep_file and not receipt["created"]:
+        started = receipts.receipts_dir(root) / str(receipt["receipt"])
+        try:
+            if started.is_file() and not started.is_symlink():
+                started.unlink()
+        except OSError as exc:
+            logger.warning("The no-op apply receipt could not be removed: %s", exc)
+    else:
+        try:
+            path = receipts.write_receipt(root, receipt)
+        except (OSError, ValueError) as exc:
+            logger.warning("The apply receipt could not be written: %s", exc)
     try:
         write_record(client, compact_record(receipt))
     except Exception as exc:

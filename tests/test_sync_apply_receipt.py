@@ -238,6 +238,27 @@ class TestReceipt:
         # The tree tracks what it created: the next push is not held back.
         assert recovery_need(record, load_manifest(root), None) is None
 
+    def test_no_op_apply_leaves_no_receipt_file(self, tmp_path: Path) -> None:
+        """#1065 E2E O1: a push with nothing to apply adds no file, so no state commit."""
+        root = _tree(tmp_path / "kbc")
+        client = FakeClient()
+        noop = {"status": "no_changes", "created": 0, "updated": 0, "deleted": 0, "errors": []}
+        run, _ = _push(root, result=noop)
+        result = push_with_receipt(_svc(client), run, _request(root))
+        assert result["receipt"]["path"] is None
+        assert result["receipt"]["file_written"] is False
+        assert receipts.list_receipts(root) == []
+        # Keboola's record is still closed, so the next push is not held back.
+        assert [w["status"] for w in client.writes] == ["started", "ok"]
+
+    def test_no_op_with_errors_keeps_its_receipt(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path / "kbc")
+        failed = {"status": "no_changes", "errors": [{"error_code": "SYNC_LOCAL_FILE_INVALID"}]}
+        run, _ = _push(root, result=failed)
+        result = push_with_receipt(_svc(FakeClient()), run, _request(root))
+        assert result["receipt"]["file_written"] is True
+        assert [d["status"] for _p, d in receipts.list_receipts(root)] == ["partial"]
+
     def test_partial_failure_records_errors_and_marks_conflicts(self, tmp_path: Path) -> None:
         root = _tree(tmp_path / "kbc")
         client = FakeClient(
