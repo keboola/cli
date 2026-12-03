@@ -583,7 +583,8 @@ class TestCiInitService:
         result = ci_init(_sync_tree(repo / "proj"), kbagent_version="1.4.0", plan_comment=False)
         assert result.plan_comment is False
         check = yaml.safe_load((repo / ".github/workflows/kbagent-check.yml").read_text())
-        assert check["permissions"] == {"contents": "read"}
+        # pull-requests: read -- validate and plan list the open Drift PRs (W15).
+        assert check["permissions"] == {"contents": "read", "pull-requests": "read"}
 
     def test_differing_files_are_refused_and_nothing_is_written(self, repo: Path) -> None:
         tree = _sync_tree(repo / "proj")
