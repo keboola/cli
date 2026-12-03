@@ -20,7 +20,14 @@ from ..config_store import ConfigStore
 from ..effective_branch import resolve_branch
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..services.transformation_service import TransformationService
-from ._code_first import DIRECT_HELP, REASON_HELP, direct_reason, report_code_first
+from ._code_first import (
+    DIRECT_HELP,
+    REASON_CALLBACK,
+    REASON_FILE_HELP,
+    REASON_HELP,
+    direct_reason,
+    report_code_first,
+)
 from ._helpers import (
     RefuseAtFile,
     check_cli_permission,
@@ -329,7 +336,10 @@ def transformation_edit(
         help="Apply ops locally and print the resulting tree without writing",
     ),
     direct: bool = typer.Option(False, "--direct", help=DIRECT_HELP),
-    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP),
+    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP, callback=REASON_CALLBACK),
+    reason_file: Path | None = typer.Option(
+        None, "--reason-file", help=REASON_FILE_HELP, allow_dash=True
+    ),
 ) -> None:
     """Edit a SQL transformation's blocks/codes with positional operations.
 
@@ -394,7 +404,7 @@ def transformation_edit(
             storage=storage_payload,
             branch_id=branch_id,
             dry_run=dry_run,
-            direct_reason=direct_reason(ctx, "transformation.edit", direct, reason),
+            direct_reason=direct_reason(ctx, "transformation.edit", direct, reason, reason_file),
         )
     except ValueError as exc:
         formatter.error(message=str(exc), error_code=ErrorCode.VALIDATION_ERROR)

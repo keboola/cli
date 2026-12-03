@@ -35,7 +35,14 @@ from ._all_projects import (
     fanout_projects,
     finish_fanout,
 )
-from ._code_first import DIRECT_HELP, REASON_HELP, direct_reason, report_code_first
+from ._code_first import (
+    DIRECT_HELP,
+    REASON_CALLBACK,
+    REASON_FILE_HELP,
+    REASON_HELP,
+    direct_reason,
+    report_code_first,
+)
 from ._config_variables_render import (
     format_variables_clear,
     format_variables_dry_run,
@@ -667,7 +674,10 @@ def config_update(
         help="Allow write even if secret encryption fails (DANGEROUS: secrets stored as plaintext)",
     ),
     direct: bool = typer.Option(False, "--direct", help=DIRECT_HELP),
-    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP),
+    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP, callback=REASON_CALLBACK),
+    reason_file: Path | None = typer.Option(
+        None, "--reason-file", help=REASON_FILE_HELP, allow_dash=True
+    ),
 ) -> None:
     """Update a configuration's metadata and/or content.
 
@@ -750,7 +760,7 @@ def config_update(
             change_description=change_description,
             branch_id=branch,
             allow_plaintext_fallback=allow_plaintext,
-            direct_reason=direct_reason(ctx, "config.update", direct, reason),
+            direct_reason=direct_reason(ctx, "config.update", direct, reason, reason_file),
         )
     except (ConfigError, KeboolaApiError) as exc:
         _handle_config_service_error(formatter, exc)

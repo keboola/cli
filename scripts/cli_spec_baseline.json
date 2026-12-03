@@ -495,12 +495,6 @@
       "commands/data_app.py:_read_pat_from_env os.environ.get": "the variable name is the value of the user option --git-pat-env; a name the user chooses cannot be registered",
       "server/routers/data_apps.py:_resolve_git_pat os.environ.get": "the variable name is the value of the git_pat_env request field; a name the caller chooses cannot be registered"
     },
-    "input.content-option-refuses-at-file": {
-      "config update --reason": "a one-line audit note written to .keboola/break-glass.log (whitespace collapsed); no file input exists for it, and @text is kept as typed",
-      "flow schedule --reason": "a one-line audit note written to .keboola/break-glass.log (whitespace collapsed); no file input exists for it, and @text is kept as typed",
-      "flow update --reason": "a one-line audit note written to .keboola/break-glass.log (whitespace collapsed); no file input exists for it, and @text is kept as typed",
-      "transformation edit --reason": "a one-line audit note written to .keboola/break-glass.log (whitespace collapsed); no file input exists for it, and @text is kept as typed"
-    },
     "safety.confirm-via-helper": {
       "commands/_auth_picker.py:run_project_picker": "non-safety question: choose and register local aliases after auth login (S4)",
       "commands/auth.py:_run_post_login_hook": "non-safety question: register the projects of the new session as local aliases (S4)",

@@ -624,7 +624,7 @@ kbagent project member-set-role [--project ALIAS] --email EMAIL --role admin|gue
 kbagent config list [--project NAME | --all-projects] [--component-type TYPE] [--component-id ID] [--branch ID] [--include-rows]
 kbagent config detail [--project NAME] [--project NAME ...] --component-id ID [--config-id ID] [--branch ID] [--with-state]
 kbagent config search --query PATTERN [--project NAME | --all-projects] [--component-type TYPE] [--ignore-case] [--regex] [--branch ID]
-kbagent config update [--project NAME] --component-id ID --config-id ID [--name N] [--description D] [--configuration JSON | --configuration-file PATH] [--set PATH=VALUE ...] [--merge] [--change-description TEXT] [--dry-run] [--branch ID] [--allow-plaintext-on-encrypt-failure] [--direct --reason TEXT]
+kbagent config update [--project NAME] --component-id ID --config-id ID [--name N] [--description D] [--configuration JSON | --configuration-file PATH] [--set PATH=VALUE ...] [--merge] [--change-description TEXT] [--dry-run] [--branch ID] [--allow-plaintext-on-encrypt-failure] [--direct (--reason TEXT | --reason-file PATH)]
 kbagent config set-default-bucket [--project NAME] --component-id ID --config-id ID (--bucket BUCKET_ID | --clear) [--dry-run] [--branch ID]
 # set-default-bucket / state-set (since 1.2.0, spec R6): `status` is "updated" after a write, or
 #   "unchanged" when the value or state already matches (no write, exit 0). The older boolean
@@ -1755,7 +1755,7 @@ kbagent kai history [--project NAME] [--limit N]
 
 kbagent transformation create [--project NAME] --name NAME (--sql 'SELECT ...' | --sql-file PATH) [--created-table NAME ...] [--component-id ID] [--description D] [--branch ID] [--dry-run]
 kbagent transformation show [--project NAME] --config-id ID [--component-id ID] [--branch ID]
-kbagent transformation edit [--project NAME] --config-id ID --change-description TEXT (--op JSON ... | --op-file ops.json) [--storage JSON | --storage-file PATH] [--component-id ID] [--branch ID] [--dry-run] [--direct --reason TEXT]
+kbagent transformation edit [--project NAME] --config-id ID --change-description TEXT (--op JSON ... | --op-file ops.json) [--storage JSON | --storage-file PATH] [--component-id ID] [--branch ID] [--dry-run] [--direct (--reason TEXT | --reason-file PATH)]
 # transformation (0.73.0+): native SQL-transformation editing (port of MCP create/update_sql_transformation, #396).
 #   create: component derived from the project default_backend (snowflake|bigquery; other backends need
 #   --component-id); SQL split one-statement-per-script[] element; single block "Blocks"/code "Code";
@@ -1784,12 +1784,12 @@ kbagent flow schema [--full [--project NAME]]
 kbagent flow examples [--component-id keboola.flow|keboola.orchestrator]
 kbagent flow validate (--definition YAML | --definition-file PATH) [--project NAME]
 kbagent flow new [--project NAME] --name NAME [--description D] [--definition YAML | --definition-file PATH] [--branch ID]
-kbagent flow update [--project NAME] --flow-id ID [--name N] [--description D] [--definition YAML | --definition-file PATH] [--branch ID] [--direct --reason TEXT]
+kbagent flow update [--project NAME] --flow-id ID [--name N] [--description D] [--definition YAML | --definition-file PATH] [--branch ID] [--direct (--reason TEXT | --reason-file PATH)]
 kbagent flow delete [--project NAME] --flow-id ID [--branch ID] [--yes]
 # flow delete: the same locate-first soft delete as `config delete` -- a flow already in the trash
 #   answers status "already_in_trash", exit 0, and no second DELETE (it would purge). Version gate
 #   lives in gotchas.md.
-kbagent flow schedule [--project NAME] --flow-id ID --cron "0 6 * * *" [--timezone TZ] [--disabled] [--branch ID] [--direct --reason TEXT]
+kbagent flow schedule [--project NAME] --flow-id ID --cron "0 6 * * *" [--timezone TZ] [--disabled] [--branch ID] [--direct (--reason TEXT | --reason-file PATH)]
 kbagent flow schedule-remove [--project NAME] --flow-id ID [--branch ID] [--yes]
 kbagent flow triggers [--project NAME] --flow-id ID [--branch ID]
 kbagent flow run [--project NAME] --flow-id ID [--task-id T ...] [--from-phase-id P] [--variable-values-id ID | --no-variables] [--branch ID] [--wait] [--timeout N] [--dry-run]

@@ -31,7 +31,14 @@ from ._all_projects import (
     fanout_projects,
     finish_fanout,
 )
-from ._code_first import DIRECT_HELP, REASON_HELP, direct_reason, report_code_first
+from ._code_first import (
+    DIRECT_HELP,
+    REASON_CALLBACK,
+    REASON_FILE_HELP,
+    REASON_HELP,
+    direct_reason,
+    report_code_first,
+)
 from ._flow_definition import load_definition_or_exit
 from ._helpers import (
     BRANCH_ONE_PROJECT_MESSAGE,
@@ -722,7 +729,10 @@ def flow_update(
     ),
     branch: int | None = typer.Option(None, "--branch", help="Dev branch ID"),
     direct: bool = typer.Option(False, "--direct", help=DIRECT_HELP),
-    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP),
+    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP, callback=REASON_CALLBACK),
+    reason_file: Path | None = typer.Option(
+        None, "--reason-file", help=REASON_FILE_HELP, allow_dash=True
+    ),
 ) -> None:
     """Update a flow's name, description, or phases/tasks.
 
@@ -766,7 +776,7 @@ def flow_update(
             phases=phases,
             tasks=tasks,
             branch_id=branch,
-            direct_reason=direct_reason(ctx, "flow.update", direct, reason),
+            direct_reason=direct_reason(ctx, "flow.update", direct, reason, reason_file),
         )
     except ConfigError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
@@ -876,7 +886,10 @@ def flow_schedule(
     ),
     branch: int | None = typer.Option(None, "--branch", help="Dev branch ID"),
     direct: bool = typer.Option(False, "--direct", help=DIRECT_HELP),
-    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP),
+    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP, callback=REASON_CALLBACK),
+    reason_file: Path | None = typer.Option(
+        None, "--reason-file", help=REASON_FILE_HELP, allow_dash=True
+    ),
 ) -> None:
     """Bind a cron schedule to a flow (upsert: creates or updates).
 
@@ -913,7 +926,7 @@ def flow_schedule(
             enabled=enabled,
             schedule_name=schedule_name,
             branch_id=branch,
-            direct_reason=direct_reason(ctx, "flow.schedule", direct, reason),
+            direct_reason=direct_reason(ctx, "flow.schedule", direct, reason, reason_file),
         )
     except ConfigError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)

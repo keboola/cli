@@ -180,6 +180,39 @@ class TestGovernedCommands:
         assert result.exit_code == 0, result.output
         assert json.loads(result.stdout)["data"]["sink"] == "local"
 
+    def test_reason_at_existing_file_is_refused(
+        self, repo: Path, config_dir: Path, tmp_path: Path
+    ) -> None:
+        note = tmp_path / "why.txt"
+        note.write_text("incident 42", encoding="utf-8")
+        result = _run(
+            config_dir, "--json", "flow", "update", "--project", "demo", "--flow-id", "555",
+            "--name", "X", "--direct", "--reason", f"@{note}",
+        )  # fmt: skip
+        assert result.exit_code == 2
+        error = json.loads(result.stdout)["error"]
+        assert error["code"] == "INVALID_ARGUMENT"
+        assert "--reason-file" in error["message"]
+
+    def test_reason_file_is_read(self, tmp_path: Path) -> None:
+        from keboola_agent_cli.commands._code_first import direct_reason
+
+        note = tmp_path / "why.txt"
+        note.write_text("incident 42\n", encoding="utf-8")
+        ctx = MagicMock()
+        assert "incident 42" in (direct_reason(ctx, "config.update", True, None, note) or "")
+
+    def test_reason_and_reason_file_together_is_invalid(self, tmp_path: Path) -> None:
+        from keboola_agent_cli.commands._code_first import direct_reason
+        from keboola_agent_cli.errors import KeboolaApiError
+
+        note = tmp_path / "why.txt"
+        note.write_text("x", encoding="utf-8")
+        ctx = MagicMock()
+        with pytest.raises(KeboolaApiError) as exc:
+            direct_reason(ctx, "config.update", True, "inline", note)
+        assert exc.value.error_code == "INVALID_ARGUMENT"
+
     def test_reason_without_direct_is_usage_error(self, repo: Path, config_dir: Path) -> None:
         result = _run(
             config_dir,

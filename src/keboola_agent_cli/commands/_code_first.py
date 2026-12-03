@@ -22,12 +22,18 @@ from ..sync.code_first import (
     current_dir,
     tree_matches_project,
 )
+from ._helpers import RefuseAtFile, text_input
 
 DIRECT_HELP = (
     "In a code-first sync tree: write to the API now instead of the open change's "
     "files (break-glass). Needs --reason; logged to .keboola/break-glass.log."
 )
 REASON_HELP = "Why this write skips review (with --direct)."
+
+REASON_FILE_HELP = "Read the reason from a file (- for stdin), instead of --reason."
+# The callback of every `--reason` option: `@<existing file>` is refused and
+# names --reason-file (spec I3).
+REASON_CALLBACK = RefuseAtFile("--reason-file").callback
 
 # The commands that write the tree in code-first mode, and the groups and
 # commands whose writes are not Keboola project changes (kbagent's own
@@ -65,7 +71,9 @@ _UNGOVERNED_EXEMPT = frozenset(
 )
 
 
-def direct_reason(ctx: Any, operation: str, direct: bool, reason: str | None) -> str | None:
+def direct_reason(
+    ctx: Any, operation: str, direct: bool, reason: str | None, reason_file: Any = None
+) -> str | None:
     """The ``direct_reason`` a governed service takes: ``None`` unless ``--direct``.
 
     ``--direct`` bypasses review, so it is destructive-class
@@ -79,10 +87,16 @@ def direct_reason(ctx: Any, operation: str, direct: bool, reason: str | None) ->
         from ._helpers import check_cli_operation
 
         check_cli_operation(ctx, f"{operation} --direct")
+    try:
+        reason = text_input(reason, reason_file, label="--reason")
+    except ValueError as exc:
+        raise KeboolaApiError(
+            message=str(exc), status_code=400, error_code=ErrorCode.INVALID_ARGUMENT
+        ) from None
     if not direct:
         if reason is not None:
             raise KeboolaApiError(
-                message="--reason goes with --direct.",
+                message="--reason / --reason-file go with --direct.",
                 status_code=400,
                 error_code=ErrorCode.USAGE_ERROR,
             )

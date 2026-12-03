@@ -963,7 +963,8 @@
         {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Update in a specific dev branch ID (defaults to active branch)"},
         {"kind": "option", "name": "allow_plaintext", "opts": ["--allow-plaintext-on-encrypt-failure"], "type": "boolean", "is_flag": true, "default": false, "help": "Allow write even if secret encryption fails (DANGEROUS: secrets stored as plaintext)"},
         {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a code-first sync tree: write to the API now instead of the open change's files (break-glass). Needs --reason; logged to .keboola/break-glass.log."},
-        {"kind": "option", "name": "reason", "opts": ["--reason"], "type": "text", "default": null, "help": "Why this write skips review (with --direct)."}
+        {"kind": "option", "name": "reason", "opts": ["--reason"], "type": "text", "default": null, "help": "Why this write skips review (with --direct)."},
+        {"kind": "option", "name": "reason_file", "opts": ["--reason-file"], "type": "path", "default": null, "help": "Read the reason from a file (- for stdin), instead of --reason."}
       ]
     },
     {
@@ -1734,7 +1735,8 @@
         {"kind": "option", "name": "schedule_name", "opts": ["--name", "-n"], "type": "text", "default": null, "help": "Name for the scheduler config (auto-generated if omitted)"},
         {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Dev branch ID"},
         {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a code-first sync tree: write to the API now instead of the open change's files (break-glass). Needs --reason; logged to .keboola/break-glass.log."},
-        {"kind": "option", "name": "reason", "opts": ["--reason"], "type": "text", "default": null, "help": "Why this write skips review (with --direct)."}
+        {"kind": "option", "name": "reason", "opts": ["--reason"], "type": "text", "default": null, "help": "Why this write skips review (with --direct)."},
+        {"kind": "option", "name": "reason_file", "opts": ["--reason-file"], "type": "path", "default": null, "help": "Read the reason from a file (- for stdin), instead of --reason."}
       ]
     },
     {
@@ -1789,7 +1791,8 @@
         {"kind": "option", "name": "definition_file", "opts": ["--definition-file"], "type": "path", "default": null, "help": "Read the YAML/JSON flow definition from a file (- for stdin)."},
         {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Dev branch ID"},
         {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a code-first sync tree: write to the API now instead of the open change's files (break-glass). Needs --reason; logged to .keboola/break-glass.log."},
-        {"kind": "option", "name": "reason", "opts": ["--reason"], "type": "text", "default": null, "help": "Why this write skips review (with --direct)."}
+        {"kind": "option", "name": "reason", "opts": ["--reason"], "type": "text", "default": null, "help": "Why this write skips review (with --direct)."},
+        {"kind": "option", "name": "reason_file", "opts": ["--reason-file"], "type": "path", "default": null, "help": "Read the reason from a file (- for stdin), instead of --reason."}
       ]
     },
     {
@@ -4393,7 +4396,8 @@
         {"kind": "option", "name": "storage_file", "opts": ["--storage-file"], "type": "path", "default": null, "help": "Read the FULL REPLACEMENT of configuration.storage from a JSON file (- for stdin)."},
         {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Apply ops locally and print the resulting tree without writing"},
         {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a code-first sync tree: write to the API now instead of the open change's files (break-glass). Needs --reason; logged to .keboola/break-glass.log."},
-        {"kind": "option", "name": "reason", "opts": ["--reason"], "type": "text", "default": null, "help": "Why this write skips review (with --direct)."}
+        {"kind": "option", "name": "reason", "opts": ["--reason"], "type": "text", "default": null, "help": "Why this write skips review (with --direct)."},
+        {"kind": "option", "name": "reason_file", "opts": ["--reason-file"], "type": "path", "default": null, "help": "Read the reason from a file (- for stdin), instead of --reason."}
       ]
     },
     {

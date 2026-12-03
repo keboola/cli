@@ -334,7 +334,7 @@ Browse and inspect configurations
       [--configuration CONFIGURATION] [--configuration-file PATH]
       [--set SET ...] [--merge] [--change-description DESCRIPTION] [--dry-run]
       [--branch N] [--allow-plaintext-on-encrypt-failure] [--direct]
-      [--reason REASON]
+      [--reason REASON] [--reason-file PATH]
     Update a configuration's metadata and/or content.
 
   kbagent config variables-clear [--project PROJECT] --component-id ID
@@ -592,7 +592,7 @@ Manage conditional flows (keboola.flow)
 
   kbagent flow schedule [--project PROJECT] --flow-id ID --cron CRON
       [--timezone TIMEZONE] [--enabled/--disabled] [--name NAME] [--branch N]
-      [--direct] [--reason REASON]
+      [--direct] [--reason REASON] [--reason-file PATH]
     Bind a cron schedule to a flow (upsert: creates or updates).
 
   kbagent flow schedule-remove [--project PROJECT] --flow-id ID [--branch N]
@@ -608,6 +608,7 @@ Manage conditional flows (keboola.flow)
   kbagent flow update [--project PROJECT] --flow-id ID [--name NAME]
       [--description DESCRIPTION] [--definition DEFINITION]
       [--definition-file PATH] [--branch N] [--direct] [--reason REASON]
+      [--reason-file PATH]
     Update a flow's name, description, or phases/tasks.
 
   kbagent flow validate [--definition DEFINITION] [--definition-file PATH]
@@ -1482,7 +1483,7 @@ SQL transformations - create, inspect, and edit blocks/codes
   kbagent transformation edit [--project PROJECT] --config-id ID
       [--component-id ID] [--branch N] --change-description DESCRIPTION
       [--op OP ...] [--op-file PATH] [--storage STORAGE] [--storage-file PATH]
-      [--dry-run] [--direct] [--reason REASON]
+      [--dry-run] [--direct] [--reason REASON] [--reason-file PATH]
     Edit a SQL transformation's blocks/codes with positional operations.
 
   kbagent transformation show [--project PROJECT] --config-id ID

@@ -62,7 +62,7 @@ kbagent change finish                                  # encrypt secrets, commit
   naming `kbagent change start`. Start a change; do not switch to `--direct`.
 - `--dry-run` of `config update` / `transformation edit` works without a change:
   it reads the local tree and writes nothing.
-- **Break-glass:** `--direct --reason TEXT` on a governed command writes to
+- **Break-glass:** `--direct --reason TEXT` (or `--reason-file PATH`) on a governed command writes to
   Keboola as before, appends `time, command, reason, git user` to
   `.keboola/break-glass.log` and adds a `BREAK_GLASS_WRITE` warning. Only on an
   explicit user request (an incident); the log is committed with the next change.
