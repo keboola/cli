@@ -24,6 +24,11 @@ from ..sync.ci_templates import (
     STACK_URL_VARIABLE,
     TOKEN_SECRET,
 )
+from ..sync.ci_templates_preview import (
+    PREVIEW_ENVIRONMENT,
+    PREVIEW_TOKEN_SECRET,
+    PREVIEW_VARIABLE,
+)
 from ..sync.manifest import Manifest
 
 GH_TIMEOUT_SECONDS = 30
@@ -36,6 +41,7 @@ GITHUB_CHECKS = (
     "environment",
     "actions_pull_requests",
     "branch_protection",
+    "preview",
 )
 
 _HTTP_STATUS = re.compile(r"HTTP (\d{3})")
@@ -536,3 +542,109 @@ def check_protection(
         PASS,
         f"'{base}' is protected and github-actions[bot] can push the state commit.",
     )
+
+
+def _environment_reviewers(gh: GitHubReader, env: str) -> GhReply:
+    """``data`` True when *env* has required reviewers, False when not; not ok = unknown/absent."""
+    reply = gh.api(f"environments/{quote(env, safe='')}")
+    if reply.status != "ok" or not isinstance(reply.data, dict):
+        return reply
+    rules = reply.data.get("protection_rules") or []
+    return GhReply(
+        "ok",
+        any(
+            isinstance(r, dict) and r.get("type") == "required_reviewers" and r.get("reviewers")
+            for r in rules
+        ),
+    )
+
+
+def check_preview(report: DoctorReport, gh: GitHubReader) -> None:
+    """The opt-in PR preview (#1065 W24) runs a PR's code with a WRITE token.
+
+    Its token ``KBC_TOKEN_PREVIEW`` must be a secret of the ``kbagent-preview``
+    Environment only (never a repository or organization secret, which every
+    workflow could read), and that Environment must have required reviewers.
+    """
+    repo = gh.names("secret", "list")
+    org = gh.org_names("secrets")
+    shared = (repo.names or frozenset()) | (org.names or frozenset())
+    env_fix = (
+        f"gh api -X PUT repos/{gh.repo}/environments/{PREVIEW_ENVIRONMENT}, add required "
+        f"reviewers, then: gh secret set {PREVIEW_TOKEN_SECRET} --env {PREVIEW_ENVIRONMENT} "
+        f"-R {gh.repo}"
+    )
+    if PREVIEW_TOKEN_SECRET in shared:
+        report.add(
+            "preview",
+            FAIL,
+            f"{PREVIEW_TOKEN_SECRET} is a repository or organization secret: every workflow "
+            f"can read this write token. Keep it only in the '{PREVIEW_ENVIRONMENT}' Environment.",
+            f"gh secret delete {PREVIEW_TOKEN_SECRET} -R {gh.repo}; {env_fix}",
+        )
+        return
+    variables = gh.call("variable", "list", "-R", gh.repo, "--json", "name,value")
+    values = (
+        {i.get("name"): i.get("value") for i in variables.data if isinstance(i, dict)}
+        if variables.status == "ok" and isinstance(variables.data, list)
+        else {}
+    )
+    if str(values.get(PREVIEW_VARIABLE) or "") != "1":
+        unknown = repo.names is None or org.names is None
+        report.add(
+            "preview",
+            WARN if unknown else PASS,
+            f"PR preview is off ({PREVIEW_VARIABLE} is not 1)"
+            + (
+                f"; whether {PREVIEW_TOKEN_SECRET} is a shared secret could not be read."
+                if unknown
+                else "."
+            ),
+        )
+        return
+    reviewers = _environment_reviewers(gh, PREVIEW_ENVIRONMENT)
+    env_secrets = gh.names("secret", "list", "--env", PREVIEW_ENVIRONMENT)
+    if reviewers.status == "not_found":
+        report.add(
+            "preview",
+            FAIL,
+            f"PR preview is on, but the Environment '{PREVIEW_ENVIRONMENT}' does not exist.",
+            env_fix,
+        )
+    elif reviewers.status != "ok":
+        report.add(
+            "preview",
+            WARN,
+            f"PR preview is on; the Environment '{PREVIEW_ENVIRONMENT}' could not be read "
+            f"({reviewers.status}).",
+        )
+    elif not reviewers.data:
+        report.add(
+            "preview",
+            FAIL,
+            f"PR preview is on, but '{PREVIEW_ENVIRONMENT}' has no required reviewers: a PR's "
+            "code would run with the write token without an approval.",
+            f"Add required reviewers in Settings > Environments > {PREVIEW_ENVIRONMENT}",
+        )
+    elif env_secrets.names is None:
+        report.add(
+            "preview",
+            WARN,
+            f"PR preview is on; the secrets of '{PREVIEW_ENVIRONMENT}' could not be listed "
+            f"({env_secrets.why}).",
+        )
+    elif PREVIEW_TOKEN_SECRET not in env_secrets.names:
+        report.add(
+            "preview",
+            FAIL,
+            f"PR preview is on, but {PREVIEW_TOKEN_SECRET} is not a secret of "
+            f"'{PREVIEW_ENVIRONMENT}'.",
+            f"gh secret set {PREVIEW_TOKEN_SECRET} --env {PREVIEW_ENVIRONMENT} -R {gh.repo}",
+        )
+    else:
+        report.add(
+            "preview",
+            PASS,
+            f"PR preview is on; {PREVIEW_TOKEN_SECRET} is only in '{PREVIEW_ENVIRONMENT}', "
+            "which has required reviewers.",
+        )

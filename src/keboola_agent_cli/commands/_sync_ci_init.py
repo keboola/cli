@@ -126,13 +126,19 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         f"sync directory '{result['directory']}'."
     )
     formatter.console.print("Set up in the GitHub repository before the first run:")
-    formatter.console.print(f"  - secret {s['secret']}: a Storage API token of the project (apply)")
+    formatter.console.print(
+        f"  - secret {s['secret']}: a Storage API token of the project, as an ENVIRONMENT "
+        f"secret of {s['environment']} (not a repository secret), so only the jobs that "
+        "environment admits (apply, deletions, reject) can read it"
+    )
     formatter.console.print(
         f"  - secret {s['readonly_secret']}: a READ-ONLY Storage token (pull request checks)"
     )
     formatter.console.print(f"  - variable {s['variable']}: {s['variable_value']}")
     formatter.console.print(
-        f"  - environment {s['environment']} (add required reviewers to gate every apply)"
+        f"  - environment {s['environment']}: required reviewers (gate every apply, deletion "
+        f"and rejection) and a deployment branch policy that allows only "
+        f"'{result['base_branch']}'"
     )
     formatter.console.print(
         f"  - deletions: the apply never deletes; run the '{s['deletions_workflow']}' "
@@ -150,6 +156,13 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         f"{s['optional_push_secret']}. With github.token the kbagent-check.yml run on a "
         "Drift PR waits (action_required) until someone approves it in the Actions tab; "
         f"{s['optional_push_secret']} runs it without approval"
+    )
+    formatter.console.print(
+        f"  - optional PR preview (off until variable {s['preview_variable']}=1; a reviewer "
+        f"adds the label {s['preview_label']} to preview a PR). It runs the PR's code with a "
+        "WRITE token, so before you turn it on, REQUIRED: environment "
+        f"{s['preview_environment']} with required reviewers, and {s['preview_secret']} as a "
+        "secret of that environment ONLY (never a repository secret)"
     )
     if result["dry_run"]:
         if result["conflicts"]:

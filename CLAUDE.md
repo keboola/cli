@@ -1334,7 +1334,7 @@ kbagent config new --component-id ID [--name NAME] [--project NAME] [--output-di
 #   Version gate in gotchas.md.
 
 # sync: GitOps -- configs as local files. init/pull/push/diff are filesystem-local (no serve REST surface).
-kbagent sync init [--project ALIAS] [--directory DIR] [--git-branching] [--adopt-existing] [--with-workspaces | --no-with-workspaces] [--with-snapshots | --no-with-snapshots] [--gitops [--ci]]
+kbagent sync init [--project ALIAS] [--directory DIR] [--git-branching] [--adopt-existing] [--with-workspaces | --no-with-workspaces] [--with-snapshots | --no-with-snapshots] [--gitops [--ci] | --no-gitops]
 # `sync init --gitops --ci` (#1065 W20): after init runs sync pull, sync ci-init (default options) and
 #   sync doctor, each with its own permission key; a failed step stops and names the steps done
 #   (commands/_sync_init_ci.py). --ci without --gitops is USAGE_ERROR (exit 2). Exit 1 when a doctor
@@ -1358,10 +1358,11 @@ kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME]
 #   and no push token), workflows (present, equal to sync ci-init output for the pinned version and
 #   environment, plan comment on or off), kbagent_version (WARN, never FAIL, below
 #   CODE_FIRST_MIN_VERSION -- a guessed 1.5.0 the release PR sets; a pre-release of it counts), project (token project == manifest project), project_marker (branch
-#   metadata KBC.kbagent.codeFirst names this repo + sync dir; missing = WARN). Without gh / a project the
+#   metadata KBC.kbagent.codeFirst names this repo + sync dir; missing = WARN), preview (KBC_TOKEN_PREVIEW
+#   only in the kbagent-preview Environment, which has required reviewers, when KBAGENT_PREVIEW=1). Without gh / a project the
 #   checks are SKIP. Exit 1 when a check fails (finish_items). `sync ci-init --verify` runs it after
 #   writing (result key `verify`). services/sync_doctor_service.py. Version gate in gotchas.md.
-# sync ci-init (#1065, code-first): writes five workflows into the git repo holding the sync dir.
+# sync ci-init (#1065, code-first): writes the workflows below into the git repo holding the sync dir.
 #   kbagent-check.yml (PR): sync validate --changed + sync plan --format markdown with the
 #   READ-ONLY secret KBC_TOKEN_READONLY on those two steps only (no token at job level, no write token
 #   anywhere); plan as ONE PR comment whose first line is <!-- kbagent-sync-plan --> (gh api), or the job
@@ -1377,8 +1378,21 @@ kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME]
 #   its .keboola/ with [skip ci]; optional secret KBAGENT_PUSH_TOKEN when branch protection blocks
 #   github-actions[bot]. kbagent-drift.yml (hourly + workflow_dispatch, own concurrency group per
 #   project): sync drift --open-pr with KBC_TOKEN_READONLY. kbagent-drift-reject.yml (pull_request
-#   closed, not merged, label kbagent-drift, head ref kbagent-drift/..., not a fork): sync reconcile
-#   --from-pr N --yes with KBC_TOKEN in the environment + apply concurrency group, then commits back.
+#   closed + labeled; runs only for an EXPLICIT rejection, D6 = B: closed, not merged, labels
+#   kbagent-drift AND kbagent-reject, head ref kbagent-drift/..., not a fork; on `labeled` only when the
+#   label added is kbagent-reject). A plain close changes nothing. Job `preview` (read-only token, no
+#   environment) posts `sync reconcile --from-pr N --dry-run` as a PR comment (first line
+#   <!-- kbagent-reject-preview -->: config, version now, version the PR was built from, action); job
+#   `apply` (needs preview, in the environment) runs sync reconcile --from-pr N --yes with KBC_TOKEN,
+#   then commits back. A failed preview (a refused config) stops it. preview: job permissions
+#   contents read + pull-requests write, checkout persist-credentials false, only the status in the
+#   log. No workflow-level concurrency (GitHub admits a run into a group before job if: filters, so
+#   a group shared with apply let any PR event replace a waiting apply); the apply job has a
+#   job-level group per PR, kbagent-reject-<project>-<PR>, and relies on If-Match / the version guard
+#   beside a running apply. KBC_TOKEN belongs in the environment's secrets (required reviewers,
+#   deployment branch policy = base branch only); sync ci-init says so.
+#   kbagent-preview.yml / kbagent-preview-cleanup.yml (W24, opt-in: jobs run only with repository
+#   variable KBAGENT_PREVIEW=1): sync preview / preview-delete, see `sync preview` below.
 #   Templates: sync/ci_templates.py (WORKFLOWS tuple);
 #   third-party actions pinned by commit SHA. Local files only, permission class read like sync init, no
 #   serve route. Version pinned (default: running; a dev build must pass --kbagent-version, else
@@ -1614,8 +1628,26 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   for --dry-run, job run, flow run). A guard rail, not a lock (ADR 0002): outside the tree,
 #   --direct and serve write production. Warning codes: NOT_GOVERNED, BREAK_GLASS_WRITE,
 #   CHANGE_DESCRIPTION_IGNORED, GH_PR_NOT_OPENED, DEV_BRANCH_NOT_LINKED.
-#   Only CLI invocations are governed (D1): `kbagent serve` routes always write to the API and add
-#   no NOT_GOVERNED, whatever the server's working directory (sync/code_first.cli_invocation).
+#   Inside the tree only CLI invocations are governed (D1): `kbagent serve` routes never write the
+#   tree's files, whatever the server's working directory (sync/code_first.cli_invocation).
+#   Project marker (#1065 W17, D5 = B): `sync init --gitops` writes Storage branch metadata
+#   KBC.kbagent.codeFirst on the default branch (JSON repo = origin normalized to host/owner/repo,
+#   sync_dir, enabled_at, enabled_by = "kbagent"; parsed strictly as untrusted, else an invalid marker
+#   that still counts but whose text is never shown), `--no-gitops` turns gitops off in the manifest and deletes it (marker step
+#   result `marker.status` written|unchanged|replaced|failed|removed|absent; failed = warning
+#   CODE_FIRST_MARKER_NOT_WRITTEN, replaced = CODE_FIRST_MARKER_REPLACED, exit 0). FLAG_ESCALATIONS:
+#   `sync.init --gitops` write, `sync.init --no-gitops` destructive. Outside the project's code-first
+#   tree (another folder, a non-gitops tree, another machine) and on every `kbagent serve` request
+#   (sync/code_first.mark_serve_request, set by ResponseMetaMiddleware) a governed command to
+#   production of a marked project is CODE_FIRST_PROJECT (exit 1, HTTP 409; details.marker), except CLI
+#   `--direct --reason` (BREAK_GLASS_WRITE, no log file there); a dev-branch target writes with
+#   NOT_GOVERNED (CLI only); a dry run never reads the marker. Every other write/destructive command
+#   or route of a marked project adds NOT_GOVERNED (REST: Kbagent-Warnings header,
+#   server/code_first_guard.py). The marker is read once per process (services/code_first_marker.py:
+#   one GET, no retry, 5 s read timeout, single flight per project, cached 300 s, a failed read 30 s);
+#   a failed read fails OPEN (governed write: CODE_FIRST_MARKER_UNKNOWN, CLI warnings[] / REST header).
+#   Checked projects: CLI --project (active project when omitted) + config clone --target-project;
+#   REST {project}, every ?project=, body project / target_project, form project, else the active one. Reads never read it; SDK / direct service calls are not checked.
 #   `gitops: true` changes no `sync push` default (spec S8): --activate-schedules stays explicit.
 #   In a gitops tree the sync commands resolve a `change create` branch with no dev-branch link to
 #   production (sync/code_first.is_change_branch); other unlinked git branches stay refused.
@@ -1649,6 +1681,11 @@ kbagent change finish [--directory DIR] [--draft] [--no-pr] [--project ALIAS] [-
 #   --offline). Not for project/
 #   auth/org/permissions/agent/dev-portal commands, not for serve. Version gate in gotchas.md.
 kbagent change delete [--directory DIR] [--dry-run] [--yes]
+kbagent sync gitops-status [--project ALIAS] [--directory DIR]
+# sync gitops-status (#1065 W17, read): the project marker read fresh (KBC.kbagent.codeFirst; a failed
+#   read is an error here, unlike the write guard) plus the sync tree at --directory: code_first,
+#   marker {repo, sync_dir, enabled_at, enabled_by} | null, marker_key, tree {directory, gitops,
+#   same_project, matches_marker}. No serve route (compares with the caller's local tree).
 kbagent sync drift [--project ALIAS] [--directory DIR] [--gap-minutes 60] [--open-pr] [--dry-run]
 # sync reconcile and sync drift-merge are CI-only (W20): hidden from `kbagent sync --help` and the
 #   manifest (CI_ONLY_COMMANDS in scripts/check_cli_spec.py), documented in `kbagent context sync`.
@@ -1689,7 +1726,8 @@ kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]
 #   GIT_COMMAND_FAILED (stderr URL credentials redacted, ssh BatchMode), exit 1.
 #   reconcile (destructive): reads the configs from a fresh origin/<base> in a temporary worktree,
 #   never the working tree (ConfigError when it cannot). --from-pr N: only a CLOSED, not merged Drift
-#   PR; a block config the PR's files do not touch is refused. A version other than the PR's (or
+#   PR labelled kbagent-reject (else INVALID_ARGUMENT: a plain close changes nothing, W16); `sync drift
+#   --open-pr` creates the kbagent-reject label; a block config the PR's files do not touch is refused. A version other than the PR's (or
 #   unknown) is errors[] SYNC_CONFLICT; configs added/deleted in Keboola and configs with a row deleted
 #   in Keboola are refused (never deleted/restored/re-created); rows added in Keboola are deleted
 #   (the prompt says so). `sync push --force` on a scratch copy holding only those configs, the
@@ -1699,6 +1737,36 @@ kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]
 #   closes the others (a failed close is a DRIFT_PR_NOT_CLOSED warning; a re-run skips a closed PR
 #   whose configs the target holds). New error codes: GH_UNAVAILABLE, GIT_COMMAND_FAILED. Version
 #   gate lives in gotchas.md.
+kbagent sync preview --pr N [--project ALIAS] [--directory DIR] [--repo OWNER/NAME] [--run-flows] [--timeout SECONDS] [--dry-run] [--format text|markdown]
+kbagent sync preview-delete --pr N [--project ALIAS] [--repo OWNER/NAME] [--directory DIR] [--dry-run] [--yes]
+# sync preview (#1065 W24, code-first): write-class (IMPLIED_OPERATIONS: sync.push, job.run,
+#   branch.create, branch.delete), filesystem-local, no serve route. Changed configs = files that
+#   differ from the manifest baseline (offline, as validate --changed). What runs comes from the
+#   COMPONENT ID only, never the folder (services/_sync_preview_jobs.component_kind): *-transformation
+#   (-vN) run, flows with --run-flows, ex-/wr-/other never (skipped[]); at most PREVIEW_MAX_JOBS (20),
+#   the rest skipped + warnings[] PREVIEW_JOBS_CAPPED. None to run = no branch, no push (no_changes /
+#   nothing_to_run). Branch kbagent-pr-<N> is stamped at creation: description
+#   `kbagent-preview {"pr": N, "repo": R}` (R = --repo, else the origin remote of --directory, GitHub
+#   -> owner/name; none = INVALID_ARGUMENT). Only branches with that exact stamp are deleted (never
+#   reused: configs an earlier preview created have IDs only that run knew); an unstamped one of that
+#   name = PREVIEW_BRANCH_FOREIGN (exit 1, never deleted). Busy check before a delete: every page
+#   (500) of created/waiting/processing/terminating Queue jobs, matched on branchId (the search has no
+#   branch filter); a job there or > 40 pages = PREVIEW_BRANCH_BUSY (exit 1, retryable). Then
+#   SyncService.push of a temp COPY of the tree with branch_override (promote path, never --force);
+#   the working tree and manifest are never written. Each config runs under its DEV-BRANCH entry
+#   from the copy's manifest; none (push conflict, remote change, push error) = errors[] not_pushed,
+#   never the production version. Jobs run sequentially via JobService.run_job(kill_on_timeout=False)
+#   in one --timeout budget (default 1800; the first job always starts with >= 10 s); past it
+#   `timeout` (keeps running), later `not_started`. Row counts read right after each job (table
+#   detail in the dev branch of result.output.tables, else the output mapping). The markdown comment
+#   never quotes a job/push error message (status, duration, link, generic text). preview-delete
+#   (destructive, asks unless --yes; --dry-run): same stamp + busy rules; none = not_found, exit 0.
+#   Workflows (sync/ci_templates_preview.py): kbagent-preview.yml (pull_request labeled/synchronize/
+#   reopened, label kbagent-preview present, same repo) and kbagent-preview-cleanup.yml (closed with
+#   the label, or workflow_dispatch), both opt-in by variable KBAGENT_PREVIEW=1, both in Environment
+#   kbagent-preview with secret KBC_TOKEN_PREVIEW ONLY (no repo-level fallback; the environment MUST
+#   have required reviewers: a PR can edit the workflow), one never-cancelling concurrency group per
+#   PR. New error codes: PREVIEW_BRANCH_BUSY, PREVIEW_BRANCH_FOREIGN. Version gate lives in gotchas.md.
 
 kbagent dev-portal identity add --alias A --username U [--password P | --password-stdin]
                                 [--role-hint vendor|admin] [--vendor V] [--portal-url URL]

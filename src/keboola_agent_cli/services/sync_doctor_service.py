@@ -58,6 +58,7 @@ from ._doctor_github import (
     Runner,
     check_actions_pr,
     check_environment,
+    check_preview,
     check_protection,
     check_secrets,
     check_variable,
@@ -131,6 +132,7 @@ class SyncDoctorService(BaseService):
             check_environment(report, gh, env)
             check_actions_pr(report, gh, push_token.drift)
             check_protection(report, gh, base, push_token.apply)
+            check_preview(report, gh)
         self._check_workflows(report, git_root, workflows, manifest, rel, base, env)
         self._check_project(report, manifest, alias, repo, rel, root)
         return report.to_dict()

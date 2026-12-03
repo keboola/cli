@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -761,3 +761,65 @@ class TestPermissionsBeforeWrites:
             assert result.exit_code == 0, result.output
             codes = {w.get("code") for w in json.loads(result.stdout).get("warnings") or []}
             assert "PROJECT_OUTSIDE_TREE" not in codes
+
+
+class TestPreview:
+    """The opt-in PR preview (#1065 W24): Environment-only token, required reviewers."""
+
+    ON: ClassVar[list[dict[str, str]]] = [
+        {"name": "KBC_STORAGE_API_URL", "value": "https://connection.keboola.com"},
+        {"name": "KBAGENT_PREVIEW", "value": "1"},
+    ]
+
+    def _on(self, gh: FakeGh) -> None:
+        gh.set(f"variable list -R {REPO} --json name,value", _done(0, self.ON))
+
+    def test_off_passes(self, repo: Path, store: ConfigStore) -> None:
+        check = _checks(_service(store, FakeGh()).run(repo))["preview"]
+        assert check["status"] == "pass"
+        assert "off" in check["message"]
+
+    def test_repository_secret_fails_even_when_off(self, repo: Path, store: ConfigStore) -> None:
+        gh = FakeGh()
+        gh.set(
+            f"secret list -R {REPO} --json name",
+            _done(
+                0, [{"name": n} for n in ("KBC_TOKEN", "KBC_TOKEN_READONLY", "KBC_TOKEN_PREVIEW")]
+            ),
+        )
+        check = _checks(_service(store, gh).run(repo))["preview"]
+        assert check["status"] == "fail"
+        assert "gh secret delete KBC_TOKEN_PREVIEW" in check["fix"]
+
+    def test_on_and_ready_passes(self, repo: Path, store: ConfigStore) -> None:
+        gh = FakeGh()
+        self._on(gh)
+        gh.set(f"api repos/{REPO}/environments/kbagent-preview", _done(0, REVIEWERS))
+        gh.set(
+            f"secret list --env kbagent-preview -R {REPO} --json name",
+            _done(0, [{"name": "KBC_TOKEN_PREVIEW"}]),
+        )
+        assert _checks(_service(store, gh).run(repo))["preview"]["status"] == "pass"
+
+    def test_on_without_reviewers_fails(self, repo: Path, store: ConfigStore) -> None:
+        gh = FakeGh()
+        self._on(gh)
+        gh.set(f"api repos/{REPO}/environments/kbagent-preview", _done(0, {"protection_rules": []}))
+        gh.set(
+            f"secret list --env kbagent-preview -R {REPO} --json name",
+            _done(0, [{"name": "KBC_TOKEN_PREVIEW"}]),
+        )
+        check = _checks(_service(store, gh).run(repo))["preview"]
+        assert check["status"] == "fail"
+        assert "required reviewers" in check["message"]
+
+    def test_on_without_environment_or_secret_fails(self, repo: Path, store: ConfigStore) -> None:
+        gh = FakeGh()
+        self._on(gh)
+        gh.set(f"api repos/{REPO}/environments/kbagent-preview", _not_found())
+        gh.set(f"secret list --env kbagent-preview -R {REPO} --json name", _done(0, []))
+        assert _checks(_service(store, gh).run(repo))["preview"]["status"] == "fail"
+        gh.set(f"api repos/{REPO}/environments/kbagent-preview", _done(0, REVIEWERS))
+        check = _checks(_service(store, gh).run(repo))["preview"]
+        assert check["status"] == "fail"
+        assert "--env kbagent-preview" in check["fix"]

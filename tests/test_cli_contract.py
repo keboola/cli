@@ -724,6 +724,8 @@ YES_WITHOUT_OFFLINE_CASE: dict[str, str] = {
     "semantic-layer remove relationship": "reads the orphaned constraints first, then asks",
     "storage describe-migrate": "scans the tables first, then asks",
     "sync reconcile": "reads the git base branch, the Drift PR and production first, then asks",
+    "sync preview-delete": "resolves the registered project first, then asks "
+    "(tests/test_sync_preview.py::TestOutput::test_cli_delete_without_terminal_needs_yes)",
 }
 
 
