@@ -8,10 +8,15 @@ reviewed, CI checks it and posts a plan, and after the merge CI applies it with
 
 ## End-to-end quickstart
 
-*(since vNEXT)* Verified in a live run. Every command below is a kbagent command: run it as
-`kbagent <command>` (the bare form keeps this page in step with the commands of the whole
-code-first feature). `ALIAS` is the registered project alias, `DIR` the sync directory in the
-git repository, `OWNER/REPO` the GitHub repository.
+*(since vNEXT)* Verified 2026-12-03 on a sandbox project. Every command below is a kbagent
+command: run it as `kbagent <command>` (the bare form keeps this page in step with the
+commands of the whole code-first feature). `ALIAS` is the registered project alias, `DIR` the
+sync directory in the git repository (the folder with `.keboola/`, e.g. `<repo>/keboola`),
+`OWNER/REPO` the GitHub repository.
+
+**Run every command from the sync directory** (`cd DIR`) **or pass `--directory DIR`.** The
+code-first rule, the change commands and the sync commands find the tree from the current
+folder; started elsewhere, they work on another folder or none.
 
 ### 1. Set up (once per repository)
 
@@ -37,13 +42,13 @@ Work on the base branch checkout, up to date (`git checkout main && git pull`).
 | Start | `change create "TITLE"` | `Started change 'TITLE' on branch ...` |
 | Edit | the usual governed command, e.g. `flow schedule --project ALIAS --flow-id ID --cron "0 6 * * *"` | `production unchanged; N file(s) changed in change 'TITLE'` -- it wrote the files, not Keboola |
 | Review | `change detail` | the changed files under the sync tree |
-| Check | `sync validate --project ALIAS --changed` | `Success: N config(s) validated` (skipped checks are notes, not errors) |
+| Check | `sync validate --project ALIAS --changed` | "Success: N config(s) validated", possibly followed by ", N warning(s)" or ", N check(s) not run (see skipped_checks)"; warnings and skipped checks do not fail it |
 | Preview | `sync plan --project ALIAS` | the creates/updates the merge will apply, each with its risk |
 | Submit | `change finish` | `committed and pushed on BRANCH` and `Opened: <PR URL>` |
 
 Then: `kbagent-check.yml` posts the plan on the PR; a reviewer merges; `kbagent-apply.yml` (after
 the environment approval) pushes to Keboola and commits back new IDs with `[skip ci]`. Verify
-in Keboola (e.g. `flow triggers --project ALIAS --flow-id ID` run outside the tree). Finally
+in Keboola (e.g. `flow triggers --project ALIAS --flow-id ID`; a read runs anywhere). Finally
 return to the base branch: `git checkout main && git pull`.
 
 A write on the base branch inside the tree is refused and names `change create`. That is the
@@ -63,10 +68,12 @@ rule working, not an error to work around.
 - **Always pass `--project ALIAS`** (except `sync status`, `change *`, `sync ci-init`).
 - **`sync status` is local only**: it never contacts Keboola; use `sync plan` / `sync diff` for
   the remote.
-- **Run a "UI-like" direct write outside the tree** (e.g. from `~`): inside a code-first tree a
-  write goes to the files of a change, or is refused on the base branch. The only direct write
-  inside the tree is the break-glass form `--direct --reason TEXT`, which is logged and comes
-  back as a Drift PR.
+- **Run a "UI-like" WRITE (one meant to change Keboola directly, like a colleague in the UI)
+  outside the tree** (e.g. from `~`). Only writes inside a code-first tree are governed: there a
+  write goes to the files of a change, or is refused on the base branch. Reads (`flow detail`,
+  `flow triggers`, ...) are not governed and run anywhere. The only direct write inside the
+  tree is the break-glass form `--direct --reason TEXT`, which is logged and comes back as a
+  Drift PR.
 - **Merge the open Drift PRs (then `git checkout main && git pull`) before changing the same
   objects.** A change started from a tree that lacks a config the Drift PR adds can create a
   second copy instead of updating the existing one.
