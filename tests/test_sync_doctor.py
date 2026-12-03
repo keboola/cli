@@ -113,7 +113,11 @@ def _client(project_id: int = PROJECT_ID, marker: Any = METADATA_NOT_FOUND) -> M
         project_name="P",
         owner_name="O",
     )
-    client.get_branch_metadata_value.return_value = marker
+    # The marker as `sync init --gitops` writes it: one branch metadata entry.
+    entries = (
+        [] if marker is METADATA_NOT_FOUND else [{"id": "9", "key": MARKER_KEY, "value": marker}]
+    )
+    client.list_default_branch_metadata_once.return_value = entries
     return client
 
 
@@ -137,8 +141,17 @@ def _workflows(repo: Path, version: str = "1.5.0", **kwargs: Any) -> None:
     ci_init(repo, kbagent_version=version, **kwargs)
 
 
-def _marker(repo: str = f"https://github.com/{REPO}", directory: str = ".") -> str:
-    return json.dumps({"repo": repo, "sync_dir": directory, "enabled_by": "x"})
+def _marker(repo: str = f"github.com/{REPO}", directory: str = ".") -> str:
+    """A marker value in the exact shape of services.code_first_marker (host/owner/repo)."""
+    return json.dumps(
+        {
+            "repo": repo,
+            "sync_dir": directory,
+            "enabled_at": "2026-12-03T10:00:00Z",
+            "enabled_by": "kbagent",
+        },
+        sort_keys=True,
+    )
 
 
 class TestHappyPath:
@@ -514,17 +527,17 @@ class TestProjectAndMarker:
         checks = _checks(_service(store, FakeGh(), client).run(repo, alias="demo"))
         assert checks["project"]["status"] == "warn"
         assert checks["project_marker"]["status"] == "skip"
-        client.get_branch_metadata_value.assert_not_called()
+        client.list_default_branch_metadata_once.assert_not_called()
 
     def test_missing_marker_warns(self, repo: Path, store: ConfigStore) -> None:
         client = _client()
         check = _checks(_service(store, FakeGh(), client).run(repo, alias="demo"))["project_marker"]
         assert check["status"] == "warn"
         assert "--adopt-existing --gitops" in check["fix"]
-        client.get_branch_metadata_value.assert_called_once_with(MARKER_KEY)
+        client.list_default_branch_metadata_once.assert_called_once()
 
     def test_marker_of_another_repository_warns(self, repo: Path, store: ConfigStore) -> None:
-        client = _client(marker=_marker(repo="https://github.com/other/repo"))
+        client = _client(marker=_marker(repo="github.com/other/repo"))
         check = _checks(_service(store, FakeGh(), client).run(repo, alias="demo"))["project_marker"]
         assert check["status"] == "warn"
         assert "other/repo" in check["message"]
@@ -823,3 +836,46 @@ class TestPreview:
         check = _checks(_service(store, gh).run(repo))["preview"]
         assert check["status"] == "fail"
         assert "--env kbagent-preview" in check["fix"]
+
+
+class TestMarkerShape:
+    """The doctor reads the marker exactly as `sync init --gitops` (W17) writes it."""
+
+    def test_passing_marker_names_who_and_when(self, repo: Path, store: ConfigStore) -> None:
+        client = _client(marker=_marker())
+        check = _checks(_service(store, FakeGh(), client).run(repo, alias="demo"))["project_marker"]
+        assert check["status"] == "pass"
+        assert "github.com/acme/kbc" in check["message"]
+        assert "kbagent" in check["message"] and "2026-12-03T10:00:00Z" in check["message"]
+
+    def test_other_sync_dir_warns(self, repo: Path, store: ConfigStore) -> None:
+        client = _client(marker=_marker(directory="keboola/prod"))
+        check = _checks(_service(store, FakeGh(), client).run(repo, alias="demo"))["project_marker"]
+        assert check["status"] == "warn"
+        assert "keboola/prod" in check["message"]
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            json.dumps({"repo": "https://github.com/acme/kbc", "sync_dir": "."}),  # not normalized
+            json.dumps({"repo": "github.com/acme/kbc", "sync_dir": ".", "extra": "x"}),
+            json.dumps(["github.com/acme/kbc"]),
+        ],
+    )
+    def test_invalid_marker_fields_are_never_shown(
+        self, repo: Path, store: ConfigStore, value: str
+    ) -> None:
+        client = _client(marker=value)
+        check = _checks(_service(store, FakeGh(), client).run(repo, alias="demo"))["project_marker"]
+        assert check["status"] == "warn"
+        assert "not a valid marker" in check["message"]
+        assert "acme/kbc" not in check["message"]
+
+    def test_unreadable_marker_warns(self, repo: Path, store: ConfigStore) -> None:
+        client = _client()
+        client.list_default_branch_metadata_once.side_effect = KeboolaApiError(
+            message="boom", error_code=ErrorCode.API_ERROR
+        )
+        check = _checks(_service(store, FakeGh(), client).run(repo, alias="demo"))["project_marker"]
+        assert check["status"] == "warn"
+        assert "boom" in check["message"]

@@ -25,7 +25,6 @@ never a crash. Nothing is written, in GitHub or in Keboola.
 
 from __future__ import annotations
 
-import json
 import re
 import shutil
 import subprocess
@@ -37,7 +36,7 @@ from packaging.version import InvalidVersion, Version
 from pydantic import ValidationError
 
 from .. import __version__
-from ..constants import METADATA_NOT_FOUND
+from ..constants import CODE_FIRST_MARKER_KEY
 from ..errors import ConfigError, KeboolaApiError
 from ..sync.ci_templates import (
     APPLY_FILENAME,
@@ -66,6 +65,7 @@ from ._doctor_github import (
     host,
 )
 from .base import BaseService, ClientFactory
+from .code_first_marker import lookup_marker, marker_for_tree
 from .sync_ci_service import DEFAULT_ENVIRONMENT, _lf, _relative_directory
 
 # The first kbagent release with the code-first commands the workflows run
@@ -75,7 +75,7 @@ from .sync_ci_service import DEFAULT_ENVIRONMENT, _lf, _relative_directory
 # guess, a pin below it is only a warning, never a failure.
 CODE_FIRST_MIN_VERSION = "1.5.0"
 # The branch metadata key of the project marker (#1065, D5).
-MARKER_KEY = "KBC.kbagent.codeFirst"
+MARKER_KEY = CODE_FIRST_MARKER_KEY
 
 _PINNED_VERSION = re.compile(r'KBAGENT_VERSION: "([^"]+)"')
 _ENVIRONMENT = re.compile(r"^\s*environment: '([^']+)'", re.MULTILINE)
@@ -252,7 +252,7 @@ class SyncDoctorService(BaseService):
         client = self._client_factory(project.stack_url, project.token)
         try:
             if self._check_token_project(report, client, manifest, alias or "", project.stack_url):
-                self._check_marker(report, client, repo, rel, root, alias or "")
+                self._check_marker(report, client, root, alias or "")
             else:
                 report.add(
                     "project_marker", SKIP, "The project was not verified: the marker was not read."
@@ -297,16 +297,20 @@ class SyncDoctorService(BaseService):
         return True
 
     @staticmethod
-    def _check_marker(
-        report: DoctorReport, client: Any, repo: str | None, rel: str | None, root: Path, alias: str
-    ) -> None:
+    def _check_marker(report: DoctorReport, client: Any, root: Path, alias: str) -> None:
+        """The project marker as ``sync init --gitops`` writes it (``services.code_first_marker``).
+
+        A marker whose value is not exactly the expected shape is invalid: none of
+        its fields is shown or compared. The expected place is the normalized
+        ``host/owner/repo`` of ``origin`` and the sync directory of this tree.
+        """
         fix = f"kbagent sync init --project {alias} --directory {root} --adopt-existing --gitops"
-        try:
-            raw = client.get_branch_metadata_value(MARKER_KEY)
-        except KeboolaApiError as exc:
-            report.add("project_marker", WARN, f"Cannot read the project marker: {exc.message}")
+        lookup = lookup_marker(client)
+        if not lookup.known:
+            report.add("project_marker", WARN, f"Cannot read the project marker: {lookup.error}")
             return
-        if raw is METADATA_NOT_FOUND or not raw:
+        marker = lookup.marker
+        if marker is None:
             report.add(
                 "project_marker",
                 WARN,
@@ -315,30 +319,39 @@ class SyncDoctorService(BaseService):
                 fix,
             )
             return
-        try:
-            marker = json.loads(str(raw))
-        except ValueError:
-            marker = None
-        if not isinstance(marker, dict):
-            report.add("project_marker", WARN, f"{MARKER_KEY} is not a JSON object.", fix)
-            return
-        marked_repo = next(
-            (str(marker[k]) for k in ("repo", "repo_url", "repository") if marker.get(k)), ""
-        )
-        marked_dir = next((str(marker[k]) for k in ("sync_dir", "directory") if marker.get(k)), "")
-        problems = []
-        if repo and marked_repo and (github_repo(marked_repo) or marked_repo) != repo:
-            problems.append(f"names repository {marked_repo}, not {repo}")
-        if rel and marked_dir and marked_dir.strip("/") != rel.strip("/"):
-            problems.append(f"names sync directory '{marked_dir}', not '{rel}'")
-        if problems:
-            report.add("project_marker", WARN, f"The marker {'; '.join(problems)}.", fix)
-        else:
+        if not marker.valid:
             report.add(
                 "project_marker",
-                PASS,
-                f"The project is marked code-first ({marked_repo or 'repository not named'}).",
+                WARN,
+                f"The project's {MARKER_KEY} value is not a valid marker; kbagent still treats "
+                "the project as code first. Write it again.",
+                fix,
             )
+            return
+        try:
+            expected = marker_for_tree(root)
+        except KeboolaApiError as exc:
+            report.add(
+                "project_marker",
+                WARN,
+                f"The project is marked code first ({marker.where()}), but this tree's git "
+                f"place could not be read ({exc.message}).",
+            )
+            return
+        if (marker.repo.lower(), marker.sync_dir) != (expected.repo.lower(), expected.sync_dir):
+            report.add(
+                "project_marker",
+                WARN,
+                f"The marker names {marker.where()}, this tree is {expected.where()}: the "
+                "project's code-first tree is elsewhere, or the marker is stale.",
+                fix,
+            )
+            return
+        by = f" by {marker.enabled_by}" if marker.enabled_by else ""
+        at = f" at {marker.enabled_at}" if marker.enabled_at else ""
+        report.add(
+            "project_marker", PASS, f"The project is marked code first ({marker.where()}){by}{at}."
+        )
 
     # ---- workflows ----------------------------------------------------------
 
