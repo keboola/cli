@@ -1469,7 +1469,7 @@ kbagent sync branch-status [--directory DIR]
 #   base..HEAD holds a plaintext # value (squash: git reset --soft <base>), and a non-string value
 #   under a # key. `change delete` (destructive; --dry-run, --yes) refuses while a carried file is
 #   uncommitted, keeps .keboola/break-glass.log, resets the tree, returns to the base branch and deletes
-#   the change branch (a pushed branch stays). start/finish/abort refuse (CHANGE_REFUSED, exit 1)
+#   the change branch (a pushed branch stays). create/finish/delete refuse (CHANGE_REFUSED, exit 1)
 #   on a detached HEAD, inside another change / without one, or with uncommitted files outside the
 #   sync tree; a failed git/gh call is GIT_COMMAND_FAILED. All four are local git: no serve route.
 #   Governed commands (the sink, services/_config_sink.py): `config row-create/row-update/

@@ -1,4 +1,4 @@
-"""Change commands - start, status, finish and abort a code-first change (#1065).
+"""Change commands - create, detail, finish and delete a code-first change (#1065).
 
 Thin CLI layer: parses arguments, calls ChangeService, formats output.
 """
@@ -91,7 +91,7 @@ def change_create(
         check_cli_operation(ctx, "sync.branch-link")
     result = _call(
         formatter,
-        service.start,
+        service.create,
         directory,
         title,
         with_dev_branch=with_dev_branch,
@@ -109,7 +109,7 @@ def change_create(
         )
         return
     formatter.success(
-        f"Started change '{escape(result['title'])}' on branch {escape(result['branch'])} "
+        f"Created change '{escape(result['title'])}' on branch {escape(result['branch'])} "
         f"(from {escape(result['base_branch'])})."
     )
     dev = result.get("dev_branch")
@@ -131,14 +131,14 @@ def change_detail(
     """Show the open change: title, branch, base and the files changed under the sync tree."""
     formatter = get_formatter(ctx)
     service = get_service(ctx, "change_service")
-    result = _call(formatter, service.status, directory)
+    result = _call(formatter, service.detail, directory)
     if formatter.json_mode:
         formatter.output(result)
         return
     if not result["open"]:
         formatter.console.print(
             f"No change is open (branch: {result.get('branch') or 'detached HEAD'}). "
-            "Start one with 'kbagent change create \"<title>\"'.",
+            "Create one with 'kbagent change create \"<title>\"'.",
             markup=False,
         )
         return
@@ -230,13 +230,13 @@ def change_delete(
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "change_service")
-    plan = _call(formatter, service.abort, directory, dry_run=True)
+    plan = _call(formatter, service.delete, directory, dry_run=True)
     if dry_run:
         if formatter.json_mode:
             formatter.output(plan)
             return
         formatter.console.print(
-            f"Dry run: abort would discard {plan['commits_discarded']} commit(s) and "
+            f"Dry run: delete would discard {plan['commits_discarded']} commit(s) and "
             f"{len(plan['files_discarded'])} file change(s) of change '{escape(plan['title'])}', "
             f"and delete branch {escape(plan['branch'])}."
         )
@@ -249,12 +249,12 @@ def change_delete(
         f"Discard change '{plan['title']}' ({plan['commits_discarded']} commit(s), "
         f"{len(plan['files_discarded'])} file change(s)) and delete branch {plan['branch']}?",
     )
-    result = _call(formatter, service.abort, directory)
+    result = _call(formatter, service.delete, directory)
     if formatter.json_mode:
         formatter.output(result)
         return
     formatter.success(
-        f"Aborted change '{escape(result['title'])}'; back on {escape(result['base_branch'])}."
+        f"Deleted change '{escape(result['title'])}'; back on {escape(result['base_branch'])}."
     )
     if result["remote_branch_kept"]:
         formatter.console.print(

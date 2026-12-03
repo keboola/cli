@@ -20,7 +20,7 @@ from ..errors import ErrorCode, KeboolaApiError
 
 CHANGE_TITLE_KEY = "kbagentChange"
 CHANGE_BASE_KEY = "kbagentChangeBase"
-# Sync-tree paths that were already uncommitted when the change started: they
+# Sync-tree paths that were already uncommitted when the change was created: they
 # are not the change's own work, so `change delete` never discards them.
 CHANGE_CARRIED_KEY = "kbagentChangeCarried"
 # A slug longer than this is cut: git refs have no hard limit, but GitHub

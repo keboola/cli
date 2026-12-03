@@ -65,9 +65,9 @@ kbagent change finish                                  # encrypt secrets, commit
 
 ## Rules an agent must know
 
-- **On the base branch (or a detached HEAD, or any branch not started by
+- **On the base branch (or a detached HEAD, or any branch not created by
   `change create`) a governed command is refused** with `USAGE_ERROR` (exit 2)
-  naming `kbagent change create`. Start a change; do not switch to `--direct`.
+  naming `kbagent change create`. Create a change; do not switch to `--direct`.
 - `--dry-run` of `config update` / `transformation edit` works without a change:
   it reads the local tree and writes nothing.
 - **Break-glass:** `--direct --reason TEXT` (or `--reason-file PATH`) on a governed command writes to
@@ -90,7 +90,7 @@ kbagent change finish                                  # encrypt secrets, commit
 - Only the CLI is governed. `kbagent serve` REST routes always write to Keboola
   (no sink, no `NOT_GOVERNED`), whatever directory the server runs in.
 - A change commits only the sync tree. Uncommitted files elsewhere in the repo
-  make `start`, `finish` and `abort` refuse with `CHANGE_REFUSED`.
+  make `create`, `finish` and `delete` refuse with `CHANGE_REFUSED`.
 - Plaintext secrets sit in the working tree until `change finish` encrypts them;
   never `git commit` the sync tree by hand in code-first mode.
 

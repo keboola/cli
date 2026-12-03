@@ -481,7 +481,7 @@ def choose_sink(
         raise KeboolaApiError(
             message=(
                 f"{tree.root} is a code-first tree: '{command}' writes the files of an "
-                "open change, and none is open here. Start one with "
+                "open change, and none is open here. Create one with "
                 "'kbagent change create \"<title>\"', or pass --direct --reason TEXT to "
                 "write to production without review."
             ),

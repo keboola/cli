@@ -15464,7 +15464,7 @@ class TestE2EMergeRequestLifecycle:
 @skip_without_credentials
 @pytest.mark.e2e
 class TestE2ECodeFirstChange:
-    """`sync init --gitops`, `change create/status/finish/abort` and the governed refusal.
+    """`sync init --gitops`, `change create/detail/finish/delete` and the governed refusal.
 
     Nothing is written to Keboola: the change is pushed to a local bare
     `origin`, `finish` runs with --no-pr, and the governed `config update`
