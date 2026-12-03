@@ -58,6 +58,7 @@ from ..services.snapshot_service import SnapshotService
 from ..services.storage_service import StorageService
 from ..services.stream_service import StreamService
 from ..services.sync_service import SyncService
+from ..services.team_view_service import TeamViewService
 from ..services.token_service import TokenService
 from ..services.transformation_service import TransformationService
 from ..services.variables_service import VariablesService
@@ -147,6 +148,7 @@ class ServiceRegistry:
     billing: BillingService = field(init=False)
     auth: AuthService = field(init=False)
     merge_request: MergeRequestService = field(init=False)
+    team_view: TeamViewService = field(init=False)
 
     def __post_init__(self) -> None:
         cs = self.config_store
@@ -159,6 +161,7 @@ class ServiceRegistry:
         self.job = JobService(config_store=cs)
         self.branch = BranchService(config_store=cs)
         self.merge_request = MergeRequestService(config_store=cs)
+        self.team_view = TeamViewService(config_store=cs)
         self.workspace = WorkspaceService(config_store=cs)
         self.flow = FlowService(config_store=cs)
         self.schedule = ScheduleService(config_store=cs)

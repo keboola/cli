@@ -175,6 +175,20 @@ A NERD-themed React SPA that drives the API:
   modal, shown once per version. See
   [What's-new popup](#whats-new-popup) below for the curated
   list's location, the storage key, and the `--no-banner` opt-out.
+- **Code first > Team** *(since vNEXT, keboola/cli#1065 D9)* — a read-only
+  team view of the code-first sync tree `kbagent serve` runs in (its working
+  directory, or a directory one level below it, with `gitops: true`). Four
+  tabs: *Needs attention* (work items, not people, plus control health),
+  *People* (what each person works on now, shipped, how the applies ended,
+  reviews, drift, break-glass; sortable, never ranked; click for a timeline),
+  *Changes* (PR -> apply receipt -> config versions -> failed jobs, the last
+  as a possible link), *Report* (copyable Markdown for leadership). No effort
+  measure, no score. A source or control that could not be read is
+  `unknown`, never green. Backed by `GET /code-first/overview` and
+  `GET /code-first/report` (read-class `sync.report`), which join `gh`,
+  git, apply receipts, `sync report` and `sync doctor`; reads are cached for
+  five minutes (`?refresh=true` reads again). Start `serve` in the
+  repository of the tree; `gh` must be signed in there.
 - **Dashboard** — greeting, big Kai chat input, stat tiles (projects /
   agents / doctor / recent jobs / PAYG credits), scheduled-agent
   activity, suggested next steps, recent jobs panel. The credits tile
