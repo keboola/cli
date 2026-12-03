@@ -1597,6 +1597,8 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   Only CLI invocations are governed (D1): `kbagent serve` routes always write to the API and add
 #   no NOT_GOVERNED, whatever the server's working directory (sync/code_first.cli_invocation).
 #   `gitops: true` changes no `sync push` default (spec S8): --activate-schedules stays explicit.
+#   In a gitops tree the sync commands resolve a `change create` branch with no dev-branch link to
+#   production (sync/code_first.is_change_branch); other unlinked git branches stay refused.
 #   Version gate lives in gotchas.md.
 kbagent change create TITLE [--directory DIR] [--with-dev-branch] [--project ALIAS] [--dry-run]
 kbagent change detail [--directory DIR]
