@@ -723,6 +723,7 @@ YES_WITHOUT_OFFLINE_CASE: dict[str, str] = {
     "semantic-layer remove metric": "reads the orphaned constraints first, then asks",
     "semantic-layer remove relationship": "reads the orphaned constraints first, then asks",
     "storage describe-migrate": "scans the tables first, then asks",
+    "sync reconcile": "reads the git base branch, the Drift PR and production first, then asks",
 }
 
 

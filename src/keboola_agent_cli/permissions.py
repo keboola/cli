@@ -439,6 +439,12 @@ OPERATION_REGISTRY: dict[str, str] = {
     "change.detail": "read",
     "change.finish": "write",
     "change.delete": "destructive",
+    # Code-first drift (#1065). Classes describe the effect on Keboola (spec S1):
+    # `drift` (also with --open-pr) and `drift-merge` change only git and GitHub,
+    # so they are `read`; `reconcile` overwrites production configs.
+    "sync.drift": "read",
+    "sync.reconcile": "destructive",
+    "sync.drift-merge": "read",
     # Flow operations
     "flow.list": "read",
     "flow.detail": "read",

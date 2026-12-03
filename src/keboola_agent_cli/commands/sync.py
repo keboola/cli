@@ -1473,3 +1473,10 @@ _register_check_commands(sync_app)
 from ._sync_report import register as _register_report_command  # noqa: E402
 
 _register_report_command(sync_app)
+
+
+# `sync drift` / `reconcile` / `drift-merge` live in their own module (this file
+# is near the commands hard ceiling).
+from ._sync_drift import register as _register_drift_commands  # noqa: E402
+
+_register_drift_commands(sync_app)

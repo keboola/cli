@@ -295,6 +295,9 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Validate the local files of a synced tree before they are pushed | `kbagent sync validate --project PROJECT` |
 | Show what 'sync push' would do, with the risk of each change | `kbagent sync plan --project PROJECT` |
 | Report who changes what, how often, and what breaks in a sync tree | `kbagent sync report --project PROJECT` |
+| Find changes made in Keboola outside git and group them into Drift PRs | `kbagent sync drift --project PROJECT` |
+| Write the base branch version of configs over production (rejects drift) | `kbagent sync reconcile --project PROJECT` |
+| Combine Drift PRs into the first one and close the others | `kbagent sync drift-merge --pr PR` |
 | Create a change: a git branch from the base branch, checked out | `kbagent change create <TITLE> --project PROJECT` |
 | Show the open change: title, branch, base and the files changed under the sync tree | `kbagent change detail` |
 | Finish the change: encrypt secrets, commit the sync tree, push, open the PR | `kbagent change finish --project PROJECT` |
@@ -494,6 +497,7 @@ For detailed response parsing rules and common pitfalls, see [gotchas](reference
 | **Code-first PR checks** (`sync validate --changed` + `sync plan --format markdown` in CI; plan is read-class, `push --dry-run` is not) | [code-first-workflow](references/code-first-workflow.md) |
 | **Code-first mode** (changes through reviewed PRs; `sync report`: activity, drift, break-glass writes, failures traced to a PR, unowned flows) | [code-first-workflow](references/code-first-workflow.md) |
 | **Code-first changes** (`gitops: true`; `change start` -> governed writes go to files -> `change finish` opens the PR; `NOT_GOVERNED`, `--direct --reason`) | [code-first-workflow](references/code-first-workflow.md) |
+| **Code-first mode: Drift PRs** (`sync drift`: UI changes grouped into reviewed PRs; `sync reconcile` rejects them by overwriting production; `sync drift-merge`) | [code-first-workflow](references/code-first-workflow.md) |
 | Sync row-level internals (manifest v3, hoist, encryption) | [sync-rows-workflow](references/sync-rows-workflow.md) |
 | **GitOps / CI/CD deploy pipeline** (headless `__env__`, `--branch` everywhere, pinned version, reading results, per-version pitfalls and workarounds) | [gitops-cicd-workflow](references/gitops-cicd-workflow.md) |
 | **Promote configs source -> destination project** (from-scratch GitHub Actions pull -> validate -> push pipeline built on `sync`; PR-gated, cross-project dry-run diff) -- a **separate skill**, not a reference doc | [kbagent-promotion-pipeline](../kbagent-promotion-pipeline/SKILL.md) |
