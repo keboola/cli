@@ -25,7 +25,6 @@ from ._helpers import (
 )
 from ._project_ref import PROJECT_HELP
 from ._sync_ci_init import register as _register_ci_init
-from ._sync_clone_render import clone_summary, clone_total, print_clone_result
 from ._sync_diff_render import (
     covered_suffix,
     format_never_fetched,
@@ -92,18 +91,6 @@ def _resolve_project_root(directory: Path, alias: str | None = None) -> Path:
         if (sub / KEBOOLA_DIR / MANIFEST_FILE).exists():
             return sub
     return root  # let caller handle the error
-
-
-def _load_override_file(path: Path) -> dict[str, str]:
-    """Load a clone override map (JSON or YAML) as a flat ``{str: str}`` dict.
-
-    Values must be scalars (bucket ids, variable values, and path prefixes are
-    all strings); a nested mapping or list raises instead of being silently
-    stringified into a bogus ID.
-    """
-    from ..yaml_input import load_flat_scalar_mapping
-
-    return load_flat_scalar_mapping(path, label="override file")
 
 
 def _change_label(change: dict) -> str:
@@ -1233,237 +1220,13 @@ def _render_push_result(formatter: Any, result: dict[str, Any]) -> None:
         )
 
 
-@sync_app.command("clone")
-def sync_clone(
-    ctx: typer.Context,
-    source: Path = typer.Option(
-        ...,
-        "--source",
-        help="Reference synced project directory (must contain .keboola/manifest.json)",
-    ),
-    target: str = typer.Option(
-        ...,
-        "--target",
-        help="Target project alias to clone INTO (a fresh/empty project on first clone)",
-    ),
-    target_dir: Path = typer.Option(
-        ...,
-        "--target-dir",
-        help="Directory to materialise the clone into (must not exist on first clone)",
-    ),
-    bucket_map: Path | None = typer.Option(
-        None,
-        "--bucket-map",
-        help="JSON/YAML file mapping {old_bucket_id: new_bucket_id} for input/output rewrites",
-    ),
-    variable_values: Path | None = typer.Option(
-        None,
-        "--variable-values",
-        help="JSON/YAML file mapping {variable_name: value} to override keboola.variables rows",
-    ),
-    instance_rename: Path | None = typer.Option(
-        None,
-        "--instance-rename",
-        help="JSON/YAML file mapping {old_path_prefix: new_path_prefix} to rename config dirs",
-    ),
-    dry_run: bool = typer.Option(
-        False,
-        "--dry-run",
-        help="Apply overrides and show the would-be diff without pushing",
-    ),
-    branch: int | None = typer.Option(
-        None,
-        "--branch",
-        help="Target dev branch id (default: the target's 'branch use' branch, else production)",
-    ),
-    create_buckets: bool = typer.Option(
-        True,
-        "--create-buckets/--no-create-buckets",
-        help="Create the reference tree's storage buckets in the target -- on by "
-        "default, --no-create-buckets skips it. Tables and their data are never copied.",
-    ),
-) -> None:
-    """Clone a reference project into a fresh target, parameterised by overrides.
+# `sync clone` and `sync branch-*` live in their own modules (this file is at
+# the commands hard ceiling). Registered here to keep `sync --help` order.
+from ._sync_branch_cmd import register as _register_branch_commands  # noqa: E402
+from ._sync_clone_cmd import register as _register_clone_command  # noqa: E402
 
-    Copies the reference tree, applies declarative overrides (bucket_map,
-    variable_values, instance_rename), and pushes so every config is CREATEd
-    fresh -- flow and orchestrator task configIds, schedule targets, and
-    transformation variable and shared-code links are remapped reference->ULID
-    automatically. Schedules are not activated and data apps are not deployed.
-    The warnings list these, encrypted values the target cannot decrypt, and
-    tasks that run a config not in the tree. Only the run that creates the
-    configs reports the warnings, so keep them. Idempotent: re-running with an
-    existing --target-dir just pushes and reports no_changes.
-    """
-    formatter = get_formatter(ctx)
-    service = get_service(ctx, "sync_service")
-
-    try:
-        overrides: dict[str, Any] = {}
-        if bucket_map is not None:
-            overrides["bucket_map"] = _load_override_file(bucket_map)
-        if variable_values is not None:
-            overrides["variable_values"] = _load_override_file(variable_values)
-        if instance_rename is not None:
-            overrides["instance_rename"] = _load_override_file(instance_rename)
-        overrides["create_buckets"] = create_buckets
-
-        result = service.clone_project(
-            source=source,
-            target_alias=target,
-            target_dir=target_dir,
-            overrides=overrides,
-            dry_run=dry_run,
-            branch_override=branch,
-        )
-    except FileNotFoundError as exc:
-        formatter.error(message=str(exc), error_code=ErrorCode.NOT_INITIALIZED)
-        raise typer.Exit(code=1) from None
-    except FileExistsError as exc:
-        formatter.error(message=str(exc), error_code=ErrorCode.CONFIG_ERROR)
-        raise typer.Exit(code=5) from None
-    except ConfigError as exc:
-        formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
-        raise typer.Exit(code=5) from None
-    except KeboolaApiError as exc:
-        emit_api_error(formatter, exc)
-        raise typer.Exit(code=map_error_to_exit_code(exc)) from None
-
-    # A clone where every config failed used to print "Success ... 0 created"
-    # and exit 0 -- the failures were warnings under a green line (#745). A
-    # bucket the clone could not create or link is a failed item too.
-    failed = len(result.get("errors", [])) + len(result.get("bucket_errors", []))
-    finish_items(
-        formatter,
-        result,
-        failed=failed,
-        total=clone_total(result, failed),
-        noun="items",
-        summary=clone_summary(result),
-        render=lambda: print_clone_result(formatter, result),
-    )
-
-
-@sync_app.command("branch-link")
-def sync_branch_link(
-    ctx: typer.Context,
-    project: str = typer.Option(None, "--project", "-p", help=PROJECT_HELP),
-    directory: Path = typer.Option(Path("."), "--directory", "-d", help="Project root directory"),
-    branch_id: int | None = typer.Option(
-        None, "--branch-id", help="Link to existing Keboola branch by ID"
-    ),
-    branch_name: str | None = typer.Option(
-        None, "--branch-name", help="Create/find branch with this name"
-    ),
-) -> None:
-    """Link the current git branch to a Keboola development branch.
-
-    Creates a new Keboola dev branch if one doesn't exist with the same name
-    as the current git branch.
-    """
-    formatter = get_formatter(ctx)
-    service = get_service(ctx, "sync_service")
-    project_root = directory.resolve()
-
-    try:
-        result = service.branch_link(
-            alias=project,
-            project_root=project_root,
-            branch_id=branch_id,
-            branch_name=branch_name,
-        )
-    except FileNotFoundError as exc:
-        formatter.error(message=str(exc), error_code=ErrorCode.NOT_INITIALIZED)
-        raise typer.Exit(code=1) from None
-    except ConfigError as exc:
-        formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
-        raise typer.Exit(code=5) from None
-    except KeboolaApiError as exc:
-        emit_api_error(formatter, exc)
-        raise typer.Exit(code=map_error_to_exit_code(exc)) from None
-
-    if formatter.json_mode:
-        formatter.output(result)
-    else:
-        status = result["status"]
-        if status == "already_linked":
-            formatter.console.print(
-                f"Already linked: {result['git_branch']} -> "
-                f"Keboola branch {result['keboola_branch_id']} ({result['keboola_branch_name']})"
-            )
-        else:
-            formatter.success(
-                f"Linked {result['git_branch']} -> "
-                f"Keboola branch {result['keboola_branch_id']} ({result['keboola_branch_name']})"
-            )
-
-
-@sync_app.command("branch-unlink")
-def sync_branch_unlink(
-    ctx: typer.Context,
-    directory: Path = typer.Option(Path("."), "--directory", "-d", help="Project root directory"),
-) -> None:
-    """Remove the branch mapping for the current git branch.
-
-    Does NOT delete the Keboola branch itself.
-    """
-    formatter = get_formatter(ctx)
-    service = get_service(ctx, "sync_service")
-    project_root = directory.resolve()
-
-    with sync_errors(formatter):
-        result = service.branch_unlink(project_root=project_root)
-
-    if formatter.json_mode:
-        formatter.output(result)
-    else:
-        if result["status"] == "not_linked":
-            formatter.console.print(f"Branch '{result['git_branch']}' is not linked.")
-        else:
-            formatter.success(
-                f"Unlinked {result['git_branch']} from Keboola branch {result['keboola_branch_id']}"
-            )
-
-
-@sync_app.command("branch-status")
-def sync_branch_status(
-    ctx: typer.Context,
-    directory: Path = typer.Option(Path("."), "--directory", "-d", help="Project root directory"),
-) -> None:
-    """Show the branch mapping status for the current git branch."""
-    formatter = get_formatter(ctx)
-    service = get_service(ctx, "sync_service")
-    project_root = directory.resolve()
-
-    with sync_errors(formatter):
-        result = service.branch_status(project_root=project_root)
-
-    if formatter.json_mode:
-        formatter.output(result)
-    else:
-        if not result.get("git_branching"):
-            formatter.console.print("Git-branching mode is not enabled.")
-            return
-
-        git_branch = result.get("git_branch", "unknown")
-        if result.get("linked"):
-            if result.get("is_production"):
-                formatter.console.print(
-                    f"Branch: {git_branch}\nKeboola: production\nStatus: [green]Linked[/green]"
-                )
-            else:
-                formatter.console.print(
-                    f"Branch: {git_branch}\n"
-                    f"Keboola: {result['keboola_branch_id']} ({result['keboola_branch_name']})\n"
-                    f"Status: [green]Linked[/green]"
-                )
-        else:
-            formatter.console.print(
-                f"Branch: {git_branch}\n"
-                f"Keboola: (none)\n"
-                f"Status: [red]Not linked[/red]\n\n"
-                f"Run 'kbagent sync branch-link --project ALIAS' to link."
-            )
+_register_clone_command(sync_app)
+_register_branch_commands(sync_app)
 
 
 # `sync validate` / `sync plan` (#1065) live in a private module -- this file is
