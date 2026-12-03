@@ -447,6 +447,11 @@ OPERATION_REGISTRY: dict[str, str] = {
     "sync.drift": "read",
     "sync.reconcile": "destructive",
     "sync.drift-merge": "read",
+    # PR preview (#1065 W24): writes a dev branch (configs, jobs), never production.
+    # `preview` also deletes the PR's earlier preview branch before recreating it,
+    # so it implies branch.delete (IMPLIED_OPERATIONS); `preview-delete` deletes it.
+    "sync.preview": "write",
+    "sync.preview-delete": "destructive",
     # Flow operations
     "flow.list": "read",
     "flow.detail": "read",
@@ -554,6 +559,8 @@ FLAG_ESCALATIONS: dict[str, str] = {
 # therefore allow both keys.
 IMPLIED_OPERATIONS: dict[str, tuple[str, ...]] = {
     "flow.run": ("job.run",),
+    "sync.preview": ("sync.push", "job.run", "branch.create", "branch.delete"),
+    "sync.preview-delete": ("branch.delete",),
 }
 
 # Operations that exist ONLY on the `kbagent serve` REST surface. They are real

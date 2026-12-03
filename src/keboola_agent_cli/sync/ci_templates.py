@@ -416,6 +416,7 @@ def _apply_header(
     needs: str = "",
     pr_permission: str = "read",
     job_concurrency: str = "",
+    job_permissions: str = "",
 ) -> str:
     job_condition = f"    if: {job_if}\n" if job_if else ""
     job_needs = f"    needs: {needs}\n" if needs else ""
@@ -455,6 +456,7 @@ def _apply_header(
         f"{job_needs}"
         f"{job_condition}"
         f"{job_group}"
+        f"{job_permissions}"
         "    runs-on: ubuntu-latest\n"
         "    # Require reviewers on this environment to gate every apply.\n"
         f"    environment: '{params.environment}'\n"
@@ -797,6 +799,10 @@ def _render_drift_reject(params: CiTemplateParams) -> str:
             pre_jobs=_reject_preview_job(params),
             needs="preview",
             pr_permission="write",
+            # Least privilege per job: commit back + read the Drift PR, nothing else.
+            job_permissions=(
+                "    permissions:\n      contents: write\n      pull-requests: read\n"
+            ),
             job_concurrency=(
                 f"kbagent-reject-{params.project_id}-${{{{ github.event.pull_request.number }}}}"
             ),
@@ -813,6 +819,10 @@ def _render_drift_reject(params: CiTemplateParams) -> str:
     )
 
 
+# The preview workflows live in their own module, which reads the helpers above
+# through this module object (so either module can be imported first).
+from . import ci_templates_preview as _preview  # noqa: E402
+
 # Every workflow `ci-init` writes, in the order it writes them.
 WORKFLOWS: tuple[WorkflowTemplate, ...] = (
     WorkflowTemplate(name="check", filename=CHECK_FILENAME, render=_render_check),
@@ -821,5 +831,14 @@ WORKFLOWS: tuple[WorkflowTemplate, ...] = (
     WorkflowTemplate(name="drift", filename=DRIFT_FILENAME, render=_render_drift),
     WorkflowTemplate(
         name="drift-reject", filename=DRIFT_REJECT_FILENAME, render=_render_drift_reject
+    ),
+    # Pull-request preview in a dev branch (#1065 W24), opt-in by repository variable.
+    WorkflowTemplate(
+        name="preview", filename=_preview.PREVIEW_FILENAME, render=_preview.render_preview
+    ),
+    WorkflowTemplate(
+        name="preview-cleanup",
+        filename=_preview.PREVIEW_CLEANUP_FILENAME,
+        render=_preview.render_preview_cleanup,
     ),
 )

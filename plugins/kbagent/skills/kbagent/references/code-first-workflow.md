@@ -526,7 +526,7 @@ folder; started elsewhere, they work on another folder or none.
    code-first switch, and the project gets the code-first marker (`sync gitops-status --project
    ALIAS` shows it). Then `sync pull --project ALIAS --directory DIR` and commit the tree to the
    base branch (`gitBranching.defaultBranch`, default `main`).
-2. `sync ci-init --directory DIR` -- writes the five workflows (see "CI" below); commit them.
+2. `sync ci-init --directory DIR` -- writes the workflows (see "CI" below); commit them.
 3. In the GitHub repository set: secret `KBC_TOKEN` (the production write token, as an
    ENVIRONMENT secret of `keboola-production`, see "CI" below) and `KBC_TOKEN_READONLY`
    (read-only Storage token), variable `KBC_STORAGE_API_URL` (the stack URL), the GitHub
@@ -616,6 +616,8 @@ What it writes (into `<git root>/.github/workflows/`):
 | `kbagent-drift.yml` | `schedule` (hourly) + `workflow_dispatch` | One run at a time per project (`concurrency: kbagent-drift-<project id>`). Checks out the base branch and runs `sync drift --open-pr` with the READ-ONLY token: changes made outside git (Keboola UI) become Drift PRs (label `kbagent-drift`, branches `kbagent-drift/...`). |
 | `kbagent-drift-reject.yml` | `pull_request` `closed` / `labeled` | Only for an explicit rejection: a Drift PR closed WITHOUT merging that carries both `kbagent-drift` and `kbagent-reject` (head branch `kbagent-drift/...`, not from a fork; on `labeled` only when the label added is `kbagent-reject`). Job `preview` (read-only token, no environment, job permissions `contents: read` + `pull-requests: write`, checkout without persisted credentials) posts `sync reconcile --from-pr N --dry-run` as a PR comment; job `apply` (needs `preview`, in the production environment) runs `sync reconcile --from-pr N --yes` with the write token: Keboola goes back to what git holds. The PR number reaches the scripts through `env:`. No workflow-level concurrency: GitHub admits a run into a concurrency group before job `if:` filters, so a group shared with the apply would let any PR event replace a waiting apply run. The `apply` job has a job-level group per Drift PR (`kbagent-reject-<project id>-<PR>`); it may run beside an apply, and a config both write is refused by `If-Match` / the version guard, never overwritten. |
 | `kbagent-apply-deletions.yml` | `workflow_dispatch` (run by hand) | Same environment and concurrency group. Runs `sync push --force --activate-schedules --change-description "deletions approved by <actor> in run <url>"` on the base branch tip, so each deletion run waits for the environment's required reviewers. |
+| `kbagent-preview.yml` | `pull_request` labeled / synchronize / reopened, same repository, only while the PR has the label `kbagent-preview` | OPT-IN: the repository variable `KBAGENT_PREVIEW=1` turns it on, then a reviewer adds the label to a PR. `sync preview --pr N --repo $GITHUB_REPOSITORY --format markdown` in the GitHub Environment `kbagent-preview` with the WRITE token `KBC_TOKEN_PREVIEW`, a secret of that environment ONLY (no repository-level fallback); the environment MUST have required reviewers. Then ONE PR comment whose first line is `<!-- kbagent-preview -->`. See "Pull-request preview" below. |
+| `kbagent-preview-cleanup.yml` | `pull_request` `closed` of a labelled PR + `workflow_dispatch` (input `pr`) | Same environment and token as the preview. `sync preview-delete --pr N --repo $GITHUB_REPOSITORY --yes`: deletes the dev branch `kbagent-pr-<N>` kbagent stamped. Shares one concurrency group per PR with the preview and never cancels, so it waits for a running preview. |
 
 The two apply workflows and the drift reject then ALWAYS -- also after a failed or cancelled push -- commit
 back what the push rewrote (new IDs, ciphertext, manifest): only the files that
@@ -684,3 +686,93 @@ Rules and pitfalls:
   `kbagent-reject` runs `sync reconcile` with the production token (after a preview comment and
   the environment's approval); merge it to keep the change made in Keboola. A close without the
   label changes nothing.
+
+## Pull-request preview (`sync preview`)
+
+*(since vNEXT, #1065 W24)* See what a pull request does before the merge: its changed
+transformations run in a Keboola dev branch and the PR gets a comment with each job's status,
+duration, output row counts and a link to the job.
+
+**A preview runs the pull request's code with a write token, so it is always
+reviewer-approved.** A pull request can edit the workflow file itself, and the only guard GitHub
+enforces before it hands a secret to a job is an Environment with required reviewers. So:
+
+- the token is `KBC_TOKEN_PREVIEW`, a secret of the GitHub Environment `kbagent-preview` ONLY,
+  never a repository secret (the workflows have no fallback to `KBC_TOKEN`);
+- the environment `kbagent-preview` MUST have required reviewers: every preview and every cleanup
+  waits for one;
+- a preview starts only when a reviewer adds the label `kbagent-preview` to the PR (and again on
+  every push while the label is on); the repository variable `KBAGENT_PREVIEW=1` turns the
+  workflows on at all. Forks never run it.
+
+`sync ci-init` prints these as REQUIRED. *(TODO, S4: `sync doctor` checks the environment's
+required reviewers and that `KBC_TOKEN_PREVIEW` is not a repository secret.)*
+
+```bash
+# Locally, in a checkout of the PR (writes Keboola: a dev branch, configs in it, jobs).
+kbagent sync preview --pr 42 --project prod --directory ./my-project --dry-run
+kbagent sync preview --pr 42 --project prod --directory ./my-project [--run-flows] [--timeout 1800]
+
+# After the PR is closed (CI does it in kbagent-preview-cleanup.yml).
+kbagent sync preview-delete --pr 42 --project prod --directory ./my-project --yes
+```
+
+`--repo OWNER/NAME` names the repository (CI passes `$GITHUB_REPOSITORY`); without it kbagent
+reads the `origin` remote of `--directory` (a GitHub remote becomes `owner/name`). No remote and
+no `--repo` = `INVALID_ARGUMENT`.
+
+What `sync preview --pr N` does:
+
+1. Finds the changed configs: files that differ from the manifest baseline (offline, the same
+   set as `sync validate --changed`). What runs is decided from the COMPONENT ID only, never from
+   the folder (a writer placed under `transformation/` is still a writer): transformations
+   (`*-transformation`, `*-transformation-vN`) run; flows only with `--run-flows`; extractors
+   (`ex-`), writers (`wr-`) and everything else never. At most 20 jobs per preview; the rest are
+   listed under `skipped` with a `PREVIEW_JOBS_CAPPED` warning. Nothing to run = no branch and no
+   push.
+2. Deletes the dev branch `kbagent-pr-<N>` that an earlier preview of THIS repository and PR
+   made, then creates it again. kbagent stamps the branch description with
+   `kbagent-preview {"pr": N, "repo": "<repo>"}` and only ever deletes a branch carrying that exact
+   stamp; a `kbagent-pr-<N>` without it (made by hand, or another repository's preview of the same
+   PR number) is refused with `PREVIEW_BRANCH_FOREIGN` and never touched. A branch is never
+   reused: configs an earlier preview created there have IDs only that run knew.
+3. Pushes a COPY of the tree into the branch (`sync push --branch`, never `--force`, so nothing
+   is deleted). Your working tree and its manifest are not changed. `#` values are encrypted
+   before the first write, as in every push; a tree from git already holds `KBC::` ciphertext
+   of this project, which the dev branch can read.
+4. Runs each changed config under the ID push recorded for the DEV BRANCH. A config the push did
+   not write there (a conflict with a change made in Keboola, a remote change, a push error) is
+   an error item with status `not_pushed`, never run: running it would run the version the
+   branch inherited from production and look green. Jobs run one after the other.
+5. Reads the row count of each table a job wrote (from the job result, else the config's output
+   mapping), in the dev branch, right after that job and before the next one.
+
+Rules and pitfalls:
+
+- **It costs.** It writes Keboola and spends job time on every push to a labelled PR. Remove the
+  label to stop previewing a PR.
+- **Jobs are never killed.** `--timeout` (default 1800 seconds) is the budget for all jobs
+  together; the first job always starts (with at least 10 seconds). A job still running at the
+  end is reported `timeout` (`QUEUE_JOB_TIMEOUT`) and keeps running; the jobs after it are
+  `not_started`. While a job runs in the branch (created, waiting, processing or terminating),
+  `sync preview` and `sync preview-delete` refuse with `PREVIEW_BRANCH_BUSY` (exit 1,
+  `retryable: true`); the PR comment says so. Wait, or stop the job with
+  `kbagent job terminate --project ALIAS --job-id ID`, then run the workflow again by hand
+  (cleanup: `workflow_dispatch` with the PR number). kbagent reads every page of active jobs; if
+  it cannot read them all it counts the branch as busy.
+- **A closed PR waits for its preview.** The preview and the cleanup share one concurrency group
+  per PR and never cancel each other, so the branch is not deleted under a running push.
+- **The PR comment never quotes a job error** (it can contain source data, and every reader of the
+  repository sees the comment): it shows status, duration, the job link and "see the job in
+  Keboola". The full message is in `--json` and the terminal only.
+- **Branched storage changes the numbers.** With the project feature for branched storage the
+  dev branch has its own tables. Without it, dev-branch jobs read production tables and write to
+  branch-prefixed buckets, so a row count may be missing (`rows_count: null`) or differ.
+- **Data volumes.** A transformation runs on the data its input mapping reads; on a large table
+  the preview costs as much as a production run.
+- Exit 1 when a job failed, timed out, was not started or a config was not pushed (one `errors[]`
+  item each); `--json` keys: `status` (`previewed`, `no_changes`, `nothing_to_run`, `dry_run`),
+  `repo`, `branch` (`name`, `id`, `replaces`), `planned`, `skipped`, `warnings`, `push`
+  (`created`, `updated`, `errors`, `warnings`, `skipped`, `skipped_reason`), `jobs` (`config`,
+  `status`, `job_id`, `duration_seconds`, `url`, `tables[]` with `table_id` and `rows_count`,
+  `error_code` / `message` on failure), `errors`, `notes`, `summary`.

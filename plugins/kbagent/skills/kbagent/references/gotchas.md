@@ -8246,3 +8246,30 @@ request and revision history; the result shape is the same; `serve`'s
 - `gh` missing or signed out, or an `origin` that is not a GitHub repository, is `GH_UNAVAILABLE`
   (exit 5); the message says which. Without `--open-pr`, `sync drift` only
   warns and does not join open PRs.
+
+## `sync preview`: a pull request run in a dev branch
+
+*(since vNEXT)*
+
+- `sync preview` WRITES Keboola: a dev branch `kbagent-pr-<N>`, the PR's configs in it, and jobs
+  that cost credits. Ask the user before running it; `--dry-run` reads only.
+- It runs the PR's code with a write token: in CI only from the GitHub Environment
+  `kbagent-preview` with required reviewers, token `KBC_TOKEN_PREVIEW` as that environment's
+  secret only, started by a reviewer's label `kbagent-preview`. Never suggest a repository secret.
+- Lifecycle: every run deletes and recreates the branch, and only a branch whose description
+  carries kbagent's stamp for this repository and PR (`kbagent-preview {"pr": N, "repo": ...}`).
+  An unstamped `kbagent-pr-<N>` is `PREVIEW_BRANCH_FOREIGN`: never deleted; tell the user to
+  rename or delete it. Pass `--repo` (CI: `$GITHUB_REPOSITORY`) when the checkout has no origin.
+- The working tree and `.keboola/manifest.json` are never written (the push goes to a copy).
+- What runs is decided from the component ID only, never the folder. Transformations by default,
+  flows with `--run-flows`, extractors and writers never. At most 20 jobs
+  (`PREVIEW_JOBS_CAPPED` warning).
+- A changed config the push did not write to the dev branch (conflict, remote change) is
+  `not_pushed`, an error: kbagent never runs the version the branch inherited from production.
+- A job is never killed: past `--timeout` it is `timeout` and keeps running, the rest are
+  `not_started` (the first job always starts). Until it ends, `sync preview` and
+  `sync preview-delete` refuse with `PREVIEW_BRANCH_BUSY` (`retryable: true`).
+- `preview-delete` on a PR with no branch is `status: not_found`, exit 0 (safe on every close).
+- The PR comment never quotes job error messages; read them with `--json` or `job detail`.
+- Without branched storage, a dev-branch job reads production tables: row counts can be missing
+  (`rows_count: null`) or differ from production.

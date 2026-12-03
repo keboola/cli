@@ -1264,3 +1264,10 @@ _register_report_command(sync_app)
 from ._sync_drift import register as _register_drift_commands  # noqa: E402
 
 _register_drift_commands(sync_app)
+
+
+# `sync preview` / `preview-delete` (#1065 W24) live in their own module (this file
+# is near the commands hard ceiling).
+from ._sync_preview_cmd import register as _register_preview_commands  # noqa: E402
+
+_register_preview_commands(sync_app)

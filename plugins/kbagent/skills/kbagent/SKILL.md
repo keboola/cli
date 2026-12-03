@@ -300,6 +300,8 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Find changes made in Keboola outside git and group them into Drift PRs | `kbagent sync drift --project PROJECT` |
 | Write the base branch version of configs over production (rejects drift) | `kbagent sync reconcile --project PROJECT` |
 | Combine Drift PRs into the first one and close the others | `kbagent sync drift-merge --pr PR` |
+| Run a pull request's changed transformations in a Keboola dev branch | `kbagent sync preview --pr PR --project PROJECT` |
+| Delete the preview dev branch kbagent-pr-<N> of a closed pull request | `kbagent sync preview-delete --pr PR --project PROJECT` |
 | Create a change: a git branch from the base branch, checked out | `kbagent change create <TITLE> --project PROJECT` |
 | Show the open change: title, branch, base and the files changed under the sync tree | `kbagent change detail` |
 | Finish the change: encrypt secrets, commit the sync tree, push, open the PR | `kbagent change finish --project PROJECT` |

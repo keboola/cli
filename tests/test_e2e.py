@@ -5491,6 +5491,27 @@ class TestE2ESyncWorkflow:
         result = self._run("sync", "drift-merge", "--directory", directory, "--pr", "1")
         assert result.exit_code == 2, result.output
 
+    def test_sync_preview_and_preview_delete(self) -> None:
+        """sync preview / preview-delete (#1065 W24): only reads on an unchanged tree."""
+        directory = str(self.project_dir)
+        self._run_ok("sync", "pull", "--project", self.alias, "--directory", directory)
+        manifest_before = (self.project_dir / ".keboola" / "manifest.json").read_bytes()
+
+        # Nothing differs from the pull: no dev branch, no push, no job.
+        data = self._run_ok(
+            "sync", "preview", "--pr", "999999", "--project", self.alias, "--directory", directory,
+        )["data"]  # fmt: skip
+        assert data["status"] == "no_changes"
+        assert data["branch"]["id"] is None
+        assert (self.project_dir / ".keboola" / "manifest.json").read_bytes() == manifest_before
+
+        # No preview branch for that PR: a no-op, exit 0, safe to run on every close.
+        deleted = self._run_ok(
+            "sync", "preview-delete", "--pr", "999999", "--project", self.alias, "--yes",
+        )["data"]  # fmt: skip
+        assert deleted["status"] == "not_found"
+        assert deleted["branch_ids"] == []
+
     def test_sync_force_pull_conflict_aware(self) -> None:
         """`sync pull --force` is conflict-aware (0.53.0+), end-to-end.
 
