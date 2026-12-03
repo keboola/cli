@@ -1343,7 +1343,7 @@ kbagent sync pull [--project ALIAS] [--all-projects] [--force] [--theirs] [--dry
 # `sync pull --theirs` (0.72.0+) is the supported reconcile path for a drifted tree: remote wins everywhere -- overwrites locally-modified configs/rows, restores deleted/missing files, resolves conflicts by taking remote (no abort). Since 0.72.0 plain pull also re-materializes a tracked config whose local dir was deleted (manifest<->disk invariant), so delete-dir-then-pull refetches; config-level isDisabled round-trips as sparse `is_disabled: true` in _config.yml (pull/diff/push).
 kbagent sync status [--directory DIR]
 kbagent sync ci-init [--directory DIR] [--kbagent-version VERSION] [--environment NAME] [--no-plan-comment] [--force] [--dry-run]
-# sync ci-init (#1065, code-first): writes five workflows into the git repo holding the sync dir.
+# sync ci-init (#1065, code-first): writes six workflows into the git repo holding the sync dir.
 #   kbagent-check.yml (PR): sync validate --changed + sync plan --format markdown with the
 #   READ-ONLY secret KBC_TOKEN_READONLY on those two steps only (no token at job level, no write token
 #   anywhere); plan as ONE PR comment whose first line is <!-- kbagent-sync-plan --> (gh api), or the job
@@ -1361,7 +1361,12 @@ kbagent sync ci-init [--directory DIR] [--kbagent-version VERSION] [--environmen
 #   project): sync drift --open-pr with KBC_TOKEN_READONLY. kbagent-drift-reject.yml (pull_request
 #   closed, not merged, label kbagent-drift, head ref kbagent-drift/..., not a fork): sync reconcile
 #   --from-pr N --yes with KBC_TOKEN in the environment + apply concurrency group, then commits back.
-#   Templates: sync/ci_templates.py (WORKFLOWS tuple);
+#   kbagent-digest.yml (W21; Monday 06:00 UTC + workflow_dispatch, concurrency group per project,
+#   fetch-depth 0): sync report --days 7 --format markdown (KBC_TOKEN_READONLY) -> sync digest-publish;
+#   optional Slack post (summary + issue link) when secret SLACK_WEBHOOK_URL is set; a partial report is
+#   published, then the job fails. The check workflow also runs `sync pr-labels` (continue-on-error) and
+#   therefore always has issues: write + pull-requests: write.
+#   Templates: sync/ci_templates.py (WORKFLOWS tuple; digest + label step in ci_templates_digest.py);
 #   third-party actions pinned by commit SHA. Local files only, permission class read like sync init, no
 #   serve route. Version pinned (default: running; a dev build must pass --kbagent-version, else
 #   INVALID_ARGUMENT exit 2). A differing existing file (compared CRLF->LF) = ALREADY_EXISTS exit 1
@@ -1555,6 +1560,7 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   --project follows the T1 chain; with no project the Keboola sections are skipped (NO_PROJECT
 #   warning) -- OWN_PROJECT_DEFAULT_COMMANDS. A failed Keboola read goes to errors[] and exits 1
 #   after the full report. --format markdown prints a weekly digest (under --json: data.markdown).
+#   With OWNERS.yml: `ownership` per team/service and unowned.ownerless_flows (see sync owners below).
 #   Counts are labelled activity, never productivity. Failures filter on endTime; versions are
 #   read one by one (budget 50 reads/run, VERSION_READ_BUDGET_REACHED); a failed version read is an
 #   errors[] entry, a 404 a pr_reason. A shallow clone (GIT_SHALLOW_CLONE) or failed git read
@@ -1608,6 +1614,34 @@ kbagent change create TITLE [--directory DIR] [--with-dev-branch] [--project ALI
 kbagent change detail [--directory DIR]
 kbagent change finish [--directory DIR] [--draft] [--no-pr] [--project ALIAS] [--dry-run]
 kbagent change delete [--directory DIR] [--dry-run] [--yes]
+kbagent sync owners generate-codeowners [--directory DIR] [--dry-run]
+kbagent sync pr-labels --pr N [--project ALIAS] [--directory DIR] [--dry-run]
+kbagent sync digest-publish --report FILE [--directory DIR] [--dry-run]
+# Ownership + leadership visibility (#1065 W21/W25): read-class (they change GitHub or a local file,
+#   never Keboola), filesystem-local, no serve route. OWNERS.yml at the sync dir root (sync/owners.py):
+#   version 1, teams {name: {github: [...]}}, rules [{path GLOB | component ID-GLOB, team, service,
+#   github?}]; path relative to the production tree, matches a config dir or a parent, `*` within a
+#   segment, `**` across; LAST matching rule wins. `sync init --gitops` (also --adopt-existing) writes a
+#   commented example, never over an existing file. sync plan: `owner` per change + `ownership`
+#   {checked, teams, cross_team (flow of team A runs a changed config of team B), unowned}; sync report:
+#   `ownership` {teams, services: config_commits + failures} and unowned.ownerless_flows /
+#   owners_checked (Unowned production split: no owner / no trigger / stale). Invalid OWNERS.yml =
+#   OWNERS_FILE_INVALID warning there, SYNC_LOCAL_FILE_INVALID in generate-codeowners (also a symlinked
+#   or non-UTF-8 CODEOWNERS, unbalanced markers). generate-codeowners writes one block `# BEGIN kbagent
+#   owners: DIR` .. `# END kbagent owners: DIR` into the CODEOWNERS GitHub reads (.github/, root, docs/;
+#   default .github/CODEOWNERS), keeps every other line (CRLF kept), appends the block when absent;
+#   component rules expand to config dirs; OWNERS_RULE_UNMATCHED / OWNERS_NO_GITHUB warnings.
+#   pr-labels: computes sync plan, then gh: kbagent-change (not on kbagent-drift/... or a kbagent-drift
+#   PR), risk:write|risk:destructive (any delete incl. skipped_deletions), area:<type> from the plan and
+#   the PR's files; removes stale risk:*/area:*; creates missing labels ("already exists" = success,
+#   existing colors kept); PR not OPEN = PR_NOT_OPEN warning. digest-publish: --report = the --json
+#   output of `sync report --format markdown`; ONE issue per sync dir, label kbagent-digest, first body
+#   line <!-- kbagent-digest -->, meta line {week, directory}; body replaced, a previous ISO week kept as
+#   ONE comment (archive marker, so a retry never posts it twice), closed issue reopened, pinned
+#   (DIGEST_NOT_PINNED warning), duplicates = DIGEST_DUPLICATE_ISSUES warning (oldest open used); body cut
+#   at 60000 chars; returns `summary` for Slack. Both: no signed-in gh = GH_UNAVAILABLE warning, exit 0;
+#   another failed gh call = GIT_COMMAND_FAILED. change finish adds kbagent-change + area:* to its PR
+#   (failure = GH_LABELS_NOT_SET warning). Version gate in gotchas.md.
 kbagent sync drift [--project ALIAS] [--directory DIR] [--gap-minutes 60] [--open-pr] [--dry-run]
 kbagent sync reconcile [--project ALIAS] [--directory DIR] (--component-id C --config-id ID | --from-pr N [--component-id C --config-id ID]) [--dry-run] [--yes]
 kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]

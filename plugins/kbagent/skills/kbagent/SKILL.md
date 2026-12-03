@@ -299,6 +299,9 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Find changes made in Keboola outside git and group them into Drift PRs | `kbagent sync drift --project PROJECT` |
 | Write the base branch version of configs over production (rejects drift) | `kbagent sync reconcile --project PROJECT` |
 | Combine Drift PRs into the first one and close the others | `kbagent sync drift-merge --pr PR` |
+| Label a pull request from its plan: kbagent-change, risk:*, area:* | `kbagent sync pr-labels --pr PR --project PROJECT` |
+| Create or update the pinned 'kbagent weekly digest' issue from a report | `kbagent sync digest-publish --report REPORT` |
+| Write the GitHub CODEOWNERS block of this sync tree from its OWNERS.yml | `kbagent sync owners generate-codeowners` |
 | Create a change: a git branch from the base branch, checked out | `kbagent change create <TITLE> --project PROJECT` |
 | Show the open change: title, branch, base and the files changed under the sync tree | `kbagent change detail` |
 | Finish the change: encrypt secrets, commit the sync tree, push, open the PR | `kbagent change finish --project PROJECT` |

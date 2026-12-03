@@ -446,6 +446,12 @@ OPERATION_REGISTRY: dict[str, str] = {
     "sync.drift": "read",
     "sync.reconcile": "destructive",
     "sync.drift-merge": "read",
+    # Leadership visibility and ownership (#1065, W21/W25): GitHub labels, the
+    # digest issue and the CODEOWNERS file only -- never Keboola, so `read`.
+    "sync.pr-labels": "read",
+    "sync.digest-publish": "read",
+    "sync.owners": "read",
+    "sync.owners.generate-codeowners": "read",
     # Flow operations
     "flow.list": "read",
     "flow.detail": "read",

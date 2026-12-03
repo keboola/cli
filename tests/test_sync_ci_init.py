@@ -110,6 +110,7 @@ class TestWorkflowRegistry:
             "kbagent-apply-deletions.yml",
             "kbagent-drift.yml",
             "kbagent-drift-reject.yml",
+            "kbagent-digest.yml",
         }
 
     @pytest.mark.parametrize("plan_comment", [True, False])
@@ -164,10 +165,13 @@ class TestCheckWorkflow:
         assert "KBAGENT_PROJECT_FROM_ENV" not in env
 
     @pytest.mark.parametrize("plan_comment", [True, False])
-    def test_only_validate_and_plan_get_the_read_only_token(self, plan_comment: bool) -> None:
+    def test_only_validate_plan_and_labels_get_the_read_only_token(
+        self, plan_comment: bool
+    ) -> None:
         wf = _render("check", dataclasses.replace(PARAMS, plan_comment=plan_comment))
         with_token = [s["name"] for s in _steps(wf) if "KBC_TOKEN" in s.get("env", {})]
-        assert with_token == ["Validate", "Plan"]
+        # The label step computes the plan too (W21).
+        assert with_token == ["Validate", "Plan", "Label the pull request"]
         for name in with_token:
             step = _step(wf, name)
             assert step["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN_READONLY }}"
@@ -253,7 +257,12 @@ class TestCheckWorkflow:
 
     def test_no_plan_comment_writes_the_job_summary(self) -> None:
         wf = _render("check", dataclasses.replace(PARAMS, plan_comment=False))
-        assert wf["permissions"] == {"contents": "read"}
+        # issues / pull-requests write stay: the PR labels (W21) need them.
+        assert wf["permissions"] == {
+            "contents": "read",
+            "issues": "write",
+            "pull-requests": "write",
+        }
         assert "Post the plan comment" not in _names(wf)
         summary = _step(wf, "Write the plan to the job summary")
         assert "GITHUB_STEP_SUMMARY" in summary["run"]
@@ -517,7 +526,7 @@ class TestCiInitService:
         result = ci_init(_sync_tree(repo / "proj"), kbagent_version="1.4.0", plan_comment=False)
         assert result.plan_comment is False
         check = yaml.safe_load((repo / ".github/workflows/kbagent-check.yml").read_text())
-        assert check["permissions"] == {"contents": "read"}
+        assert "Post the plan comment" not in [s.get("name") for s in _steps(check)]
 
     def test_differing_files_are_refused_and_nothing_is_written(self, repo: Path) -> None:
         tree = _sync_tree(repo / "proj")

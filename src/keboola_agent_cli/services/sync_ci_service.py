@@ -47,6 +47,7 @@ from ..sync.ci_templates import (
     WORKFLOWS_DIR,
     CiTemplateParams,
 )
+from ..sync.ci_templates_digest import SLACK_SECRET
 from ..sync.git_utils import get_git_root
 from ..sync.manifest import load_manifest
 
@@ -293,5 +294,6 @@ def ci_init(
             "environment": environment,
             "deletions_workflow": DELETIONS_WORKFLOW_NAME,
             "actions_pr_setting": ACTIONS_PR_SETTING,
+            "optional_slack_secret": SLACK_SECRET,
         },
     )

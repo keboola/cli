@@ -19,6 +19,7 @@ from ..constants import KEBOOLA_DIR_NAME, MANIFEST_FILENAME
 from ..errors import ConfigError, KeboolaApiError, SyncInitError
 from ..sync.dir_lock import sync_dir_lock
 from ..sync.manifest import Manifest, load_manifest, save_manifest
+from ._sync_owners import write_example_owners_file
 
 if TYPE_CHECKING:
     from ..models import ProjectConfig
@@ -138,6 +139,8 @@ def adopt_existing_manifest(
     if gitops:
         enable_gitops(existing, project_root)
     save_manifest(project_root, existing)
+    # Code-first trees get a commented OWNERS.yml example (W25); never overwritten.
+    files_created = write_example_owners_file(project_root) if gitops else []
 
     return {
         "status": "adopted",
@@ -149,7 +152,7 @@ def adopt_existing_manifest(
         "sync_workspaces": existing.sync_workspaces,
         "sync_snapshots": existing.sync_snapshots,
         "gitops": existing.gitops,
-        "files_created": [],
+        "files_created": files_created,
     }
 
 

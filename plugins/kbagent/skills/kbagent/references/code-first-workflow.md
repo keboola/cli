@@ -450,7 +450,7 @@ folder; started elsewhere, they work on another folder or none.
 1. `sync init --project ALIAS --directory DIR --gitops` -- the manifest gets `"gitops": true`, the
    code-first switch. Then `sync pull --project ALIAS --directory DIR` and commit the tree to the
    base branch (`gitBranching.defaultBranch`, default `main`).
-2. `sync ci-init --directory DIR` -- writes the five workflows (see "CI" below); commit them.
+2. `sync ci-init --directory DIR` -- writes the six workflows (see "CI" below); commit them.
 3. In the GitHub repository set: secrets `KBC_TOKEN` (Storage token) and `KBC_TOKEN_READONLY`
    (read-only Storage token), variable `KBC_STORAGE_API_URL` (the stack URL), the GitHub
    Environment `keboola-production` with **required reviewers**, and either the setting
@@ -535,6 +535,7 @@ What it writes (into `<git root>/.github/workflows/`):
 | `kbagent-apply.yml` | `push` to the base branch (`gitBranching.defaultBranch` from the manifest, default `main`) touching the sync directory | Runs in the GitHub Environment `--environment` (default `keboola-production`), one at a time per project (`concurrency: kbagent-apply-<project id>`, never cancelled in progress). Finds the merged PR of the commit and runs `sync push --activate-schedules --change-description "PR #N <sha> by <login>: <title>"`. It NEVER passes `--force`: the deletions push holds back are listed in the job summary. |
 | `kbagent-drift.yml` | `schedule` (hourly) + `workflow_dispatch` | One run at a time per project (`concurrency: kbagent-drift-<project id>`). Checks out the base branch and runs `sync drift --open-pr` with the READ-ONLY token: changes made outside git (Keboola UI) become Drift PRs (label `kbagent-drift`, branches `kbagent-drift/...`). |
 | `kbagent-drift-reject.yml` | `pull_request` `closed` | Only for a Drift PR closed WITHOUT merging (label `kbagent-drift`, head branch `kbagent-drift/...`, not from a fork). In the production environment and the apply concurrency group, runs `sync reconcile --from-pr N --yes` with the write token: Keboola goes back to what git holds. The PR number reaches the script through `env:`. |
+| `kbagent-digest.yml` | `schedule` (Monday 06:00 UTC) + `workflow_dispatch` | One run at a time per project. Full history checkout (`fetch-depth: 0`), `sync report --days 7 --format markdown` with the READ-ONLY token, then `sync digest-publish` updates the pinned issue "kbagent weekly digest" (see "Weekly digest and PR labels"). Posts a one-line summary and the issue link to Slack when the secret `SLACK_WEBHOOK_URL` is set. A report that could not read part of Keboola is still published, then the job fails. |
 | `kbagent-apply-deletions.yml` | `workflow_dispatch` (run by hand) | Same environment and concurrency group. Runs `sync push --force --activate-schedules --change-description "deletions approved by <actor> in run <url>"` on the base branch tip, so each deletion run waits for the environment's required reviewers. |
 
 The two apply workflows and the drift reject then ALWAYS -- also after a failed or cancelled push -- commit
@@ -597,3 +598,100 @@ Rules and pitfalls:
 - **Rejecting a Drift PR changes Keboola.** Closing it without merging runs
   `sync reconcile` with the production token (after the environment's approval); merge it
   to keep the change made in Keboola.
+
+## Weekly digest and PR labels
+
+*(since vNEXT)* Leadership visibility (W21): who changed what reaches GitHub without anyone
+opening a terminal.
+
+**Labels on every kbagent PR.** `change finish` labels its PR `kbagent-change` plus one
+`area:<component type>` per type it touches (`extractor`, `writer`, `transformation`,
+`application`, `other`); a Drift PR gets `kbagent-drift` from `sync drift`. On every push the check
+workflow runs `sync pr-labels --pr N`: it computes `sync plan` and sets `risk:write` (creates or
+updates) or `risk:destructive` (any delete, also one a plain push holds back), and the `area:*`
+labels of the plan and of the PR's changed files. Rules:
+
+- `risk:*` and `area:*` are kbagent's: a re-label removes the ones that no longer apply. Other
+  labels are never touched. `kbagent-change` is never added to a Drift PR.
+- Missing labels are created; a label another run created at the same moment counts as created,
+  and an existing label keeps the color and description the repository gave it.
+- A failed labelling never fails the check (`continue-on-error`). `change finish` reports it as a
+  `GH_LABELS_NOT_SET` warning; the PR stays open.
+- The check workflow therefore always has `issues: write` and `pull-requests: write`, also with
+  `--no-plan-comment`.
+
+**The weekly digest issue.** `kbagent-digest.yml` runs `sync digest-publish --report report.json`
+on the output of `kbagent --json sync report --project ALIAS --days 7 --format markdown`:
+
+- ONE issue per sync directory, titled "kbagent weekly digest" ("kbagent weekly digest: DIR" when
+  the sync directory is not the repository root), label `kbagent-digest`, pinned. It is found by
+  the label (only people with triage rights can set it) and a body whose first line is
+  `<!-- kbagent-digest -->`; the second line is `<!-- kbagent-digest-meta {"directory": ..., "week": ...} -->`.
+  Do not edit those two lines.
+- Each run replaces the body. When the body held an earlier ISO week, that week is first kept as
+  one comment (it starts with an archive marker, so a run that failed after the comment does not
+  post it again). Two runs in one week only replace the body. A closed digest issue is reopened.
+- Several matching issues: the oldest open one is used, warning `DIGEST_DUPLICATE_ISSUES`; close
+  the others. A repository pins at most 3 issues: a failed pin is the `DIGEST_NOT_PINNED`
+  warning, the issue is still updated.
+- A body over 60000 characters is cut; the full report is the `kbagent-digest` artifact.
+- The JSON result carries `summary` (counts only, no names) for the Slack post.
+- Without a signed-in `gh`, `pr-labels` and `digest-publish` warn `GH_UNAVAILABLE`, change
+  nothing and exit 0; any other failed `gh` call is `GIT_COMMAND_FAILED` (exit 1).
+
+## Ownership: `OWNERS.yml`
+
+*(since vNEXT)* Ownership as code (W25). `OWNERS.yml` sits at the root of the sync directory, next
+to `.keboola/`. `sync init --gitops` (also with `--adopt-existing`) writes a commented example;
+it never overwrites an existing file.
+
+```yaml
+version: 1
+teams:
+  data-eng:
+    github: ["@acme/data-eng"]
+  analytics:
+    github: ["@acme/analytics"]
+rules:
+  - path: "extractor/**"            # relative to the production tree (main/)
+    team: data-eng
+    service: Data ingestion
+  - component: keboola.snowflake-transformation   # component ID, globs allowed
+    team: analytics
+    service: Reporting
+    github: ["@alice"]              # optional: else the team's handles
+```
+
+- Rules are read in order and the **last matching rule wins** (like CODEOWNERS). A `path` rule
+  matches a configuration directory or any of its parents (`extractor` owns all of
+  `extractor/`); `*` stops at `/`, `**` does not, `?` is one character. `!`, `[ ]`, backslashes,
+  whitespace, `.` / `..` segments and absolute paths are refused.
+- When `teams` is given, every rule's team must be listed there.
+- **`sync plan`** adds `owner` (`team`, `service`, `github`, `rule`) to each change (null = no
+  rule owns it) and `ownership` {`checked`, `teams`, `cross_team`, `unowned`}. `cross_team` lists a
+  flow of one team whose task runs a changed configuration of another team (from the plan's
+  impact, so the flows of the local tree only). The plan comment shows owners and handles as
+  text: nobody is mentioned.
+- **`sync report`** adds `ownership` (`teams` and `services`: `config_commits` -- each commit
+  counted once per configuration it touched -- and `failures`; an empty team is what no rule
+  owns) and splits "Unowned production": flows without an owner (no rule; `ownerless_flows`,
+  `owners_checked`), flows without a trigger (no schedule, no table trigger; `untriggered_flows`)
+  and stale flows (no commit for `--stale-days` and no description).
+- An invalid `OWNERS.yml` is an `OWNERS_FILE_INVALID` warning in plan and report (the sections
+  say `checked: false`); a missing one just `checked: false`.
+
+```bash
+kbagent sync owners generate-codeowners --directory ./kbc --dry-run   # the lines
+kbagent sync owners generate-codeowners --directory ./kbc             # write them
+```
+
+`generate-codeowners` writes one block, `# BEGIN kbagent owners: DIR` ... `# END kbagent owners:
+DIR`, into the CODEOWNERS file GitHub reads (`.github/CODEOWNERS`, else `CODEOWNERS`, else
+`docs/CODEOWNERS`; a new `.github/CODEOWNERS` when there is none). Every line outside the block
+is kept as it is (CRLF too); a file without the block gets it appended, so its rules win for the
+sync tree. A `component` rule is written as the directories of that component's configurations
+(run the command again after a pull adds some). Warnings: `OWNERS_RULE_UNMATCHED` (a rule matches
+no configuration; a path rule is still written for future configs), `OWNERS_NO_GITHUB` (no
+handles; not written). Refused with `SYNC_LOCAL_FILE_INVALID` (exit 1): no or an invalid
+`OWNERS.yml`, a CODEOWNERS that is a symbolic link or not UTF-8, unbalanced markers (fix them by
+hand). Ownership routes reviews and reports; it is not an access control.

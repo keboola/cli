@@ -126,6 +126,10 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         "Drift PR waits (action_required) until someone approves it in the Actions tab; "
         f"{s['optional_push_secret']} runs it without approval"
     )
+    formatter.console.print(
+        f"  - weekly digest (optional Slack): set the secret {s['optional_slack_secret']} "
+        "to post a summary; the pinned issue 'kbagent weekly digest' is updated either way"
+    )
     if result["dry_run"]:
         if result["conflicts"]:
             formatter.warning(

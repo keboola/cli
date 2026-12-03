@@ -33,6 +33,7 @@ from . import _sync_validate as checks
 from . import _sync_workspace as sql_workspaces
 from ._component_schema import SchemaLookup, fetch_component_schema
 from ._sync_local_files import LocalFileCheck, check_local_files, load_config_yaml
+from ._sync_owners import plan_ownership
 from ._sync_project_guard import load_project_manifest
 from ._sync_risk import RunConfig, classify, run_impact, run_targets
 from ._sync_schedules import (
@@ -299,6 +300,8 @@ class SyncCheckService(BaseService):
         if new:
             project = self.resolve_projects([alias])[alias]
             warnings += self.duplicate_schedules(project, branch_id, new)
+        # Owners per change and cross-team impact from OWNERS.yml (W25).
+        ownership = plan_ownership(project_root, changes, impact.to_dict(), warnings)
         report = planned.report()
         actions = [c["action"] for c in changes]
         return {
@@ -314,6 +317,7 @@ class SyncCheckService(BaseService):
             "remote_only": diff.get("remote_only") or [],
             "remote_only_rows": diff.get("remote_only_rows") or [],
             "impact": impact.to_dict(),
+            "ownership": ownership,
             "errors": errors,
             "warnings": warnings,
             "summary": {

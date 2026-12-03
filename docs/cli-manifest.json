@@ -4259,6 +4259,18 @@
       ]
     },
     {
+      "path": "sync digest-publish",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "Create or update the pinned 'kbagent weekly digest' issue from a report.\n\nOne issue per sync directory, labelled kbagent-digest and pinned. Its\nbody is replaced by this week's digest; the previous week's body is\nfirst kept as a comment (once). Two runs in one week only replace the\nbody. Prints a one-line summary (counts and the issue link) for a\nSlack post. Used by the weekly digest workflow. Without a signed-in\ngh it warns and changes nothing. Writes no Keboola object.",
+      "params": [
+        {"kind": "option", "name": "report", "opts": ["--report"], "type": "path", "required": true, "default": null, "help": "The output of 'kbagent --json sync report --project ALIAS --days 7 --format markdown'"},
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/)"},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Find the issue and say what would change; change nothing"}
+      ]
+    },
+    {
       "path": "sync drift",
       "kind": "command",
       "hidden": false,
@@ -4301,6 +4313,23 @@
       ]
     },
     {
+      "path": "sync owners",
+      "kind": "group",
+      "hidden": false,
+      "help": "Ownership as code: OWNERS.yml of a sync tree"
+    },
+    {
+      "path": "sync owners generate-codeowners",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "Write the GitHub CODEOWNERS block of this sync tree from its OWNERS.yml.\n\nWrites one block between '# BEGIN kbagent owners: DIR' and '# END\nkbagent owners: DIR' in the CODEOWNERS file GitHub reads (.github/,\nthe repository root or docs/; .github/CODEOWNERS when there is none).\nEvery line outside the block is kept. A component rule is written as\nthe directories of that component's configurations. Writes no Keboola\nobject.",
+      "params": [
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/)"},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Show the CODEOWNERS lines; write nothing"}
+      ]
+    },
+    {
       "path": "sync plan",
       "kind": "command",
       "hidden": false,
@@ -4311,6 +4340,19 @@
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Project root directory (must contain .keboola/)"},
         {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Dev branch ID: check that branch's tree. Overrides the manifest / 'branch use' active branch for this invocation"},
         {"kind": "option", "name": "output_format", "opts": ["--format"], "type": "choice", "choices": ["text", "markdown"], "default": "text", "help": "text (default) or markdown: a pull-request comment that starts with the line '<!-- kbagent-sync-plan -->'. --json returns the same data structured"}
+      ]
+    },
+    {
+      "path": "sync pr-labels",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "Label a pull request from its plan: kbagent-change, risk:*, area:*.\n\nComputes 'sync plan' for the checked-out tree and sets the labels with\ngh: kbagent-change (not on a Drift PR), risk:write or risk:destructive\n(a delete, also one a plain push holds back), and area:<component\ntype> for every type the plan or the PR's files touch. Removes risk:*\nand area:* labels that no longer apply; creates missing labels. Used\nby the check workflow on every push. Without a signed-in gh it warns\nand changes nothing. Writes no Keboola object.",
+      "params": [
+        {"kind": "option", "name": "pr", "opts": ["--pr"], "type": "integer", "required": true, "default": null, "help": "Pull request number"},
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/)"},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Compute the labels; change nothing on GitHub"}
       ]
     },
     {

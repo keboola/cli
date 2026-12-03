@@ -2522,7 +2522,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     copy configs between projects, use sync clone.
 
   sync ci-init
-    (code-first, #1065) Writes five GitHub Actions workflows into the git repo holding the
+    (code-first, #1065) Writes six GitHub Actions workflows into the git repo holding the
     sync dir. kbagent-check.yml (PR): sync validate --changed + sync plan --format
     markdown with the READ-ONLY secret KBC_TOKEN_READONLY on those two steps only; the plan
     is ONE PR comment marked <!-- kbagent-sync-plan --> (or the job summary with
@@ -2533,7 +2533,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
     deletions listed in the job summary), then commits back what the push rewrote.
     kbagent-apply-deletions.yml (run by hand, approved by the environment reviewers): sync
     push --force. kbagent-drift.yml (hourly): sync drift --open-pr with the read-only
-    token. kbagent-drift-reject.yml: a Drift PR closed without merging runs sync reconcile
+    token. kbagent-digest.yml (Monday 06:00 UTC): sync report + sync digest-publish, optional
+    Slack via secret SLACK_WEBHOOK_URL. The check also runs sync pr-labels. kbagent-drift-reject.yml: a Drift PR closed without merging runs sync reconcile
     --from-pr N --yes with the write token. Local files only. Existing files with other content: ALREADY_EXISTS (exit
     1) unless --force; no git repo or a symlinked .github: CONFIG_ERROR (exit 5). Tell the
     user to set secrets KBC_TOKEN + KBC_TOKEN_READONLY, variable KBC_STORAGE_API_URL, the
@@ -2737,6 +2738,32 @@ remain branch-aware because modifying a dev branch is the expected intent.
     only the git sections run (warning NO_PROJECT). A failed Keboola read is an errors[] entry,
     exit 1 after the report. Run it on the base branch: it reads the history of HEAD.
     --format markdown prints a weekly digest to commit or post.
+    (since vNEXT, W25) With OWNERS.yml in the sync dir: `ownership` (config_commits and failed
+    jobs per team and service; an empty team = no rule owns it) and unowned.ownerless_flows.
+    Unowned production is split: flows without an owner (no OWNERS.yml rule) vs flows without a
+    trigger (no schedule, no table trigger) vs stale flows.
+
+  Ownership and visibility (since vNEXT, #1065 W21/W25; GitHub or local files only, never
+  Keboola; read-class)
+    OWNERS.yml at the sync dir root: version 1, teams {name: {github: [@org/team]}}, rules
+    [{path GLOB | component ID-GLOB, team, service, github?}]. Paths are relative to the
+    production tree (main/), match a config dir or a parent; `*` stops at `/`, `**` does not;
+    the LAST matching rule wins (CODEOWNERS order). `sync init --gitops` writes a commented
+    example (never over an existing file). An invalid file is an OWNERS_FILE_INVALID warning in
+    plan/report, SYNC_LOCAL_FILE_INVALID in generate-codeowners. `sync plan` adds owner per
+    change and ownership.cross_team (a flow of team A runs a changed config of team B).
+    `sync owners generate-codeowners [--dry-run]` writes one block
+    `# BEGIN kbagent owners: DIR` .. `# END kbagent owners: DIR` into the CODEOWNERS GitHub reads
+    (.github/, root, docs/; else .github/CODEOWNERS); lines outside the block are kept;
+    unbalanced markers are refused; a rule matching nothing warns OWNERS_RULE_UNMATCHED.
+    `sync pr-labels --pr N` (CI, check workflow): plan -> labels kbagent-change (never on a
+    Drift PR), risk:write | risk:destructive, area:<component type>; stale risk:*/area:* are
+    removed, missing labels created. `sync digest-publish --report FILE` (CI, weekly
+    kbagent-digest.yml): FILE = `kbagent --json sync report --project ALIAS --days 7 --format markdown`;
+    updates ONE pinned issue "kbagent weekly digest" (label kbagent-digest, first body line
+    `<!-- kbagent-digest -->`), the previous week's body kept as one comment; returns a Slack
+    `summary`. Both: no signed-in gh = GH_UNAVAILABLE warning, exit 0, nothing changed.
+    `change finish` labels its PR kbagent-change + area:* (failure = GH_LABELS_NOT_SET warning).
 
   sync drift / sync reconcile / sync drift-merge
     (since vNEXT, #1065, code-first mode) Drift = configs changed in Keboola outside git.
