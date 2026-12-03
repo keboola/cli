@@ -130,7 +130,7 @@ from ._sync_link_recovery import resolve_transformation_links
 from ._sync_local_files import check_local_files, drop_held, load_config_yaml
 from ._sync_models import LocalConfigHashes
 from ._sync_moves import move_fields, persist_moves, relocate, settle_moves
-from ._sync_owners import write_example_owners_file
+from ._sync_owners import owners_next_step, write_example_owners_file
 from ._sync_pending_removals import RemovalJournal, recover_pending_removals, relocate_records
 from ._sync_project_guard import (
     adopt_existing_manifest,
@@ -419,6 +419,7 @@ class SyncService(BaseService):
             "gitops": bool(gitops),
             "files_created": created_files,
         }
+        owners_next_step(result, created_files)
         return self._with_marker(result, project, project_root, gitops)
 
     def gitops_status(self, alias: str, directory: Path | None) -> dict[str, Any]:

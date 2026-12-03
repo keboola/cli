@@ -183,6 +183,38 @@ class TestFinish:
         assert git(repo, "ls-remote", "origin", "rename-flow")
         assert git(repo, "status", "--porcelain") == ""
 
+    def test_owners_and_codeowners_are_part_of_the_change(
+        self, service: ChangeService, repo: Path
+    ) -> None:
+        """#1065 E2E D1: `sync init --gitops` writes OWNERS.yml; a change carries and commits it."""
+        from keboola_agent_cli.sync.owners import EXAMPLE_OWNERS
+
+        (repo / "OWNERS.yml").write_text(EXAMPLE_OWNERS, encoding="utf-8")
+        (repo / ".github").mkdir()
+        (repo / ".github" / "CODEOWNERS").write_text("/OWNERS.yml @team\n", encoding="utf-8")
+        receipts = repo / ".keboola" / "receipts"
+        receipts.mkdir()
+        (receipts / "r.json").write_text("{}\n", encoding="utf-8")
+
+        service.create(repo, "Owners")  # used to refuse: "Uncommitted files outside ..."
+        assert "OWNERS.yml" in service.detail(repo)["files_changed"]
+        result = service.finish(repo, no_pr=True)
+
+        assert result["committed"] is True
+        committed = git(repo, "show", "--name-only", "--format=", "HEAD").splitlines()
+        assert {"OWNERS.yml", ".github/CODEOWNERS", ".keboola/receipts/r.json"} <= set(committed)
+        assert git(repo, "status", "--porcelain") == ""
+
+    def test_owners_edit_alone_is_committed(self, service: ChangeService, repo: Path) -> None:
+        (repo / "OWNERS.yml").write_text("version: 1\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "owners")
+        service.create(repo, "Owners edit")
+        (repo / "OWNERS.yml").write_text("version: 1\nteams: {}\n", encoding="utf-8")
+        result = service.finish(repo, no_pr=True)
+        assert result["committed"] is True
+        assert git(repo, "show", "--name-only", "--format=", "HEAD") == "OWNERS.yml"
+
     def test_refuses_dirty_files_outside(self, service: ChangeService, repo: Path) -> None:
         service.create(repo, "Rename flow")
         _edit_flow(repo)

@@ -258,6 +258,8 @@ def sync_init(
             formatter.console.print(f"  Code-first project marker: {marker['status']}")
         for f in result["files_created"]:
             formatter.console.print(f"  Created: {f}")
+        if result.get("next_step"):
+            formatter.console.print(f"  Next: {result['next_step']}")
 
 
 def _format_pull_result(formatter: Any, result: dict) -> None:

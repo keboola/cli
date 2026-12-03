@@ -59,10 +59,27 @@ def _load(root: Path, warnings: list[dict[str, str]]) -> tuple[Owners | None, st
     return owners, "" if owners else NO_OWNERS_REASON
 
 
+OWNERS_COMMIT_STEP = (
+    "Commit OWNERS.yml (and the manifest) to the base branch, or let the first "
+    "'kbagent change create' carry it into that change: it is part of the sync tree."
+)
+
+
 def write_example_owners_file(root: Path) -> list[str]:
     """``[path]`` of the example ``OWNERS.yml`` written by ``sync init --gitops``; [] if kept."""
     written = write_example_owners(root)
     return [str(written)] if written else []
+
+
+def owners_next_step(result: dict[str, Any], files_created: list[str]) -> dict[str, Any]:
+    """Add ``next_step`` to a ``sync init`` result that wrote the example ``OWNERS.yml``.
+
+    The file is new and uncommitted; the E2E run (#1065 D1) showed that nobody
+    is told it has to reach git.
+    """
+    if any(Path(f).name == OWNERS_FILENAME for f in files_created):
+        result["next_step"] = OWNERS_COMMIT_STEP
+    return result
 
 
 def tree_configs(manifest: Manifest) -> list[TreeConfigRef]:

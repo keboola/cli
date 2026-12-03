@@ -44,6 +44,7 @@ from ..sync.code_first import (
 )
 from ..sync.config_format import dump_config_yaml
 from ..sync.dir_lock import REFUSE, sync_dir_lock
+from ..sync.owners import CODEOWNERS_CANDIDATES, OWNERS_FILENAME
 from . import _change_status as change_status
 from ._encryption import collect_secrets, encrypt_secrets_in_config
 from ._gh_labels import CHANGE_LABEL, apply_labels, areas, label_update
@@ -67,14 +68,25 @@ class ChangeContext:
 
     @property
     def pathspecs(self) -> list[str]:
-        """What a change holds: ``.keboola/`` and the branch trees of the manifest.
+        """What a change holds: ``.keboola/`` (receipts included), the branch trees
+        of the manifest, ``OWNERS.yml`` of the sync dir and the CODEOWNERS file
+        that ``sync owners generate-codeowners`` writes from it (#1065 E2E D1:
+        ``sync init --gitops`` creates ``OWNERS.yml``, and a change that could
+        not carry it refused to start).
 
         Not the whole tree root: a repository whose root is the sync tree also
         holds a README, CI workflows and other files a change never commits.
         """
         prefix = f"{self.sync_rel}/" if self.sync_rel else ""
-        trees = [KEBOOLA_DIR_NAME, *(b.path for b in self.tree.manifest.branches)]
-        return sorted({f"{prefix}{t.strip('/')}" for t in trees if t.strip("/")})
+        trees = [
+            KEBOOLA_DIR_NAME,
+            OWNERS_FILENAME,
+            *(b.path for b in self.tree.manifest.branches),
+        ]
+        specs = {f"{prefix}{t.strip('/')}" for t in trees if t.strip("/")}
+        # CODEOWNERS lives at the repository root, wherever the sync dir is.
+        specs.update(CODEOWNERS_CANDIDATES)
+        return sorted(specs)
 
     def live_pathspecs(self) -> list[str]:
         """The pathspecs git knows (on disk or tracked): ``git add`` refuses any other."""
@@ -741,7 +753,7 @@ class ChangeService(BaseService):
         if outside:
             shown = ", ".join(outside[:10]) + (" ..." if len(outside) > 10 else "")
             raise git_change.refused(
-                f"Uncommitted files outside the sync tree (.keboola/ and the branch folders): {shown}. Commit or stash them "
+                f"Uncommitted files outside the sync tree (.keboola/, the branch folders, OWNERS.yml and CODEOWNERS): {shown}. Commit or stash them "
                 "first: a change holds only the sync tree.",
                 paths=outside,
             )
