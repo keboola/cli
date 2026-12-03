@@ -7,6 +7,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from ..services._data_app_drafts import DEFAULT_DRAFT_LIMIT
 from ._helpers import _confirm_or_abort, get_formatter, get_service, handle_service_call
 from ._project_ref import PROJECT_HELP
 
@@ -50,8 +51,8 @@ def register_draft_commands(app: typer.Typer) -> None:
         ctx: typer.Context,
         app_id: _AppId,
         project: str = typer.Option(None, "--project", "-p", help=PROJECT_HELP),
-        limit: int | None = typer.Option(
-            None, "--limit", "-L", min=1, help="Maximum drafts to return."
+        limit: int = typer.Option(
+            DEFAULT_DRAFT_LIMIT, "--limit", "-L", min=1, help="Maximum drafts to return."
         ),
     ) -> None:
         """List the drafts of a data app."""
@@ -61,7 +62,10 @@ def register_draft_commands(app: typer.Typer) -> None:
         )
 
         def render(console: Console, data: dict) -> None:
-            table = Table("Draft ID", "Git Branch", "State", "URL")
+            table = Table()
+            table.add_column("Draft ID", overflow="fold")
+            for column in ("Git Branch", "State", "URL"):
+                table.add_column(column)
             for draft in data["drafts"]:
                 table.add_row(
                     *(

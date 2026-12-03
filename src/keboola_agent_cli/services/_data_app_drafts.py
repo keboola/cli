@@ -17,6 +17,7 @@ from ._data_app_password import app_branch_id
 from .base import BaseService
 
 logger = logging.getLogger(__name__)
+DEFAULT_DRAFT_LIMIT = 50
 _URL_WAIT_SECONDS = 30
 _URL_POLL_SECONDS = 2
 _UNAVAILABLE = "Drafts are not available on this Keboola stack."
@@ -152,7 +153,7 @@ class DataAppDraftService(BaseService):
             )
 
     def list_data_app_drafts(
-        self, alias: str, app_id: str, *, limit: int | None = None
+        self, alias: str, app_id: str, *, limit: int = DEFAULT_DRAFT_LIMIT
     ) -> dict[str, Any]:
         with self._draft_target(alias, app_id) as target:
             drafts = target.ds.list_drafts(target.app_id)
@@ -251,20 +252,12 @@ class DataAppDraftService(BaseService):
                     400,
                     ErrorCode.VALIDATION_ERROR,
                 )
-            if dry_run:
-                if draft_id is not None:
-                    ds.get_draft(target.app_id, draft_id, timeout=_URL_WAIT_SECONDS)
-                return {
-                    "dry_run": True,
-                    "project_alias": alias,
-                    "app_id": app_id,
-                    "draft_id": draft_id,
-                }
-            if draft_id is None:
-                ds.delete_app(target.app_id)
-            else:
+            if draft_id is not None:
                 try:
-                    ds.delete_draft(target.app_id, draft_id)
+                    if dry_run:
+                        ds.get_draft(target.app_id, draft_id, timeout=_URL_WAIT_SECONDS)
+                    else:
+                        ds.delete_draft(target.app_id, draft_id)
                 except KeboolaApiError as exc:
                     if exc.status_code == 404:
                         raise KeboolaApiError(
@@ -273,6 +266,15 @@ class DataAppDraftService(BaseService):
                             ErrorCode.NOT_FOUND,
                         ) from exc
                     raise
+            elif not dry_run:
+                ds.delete_app(target.app_id)
+        if dry_run:
+            return {
+                "dry_run": True,
+                "project_alias": alias,
+                "app_id": app_id,
+                "draft_id": draft_id,
+            }
         return {
             "project_alias": alias,
             "app_id": app_id,

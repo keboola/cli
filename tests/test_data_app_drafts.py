@@ -178,6 +178,15 @@ def test_create_does_not_retry_unknown_post(backend: Backend, service: DataAppSe
     assert backend.calls.count(("POST", _DRAFTS)) == 1
 
 
+def test_list_drafts_caps_results_by_default(backend: Backend, service: DataAppService) -> None:
+    backend.replies = {
+        ("GET", _DRAFTS): (200, [_DRAFT_PAYLOAD | {"id": str(i)} for i in range(51)])
+    }
+    result = service.list_data_app_drafts("prod", _APP_ID)
+    assert result["limit"] == result["count"] == len(result["drafts"]) == 50
+    assert result["has_more"] is True
+
+
 @pytest.mark.parametrize("app_type,legacy", [("streamlit", True), ("python-js", False)])
 def test_delete_rejects_nonlegacy(
     backend: Backend, service: DataAppService, app_type: str, legacy: bool
@@ -211,6 +220,22 @@ def test_delete_calls_only_draft_or_legacy_app_endpoint(
         "deleted": True,
     }
     assert [call for call in backend.calls if call[0] == "DELETE"] == [("DELETE", path)]
+
+
+@pytest.mark.parametrize(("dry_run", "method"), [(True, "GET"), (False, "DELETE")])
+def test_delete_reports_missing_draft_consistently(
+    backend: Backend, service: DataAppService, dry_run: bool, method: str
+) -> None:
+    backend.replies = {(method, _DRAFT_PATH): (404, {"error": "Unknown draft"})}
+    with pytest.raises(KeboolaApiError) as error:
+        service.delete_data_app_draft("prod", _APP_ID, _DRAFT, dry_run=dry_run)
+    assert error.value.status_code == 404
+    assert error.value.error_code == ErrorCode.NOT_FOUND
+    assert (
+        error.value.message
+        == f"Data app '{_APP_ID}' has no draft '{_DRAFT}'; it may already be deleted."
+    )
+    assert backend.calls[-1] == (method, _DRAFT_PATH)
 
 
 @pytest.mark.parametrize("legacy", [False, True])

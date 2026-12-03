@@ -1085,7 +1085,7 @@
       "params": [
         {"kind": "option", "name": "app_id", "opts": ["--app-id"], "type": "text", "required": true, "default": null, "help": "Data app ID."},
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
-        {"kind": "option", "name": "limit", "opts": ["--limit", "-L"], "type": "integer", "default": null, "help": "Maximum drafts to return."}
+        {"kind": "option", "name": "limit", "opts": ["--limit", "-L"], "type": "integer", "default": 50, "help": "Maximum drafts to return."}
       ]
     },
     {

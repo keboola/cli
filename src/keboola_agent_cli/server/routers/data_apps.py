@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict
 
+from ...services._data_app_drafts import DEFAULT_DRAFT_LIMIT
 from ...services.base import resolve_fanout_aliases
 from ..dependencies import ALL_PROJECTS_HELP, ServiceRegistry, get_registry
 
@@ -256,7 +257,7 @@ class DataAppDraftCreate(BaseModel):
 def draft_list(
     project: str,
     app_id: str,
-    limit: int | None = Query(None, ge=1),
+    limit: int = Query(DEFAULT_DRAFT_LIMIT, ge=1),
     registry: ServiceRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
     """List a data app's drafts. Mirrors `kbagent data-app draft-list`."""

@@ -760,10 +760,10 @@ explicit Storage config version, never the empty shell the create writes.
     URL is permanently retired. Confirmation prompt unless --yes.
 
   Draft workflow
-    Use the production app's Storage --config-id, not its --app-id; its
-    Git branch must already exist on the remote. A draft serves pushes
-    without a deploy. Keep the returned draft ID for preview and cleanup.
-    Omit --draft-id only when targeting the config ID of a legacy draft.
+    Use the production app's --app-id; the Git branch must already exist
+    on the remote. A draft serves pushes without a deploy. Use draft-list
+    to find the draft ID for preview and cleanup. For a legacy draft, pass
+    the legacy draft's own --app-id and omit --draft-id.
     A preview URL is a temporary login credential: open it only in a browser
     before it expires. Never include it in messages, files or logs.
 

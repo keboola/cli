@@ -546,6 +546,7 @@ def test_data_app_draft_routes(tmp_path: Path) -> None:
     with TestClient(app) as client:
         root = f"/data-apps/{PROJECT}/{APP_ID}"
         listed = client.get(f"{root}/drafts", params={"limit": 1}, headers=AUTH)
+        listed_default = client.get(f"{root}/drafts", headers=AUTH)
         created = client.post(f"{root}/drafts", json={"git_branch": "feature"}, headers=AUTH)
         deleted = client.delete(f"{root}/drafts", params={"draft_id": "example"}, headers=AUTH)
         preview = client.post(f"{root}/preview-link", params={"draft_id": "example"}, headers=AUTH)
@@ -557,8 +558,10 @@ def test_data_app_draft_routes(tmp_path: Path) -> None:
         == 200
     )
     assert listed.json() == {"drafts": [{"draft_id": "example"}]}
+    assert listed_default.status_code == 200
     assert preview.headers["Cache-Control"] == "no-store"
-    service.list_data_app_drafts.assert_called_once_with(PROJECT, APP_ID, limit=1)
+    service.list_data_app_drafts.assert_any_call(PROJECT, APP_ID, limit=1)
+    service.list_data_app_drafts.assert_called_with(PROJECT, APP_ID, limit=50)
     service.create_data_app_draft.assert_called_once_with(PROJECT, APP_ID, "feature")
     service.delete_data_app_draft.assert_called_once_with(PROJECT, APP_ID, "example", dry_run=False)
     service.get_data_app_preview_link.assert_called_once_with(PROJECT, APP_ID, "example")

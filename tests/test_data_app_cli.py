@@ -102,6 +102,14 @@ def _invoke(
             {"app_id": "42", "project_alias": "prod", "drafts": [], "count": 0},
         ),
         (
+            "draft-list",
+            [],
+            "list_data_app_drafts",
+            (),
+            {"limit": 50},
+            {"app_id": "42", "project_alias": "prod", "drafts": [], "count": 0},
+        ),
+        (
             "preview-link",
             ["--draft-id", "demo"],
             "get_data_app_preview_link",
