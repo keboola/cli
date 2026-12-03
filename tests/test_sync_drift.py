@@ -1622,6 +1622,98 @@ class TestReviewFixes:
         assert not any(k.startswith("sync.drift ") for k in FLAG_ESCALATIONS)
 
 
+DELETED_DIFF = {
+    "changes": [
+        {
+            "change_type": "remote_deleted",
+            "component_id": "keboola.ex-db",
+            "config_id": "201",
+            "config_name": "orders",
+            "path": ORDERS,
+        }
+    ],
+    "remote_only": [],
+    "remote_only_rows": [],
+}
+
+
+class TestLiveE2EFixes:
+    def test_deleted_config_takes_author_and_time_from_the_trash(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        client = _client()
+
+        def versions(component_id: str, config_id: str, **_: Any) -> list[dict[str, Any]]:
+            raise KeboolaApiError("Configuration not found", 404, ErrorCode.NOT_FOUND)
+
+        client.list_config_versions.side_effect = versions
+        client.list_deleted_configs.return_value = [
+            {
+                "id": "201",
+                "version": 6,
+                "created": "2025-01-01T00:00:00+0000",
+                "currentVersion": {
+                    "created": "2026-12-03T11:00:00+0000",
+                    "creatorToken": {"id": 7, "description": "Carol"},
+                    "changeDescription": "Configuration deleted",
+                },
+            }
+        ]
+        result = _drift(repo, tmp_path, FakeGh(), FakeSync(DELETED_DIFF), client)
+        (cascade,) = result["cascades"]
+        change = cascade["changes"][0]
+        assert change["kind"] == "remote_deleted"
+        assert change["author"] == "Carol"
+        assert change["time"] == "2026-12-03T11:00:00Z"
+        assert cascade["title"] == "Drift: 1 change by Carol (11:00-11:00 UTC)"
+        client.list_deleted_configs.assert_called_once_with("keboola.ex-db", branch_id=1)
+
+    def test_deleted_config_history_is_used_when_readable(self, repo: Path, tmp_path: Path) -> None:
+        history = {"201": [_version(7, "2026-12-03T12:00:00+0000", "Dave", "deleted")]}
+        result = _drift(repo, tmp_path, FakeGh(), FakeSync(DELETED_DIFF), _client(history))
+        assert result["cascades"][0]["changes"][0]["author"] == "Dave"
+
+    def test_deleted_config_unreadable_everywhere_is_unknown(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        client = _client({})
+        client.list_deleted_configs.side_effect = KeboolaApiError("boom", 500, ErrorCode.API_ERROR)
+        result = _drift(repo, tmp_path, FakeGh(), FakeSync(DELETED_DIFF), client)
+        assert result["cascades"][0]["title"] == "Drift: 1 change by unknown (time unknown)"
+
+    @pytest.mark.parametrize(
+        "description",
+        ["Drift rejected: PR #42 (kbagent sync reconcile)", "kbagent sync reconcile"],
+    )
+    def test_reconcile_writes_are_not_drift(self, description: str) -> None:
+        assert git_originated(description)
+
+    def test_reconcile_names_its_source_in_the_change_description(self) -> None:
+        inner = MagicMock()
+        guarded = GuardedClient(inner, {}, "Drift rejected: PR #42 (kbagent sync reconcile)")
+        guarded.update_config("c", "1", change_description="Updated via kbagent sync push")
+        guarded.update_config_row("c", "1", "r", change_description="Updated via kbagent sync push")
+        assert inner.update_config.call_args.kwargs["change_description"] == (
+            "Drift rejected: PR #42 (kbagent sync reconcile)"
+        )
+        assert inner.update_config_row.call_args.kwargs["change_description"].startswith(
+            "Drift rejected: PR #42"
+        )
+
+    def test_apply_reports_the_change_description(self, repo: Path, tmp_path: Path) -> None:
+        gh = FakeGh(views={42: _pr_view(42, _block({TR: 8}))})
+        service = _service(tmp_path, _client(), FakeSync(), gh)
+        plan = service.plan_reconcile(
+            ReconcileOptions(project_root=repo / "kbc", alias="prod", from_pr=42)
+        )
+        result = service.apply_reconcile(plan)
+        assert result["change_description"] == "Drift rejected: PR #42 (kbagent sync reconcile)"
+        plan = service.plan_reconcile(
+            ReconcileOptions(project_root=repo / "kbc", alias="prod", configs=(TR,))
+        )
+        assert service.apply_reconcile(plan)["change_description"] == "kbagent sync reconcile"
+
+
 def test_cascade_dicts_are_json_ready() -> None:
     cascade = Cascade(changes=[_change(EX, _t(10)), _change(TR, _t(10) + timedelta(minutes=5))])
     data = json.loads(json.dumps(cascade.to_dict()))

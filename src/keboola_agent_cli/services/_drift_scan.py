@@ -21,6 +21,10 @@ from ._drift_model import DriftChange, parse_time, split_key
 # last-commit cutoff is the primary rule; the prefixes catch what it misses.
 APPLY_DESCRIPTION = re.compile(r"^PR #\d+\b")
 DELETIONS_DESCRIPTION_PREFIX = "deletions approved by "
+# `sync reconcile` writes these (``_drift_reconcile.reconcile_note``): a rejected
+# Drift PR puts the base branch back, which is git's state, not drift.
+RECONCILE_DESCRIPTION = "kbagent sync reconcile"
+DRIFT_REJECTED_PREFIX = "Drift rejected: "
 
 # Change types that mean the base branch tree itself differs from its baseline.
 _LOCAL_CHANGES = frozenset({"modified", "added", "deleted", "conflict"})
@@ -29,7 +33,9 @@ _LOCAL_CHANGES = frozenset({"modified", "added", "deleted", "conflict"})
 def git_originated(description: Any) -> bool:
     """True for a change description a code-first workflow writes (not drift)."""
     text = str(description or "").lstrip()
-    return bool(APPLY_DESCRIPTION.match(text)) or text.startswith(DELETIONS_DESCRIPTION_PREFIX)
+    return bool(APPLY_DESCRIPTION.match(text)) or text.startswith(
+        (DELETIONS_DESCRIPTION_PREFIX, DRIFT_REJECTED_PREFIX, RECONCILE_DESCRIPTION)
+    )
 
 
 @dataclass
@@ -147,6 +153,48 @@ def pick_versions(
         git_only=bool(candidates) and not picked,
         newest=as_int(history[0].get("version")) if history else None,
     )
+
+
+def deleted_version(
+    client: Any,
+    component_id: str,
+    config_id: str,
+    branch_id: int,
+    trash: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    """The newest version of a config deleted in Keboola (author, time, description).
+
+    The version history first; when it answers nothing for a trashed config,
+    the trash listing (one call per component, cached in ``trash``), whose
+    ``currentVersion`` is the version that deleted it. ``{}`` only when both
+    are unreadable.
+    """
+    from ..errors import KeboolaApiError
+
+    try:
+        history = client.list_config_versions(component_id, config_id, branch_id=branch_id, limit=1)
+    except KeboolaApiError:
+        history = []
+    if isinstance(history, list) and history and isinstance(history[0], dict):
+        return history[0]
+    if component_id not in trash:
+        try:
+            listed = client.list_deleted_configs(component_id, branch_id=branch_id)
+        except KeboolaApiError:
+            listed = []
+        trash[component_id] = [c for c in listed or [] if isinstance(c, dict)]
+    for cfg in trash[component_id]:
+        if str(cfg.get("id")) != config_id:
+            continue
+        raw = cfg.get("currentVersion")
+        current: dict[str, Any] = raw if isinstance(raw, dict) else {}
+        version = {
+            k: cfg.get(k)
+            for k in ("version", "created", "creatorToken", "changeDescription", "name")
+        }
+        version.update({k: v for k, v in current.items() if v})
+        return version
+    return {}
 
 
 def make_change(key: str, info: DriftedConfig, version: dict[str, Any]) -> DriftChange:

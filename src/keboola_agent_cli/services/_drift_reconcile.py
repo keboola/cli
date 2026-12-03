@@ -186,9 +186,10 @@ class GuardedClient:
     before anything is written.
     """
 
-    def __init__(self, client: Any, expected: dict[str, int]) -> None:
+    def __init__(self, client: Any, expected: dict[str, int], note: str = "") -> None:
         self._client = client
         self._expected = expected
+        self._note = note
         self._checked = False
 
     def __enter__(self) -> Self:
@@ -201,6 +202,19 @@ class GuardedClient:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._client, name)
+
+    # The reconcile writes say where they came from (not "Updated via kbagent sync
+    # push"), and `sync drift` reads that text as git-originated.
+
+    def update_config(self, *args: Any, **kwargs: Any) -> Any:
+        if self._note:
+            kwargs["change_description"] = self._note
+        return self._client.update_config(*args, **kwargs)
+
+    def update_config_row(self, *args: Any, **kwargs: Any) -> Any:
+        if self._note:
+            kwargs["change_description"] = self._note
+        return self._client.update_config_row(*args, **kwargs)
 
     def list_components_with_configs(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         components = self._client.list_components_with_configs(*args, **kwargs)
@@ -430,14 +444,22 @@ def _removed_rows(
             item["rows_deleted"] = plan.removed_rows[item["config"]]
 
 
+def reconcile_note(from_pr: int | None) -> str:
+    """The changeDescription of a reconcile write (``_drift_scan.git_originated`` knows it)."""
+    if from_pr is not None:
+        return f"Drift rejected: PR #{from_pr} (kbagent sync reconcile)"
+    return "kbagent sync reconcile"
+
+
 def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str, Any]:
     """Push the base branch version of the plan's ready configs over production."""
     pushed: dict[str, Any] = {}
     errors = list(plan.errors)
+    note = reconcile_note(plan.options.from_pr)
     if plan.ready:
 
         def guarded(stack_url: str, token: str) -> Any:
-            return GuardedClient(service.client_factory(stack_url, token), plan.expected)
+            return GuardedClient(service.client_factory(stack_url, token), plan.expected, note)
 
         with (
             scratch_dir("kbagent-reconcile-") as scratch,
@@ -474,6 +496,7 @@ def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str,
         "status": "reconciled" if done else "unchanged",
         "from_pr": plan.options.from_pr,
         "source": f"origin/{plan.repo.base}@{plan.source_sha[:12]}",
+        "change_description": note,
         "configs": [{**item, "action": action(item)} for item in plan.items],
         "errors": errors,
         "push": {
