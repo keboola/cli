@@ -245,6 +245,10 @@ class Manifest(BaseModel):
     # triggers, notification subscriptions and tokens under ``snapshots/``.
     # Written only while true, like ``syncWorkspaces``.
     sync_snapshots: bool = Field(default=False, alias="syncSnapshots")
+    # Code-first mode switch (#1065), kbagent-only like ``syncWorkspaces`` and
+    # written only while true. It changes no ``sync push`` default (spec S8):
+    # ``--activate-schedules`` is always explicit.
+    gitops: bool = False
     branches: list[ManifestBranch] = Field(default_factory=list)
     configurations: list[ManifestConfiguration] = Field(default_factory=list)
     # kbagent-only (#827): directories a pull has not finished deleting.
@@ -335,6 +339,8 @@ def save_manifest(project_root: Path, manifest: Manifest) -> None:
         payload.pop("syncSnapshots", None)
     if not manifest.pending_removals:
         payload.pop("pendingRemovals", None)
+    if not manifest.gitops:
+        payload.pop("gitops", None)
     data = (json.dumps(payload, indent=4, ensure_ascii=False) + "\n").encode("utf-8")
     # Atomic: a temp file in the same directory, flushed to disk, then renamed
     # over the manifest. ``sync push`` saves after every create (a crash must

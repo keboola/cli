@@ -176,6 +176,8 @@ def push_all(
     dry_run: bool = False,
     force: bool = False,
     allow_plaintext_fallback: bool = False,
+    change_description: str | None = None,
+    activate_schedules: bool = False,
 ) -> dict[str, Any]:
     """Push all registered projects that have a local manifest.
 
@@ -208,6 +210,8 @@ def push_all(
                 dry_run=dry_run,
                 force=force,
                 allow_plaintext_fallback=allow_plaintext_fallback,
+                change_description=change_description,
+                activate_schedules=activate_schedules,
             )
             results[alias] = result
             # A push that returned per-config errors[] did not succeed: count it

@@ -10,6 +10,7 @@ from typing import Any
 import typer
 
 from ..errors import ConfigError, ErrorCode, KeboolaApiError, SyncConflictError, SyncInitError
+from . import _sync_push_options as push_opts
 from ._all_projects import FANOUT_ONE_PROJECT_HELP
 from ._helpers import (
     BRANCH_ONE_PROJECT_MESSAGE,
@@ -40,6 +41,7 @@ from ._sync_push_render import (
     emit_companion_warnings,
     print_dry_run_refusals,
     print_push_skips,
+    print_schedule_sync,
     push_skips_one_liner,
     push_summary,
     push_total,
@@ -376,6 +378,7 @@ def _format_push_result(formatter: Any, result: dict) -> None:
     """Format a single-project push result for human output."""
     status = result.get("status", "")
     print_moves(formatter, result)
+    print_schedule_sync(formatter, result)
     if status == "no_changes":
         formatter.console.print("  No changes to push.")
         print_push_skips(formatter, result)
@@ -1072,6 +1075,9 @@ def sync_push(
             "envelope (the underlying detection still runs)."
         ),
     ),
+    change_description: str | None = push_opts.CHANGE_DESCRIPTION_OPTION,
+    change_description_file: Path | None = push_opts.CHANGE_DESCRIPTION_FILE_OPTION,
+    activate_schedules: bool = push_opts.ACTIVATE_SCHEDULES_OPTION,
 ) -> None:
     """Push local configuration changes to a Keboola project.
 
@@ -1080,11 +1086,20 @@ def sync_push(
 
     --force needs the destructive permission class: a forced delete of a SQL
     workspace also deletes its SQL editor sessions and their workspaces.
+
+    --activate-schedules registers the tree's keboola.scheduler configs with
+    the Scheduler service after the push (a deleted one is deregistered before
+    its delete); a failure is an error and exits 1. --change-description stamps
+    every config and row version this push writes.
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "sync_service")
     if force:
         check_cli_operation(ctx, "sync.push --force")
+    change_description = push_opts.change_description_text(
+        change_description, change_description_file
+    )
+    push_opts.check_schedule_permission(ctx, activate_schedules)
 
     if all_projects and project:
         formatter.error(
@@ -1109,6 +1124,8 @@ def sync_push(
                 dry_run=dry_run,
                 force=force,
                 allow_plaintext_fallback=allow_plaintext,
+                change_description=change_description,
+                activate_schedules=activate_schedules,
             )
         except ConfigError as exc:
             formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
@@ -1129,6 +1146,8 @@ def sync_push(
             allow_plaintext_fallback=allow_plaintext,
             branch_override=branch,
             no_name_drift_warnings=no_name_drift_warnings,
+            change_description=change_description,
+            activate_schedules=activate_schedules,
         )
     except FileNotFoundError as exc:
         formatter.error(message=str(exc), error_code=ErrorCode.NOT_INITIALIZED)
@@ -1158,6 +1177,7 @@ def _render_push_result(formatter: Any, result: dict[str, Any]) -> None:
     """Human-mode rendering for a single-project ``sync push``."""
     status = result.get("status", "")
 
+    print_schedule_sync(formatter, result)
     if status == "no_changes":
         print_dry_run_refusals(formatter, result)  # files held back (SYNC_LOCAL_FILE_INVALID)
         print_push_skips(formatter, result)

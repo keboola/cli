@@ -1343,7 +1343,29 @@ kbagent sync pull [--project ALIAS] [--all-projects] [--force] [--theirs] [--dry
 # `sync pull --theirs` (0.72.0+) is the supported reconcile path for a drifted tree: remote wins everywhere -- overwrites locally-modified configs/rows, restores deleted/missing files, resolves conflicts by taking remote (no abort). Since 0.72.0 plain pull also re-materializes a tracked config whose local dir was deleted (manifest<->disk invariant), so delete-dir-then-pull refetches; config-level isDisabled round-trips as sparse `is_disabled: true` in _config.yml (pull/diff/push).
 kbagent sync status [--directory DIR]
 kbagent sync diff [--project ALIAS] [--all-projects] [--directory DIR] [--branch ID]
-kbagent sync push [--project ALIAS] [--all-projects] [--dry-run] [--force] [--allow-plaintext-on-encrypt-failure] [--branch ID] [--no-name-drift-warnings]
+kbagent sync push [--project ALIAS] [--all-projects] [--dry-run] [--force] [--allow-plaintext-on-encrypt-failure] [--branch ID] [--no-name-drift-warnings] [--change-description TEXT | --change-description-file PATH] [--activate-schedules]
+# sync push --change-description / --activate-schedules (#1065, code-first mode): --change-description
+#   (or -file, - = stdin) is the Storage changeDescription of every config/row create and update of that
+#   push (services/_sync_change_note.py, a ContextVar scoped to SyncService.push; cut to 65535 bytes,
+#   start kept); without it the fixed texts stay and creates send none. --activate-schedules: after the
+#   writes (also when nothing changed, so a failed activation is retried), every keboola.scheduler config
+#   tracked in the tree is activated (POST /schedules); the service applies the config's own
+#   schedule.state, so a disabled one stays registered but paused (the UI's pause). Only a --force
+#   delete deregisters (before the delete; kept when that fails). A schedule whose target was created
+#   in the same push and whose new id could not be linked (schedule_target_link error, link_pending)
+#   is not activated (services/_sync_schedules.py). Every failure is an errors[] item, exit 1.
+#   Result: schedules_activated (with state) / schedules_deregistered; --dry-run reads the local files.
+#   Production only (the API's isDefault branch, not manifest branches[0]): on a dev branch the flag is
+#   INVALID_ARGUMENT, exit 2, before any write. An ignored keboola.scheduler is never touched. A new
+#   data app's first version (made by the Data Science API) carries no change description: warnings[]
+#   change_description_first_version. Manifest
+#   `gitops: true` (sync/manifest.py, written only while true) changes no push default (spec S8):
+#   --activate-schedules is always explicit. Each activation reports registration new|existing|unknown
+#   from one GET /schedules (no paging, 1000 max; a failed or full read = unknown + warnings[]
+#   SCHEDULE_LIST_UNAVAILABLE); schedules_summary counts them; --dry-run reads it too. POST /schedules
+#   is not retried (spec R3). A policy denying flow.schedule blocks --activate-schedules (exit 6).
+#   sync clone never activates. No serve route (filesystem-local).
+#   Version gate lives in gotchas.md.
 # sync push --force (#792): push deletes remote configs and rows ONLY with --force; a plain push lists them
 #   under skipped_deletions (+ skipped_deletions_reason), also in --dry-run, whose summary.deleted counts only
 #   what push would delete. A config/row deleted on the remote since the last pull diffs as remote_deleted and
