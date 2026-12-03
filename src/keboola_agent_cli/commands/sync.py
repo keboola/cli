@@ -1444,3 +1444,11 @@ def sync_branch_status(
                 f"Status: [red]Not linked[/red]\n\n"
                 f"Run 'kbagent sync branch-link --project ALIAS' to link."
             )
+
+
+# `sync validate` / `sync plan` (#1065) live in a private module -- this file is
+# near its size ceiling. Mounted here so they share the `sync.*` permission
+# namespace and appear in `kbagent sync --help`.
+from ._sync_check_cmd import register as _register_check_commands  # noqa: E402
+
+_register_check_commands(sync_app)

@@ -686,6 +686,7 @@ def finish_items(
     noun: str,
     summary: str,
     render: Callable[[], object] | None = None,
+    headline_to_stderr: bool = False,
 ) -> None:
     """End a command that processes several items: output, one headline, exit code.
 
@@ -700,6 +701,8 @@ def finish_items(
     A dry run says ``would be <...>``.
     The fan-out reads end through ``_all_projects.finish_fanout``, which
     counts failed projects (E4: ``PAYG_NOT_AVAILABLE`` is not a failure).
+    ``headline_to_stderr`` is the HO2 exception for a command whose stdout is
+    a document another program reads (``sync plan --format markdown``).
     """
     code = item_failure_exit_code(failed)
     if formatter.json_mode:
@@ -707,7 +710,9 @@ def finish_items(
     else:
         if render is not None:
             render()
-        formatter.item_headline(failed=failed, total=total, noun=noun, summary=summary)
+        formatter.item_headline(
+            failed=failed, total=total, noun=noun, summary=summary, to_stderr=headline_to_stderr
+        )
     if code:
         raise typer.Exit(code=code)
 
