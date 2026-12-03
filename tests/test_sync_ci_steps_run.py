@@ -21,7 +21,7 @@ import yaml
 
 from keboola_agent_cli.sync.ci_templates import WORKFLOWS, CiTemplateParams
 
-pytestmark = pytest.mark.skipif(
+needs_jq = pytest.mark.skipif(
     shutil.which("jq") is None or shutil.which("bash") is None or os.name == "nt",
     reason="needs bash and jq",
 )
@@ -91,6 +91,7 @@ def _comment(tmp_path: Path) -> str:
     return (tmp_path / "comment.md").read_text(encoding="utf-8")
 
 
+@needs_jq
 class TestRejectPreviewLog:
     """D4: the log names the error code and message; the comment names the code only."""
 
@@ -178,6 +179,7 @@ class TestRejectPreviewLog:
         assert "| `c/1` | 8 | 8 | overwrite |" in comment
 
 
+@needs_jq
 class TestApplyPrsWarnings:
     """D2 (template part): the apply logs why a PR author or title is missing."""
 
@@ -203,3 +205,30 @@ class TestApplyPrsWarnings:
         result = _run(tmp_path, self.SCRIPT, json.dumps(payload), 0)
         assert result.returncode == 0
         assert "warning:" not in result.stdout
+
+
+class TestStepsWithoutJq:
+    """The same steps, checked where jq is missing (the jq tests above skip there)."""
+
+    def test_reject_preview_logs_with_the_log_filter(self) -> None:
+        from keboola_agent_cli.sync.ci_templates import REJECT_LOG_JQ
+
+        script = _step("drift-reject", "Preview the rejection")["run"]
+        assert f"jq -r '{REJECT_LOG_JQ}' \"$RUNNER_TEMP/preview.json\"" in script
+        assert "'" not in REJECT_LOG_JQ  # it sits inside single quotes in the shell
+
+    def test_reject_preview_checks_out_the_base_branch_without_credentials(self) -> None:
+        """D3: reconcile falls back to the origin/<base> this checkout writes."""
+        template = next(t for t in WORKFLOWS if t.name == "drift-reject")
+        preview = yaml.safe_load(template.render(PARAMS))["jobs"]["preview"]
+        checkout = preview["steps"][0]
+        assert checkout["with"] == {"ref": "main", "persist-credentials": False}
+
+    def test_apply_prints_the_receipt_prs_warnings(self) -> None:
+        from keboola_agent_cli.sync.ci_templates import RECEIPT_PRS_WARNINGS_JQ
+
+        script = _step("apply", "Find the merged pull requests")["run"]
+        lines = script.splitlines()
+        logged = lines.index(f"jq -r '{RECEIPT_PRS_WARNINGS_JQ}' \"$RUNNER_TEMP/prs.json\" || true")
+        assert "sync receipt prs" in lines[0] and logged < len(lines) - 1
+        assert "'" not in RECEIPT_PRS_WARNINGS_JQ
