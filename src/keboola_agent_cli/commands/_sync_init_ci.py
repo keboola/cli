@@ -17,7 +17,7 @@ from rich.markup import escape
 
 from ..errors import ConfigError, ErrorCode, KeboolaApiError, SyncConflictError, SyncInitError
 from ..services.sync_ci_service import ci_init
-from ._helpers import check_cli_operation, emit_api_error, get_service, map_error_to_exit_code
+from ._helpers import emit_api_error, get_service, map_error_to_exit_code
 from ._sync_doctor import finish_doctor
 
 
@@ -43,9 +43,10 @@ def _stop(formatter: Any, done: list[str], step: str, exc: Exception) -> None:
 def run_init_ci(
     ctx: typer.Context, formatter: Any, init_result: dict[str, Any], project_root: Path
 ) -> None:
-    """Pull, write the workflows and run the doctor after a successful ``sync init``."""
-    for operation in ("sync.pull", "sync.ci-init", "sync.doctor"):
-        check_cli_operation(ctx, operation)
+    """Pull, write the workflows and run the doctor after a successful ``sync init``.
+
+    The caller checked the permission keys of all three steps before ``init``.
+    """
     alias = init_result["project_alias"]
     done = ["init"]
     try:

@@ -46,6 +46,14 @@ PROJECT_OUTSIDE_TREE_CODE = "PROJECT_OUTSIDE_TREE"
 _EXEMPT_PREFIXES = ("project.", "auth.", "org.", "permissions.", "agent.", "dev-portal.")
 
 
+def _uses_project(operation: str, params: dict[str, Any]) -> bool:
+    """False for a run whose ``--project`` is not used: ``sync ci-init`` writes files
+    from the manifest; only its ``--verify`` step (not with ``--dry-run``) reads a project."""
+    if operation == "sync.ci-init":
+        return bool(params.get("verify")) and not params.get("dry_run")
+    return True
+
+
 def _start(ctx: Any) -> Path | None:
     directory = ctx.params.get("directory")
     return directory if isinstance(directory, Path) else current_dir()
@@ -107,7 +115,7 @@ def apply_tree_project(ctx: Any, command: Any, formatter: Any, config_store: Any
     if config_store is None or command.operation.startswith(_EXEMPT_PREFIXES):
         return
     param = target_project_param(command)
-    if param is None:
+    if param is None or not _uses_project(command.operation, ctx.params):
         return
     start = _start(ctx)
     tree = cached_code_first_tree(start) if start is not None else None

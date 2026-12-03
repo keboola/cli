@@ -30,7 +30,6 @@ import re
 import shutil
 import subprocess
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -41,148 +40,44 @@ from .. import __version__
 from ..constants import METADATA_NOT_FOUND
 from ..errors import ConfigError, KeboolaApiError
 from ..sync.ci_templates import (
-    ACTIONS_PR_SETTING,
     APPLY_FILENAME,
-    PUSH_TOKEN_SECRET,
-    READONLY_TOKEN_SECRET,
-    STACK_URL_VARIABLE,
-    TOKEN_SECRET,
     WORKFLOWS,
     WORKFLOWS_DIR,
     CiTemplateParams,
 )
 from ..sync.git_utils import get_git_root
 from ..sync.manifest import Manifest, load_manifest
+from ._doctor_github import (
+    FAIL,
+    GH_TIMEOUT_SECONDS,
+    PASS,
+    SKIP,
+    WARN,
+    DoctorReport,
+    GitHubReader,
+    Runner,
+    check_actions_pr,
+    check_environment,
+    check_protection,
+    check_secrets,
+    check_variable,
+    github_repo,
+    host,
+)
 from .base import BaseService, ClientFactory
 from .sync_ci_service import DEFAULT_ENVIRONMENT, _lf, _relative_directory
 
 # The first kbagent release with the code-first commands the workflows run
-# (sync validate / plan / drift / reconcile, push --activate-schedules). The
-# release PR that ships code-first mode confirms this number.
+# (sync validate / plan / drift / reconcile, push --activate-schedules).
+# vNEXT: UNCONFIRMED until the release PR that ships code-first mode sets it to
+# the real version (CONTRIBUTING.md "Releasing a new version"). While it is a
+# guess, a pin below it is only a warning, never a failure.
 CODE_FIRST_MIN_VERSION = "1.5.0"
 # The branch metadata key of the project marker (#1065, D5).
 MARKER_KEY = "KBC.kbagent.codeFirst"
 
-GH_TIMEOUT_SECONDS = 30
-PASS, WARN, FAIL, SKIP = "pass", "warn", "fail", "skip"
-
-_GITHUB_REMOTE = re.compile(r"github\.com[:/](?P<repo>[^/\s]+/[^/\s]+?)(?:\.git)?/?$")
-_HTTP_STATUS = re.compile(r"HTTP (\d{3})")
 _PINNED_VERSION = re.compile(r'KBAGENT_VERSION: "([^"]+)"')
 _ENVIRONMENT = re.compile(r"^\s*environment: '([^']+)'", re.MULTILINE)
-# Branch rules that stop a plain `git push` of github-actions[bot] (classic
-# protection maps to the same ideas).
-_PUSH_BLOCKING_RULES = frozenset(
-    {"pull_request", "required_status_checks", "update", "required_signatures"}
-)
-
-Runner = Callable[..., subprocess.CompletedProcess]
-
-
-@dataclass
-class DoctorCheck:
-    """One check: ``status`` pass / warn / fail / skip, ``fix`` the command that fixes it."""
-
-    check: str
-    status: str
-    message: str
-    fix: str | None = None
-
-
-@dataclass
-class DoctorReport:
-    """The result of ``sync doctor``."""
-
-    directory: str
-    repository: str | None
-    base_branch: str
-    environment: str
-    checks: list[DoctorCheck] = field(default_factory=list)
-
-    def add(self, check: str, status: str, message: str, fix: str | None = None) -> None:
-        self.checks.append(DoctorCheck(check, status, message, fix))
-
-    def to_dict(self) -> dict[str, Any]:
-        data = asdict(self)
-        counts = {s: sum(1 for c in self.checks if c.status == s) for s in (PASS, WARN, FAIL, SKIP)}
-        data["summary"] = {
-            "total": len(self.checks),
-            "passed": counts[PASS],
-            "warnings": counts[WARN],
-            "failed": counts[FAIL],
-            "skipped": counts[SKIP],
-        }
-        data["ok"] = counts[FAIL] == 0
-        return data
-
-
-@dataclass
-class _GhReply:
-    """A ``gh`` call: ``status`` ok / not_found / forbidden / error, the parsed JSON."""
-
-    status: str
-    data: Any = None
-    message: str = ""
-
-
-class _GitHub:
-    """Read-only ``gh`` calls against one repository (``owner/name``)."""
-
-    def __init__(self, repo: str, cwd: Path, runner: Runner) -> None:
-        self.repo = repo
-        self.cwd = cwd
-        self._runner = runner
-
-    def call(self, *args: str) -> _GhReply:
-        try:
-            result = self._runner(
-                ["gh", *args],
-                cwd=self.cwd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                timeout=GH_TIMEOUT_SECONDS,
-            )
-        except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
-            return _GhReply("error", message=str(exc))
-        if result.returncode != 0:
-            stderr = (result.stderr or "") + (result.stdout or "")
-            match = _HTTP_STATUS.search(stderr)
-            code = match.group(1) if match else ""
-            status = {"404": "not_found", "403": "forbidden"}.get(code, "error")
-            return _GhReply(status, message=stderr.strip()[:300])
-        try:
-            return _GhReply("ok", json.loads(result.stdout or "null"))
-        except ValueError:
-            return _GhReply("ok", result.stdout)
-
-    def api(self, path: str) -> _GhReply:
-        return self.call("api", f"repos/{self.repo}/{path}")
-
-    def names(self, *args: str) -> set[str] | None:
-        """``name`` of each item of a ``gh ... --json name`` listing; None when unreadable."""
-        reply = self.call(*args, "-R", self.repo, "--json", "name")
-        if reply.status != "ok" or not isinstance(reply.data, list):
-            return None
-        return {str(item.get("name")) for item in reply.data if isinstance(item, dict)}
-
-    def org_names(self, kind: str) -> set[str]:
-        """Organization secrets / variables shared with the repository (empty when unreadable)."""
-        reply = self.api(f"actions/organization-{kind}")
-        items = reply.data.get(kind, []) if isinstance(reply.data, dict) else []
-        return {str(i.get("name")) for i in items if isinstance(i, dict)}
-
-
-def github_repo(remote_url: str) -> str | None:
-    """``owner/name`` of a GitHub remote URL (https or ssh), or None."""
-    match = _GITHUB_REMOTE.search(remote_url.strip())
-    return match.group("repo") if match else None
-
-
-def _host(url: str) -> str:
-    return re.sub(r"^https?://", "", url.strip()).rstrip("/").lower()
 
 
 def _version(text: str) -> Version | None:
@@ -230,13 +125,12 @@ class SyncDoctorService(BaseService):
         self._check_manifest(report, manifest, root)
         rel = self._check_git(report, git_root, root, repo)
         gh = self._check_gh(report, repo, git_root)
-        push_token = False
         if gh is not None:
-            push_token = self._check_secrets(report, gh, env)
-            self._check_variable(report, gh, manifest)
-            self._check_environment(report, gh, env)
-            self._check_actions_pr(report, gh, push_token)
-            self._check_protection(report, gh, base, push_token)
+            push_token = check_secrets(report, gh, env)
+            check_variable(report, gh, manifest)
+            check_environment(report, gh, env)
+            check_actions_pr(report, gh, push_token.drift)
+            check_protection(report, gh, base, push_token.apply)
         self._check_workflows(report, git_root, workflows, manifest, rel, base, env)
         self._check_project(report, manifest, alias, repo, rel, root)
         return report.to_dict()
@@ -302,7 +196,7 @@ class SyncDoctorService(BaseService):
 
     def _check_gh(
         self, report: DoctorReport, repo: str | None, git_root: Path | None
-    ) -> _GitHub | None:
+    ) -> GitHubReader | None:
         if repo is None or git_root is None:
             report.add("github", SKIP, "No GitHub repository: the GitHub checks were not run.")
             return None
@@ -315,7 +209,7 @@ class SyncDoctorService(BaseService):
                 "Install gh (https://cli.github.com), then: gh auth login",
             )
             return None
-        gh = _GitHub(repo, git_root, self._runner)
+        gh = GitHubReader(repo, git_root, self._runner)
         reply = gh.call("api", f"repos/{repo}", "--jq", ".full_name")
         if reply.status != "ok":
             report.add(
@@ -328,208 +222,6 @@ class SyncDoctorService(BaseService):
             return None
         report.add("github", PASS, f"gh can read {repo}.")
         return gh
-
-    # ---- GitHub settings ----------------------------------------------------
-
-    def _check_secrets(self, report: DoctorReport, gh: _GitHub, env: str) -> bool:
-        """Secrets by name only; True when KBAGENT_PUSH_TOKEN is set."""
-        repo_secrets = gh.names("secret", "list")
-        if repo_secrets is None:
-            report.add(
-                "secrets",
-                WARN,
-                "Cannot list the repository secrets (gh needs admin access to the repository).",
-                f"gh secret list -R {gh.repo}  (as a repository admin)",
-            )
-            return False
-        org = gh.org_names("secrets")
-        env_secrets = gh.names("secret", "list", "--env", env) or set()
-        available = repo_secrets | org
-        missing = []
-        if READONLY_TOKEN_SECRET not in available:
-            missing.append(READONLY_TOKEN_SECRET)
-        # The apply jobs run in the Environment, so its secret counts for KBC_TOKEN.
-        if TOKEN_SECRET not in available | env_secrets:
-            missing.append(TOKEN_SECRET)
-        if missing:
-            report.add(
-                "secrets",
-                FAIL,
-                f"Missing secret(s): {', '.join(missing)}.",
-                "; ".join(f"gh secret set {name} -R {gh.repo}" for name in missing),
-            )
-        else:
-            report.add(
-                "secrets", PASS, f"Secrets {TOKEN_SECRET} and {READONLY_TOKEN_SECRET} are set."
-            )
-        push_token = PUSH_TOKEN_SECRET in available | env_secrets
-        if push_token:
-            report.add("push_token", PASS, f"{PUSH_TOKEN_SECRET} is set (recommended).")
-        else:
-            report.add(
-                "push_token",
-                WARN,
-                f"{PUSH_TOKEN_SECRET} is not set. Recommended: a GitHub App token or a "
-                "fine-grained token that may push to the base branch and open pull requests; "
-                "with it the state commit passes branch protection and Drift PRs get their "
-                "checks without a manual approval.",
-                f"gh secret set {PUSH_TOKEN_SECRET} -R {gh.repo}",
-            )
-        return push_token
-
-    @staticmethod
-    def _check_variable(report: DoctorReport, gh: _GitHub, manifest: Manifest) -> None:
-        expected = manifest.project.api_host
-        url = expected if "://" in expected else f"https://{expected}"
-        reply = gh.call("variable", "list", "-R", gh.repo, "--json", "name,value")
-        values = {}
-        if reply.status == "ok" and isinstance(reply.data, list):
-            values = {i.get("name"): i.get("value") for i in reply.data if isinstance(i, dict)}
-        org = gh.org_names("variables")
-        fix = f"gh variable set {STACK_URL_VARIABLE} -R {gh.repo} --body {url}"
-        if reply.status != "ok":
-            report.add(
-                "variable", WARN, f"Cannot list the repository variables ({reply.status}).", fix
-            )
-        elif STACK_URL_VARIABLE in values:
-            if _host(str(values[STACK_URL_VARIABLE])) != _host(expected):
-                report.add(
-                    "variable",
-                    FAIL,
-                    f"{STACK_URL_VARIABLE} is {values[STACK_URL_VARIABLE]}, but the manifest's "
-                    f"stack is {url}.",
-                    fix,
-                )
-            else:
-                report.add("variable", PASS, f"{STACK_URL_VARIABLE} is {url}.")
-        elif STACK_URL_VARIABLE in org:
-            report.add("variable", PASS, f"{STACK_URL_VARIABLE} comes from the organization.")
-        else:
-            report.add("variable", FAIL, f"Missing variable {STACK_URL_VARIABLE}.", fix)
-
-    @staticmethod
-    def _check_environment(report: DoctorReport, gh: _GitHub, env: str) -> None:
-        reply = gh.api(f"environments/{env}")
-        create = (
-            f"gh api -X PUT repos/{gh.repo}/environments/{env}, then add required reviewers in "
-            f"Settings > Environments > {env}"
-        )
-        if reply.status == "not_found":
-            report.add(
-                "environment", FAIL, f"The GitHub Environment '{env}' does not exist.", create
-            )
-            return
-        if reply.status != "ok" or not isinstance(reply.data, dict):
-            report.add(
-                "environment", WARN, f"Cannot read the Environment '{env}' ({reply.status})."
-            )
-            return
-        rules = reply.data.get("protection_rules") or []
-        reviewers = [
-            r for r in rules if isinstance(r, dict) and r.get("type") == "required_reviewers"
-        ]
-        if reviewers and any(r.get("reviewers") for r in reviewers):
-            report.add("environment", PASS, f"Environment '{env}' has required reviewers.")
-            return
-        report.add(
-            "environment",
-            FAIL,
-            f"Environment '{env}' has no required reviewers: every apply would reach "
-            "production without an approval.",
-            f"Add required reviewers in Settings > Environments > {env}",
-        )
-
-    @staticmethod
-    def _check_actions_pr(report: DoctorReport, gh: _GitHub, push_token: bool) -> None:
-        reply = gh.api("actions/permissions/workflow")
-        fix = (
-            f"gh api -X PUT repos/{gh.repo}/actions/permissions/workflow "
-            "-F can_approve_pull_request_reviews=true  (or set the secret "
-            f"{PUSH_TOKEN_SECRET})"
-        )
-        allowed = isinstance(reply.data, dict) and reply.data.get(
-            "can_approve_pull_request_reviews"
-        )
-        if allowed:
-            report.add("actions_pull_requests", PASS, f"'{ACTIONS_PR_SETTING}' is on.")
-        elif push_token:
-            report.add(
-                "actions_pull_requests",
-                PASS,
-                f"{PUSH_TOKEN_SECRET} is set, so the drift run opens its PRs with it.",
-            )
-        elif reply.status != "ok":
-            report.add(
-                "actions_pull_requests",
-                WARN,
-                f"Cannot read '{ACTIONS_PR_SETTING}' ({reply.status}).",
-                fix,
-            )
-        else:
-            report.add(
-                "actions_pull_requests",
-                FAIL,
-                f"'{ACTIONS_PR_SETTING}' is off and {PUSH_TOKEN_SECRET} is not set: GitHub "
-                "refuses the Drift PRs.",
-                fix,
-            )
-
-    @staticmethod
-    def _check_protection(report: DoctorReport, gh: _GitHub, base: str, push_token: bool) -> None:
-        protection = gh.api(f"branches/{base}/protection")
-        rules = gh.api(f"rules/branches/{base}")
-        rule_types = {
-            str(r.get("type"))
-            for r in (rules.data if isinstance(rules.data, list) else [])
-            if isinstance(r, dict)
-        }
-        if protection.status == "forbidden":
-            report.add(
-                "branch_protection",
-                WARN,
-                f"Cannot read the protection of '{base}' (needs admin access).",
-            )
-            return
-        classic = protection.status == "ok" and isinstance(protection.data, dict)
-        if not classic and not rule_types:
-            report.add(
-                "branch_protection",
-                WARN,
-                f"'{base}' is not protected: anyone with write access can push to it without "
-                "a reviewed pull request.",
-                f"Settings > Branches (or Rules): require a pull request before merging into "
-                f"'{base}'",
-            )
-            return
-        data = protection.data if classic else {}
-        blocking = bool(
-            (classic and (data.get("required_pull_request_reviews") or data.get("restrictions")))
-            or (classic and data.get("required_status_checks"))
-            or rule_types & _PUSH_BLOCKING_RULES
-        )
-        if not blocking:
-            report.add(
-                "branch_protection",
-                PASS,
-                f"'{base}' is protected and github-actions[bot] can push the state commit.",
-            )
-        elif push_token:
-            report.add(
-                "branch_protection",
-                PASS,
-                f"'{base}' is protected; the apply jobs push with {PUSH_TOKEN_SECRET} (make sure "
-                "its identity may bypass the rules).",
-            )
-        else:
-            report.add(
-                "branch_protection",
-                FAIL,
-                f"'{base}' requires pull requests or checks, so github-actions[bot] cannot push "
-                "the state commit after an apply (the next apply would create the new configs "
-                "again).",
-                f"gh secret set {PUSH_TOKEN_SECRET} -R {gh.repo}  (a GitHub App or fine-grained "
-                "token allowed to bypass the rule)",
-            )
 
     # ---- Keboola -------------------------------------------------------------
 
@@ -550,7 +242,7 @@ class SyncDoctorService(BaseService):
                 SKIP,
                 f"No registered project for manifest project {manifest.project.id}: the "
                 "token and the project marker were not checked.",
-                f"kbagent project add --alias ALIAS --url https://{_host(manifest.project.api_host)} "
+                f"kbagent project add --alias ALIAS --url https://{host(manifest.project.api_host)} "
                 "--token-stdin",
             )
             report.add("project_marker", SKIP, "No project: the marker was not read.")
@@ -571,12 +263,12 @@ class SyncDoctorService(BaseService):
         report: DoctorReport, client: Any, manifest: Manifest, alias: str, stack_url: str
     ) -> bool:
         """True when the token's project is the manifest's project."""
-        if _host(stack_url) != _host(manifest.project.api_host):
+        if host(stack_url) != host(manifest.project.api_host):
             report.add(
                 "project",
                 FAIL,
-                f"Project '{alias}' is on {_host(stack_url)}, the manifest on "
-                f"{_host(manifest.project.api_host)}.",
+                f"Project '{alias}' is on {host(stack_url)}, the manifest on "
+                f"{host(manifest.project.api_host)}.",
                 "Run the command with the --project of the manifest's project",
             )
             return False
@@ -708,29 +400,42 @@ class SyncDoctorService(BaseService):
         _check_pinned(report, pinned, directory)
 
 
+def _supported(pin: str) -> bool:
+    """A pin at or above CODE_FIRST_MIN_VERSION; a pre-release of it counts."""
+    version = _version(pin)
+    return version is not None and Version(version.base_version) >= Version(CODE_FIRST_MIN_VERSION)
+
+
 def _check_pinned(report: DoctorReport, pinned: list[str], directory: str) -> None:
+    """Every pin against the minimum first; mixed pins only when all are supported."""
     if not pinned:
         report.add("kbagent_version", SKIP, "No workflow pins a kbagent version.")
         return
     fix = f"kbagent sync ci-init --directory {directory} --kbagent-version {__version__} --force"
-    if len(pinned) > 1:
+    old = [pin for pin in pinned if not _supported(pin)]
+    if old:
+        report.add(
+            "kbagent_version",
+            WARN,
+            f"The workflows pin kbagent {', '.join(old)}; code-first mode is expected from "
+            f"{CODE_FIRST_MIN_VERSION} (the first release with it; unconfirmed until it ships)"
+            + (
+                f". They also pin {', '.join(p for p in pinned if p not in old)}."
+                if len(old) < len(pinned)
+                else "."
+            ),
+            fix,
+        )
+    elif len(pinned) > 1:
         report.add(
             "kbagent_version",
             WARN,
             f"The workflows pin different versions: {', '.join(pinned)}.",
             fix,
         )
-        return
-    pin, minimum = _version(pinned[0]), Version(CODE_FIRST_MIN_VERSION)
-    if pin is None or pin < minimum:
-        report.add(
-            "kbagent_version",
-            FAIL,
-            f"The workflows pin kbagent {pinned[0]}; code-first mode needs "
-            f"{CODE_FIRST_MIN_VERSION} or newer.",
-            fix,
-        )
-    elif (running := _version(__version__)) is not None and pin < running:
+    elif (running := _version(__version__)) is not None and (
+        (pin := _version(pinned[0])) is not None and pin < running
+    ):
         report.add(
             "kbagent_version",
             WARN,

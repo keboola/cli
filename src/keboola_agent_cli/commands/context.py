@@ -2448,17 +2448,19 @@ remain branch-aware because modifying a dev branch is the expected intent.
   compare URL (warning, exit 0) and is safe to re-run; it refuses a plaintext # value in any
   commit of the change (squash first). `change delete` (destructive, --dry-run) discards it.
   Git state refusals are CHANGE_REFUSED (exit 1); a failed git/gh call is GIT_COMMAND_FAILED.
-  (since vNEXT) `change finish` first runs `sync validate --changed` and `sync plan`: a validate
-  error refuses it (fix the files; --skip-checks only on the user's ask), the plan goes into the PR
-  body; --return-to-base checks out the base branch afterwards (else it prints the git command).
+  (since vNEXT) `change finish` first runs `sync validate --changed` on the production tree: a
+  validate error refuses it (fix the files; --skip-checks only on the user's ask), a plaintext #
+  value is encrypted, not refused; `sync plan` runs after the encryption and goes into the PR
+  body only when kbagent-check.yml posts plan comments; --return-to-base checks out the base branch afterwards (else it prints the git command).
   `change detail` shows last_checks, pull_request (state, checks), overlapping_drift_prs (merge
   them first), the apply receipt after the merge and next_step: read next_step to say what to do.
   Inside a code-first tree its project is the default --project of every command; a --project or
   KBAGENT_PROJECT naming another project refuses a WRITE with PROJECT_MISMATCH (exit 5): run that
   write outside the tree. A read of another project runs, with a PROJECT_OUTSIDE_TREE warning.
-  Coverage (state it, never say "enforced"): governed = configurations changed through a
-  reviewed change; detected after the fact = configurations changed outside git (Drift PR
-  within an hour); not covered = table data, jobs, tokens, triggers and notifications
+  Coverage (state it, never say "enforced"): governed (reviewed before production, by
+  convention) = configurations changed through a change; detected after the fact =
+  configurations changed outside git (a Drift PR typically within an hour; GitHub runs
+  schedules late and disables them after 60 days without repository activity); not covered = table data, jobs, tokens, triggers and notifications
   (snapshots only), writes through kbagent serve or other tokens until the next drift run.
 """,
     "sync": """\

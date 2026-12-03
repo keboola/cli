@@ -8244,22 +8244,35 @@ request and revision history; the result shape is the same; `serve`'s
 - `sync doctor` reads secret NAMES only (`gh secret list`, organization secrets, the Environment's
   secrets for `KBC_TOKEN`); it never sees a value. Listing secrets, Environments and branch
   protection needs admin access to the repository: without it the check is `warn` ("cannot
-  read"), not `pass`. Branch protection is read from classic protection AND rulesets; a rule that
-  requires pull requests, status checks or signed commits stops `github-actions[bot]` from pushing
-  the state commit, so without `KBAGENT_PUSH_TOKEN` that is `fail`.
+  read"), not `pass`; an unreadable list (or an old `gh` without `--json`) is unknown, never
+  "missing". Organization secrets and variables are read page by page; when they cannot be read a
+  missing repository secret is `warn`. Branch protection is read from classic protection AND
+  rulesets (the rulesets need no admin access); a rule that requires pull requests, status checks,
+  signatures, a merge queue, deployments, code scanning or workflows stops `github-actions[bot]`
+  from pushing the state commit, so without `KBAGENT_PUSH_TOKEN` that is `fail` -- unless a
+  ruleset lists it as a bypass actor, which the API does not show. `ok` is false when the GitHub
+  checks were skipped.
 - `sync doctor`'s `workflows` check renders `sync ci-init` for the version and Environment the
   files pin and compares; a hand-edited workflow is `warn`, never rewritten. `kbagent_version`
-  fails below 1.5.0 (the first release with code-first mode).
+  only warns (never fails) below the first release with code-first mode, vNEXT; until that
+  release the doctor compares with a guessed 1.5.0, and a pre-release of it counts as supported.
 - A missing project marker (`KBC.kbagent.codeFirst`) is only `warn`: the marker is a guard rail
   for writes outside the tree, not security.
 - `change finish` refuses on a `sync validate --changed` error BEFORE it commits or pushes
-  (`CHANGE_REFUSED`); fix the files rather than reaching for `--skip-checks`. Without a project
+  (`CHANGE_REFUSED`); fix the files rather than reaching for `--skip-checks`. It checks the
+  production tree, also on a change linked to a dev branch, and does not refuse a plaintext `#`
+  value (it encrypts it before the commit; CI still refuses one that reaches a commit). Without a project
   the validation runs offline and the plan is skipped (`PLAN_NOT_AVAILABLE`); CI still posts it.
-  The plan goes into the body of a NEW pull request only; an existing PR keeps its body.
+  The plan goes into the body of a NEW pull request only (an existing PR keeps its body), is
+  built after the encryption, and is left out when `kbagent-check.yml` does not post plan
+  comments (`sync ci-init --no-plan-comment`). A `KBAGENT_PUSH_TOKEN` set only in the
+  Environment does not reach the drift workflow; `sync doctor` says so.
 - `change detail` reads GitHub through `gh` when it is installed; a failed read is a
   `GH_STATUS_UNAVAILABLE` warning and the local part is still shown. The apply receipt is read from
   the local `origin/<base>` ref without a fetch: fetch first after a merge.
 - `sync reconcile` and `sync drift-merge` are hidden from `kbagent sync --help` (CI-only) but work as
   before.
-- Coverage: say "auditable by convention", never "enforced". Table data, jobs, tokens, table
+- Coverage: say "auditable by convention", never "enforced"; a Drift PR arrives at the next
+  hourly drift run, typically within an hour, not guaranteed (GitHub runs schedules late and
+  disables them after 60 days without repository activity). Table data, jobs, tokens, table
   triggers and notifications are not reviewed (snapshots only show them).

@@ -32,9 +32,12 @@ CHECKS_KEY = "kbagentChangeChecks"
 RECEIPTS_DIR = ".keboola/receipts"
 # How many receipts `change detail` reads, newest first, to find the PR's one.
 RECEIPT_SCAN_LIMIT = 20
-# The body goes to `gh pr create` as an argument: Windows caps a command line at
-# 32767 characters, so the plan stays well below that (GitHub's own cap is 65536).
-PR_BODY_PLAN_LIMIT = 20000
+# GitHub caps a PR body at 65536 characters. The body goes to `gh` as a file
+# (--body-file), so no command-line limit applies; the plan gets this much and
+# the whole body is cut at PR_BODY_LIMIT.
+PR_BODY_PLAN_LIMIT = 40000
+PR_BODY_LIMIT = 60000
+_CUT_NOTE = "_The plan is cut here; run `kbagent sync plan` for all of it._"
 GH_STATUS_CODE = "GH_STATUS_UNAVAILABLE"
 _FAILED = frozenset(
     {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "ERROR", "STARTUP_FAILURE"}
@@ -70,12 +73,28 @@ def plan_for_body(plan_markdown: str | None) -> str:
     if lines and lines[0].startswith("<!--"):
         lines = lines[1:]
     text = "\n".join(lines).strip()
-    if len(text) > PR_BODY_PLAN_LIMIT:
-        text = (
-            text[:PR_BODY_PLAN_LIMIT].rsplit("\n", 1)[0]
-            + "\n\n_The plan is cut here; run `kbagent sync plan` for all of it._"
-        )
-    return text
+    return text if len(text) <= PR_BODY_PLAN_LIMIT else cut_markdown(text, PR_BODY_PLAN_LIMIT)
+
+
+def cut_markdown(text: str, limit: int) -> str:
+    """*text* cut to at most *limit* characters at a line boundary, never inside a table.
+
+    A cut inside a table drops the whole table (its rows would render as
+    text); an open code fence is closed. A note says the text was cut.
+    """
+    kept: list[str] = []
+    size = 0
+    for line in text.splitlines():
+        if size + len(line) + 1 > limit - len(_CUT_NOTE) - 8:
+            break
+        kept.append(line)
+        size += len(line) + 1
+    if kept and kept[-1].lstrip().startswith("|"):
+        while kept and kept[-1].lstrip().startswith("|"):
+            kept.pop()
+    if sum(1 for line in kept if line.lstrip().startswith("```")) % 2:
+        kept.append("```")
+    return "\n".join([*kept, "", _CUT_NOTE]).strip()
 
 
 def checks_state(rollup: Any) -> str:

@@ -17,8 +17,8 @@ prints it as its header line and `sync doctor` under its checks.
 
 | Class | What | How |
 |---|---|---|
-| Governed (reviewed before production) | component configurations and their rows (flows, schedules, transformations, extractors, writers) changed through a `kbagent change` in the code-first tree | pull request review, then the apply workflow (`sync push`) after the Environment approval |
-| Detected after the fact | configurations changed in Keboola outside git: the UI, the API, another token, `kbagent serve`, a write outside the tree, a break-glass `--direct` write | `sync drift` opens a Drift PR within an hour (hourly drift workflow); snapshots show trigger, notification and token changes as a diff |
+| Governed (reviewed before production, by convention) | component configurations and their rows (flows, schedules, transformations, extractors, writers) changed through a `kbagent change` in the code-first tree | a pull request, reviewed when the repository requires review (branch protection), then the apply workflow (`sync push`) after the Environment approval |
+| Detected after the fact | configurations changed in Keboola outside git: the UI, the API, another token, `kbagent serve`, a write outside the tree, a break-glass `--direct` write | `sync drift` opens a Drift PR at the next hourly drift run, typically within an hour (scheduled workflows can run late, and GitHub disables them after 60 days without repository activity); snapshots show trigger, notification and token changes as a diff |
 | Not covered | table data, jobs and their runs, Storage buckets and tables, tokens, table triggers and notification subscriptions (read-only snapshots only), any write through `kbagent serve` or another token before the next drift run | their own commands and the Keboola audit log |
 
 The project marker (branch metadata `KBC.kbagent.codeFirst`, when set) makes kbagent flag or
@@ -304,13 +304,21 @@ kbagent change finish                                  # encrypt secrets, commit
 
 *(since vNEXT)*
 
-- `change finish` first runs `sync validate --changed` (offline when no project resolves) and
-  `sync plan` on the tree. A validate error refuses the finish with `CHANGE_REFUSED` before
-  anything is committed; fix the files (`sync validate --changed` lists them). `--skip-checks`
-  skips both (CI still runs them). A plan that cannot be computed is a `PLAN_NOT_AVAILABLE`
-  warning. The plan Markdown goes into the body of a NEW pull request; the result has `checks`
-  (`validate`: `configs`, `failed`, `warnings`, `offline`, `summary`, `errors`; `plan`:
-  `summary`, `changes`, `errors`).
+- `change finish` first runs `sync validate --changed` (offline when no project resolves) on the
+  PRODUCTION tree and branch -- the target of the governed writes, also when the change is linked
+  to a dev branch. A validate error refuses the finish with `CHANGE_REFUSED` before anything is
+  committed; fix the files (`sync validate --changed` lists them). A plaintext `#` value is not
+  an error here: `change finish` encrypts it before the commit (`checks.validate.will_encrypt`
+  lists the configs); CI still rejects one that reaches a commit. `--skip-checks` skips the
+  checks (CI still runs them).
+- `sync plan` runs AFTER the encryption and the commit, so it reads ciphertext only, and its
+  Markdown is masked once more with the plaintext values the tree held. It goes into the body of
+  a NEW pull request only when `kbagent-check.yml` posts plan comments: `sync ci-init
+  --no-plan-comment` keeps the plan out of PR comments AND PR bodies (`checks.plan_in_body`
+  false). A plan that cannot be computed is a `PLAN_NOT_AVAILABLE` warning. The result has
+  `checks` (`validate`: `configs`, `failed`, `warnings`, `offline`, `summary`, `errors`,
+  `will_encrypt`; `plan`: `summary`, `changes`, `errors`; `plan_in_body`). The body goes to `gh`
+  as a file.
 - `change finish --return-to-base` checks out the base branch once the pull request is opened or
   found (or with `--no-pr`): `returned_to_base`. A failed checkout is a `RETURN_TO_BASE_FAILED`
   warning; the change is submitted either way.
@@ -535,7 +543,7 @@ rule working, not an error to work around.
 
 ### 3. Drift (changes made outside git)
 
-`kbagent-drift.yml` opens a Drift PR (label `kbagent-drift`) within the hour, or at once with
+`kbagent-drift.yml` opens a Drift PR (label `kbagent-drift`) at its next hourly run (typically within the hour; GitHub can run schedules late and disables them after 60 days without repository activity), or at once with
 `gh workflow run kbagent-drift.yml -R OWNER/REPO`.
 
 - **Accept** = merge the Drift PR (git takes the Keboola state).
@@ -579,21 +587,23 @@ kbagent sync doctor --directory DIR [--project ALIAS] [--environment keboola-pro
 | `code_first` | the manifest has no `gitops: true` | `sync init --adopt-existing --gitops` |
 | `git_repository` | no git repository, or `origin` is not on GitHub | add a GitHub `origin` remote |
 | `github` | (`skip`) `gh` missing or cannot read the repository | `gh auth login` |
-| `secrets` | `KBC_TOKEN` or `KBC_TOKEN_READONLY` missing (repository, organization or, for `KBC_TOKEN`, the Environment) | `gh secret set NAME -R OWNER/REPO` |
-| `push_token` | (`warn`) `KBAGENT_PUSH_TOKEN` not set -- the recommended default | `gh secret set KBAGENT_PUSH_TOKEN ...` |
+| `secrets` | `KBC_TOKEN` or `KBC_TOKEN_READONLY` missing (repository, organization or, for `KBC_TOKEN`, the Environment); `warn` when the organization secrets could not be read | `gh secret set NAME -R OWNER/REPO` |
+| `push_token` | (`warn`) `KBAGENT_PUSH_TOKEN` not set -- the recommended default; or set only in the Environment (the apply workflows see it, the drift workflow does not) | `gh secret set KBAGENT_PUSH_TOKEN ...` |
 | `variable` | `KBC_STORAGE_API_URL` missing or another stack than the manifest | `gh variable set ...` |
 | `environment` | the Environment is missing or has no required reviewers | `gh api -X PUT .../environments/NAME` + reviewers |
 | `actions_pull_requests` | "Allow GitHub Actions to create and approve pull requests" off and no push token | `gh api -X PUT .../actions/permissions/workflow ...` |
-| `branch_protection` | `warn`: base branch unprotected; `fail`: rules stop `github-actions[bot]` pushing the state commit and no push token | protect the branch / set the push token |
+| `branch_protection` | `warn`: base branch unprotected, or protection / rulesets unreadable, or the push token unknown; `fail`: classic protection or a ruleset (pull request, status checks, signatures, merge queue, deployments, code scanning, workflows) stops `github-actions[bot]` pushing the state commit and no push token is set -- a ruleset bypass actor also fixes it (the API does not show bypass actors) | protect the branch / set the push token |
 | `workflows` | a file missing (`fail`) or not equal to what `sync ci-init` writes for its pinned version (`warn`) | `sync ci-init ... --force` |
-| `kbagent_version` | pinned below 1.5.0 (`fail`) or older than the running kbagent (`warn`) | `sync ci-init --kbagent-version X --force` |
+| `kbagent_version` | (`warn`) pinned below the first release with code-first mode (vNEXT; the doctor uses 1.5.0 until the release PR confirms it, and a pre-release of it counts) or older than the running kbagent | `sync ci-init --kbagent-version X --force` |
 | `project` | the token's project is not the manifest's project | register the right project |
 | `project_marker` | (`warn`) no `KBC.kbagent.codeFirst` marker, or it names another repository or directory | `sync init --adopt-existing --gitops` |
 
-It reads secret names only, never values. Without admin access to the repository the GitHub checks
-are `warn` ("cannot read"). Without `gh` or a registered project those checks are `skip`. Exit 1
-when any check is `fail`; `--json` gives `checks[]` (`check`, `status`, `message`, `fix`),
-`summary` (`total`, `passed`, `warnings`, `failed`, `skipped`) and `ok`.
+It reads secret names only, never values. Anything it cannot read (no admin access, an old `gh`,
+an unreadable organization listing) makes the answer unknown: `warn`, never `fail`. Without `gh`
+or a registered project those checks are `skip`. Exit 1 when any check is `fail`; `--json` gives
+`checks[]` (`check`, `status`, `message`, `fix`), `summary` (`total`, `passed`, `warnings`,
+`failed`, `skipped`), `skipped_checks` and `ok` -- `ok` is true only when nothing failed AND the
+GitHub checks ran (with `gh` missing every GitHub check is `skip` and `ok` is false).
 
 ## CI: `kbagent sync ci-init`
 
@@ -655,7 +665,10 @@ never written to a file or echoed.
 Rules and pitfalls:
 
 - **Plan comments are visible to every reader of the repository.** In a public repository pass
-  `--no-plan-comment`: the plan then goes to the job summary of the run.
+  `--no-plan-comment`: the plan then goes to the job summary of the run, and `change finish`
+  *(since vNEXT)* no longer puts it into the pull request body either. A plan never carries a
+  `#` value: it names key paths only, and its Markdown is masked against the tree's plaintext
+  values before it leaves the machine.
 - **Deletions need their own approved run.** The apply on merge never deletes, because one apply
   run can cover several merges (GitHub keeps only the newest waiting run of a concurrency group),
   so no single pull request can authorize a deletion. Read the job summary, then run

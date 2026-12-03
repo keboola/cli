@@ -186,6 +186,9 @@ def sync_init(
     if ci and not gitops:
         formatter.error(message="--ci goes with --gitops.", error_code=ErrorCode.USAGE_ERROR)
         raise typer.Exit(code=2)
+    if ci:  # every step's permission before the first write (no half-done setup)
+        for operation in ("sync.pull", "sync.ci-init", "sync.doctor"):
+            check_cli_operation(ctx, operation)
 
     try:
         result = service.init_sync(

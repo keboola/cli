@@ -66,6 +66,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 # First line of the plan comment. `sync plan --format markdown` starts its
 # output with it; the check workflow finds its own earlier comment by it.
@@ -286,6 +287,21 @@ def _truncation_note() -> str:
     )
 
 
+# The name of the step that posts the plan as a PR comment. `change finish`
+# looks for it: the plan goes into a PR body only when the check workflow
+# posts plan comments (one switch, `sync ci-init --no-plan-comment`, governs both).
+PLAN_COMMENT_STEP = "Post the plan comment"
+
+
+def plan_comments_enabled(git_root: Path) -> bool:
+    """True when the repository's check workflow posts the plan as a PR comment."""
+    try:
+        text = (git_root / WORKFLOWS_DIR / CHECK_FILENAME).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return f"- name: {PLAN_COMMENT_STEP}" in text
+
+
 def _publish_plan_step(params: CiTemplateParams) -> str:
     """One PR comment found by its first line, or the job summary."""
     env = (
@@ -306,7 +322,7 @@ def _publish_plan_step(params: CiTemplateParams) -> str:
             '          cat "$body" >> "$GITHUB_STEP_SUMMARY"\n'
         )
     return (
-        "      - name: Post the plan comment\n"
+        f"      - name: {PLAN_COMMENT_STEP}\n"
         f"        if: {_PUBLISH_IF}\n"
         f"{env}"
         "          GH_TOKEN: ${{ github.token }}\n"

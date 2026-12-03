@@ -23,6 +23,8 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -274,7 +276,7 @@ class ChangeService(BaseService):
         alias: str | None = None,
         dry_run: bool = False,
         checks: dict[str, Any] | None = None,
-        plan_markdown: str | None = None,
+        plan_provider: Callable[[], str | None] | None = None,
         return_to_base: bool = False,
     ) -> dict[str, Any]:
         """Encrypt, commit the sync tree, push and open (or reuse) the pull request.
@@ -286,7 +288,9 @@ class ChangeService(BaseService):
         ``checks`` is the result of the local ``sync validate --changed`` (and
         ``sync plan``) the command ran first: it is recorded for ``change
         detail``, and an error in it refuses the finish (``CHANGE_REFUSED``).
-        ``plan_markdown`` goes into the body of a new pull request.
+        ``plan_provider`` builds the plan Markdown for the body of a NEW pull
+        request; it is called after the encryption and the commit, so the
+        tree it reads holds no plaintext secret.
         ``return_to_base`` checks out the base branch after a pull request
         was opened or found (or with ``no_pr``).
         """
@@ -355,12 +359,23 @@ class ChangeService(BaseService):
                 draft,
                 remote_url.stdout.strip(),
                 result["warnings"],
-                plan_markdown,
+                plan_provider,
             )
+            if checks is not None and plan_provider is not None:
+                change_status.record_checks(repo, change.branch, checks)  # with the plan
         submitted = no_pr or (result["pull_request"] or {}).get("status") in ("created", "exists")
         result["returned_to_base"] = False
         if return_to_base and submitted:
             self._return_to_base(ctx, result)
+        elif return_to_base:
+            result["warnings"].append(
+                {
+                    "code": RETURN_TO_BASE_FAILED_CODE,
+                    "message": "Stayed on the change branch: no pull request was opened "
+                    "(see the warning above), and --return-to-base returns only after one is "
+                    f"opened or found. Open it, then 'git checkout {ctx.base_branch}'.",
+                }
+            )
         return result
 
     def check_can_finish(self, directory: Path) -> None:
@@ -395,7 +410,7 @@ class ChangeService(BaseService):
         draft: bool,
         remote_url: str,
         warnings: list[dict[str, str]],
-        plan_markdown: str | None = None,
+        plan_provider: Callable[[], str | None] | None = None,
     ) -> dict[str, Any]:
         """Reuse the open pull request of the branch, or create one; without ``gh`` a compare URL.
 
@@ -414,7 +429,7 @@ class ChangeService(BaseService):
             )
             return {"status": "not_created", "url": url, "number": None}
         try:
-            return self._gh_pull_request(ctx, change, configs, draft, plan_markdown)
+            return self._gh_pull_request(ctx, change, configs, draft, plan_provider)
         except (KeboolaApiError, ValueError, KeyError, IndexError, TypeError) as exc:
             message = getattr(exc, "message", None) or str(exc)
             warnings.append(
@@ -432,7 +447,7 @@ class ChangeService(BaseService):
         change: git_change.OpenChange,
         configs: list[dict[str, Any]],
         draft: bool,
-        plan_markdown: str | None = None,
+        plan_provider: Callable[[], str | None] | None = None,
     ) -> dict[str, Any]:
         listed = _run_gh(
             ctx.repo, "pr", "list", "--head", change.branch, "--state", "open",
@@ -441,13 +456,19 @@ class ChangeService(BaseService):
         existing = json.loads(listed or "[]")
         if existing:
             return {"status": "exists", "url": existing[0]["url"], "number": existing[0]["number"]}
-        args = [
-            "pr", "create", "--base", ctx.base_branch, "--head", change.branch,
-            "--title", change.title, "--body", _pr_body(change.title, configs, plan_markdown),
-        ]  # fmt: skip
-        if draft:
-            args.append("--draft")
-        lines = _run_gh(ctx.repo, *args).splitlines()
+        body = _pr_body(change.title, configs, plan_provider() if plan_provider else None)
+        # A file, not --body: no command-line length limit (Windows: 32767
+        # characters, and quoting grows the text) and no quoting of the body.
+        with tempfile.TemporaryDirectory(prefix="kbagent-pr-") as folder:
+            body_file = Path(folder) / "body.md"
+            body_file.write_text(body, encoding="utf-8")
+            args = [
+                "pr", "create", "--base", ctx.base_branch, "--head", change.branch,
+                "--title", change.title, "--body-file", str(body_file),
+            ]  # fmt: skip
+            if draft:
+                args.append("--draft")
+            lines = _run_gh(ctx.repo, *args).splitlines()
         url = lines[-1].strip() if lines else ""
         if not url.startswith("http"):
             raise ValueError(f"gh pr create printed no pull request URL: {url!r}")
@@ -839,4 +860,7 @@ def _pr_body(title: str, configs: list[dict[str, Any]], plan_markdown: str | Non
     plan = change_status.plan_for_body(plan_markdown)
     if plan:
         lines += ["", plan]
-    return "\n".join(lines)
+    body = "\n".join(lines)
+    if len(body) > change_status.PR_BODY_LIMIT:  # a very long list of changed configs
+        body = change_status.cut_markdown(body, change_status.PR_BODY_LIMIT)
+    return body

@@ -89,6 +89,8 @@ def sync_ci_init(
     --verify then runs 'sync doctor' on the result.
     """
     formatter = get_formatter(ctx)
+    if verify and not dry_run:  # before anything is written
+        check_cli_operation(ctx, "sync.doctor")
     with sync_errors(formatter):
         result = ci_init(
             directory,
@@ -100,7 +102,6 @@ def sync_ci_init(
         ).to_dict()
 
     if verify and not dry_run:
-        check_cli_operation(ctx, "sync.doctor")
         report = run_doctor(ctx, formatter, directory, project, environment)
         result["verify"] = report
         if not formatter.json_mode:

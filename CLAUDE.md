@@ -1356,8 +1356,8 @@ kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME]
 #   required reviewers), actions_pull_requests (can_approve_pull_request_reviews or push token),
 #   branch_protection (classic + rulesets; FAIL when github-actions[bot] cannot push the state commit
 #   and no push token), workflows (present, equal to sync ci-init output for the pinned version and
-#   environment, plan comment on or off), kbagent_version (pinned >= CODE_FIRST_MIN_VERSION, 1.5.0 --
-#   the release PR confirms it), project (token project == manifest project), project_marker (branch
+#   environment, plan comment on or off), kbagent_version (WARN, never FAIL, below
+#   CODE_FIRST_MIN_VERSION -- a guessed 1.5.0 the release PR sets; a pre-release of it counts), project (token project == manifest project), project_marker (branch
 #   metadata KBC.kbagent.codeFirst names this repo + sync dir; missing = WARN). Without gh / a project the
 #   checks are SKIP. Exit 1 when a check fails (finish_items). `sync ci-init --verify` runs it after
 #   writing (result key `verify`). services/sync_doctor_service.py. Version gate in gotchas.md.
@@ -1625,11 +1625,15 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 kbagent change create TITLE [--directory DIR] [--with-dev-branch] [--project ALIAS] [--dry-run]
 kbagent change detail [--directory DIR]
 kbagent change finish [--directory DIR] [--draft] [--no-pr] [--project ALIAS] [--dry-run] [--skip-checks] [--return-to-base]
-# change finish (W20): first sync validate --changed (offline without a project) and sync plan on the
-#   tree (commands/_change_checks.py); a validate error refuses (CHANGE_REFUSED, nothing committed,
-#   --skip-checks skips both), a plan that cannot run is a PLAN_NOT_AVAILABLE warning. The result
+# change finish (W20): first sync validate --changed (offline without a project) on the PRODUCTION
+#   tree/branch (commands/_change_checks.py); a validate error refuses (CHANGE_REFUSED, nothing
+#   committed, --skip-checks skips the checks) except SYNC_PLAINTEXT_SECRET (finish encrypts it:
+#   checks.validate.will_encrypt). sync plan runs after the encryption and commit, masked with the
+#   tree's former plaintext values, and goes into a new PR body only when kbagent-check.yml posts
+#   plan comments (one switch: ci-init --no-plan-comment); a plan that cannot run is a
+#   PLAN_NOT_AVAILABLE warning. sync plan --format markdown masks the same way. The result
 #   is kept in git config branch.<b>.kbagentChangeChecks; the plan Markdown (without its marker line,
-#   cut at 20000 chars) goes into the body of a NEW pull request. --return-to-base checks out the base
+#   cut at 40000 chars outside tables, body at 60000, sent with --body-file) goes into the body of a NEW pull request. --return-to-base checks out the base
 #   branch after the PR was opened or found (or with --no-pr); a failed checkout is a
 #   RETURN_TO_BASE_FAILED warning. change detail adds last_checks, pull_request (number, url, state,
 #   draft, checks passing|failing|pending|none), overlapping_drift_prs, receipt (after the merge: the

@@ -56,6 +56,13 @@ def print_doctor(formatter: Any, report: dict[str, Any]) -> None:
         )
         if check.get("fix") and check["status"] != "pass":
             console.print(f"       fix: {escape(check['fix'])}", style="dim")
+    if not report.get("ok") and not report["summary"]["failed"]:
+        skipped = ", ".join(report.get("skipped_checks") or []) or "the GitHub checks"
+        console.print(
+            f"\nNot fully checked (skipped: {skipped}): no failure found, but this is not a "
+            "clean bill of health.",
+            markup=False,
+        )
     console.print(f"\n{COVERAGE_LINE}", style="dim", markup=False)
 
 

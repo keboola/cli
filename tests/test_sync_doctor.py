@@ -33,6 +33,10 @@ from keboola_agent_cli.sync.ci_templates import WORKFLOWS
 
 runner = CliRunner()
 REPO = "acme/kbc"
+ORG_SECRETS = (
+    f"api --paginate repos/{REPO}/actions/organization-secrets?per_page=100 --jq .secrets[].name"
+)
+ORG_VARIABLE = f'api --paginate repos/{REPO}/actions/organization-variables?per_page=100 --jq .variables[] | select(.name == "KBC_STORAGE_API_URL") | "=" + (.value // "")'
 REVIEWERS = {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User"}]}]}
 
 
@@ -59,8 +63,9 @@ class FakeGh:
                 0, [{"name": "KBC_TOKEN"}, {"name": "KBC_TOKEN_READONLY"}]
             ),
             f"secret list --env keboola-production -R {REPO} --json name": _done(0, []),
-            f"api repos/{REPO}/actions/organization-secrets": _done(0, {"secrets": []}),
-            f"api repos/{REPO}/actions/organization-variables": _done(0, {"variables": []}),
+            ORG_SECRETS: _done(0, ""),
+            ORG_VARIABLE: _done(0, ""),
+            f"api repos/{REPO}/branches/main/protection/required_signatures": _not_found(),
             f"variable list -R {REPO} --json name,value": _done(
                 0, [{"name": "KBC_STORAGE_API_URL", "value": "https://connection.keboola.com"}]
             ),
@@ -183,17 +188,65 @@ class TestSecrets:
     def test_org_and_environment_secrets_count(self, repo: Path, store: ConfigStore) -> None:
         gh = FakeGh()
         gh.set(f"secret list -R {REPO} --json name", _done(0, []))
-        gh.set(
-            f"api repos/{REPO}/actions/organization-secrets",
-            _done(0, {"secrets": [{"name": "KBC_TOKEN_READONLY"}]}),
-        )
+        gh.set(ORG_SECRETS, _done(0, "KBC_TOKEN_READONLY\nKBAGENT_PUSH_TOKEN\n"))
         gh.set(
             f"secret list --env keboola-production -R {REPO} --json name",
-            _done(0, [{"name": "KBC_TOKEN"}, {"name": "KBAGENT_PUSH_TOKEN"}]),
+            _done(0, [{"name": "KBC_TOKEN"}]),
         )
         checks = _checks(_service(store, gh).run(repo))
         assert checks["secrets"]["status"] == "pass"
         assert checks["push_token"]["status"] == "pass"
+
+    def test_org_listing_is_paginated(self, repo: Path, store: ConfigStore) -> None:
+        gh = FakeGh()
+        _service(store, gh).run(repo)
+        org = next(c for c in gh.calls if "organization-secrets" in " ".join(c))
+        assert "--paginate" in org
+        assert any("per_page=100" in part for part in org)
+
+    def test_unreadable_org_secrets_are_unknown_not_missing(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        gh = FakeGh()
+        gh.set(f"secret list -R {REPO} --json name", _done(0, [{"name": "KBC_TOKEN"}]))
+        gh.set(ORG_SECRETS, _forbidden())
+        checks = _checks(_service(store, gh).run(repo))
+        assert checks["secrets"]["status"] == "warn"
+        assert "could not be read" in checks["secrets"]["message"]
+        assert checks["push_token"]["status"] == "warn"
+        # Push token unknown: the protection and Actions checks cannot fail on it.
+        gh2 = FakeGh()
+        gh2.set(f"secret list -R {REPO} --json name", _done(0, [{"name": "KBC_TOKEN"}]))
+        gh2.set(ORG_SECRETS, _forbidden())
+        gh2.set(f"api repos/{REPO}/rules/branches/main", _done(0, [{"type": "pull_request"}]))
+        gh2.set(
+            f"api repos/{REPO}/actions/permissions/workflow",
+            _done(0, {"can_approve_pull_request_reviews": False}),
+        )
+        checks = _checks(_service(store, gh2).run(repo))
+        assert checks["branch_protection"]["status"] == "warn"
+        assert checks["actions_pull_requests"]["status"] == "warn"
+
+    def test_environment_only_push_token_does_not_reach_drift(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        gh = FakeGh()
+        gh.set(
+            f"secret list --env keboola-production -R {REPO} --json name",
+            _done(0, [{"name": "KBAGENT_PUSH_TOKEN"}]),
+        )
+        gh.set(
+            f"api repos/{REPO}/actions/permissions/workflow",
+            _done(0, {"can_approve_pull_request_reviews": False}),
+        )
+        gh.set(f"api repos/{REPO}/rules/branches/main", _done(0, [{"type": "pull_request"}]))
+        checks = _checks(_service(store, gh).run(repo))
+        assert checks["push_token"]["status"] == "warn"
+        assert "only in the Environment" in checks["push_token"]["message"]
+        # The drift job cannot use it ...
+        assert checks["actions_pull_requests"]["status"] == "fail"
+        # ... the apply job (in the Environment) can.
+        assert checks["branch_protection"]["status"] == "pass"
 
     def test_readonly_secret_in_environment_only_is_not_enough(
         self, repo: Path, store: ConfigStore
@@ -212,7 +265,16 @@ class TestSecrets:
         gh.set(f"secret list -R {REPO} --json name", _forbidden())
         checks = _checks(_service(store, gh).run(repo))
         assert checks["secrets"]["status"] == "warn"
-        assert "push_token" not in checks
+        assert "admin" in checks["secrets"]["message"]
+        assert checks["push_token"]["status"] == "warn"
+        assert "Unknown" in checks["push_token"]["message"]
+
+    def test_old_gh_is_named_not_admin(self, repo: Path, store: ConfigStore) -> None:
+        gh = FakeGh()
+        gh.set(f"secret list -R {REPO} --json name", _done(1, "", "unknown flag: --json"))
+        checks = _checks(_service(store, gh).run(repo))
+        assert checks["secrets"]["status"] == "warn"
+        assert "too old" in checks["secrets"]["message"]
 
 
 class TestSettings:
@@ -225,6 +287,31 @@ class TestSettings:
         check = _checks(_service(store, gh).run(repo))["variable"]
         assert check["status"] == "fail"
         assert "--body https://connection.keboola.com" in check["fix"]
+
+    def test_org_variable_value_is_compared(self, repo: Path, store: ConfigStore) -> None:
+        gh = FakeGh()
+        gh.set(f"variable list -R {REPO} --json name,value", _done(0, []))
+        gh.set(ORG_VARIABLE, _done(0, "=https://connection.us-east4.gcp.keboola.com\n"))
+        check = _checks(_service(store, gh).run(repo))["variable"]
+        assert check["status"] == "fail"
+        assert "organization" in check["message"]
+        gh.set(ORG_VARIABLE, _done(0, "=https://connection.keboola.com\n"))
+        assert _checks(_service(store, gh).run(repo))["variable"]["status"] == "pass"
+
+    def test_org_variable_unreadable_value_warns(self, repo: Path, store: ConfigStore) -> None:
+        gh = FakeGh()
+        gh.set(f"variable list -R {REPO} --json name,value", _done(0, []))
+        gh.set(ORG_VARIABLE, _done(0, "=\n"))
+        assert _checks(_service(store, gh).run(repo))["variable"]["status"] == "warn"
+        gh.set(ORG_VARIABLE, _forbidden())
+        assert _checks(_service(store, gh).run(repo))["variable"]["status"] == "warn"
+
+    def test_environment_name_is_url_quoted(self, repo: Path, store: ConfigStore) -> None:
+        gh = FakeGh()
+        gh.set(f"api repos/{REPO}/environments/prod%20gate", _done(0, REVIEWERS))
+        gh.set(f"secret list --env prod gate -R {REPO} --json name", _done(0, []))
+        report = _service(store, gh).run(repo, environment="prod gate")
+        assert _checks(report)["environment"]["status"] == "pass"
 
     def test_missing_variable_fails(self, repo: Path, store: ConfigStore) -> None:
         gh = FakeGh()
@@ -316,6 +403,44 @@ class TestBranchProtection:
         gh.set(f"api repos/{REPO}/branches/main/protection", _forbidden())
         assert _checks(_service(store, gh).run(repo))["branch_protection"]["status"] == "warn"
 
+    def test_rulesets_are_read_when_classic_is_forbidden(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        gh = FakeGh()
+        gh.set(f"api repos/{REPO}/branches/main/protection", _forbidden())
+        gh.set(f"api repos/{REPO}/rules/branches/main", _done(0, [{"type": "merge_queue"}]))
+        check = _checks(_service(store, gh).run(repo))["branch_protection"]
+        assert check["status"] == "fail"
+        assert "bypass actor" in check["fix"]
+
+    def test_failed_rules_call_is_unknown_not_unprotected(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        gh = FakeGh()
+        gh.set(f"api repos/{REPO}/rules/branches/main", _done(1, "", "HTTP 500"))
+        check = _checks(_service(store, gh).run(repo))["branch_protection"]
+        assert check["status"] == "warn"
+        assert "not protected" not in check["message"]
+
+    @pytest.mark.parametrize(
+        "rule", ["required_deployments", "code_scanning", "workflows", "required_signatures"]
+    )
+    def test_more_push_blocking_rules(self, repo: Path, store: ConfigStore, rule: str) -> None:
+        gh = FakeGh()
+        gh.set(f"api repos/{REPO}/rules/branches/main", _done(0, [{"type": rule}]))
+        assert _checks(_service(store, gh).run(repo))["branch_protection"]["status"] == "fail"
+
+    def test_classic_required_signatures_endpoint(self, repo: Path, store: ConfigStore) -> None:
+        gh = FakeGh()
+        gh.set(f"api repos/{REPO}/branches/main/protection", _done(0, {"enforce_admins": {}}))
+        gh.set(
+            f"api repos/{REPO}/branches/main/protection/required_signatures",
+            _done(0, {"enabled": True}),
+        )
+        assert _checks(_service(store, gh).run(repo))["branch_protection"]["status"] == "fail"
+        gh.set(f"api repos/{REPO}/branches/main/protection/required_signatures", _forbidden())
+        assert _checks(_service(store, gh).run(repo))["branch_protection"]["status"] == "warn"
+
 
 class TestWorkflows:
     def test_missing_files_fail_with_ci_init(self, repo: Path, store: ConfigStore) -> None:
@@ -341,11 +466,28 @@ class TestWorkflows:
         path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
         assert _checks(_service(store, FakeGh()).run(repo))["workflows"]["status"] == "pass"
 
-    def test_old_pinned_version_fails(self, repo: Path, store: ConfigStore) -> None:
+    def test_old_pinned_version_warns_while_unconfirmed(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
         _workflows(repo, version="1.4.0")
         check = _checks(_service(store, FakeGh()).run(repo))["kbagent_version"]
-        assert check["status"] == "fail"
+        assert check["status"] == "warn"
         assert "1.5.0" in check["message"]
+
+    def test_pre_release_of_the_minimum_is_supported(self, repo: Path, store: ConfigStore) -> None:
+        _workflows(repo, version="1.5.0rc1")
+        check = _checks(_service(store, FakeGh()).run(repo))["kbagent_version"]
+        assert "expected from" not in check["message"]
+
+    def test_mixed_pins_name_the_unsupported_one(self, repo: Path, store: ConfigStore) -> None:
+        _workflows(repo)
+        path = repo / WORKFLOWS[1].path
+        path.write_text(
+            path.read_text().replace('KBAGENT_VERSION: "1.5.0"', 'KBAGENT_VERSION: "1.4.0"')
+        )
+        check = _checks(_service(store, FakeGh()).run(repo))["kbagent_version"]
+        assert check["status"] == "warn"
+        assert "1.4.0" in check["message"] and "expected from" in check["message"]
 
     def test_mixed_pins_warn(self, repo: Path, store: ConfigStore) -> None:
         _workflows(repo)
@@ -401,7 +543,12 @@ class TestProjectAndMarker:
 class TestEnvironmentDegrades:
     def test_no_gh_skips_github_checks(self, repo: Path, store: ConfigStore) -> None:
         gh = FakeGh()
-        checks = _checks(_service(store, gh, with_gh=False).run(repo))
+        _workflows(repo)
+        report = _service(store, gh, with_gh=False).run(repo)
+        checks = _checks(report)
+        assert report["summary"]["failed"] == 0
+        assert report["ok"] is False  # GitHub was not checked
+        assert "github" in report["skipped_checks"]
         assert checks["github"]["status"] == "skip"
         assert "secrets" not in checks
         assert gh.calls == []
@@ -549,3 +696,68 @@ class TestCli:
         assert result.exit_code == 2
         assert json.loads(result.stdout)["error"]["code"] == "USAGE_ERROR"
         assert not (tmp_path / ".keboola").exists()
+
+
+class TestPermissionsBeforeWrites:
+    def test_ci_init_verify_denied_writes_nothing(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import typer
+
+        def deny(_ctx: Any, operation: str) -> None:
+            if operation == "sync.doctor":
+                raise typer.Exit(code=6)
+
+        monkeypatch.chdir(repo)
+        monkeypatch.setattr("keboola_agent_cli.commands._sync_ci_init.check_cli_operation", deny)
+        result = runner.invoke(
+            app,
+            ["--config-dir", str(tmp_path / "none"), "sync", "ci-init", "--kbagent-version",
+             "1.5.0", "--verify"],
+        )  # fmt: skip
+        assert result.exit_code == 6
+        assert not (repo / WORKFLOWS[0].path).exists()
+
+    def test_init_ci_denied_step_writes_no_manifest(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import typer
+
+        def deny(_ctx: Any, operation: str) -> None:
+            if operation == "sync.ci-init":
+                raise typer.Exit(code=6)
+
+        target = tmp_path / "new"
+        target.mkdir()
+        monkeypatch.setattr("keboola_agent_cli.commands.sync.check_cli_operation", deny)
+        result = runner.invoke(
+            app,
+            ["--config-dir", str(tmp_path / "none"), "sync", "init", "--project", "demo",
+             "--gitops", "--ci", "-d", str(target)],
+        )  # fmt: skip
+        assert result.exit_code == 6
+        assert not (target / ".keboola").exists()
+
+    def test_ci_init_ignores_the_tree_project_guard(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Only another project is registered: ci-init (no --verify) needs no project.
+        from keboola_agent_cli.models import ProjectConfig
+
+        config_dir = tmp_path / "other-cfg"
+        ConfigStore(config_dir=config_dir).add_project(
+            "staging",
+            ProjectConfig(
+                stack_url="https://connection.keboola.com", token="901-s-t", project_id=7
+            ),
+        )
+        monkeypatch.chdir(repo)
+        for extra in ([], ["--dry-run"], ["--dry-run", "--verify"]):
+            result = runner.invoke(
+                app,
+                ["--config-dir", str(config_dir), "--json", "sync", "ci-init",
+                 "--kbagent-version", "1.5.0", "--force", *extra],
+            )  # fmt: skip
+            assert result.exit_code == 0, result.output
+            codes = {w.get("code") for w in json.loads(result.stdout).get("warnings") or []}
+            assert "PROJECT_OUTSIDE_TREE" not in codes

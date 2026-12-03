@@ -10,7 +10,7 @@ import typer
 from rich.markup import escape
 
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
-from ._change_checks import run_change_checks
+from ._change_checks import ChangeChecks, run_change_checks
 from ._helpers import (
     _confirm_or_abort,
     check_cli_operation,
@@ -208,12 +208,12 @@ def change_finish(
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "change_service")
-    checks, plan = None, None
+    checks = ChangeChecks()
     if not skip_checks:
         _call(formatter, service.check_can_finish, directory)
         check_cli_operation(ctx, "sync.validate")
         check_cli_operation(ctx, "sync.plan")
-        checks, plan = run_change_checks(ctx, formatter, directory, project)
+        checks = run_change_checks(ctx, formatter, directory, project)
     result = _call(
         formatter,
         service.finish,
@@ -222,11 +222,11 @@ def change_finish(
         no_pr=no_pr,
         alias=project,
         dry_run=dry_run,
-        checks=checks,
-        plan_markdown=plan,
+        checks=checks.record,
+        plan_provider=checks.plan if checks.record is not None else None,
         return_to_base=return_to_base,
     )
-    for warning in (checks or {}).get("warnings", []):
+    for warning in (checks.record or {}).get("warnings", []):
         result.setdefault("warnings", []).append(warning)
     _warn(formatter, result)
     if formatter.json_mode:
@@ -263,6 +263,15 @@ def _print_checks(formatter: Any, checks: dict[str, Any] | None) -> None:
     validate = checks["validate"]
     where = " (offline)" if validate.get("offline") else ""
     formatter.console.print(f"  Validate{where}: {escape(validate['summary'])}")
+    if validate.get("will_encrypt"):
+        formatter.console.print(
+            f"  Plaintext secrets encrypted before the commit in: "
+            f"{escape(', '.join(validate['will_encrypt']))}"
+        )
+    if checks.get("plan_in_body") is False:
+        formatter.console.print(
+            "  Plan: not in the pull request body (plan comments are off in kbagent-check.yml)."
+        )
     if checks.get("plan"):
         formatter.console.print(f"  Plan: {escape(checks['plan']['summary'])}")
 

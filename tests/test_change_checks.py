@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 
 from code_first_repo import FLOW_DIR, git, make_repo, start_change
 from keboola_agent_cli.cli import app
+from keboola_agent_cli.commands._change_checks import ChangeChecks
 from keboola_agent_cli.config_store import ConfigStore
 from keboola_agent_cli.services import _change_status as status_module
 from keboola_agent_cli.services import change_service as change_module
@@ -23,6 +24,7 @@ from keboola_agent_cli.services._change_status import (
     CHECKS_KEY,
     PR_BODY_PLAN_LIMIT,
     checks_state,
+    cut_markdown,
     find_receipt,
     last_checks,
     next_step,
@@ -127,6 +129,8 @@ class TestFinishChecks:
         assert data["pull_request"]["status"] == "not_created"
         assert data["returned_to_base"] is False
         assert git(repo, "branch", "--show-current") == "my-change"
+        # It says why it did nothing.
+        assert any("Stayed on the change branch" in w["message"] for w in data["warnings"])
 
     def test_no_open_change_refuses_before_any_check(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -135,7 +139,7 @@ class TestFinishChecks:
         called: list[str] = []
         monkeypatch.setattr(
             "keboola_agent_cli.commands.change.run_change_checks",
-            lambda *a, **k: called.append("checks") or (None, None),
+            lambda *a, **k: called.append("checks") or ChangeChecks(),
         )
         result = _run(tmp_path, "change", "finish", "--no-pr")
         assert result.exit_code == 1
@@ -165,11 +169,14 @@ class TestPullRequestBody:
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         calls: list[tuple[str, ...]] = []
+        bodies: list[str] = []
 
         def fake_gh(_repo: Path, *args: str) -> str:
             calls.append(args)
             if args[:2] == ("pr", "list"):
                 return "[]"
+            # The body travels as a file (no command-line limit); read it while it exists.
+            bodies.append(Path(args[args.index("--body-file") + 1]).read_text(encoding="utf-8"))
             return "https://github.com/acme/kbc/pull/7"
 
         monkeypatch.setattr(change_module, "_gh_available", lambda: True)
@@ -177,21 +184,39 @@ class TestPullRequestBody:
         _edit_flow(repo, "My flow", "Renamed")
         service = ChangeService(ConfigStore(config_dir=tmp_path / "cfg"))
         plan = "<!-- kbagent-sync-plan -->\n### kbagent sync plan\n\n**1 change(s) planned**\n"
+        seen_tree: list[str] = []
+
+        def provider() -> str:
+            # Called after the commit: the change is already committed.
+            seen_tree.append(git(repo, "status", "--porcelain"))
+            return plan
+
         result = service.finish(
-            repo, plan_markdown=plan, checks={"validate": {"failed": 0}}, return_to_base=True
+            repo,
+            plan_provider=provider,
+            checks={"validate": {"failed": 0}},
+            return_to_base=True,
         )
         assert result["pull_request"]["number"] == 7
         assert result["returned_to_base"] is True
         create = next(c for c in calls if c[:2] == ("pr", "create"))
-        body = create[create.index("--body") + 1]
+        assert "--body" not in create
+        assert seen_tree == [""]
+        body = bodies[0]
         assert "### kbagent sync plan" in body
         assert "<!-- kbagent-sync-plan -->" not in body  # CI finds its comment by the marker
 
-    def test_long_plan_is_cut(self) -> None:
-        text = plan_for_body("<!-- m -->\n" + ("| row |\n" * (PR_BODY_PLAN_LIMIT // 4)))
-        assert len(text) < PR_BODY_PLAN_LIMIT + 200
+    def test_long_plan_is_cut_outside_a_table(self) -> None:
+        plan = "<!-- m -->\n### plan\n\n" + ("| row |\n" * (PR_BODY_PLAN_LIMIT // 4))
+        text = plan_for_body(plan)
+        assert len(text) <= PR_BODY_PLAN_LIMIT
         assert text.endswith("for all of it._")
+        assert "| row |" not in text  # a cut table is dropped, never left half
         assert plan_for_body(None) == ""
+
+    def test_cut_closes_a_code_fence(self) -> None:
+        text = cut_markdown("intro\n```\n" + ("x\n" * 500), 400)
+        assert text.count("```") % 2 == 0
 
 
 class _FakeGitHub:
@@ -363,3 +388,106 @@ class TestHiddenCiCommands:
         assert result.exit_code == 0
         assert "CI-only" in result.output
         assert "sync reconcile" in result.output
+
+
+class TestChecksContract:
+    """The Devin review fixes: production target, encryption first, one plan switch, masking."""
+
+    def test_plaintext_secret_is_encrypted_not_refused(self, repo: Path, tmp_path: Path) -> None:
+        _edit_flow(repo, "parameters: {}", "parameters:\n  '#password': plain-value-123")
+        result = _run(tmp_path, "change", "finish", "--dry-run")
+        assert result.exit_code == 0, result.output
+        plan = json.loads(result.stdout)["data"]
+        assert not any("sync validate --changed" in r for r in plan["refusals"])
+        validate = plan["checks"]["validate"]
+        assert validate["failed"] == 0
+        assert validate["will_encrypt"]
+        assert "plain-value-123" not in result.stdout
+
+    def test_checks_target_production(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import MagicMock, patch
+
+        checker = MagicMock()
+        checker.validate.return_value = {
+            "errors": [],
+            "warnings": [],
+            "skipped_checks": [],
+            "summary": {"configs": 1, "failed": 0, "warnings": 0, "errors": 0},
+        }
+        _edit_flow(repo, "My flow", "Renamed")
+        with patch("keboola_agent_cli.cli.SyncCheckService", return_value=checker):
+            _run(tmp_path, "change", "finish", "--dry-run")
+        assert checker.validate.call_args.kwargs["branch_override"] == 0
+
+    def test_plan_reads_production_and_is_masked(self, tmp_path: Path) -> None:
+        from unittest.mock import MagicMock
+
+        service = MagicMock()
+        service.plan.return_value = {
+            "changes": [],
+            "impact": {"flows": [], "schedules": []},
+            "skipped_deletions": [],
+            "conflicts": [],
+            "remote_changes": [],
+            "errors": [{"component_id": "c", "path": "p", "message": "boom s3cr3t-value boom"}],
+            "warnings": [],
+            "summary": {
+                "create": 0, "update": 0, "skipped_deletions": 0, "refused_creates": 0,
+                "conflicts": 0, "remote_changes": 0, "remote_only": 0,
+                "changes_what_runs": 0, "errors": 1,
+            },
+        }  # fmt: skip
+        checks = ChangeChecks(
+            record={"warnings": []},
+            service=service,
+            alias="demo",
+            root=tmp_path,
+            secrets=frozenset({"s3cr3t-value"}),
+            in_body=True,
+        )
+        text = checks.plan()
+        assert text is not None
+        assert "s3cr3t-value" not in text and "***" in text
+        assert service.plan.call_args.kwargs["branch_override"] == 0
+
+    def test_no_plan_comment_keeps_the_plan_out_of_the_body(self, tmp_path: Path) -> None:
+        from unittest.mock import MagicMock
+
+        service = MagicMock()
+        record: dict[str, Any] = {"warnings": []}
+        checks = ChangeChecks(record=record, service=service, alias="demo", root=tmp_path)
+        assert checks.plan() is None
+        assert record["plan_in_body"] is False
+        service.plan.assert_not_called()
+
+    def test_plan_comment_switch_is_read_from_the_check_workflow(self, tmp_path: Path) -> None:
+        from keboola_agent_cli.services.sync_ci_service import ci_init
+        from keboola_agent_cli.sync.ci_templates import plan_comments_enabled
+
+        repo = make_repo(tmp_path)
+        assert plan_comments_enabled(repo) is False  # no workflow: no plan anywhere
+        ci_init(repo, kbagent_version="1.5.0")
+        assert plan_comments_enabled(repo) is True
+        ci_init(repo, kbagent_version="1.5.0", plan_comment=False, force=True)
+        assert plan_comments_enabled(repo) is False
+
+
+class TestSecretMasking:
+    def test_values_under_secret_keys_are_collected(self, tmp_path: Path) -> None:
+        from keboola_agent_cli.sync.secrets import mask_secret_values, plaintext_secret_values
+
+        cfg = tmp_path / "main" / "x" / "_config.yml"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(
+            "parameters:\n  '#password': hunter2-long\n  nested:\n    '#k': [abcd-1]\n"
+            "  '#done': KBC::ProjectSecure::xyz\n  '#s': ab\n  user: visible-name\n"
+        )
+        broken = tmp_path / "main" / "y" / "_config.yml"
+        broken.parent.mkdir(parents=True)
+        broken.write_text("parameters:\n  '#token': raw-token-9\n  bad: [\n")
+        values = plaintext_secret_values(tmp_path)
+        assert values == {"hunter2-long", "abcd-1", "raw-token-9"}
+        text = "x hunter2-long y raw-token-9 visible-name"
+        assert mask_secret_values(text, values) == "x *** y *** visible-name"

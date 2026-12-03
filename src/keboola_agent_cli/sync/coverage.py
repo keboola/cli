@@ -24,13 +24,13 @@ class CoverageClass:
 COVERAGE: tuple[CoverageClass, ...] = (
     CoverageClass(
         name="governed",
-        label="Governed (reviewed before production)",
+        label="Governed (reviewed before production, by convention)",
         what=(
             "component configurations and their rows (flows, schedules, transformations, "
             "extractors, writers) changed through a kbagent change in the code-first tree"
         ),
-        how="pull request review, then the apply workflow (sync push) after the Environment "
-        "approval",
+        how="a pull request, reviewed when the repository requires review (branch "
+        "protection), then the apply workflow (sync push) after the Environment approval",
     ),
     CoverageClass(
         name="detected",
@@ -39,8 +39,9 @@ COVERAGE: tuple[CoverageClass, ...] = (
             "configurations changed in Keboola outside git: the UI, the API, another token, "
             "kbagent serve, a write outside the tree, a break-glass --direct write"
         ),
-        how="sync drift opens a Drift PR within an hour (hourly drift workflow); snapshots "
-        "show trigger, notification and token changes as a diff",
+        how="sync drift opens a Drift PR at the next hourly drift run, typically within an "
+        "hour; scheduled workflows can run late and GitHub disables them after 60 days without "
+        "repository activity; snapshots show trigger, notification and token changes as a diff",
     ),
     CoverageClass(
         name="not_covered",
@@ -56,9 +57,11 @@ COVERAGE: tuple[CoverageClass, ...] = (
 
 # One line for report headers: auditable by convention, never "enforced".
 COVERAGE_LINE = (
-    "Coverage (auditable by convention, not enforced): governed = configurations changed "
-    "through a reviewed kbagent change; detected after the fact = configurations changed "
-    "outside git (Drift PR within an hour); not covered = table data, jobs, tokens, "
+    "Coverage (auditable by convention, not enforced): governed (reviewed before production, "
+    "by convention) = configurations changed through a kbagent change; detected after the "
+    "fact = configurations changed outside git (a Drift PR, typically within an hour; "
+    "scheduled workflows can run late and GitHub disables them after 60 days without "
+    "repository activity); not covered = table data, jobs, tokens, "
     "triggers and notifications (snapshots only), writes through kbagent serve or other "
     "tokens until the next drift run."
 )
