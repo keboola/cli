@@ -794,8 +794,8 @@ copied.
 **Trade-off.** BigQuery clusters the data that is written after the change.
 The rows that are already in the table keep their order until they are
 rewritten, for example by a full load. Tell the owner before the change.
-Applying a new clustering also returns a table that is in long-term storage
-to active storage pricing. Tell the owner that as well.
+Applying a new clustering may also return a table that is in long-term storage
+to active storage pricing; this is not verified. Tell the owner that as well.
 When the owner wants every existing row reclustered at once, use copy and
 swap instead. This is the copy-and-swap route of a cluster-only table, and
 the rest of the runbook points here: sections 1 to 10, through path A, or
@@ -872,8 +872,8 @@ kbagent --json storage clustering-set --project ALIAS --table-id B.T \
 - `status` is `unchanged`: the table already had the requested clustering,
   and nothing was written.
 - Exit 2 with `INVALID_ARGUMENT`: Storage refused the change (not a BigQuery
-  table, an untyped table, an alias, an external bucket, an unknown column, or
-  more than 4 columns). The table is unchanged. Stop and report the message.
+  table, an alias, an external bucket, an unknown column, or more than 4
+  columns). The table is unchanged. Stop and report the message.
 - Any other error: the outcome is unknown. The command may have failed
   before the change, or Storage may have accepted it and the job failed, still
   runs or could not be read (`STORAGE_JOB_FAILED`, a connection error, a
