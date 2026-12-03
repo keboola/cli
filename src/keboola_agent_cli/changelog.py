@@ -28,6 +28,106 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
+    "1.5.0b2": [
+        "Note (#1065): the second beta of code-first mode, for the pilot; install it with "
+        "`kbagent update --beta`. Stable installs, auto-update, PyPI, Homebrew, Chocolatey and "
+        "WinGet do not get it. The command line is the same as in 1.5.0b1.",
+        "New (#1086, #1065): the web UI (`kbagent serve --ui`) has a read-only Code first > "
+        "Team page. It reads the code-first tree in serve's working directory (or one level "
+        "below) and has four tabs. Needs attention lists work items, most urgent first: an "
+        "apply that needs recovery, a failed or partial apply, a merge not applied after an "
+        "hour, a failed job after a change (a possible link, not blame), open Drift PRs, PRs "
+        "waiting for review over 2 days, failing checks, break-glass writes with no PR and "
+        "configs without an owner; beside them the health of the controls (`sync doctor` "
+        "checks, last drift run), where a source it cannot read is unknown, never green. "
+        "People shows per person what they work on and shipped, apply outcomes, reviews, "
+        "drift and break-glass, without effort measures or a rank. Changes follows each PR to "
+        "its apply receipt, config versions and failed jobs. Report is a Markdown leadership "
+        "report of the same data. Period 7, 28 or 90 days. REST: `GET /code-first/overview` "
+        "and `GET /code-first/report` (read-class, permission key `sync.report`).",
+        "Note (#1083, #1085): these two fixes shipped already in the first beta. 1.5.0b1 already "
+        "contained the sorted CODEOWNERS lines of `change finish` (#1083) and the colour-safe "
+        "CI-only help test with two ty ignores (#1085, tests only).",
+    ],
+    "1.5.0b1": [
+        "Note (#1065): this is a beta of code-first mode, for a pilot; install it with "
+        "`kbagent update --beta`. Stable installs and auto-update do not get it, and PyPI, "
+        "Homebrew, Chocolatey and WinGet do not get pre-releases. A sync tree without "
+        "`gitops: true` behaves as in 1.4.1. Guide: "
+        "plugins/kbagent/skills/kbagent/references/code-first-workflow.md",
+        "BREAKING (#993): `merge-request merge` on a merge request whose merge is still running "
+        "answers `MR_MERGE_RUNNING` (exit 4, not retryable). Before, it was "
+        "`MR_NOT_READY_TO_MERGE` (exit 1, retryable). No second merge is started and no local "
+        "cleanup runs. Poll `merge-request detail` until the state is `merged` or `approved`; "
+        "do not call `merge` again.",
+        "New (#1071, #1065): code-first changes with `kbagent change`. `change create`, "
+        "`change detail`, `change finish` and `change delete` run a change on a git branch, and "
+        "`change finish` encrypts secrets, commits, pushes and opens the pull request. In a "
+        "tree with `gitops: true` (`sync init --gitops`), `flow schedule`, `flow update`, "
+        "`config update`, `config row-create`, `config row-update`, `config row-delete` and "
+        "`transformation edit` write the local files instead of Keboola. `--direct --reason "
+        "TEXT` is the break-glass write to Keboola, logged in `.keboola/break-glass.log`. A "
+        "write that reaches Keboola without review adds a `NOT_GOVERNED` warning.",
+        "New (#1070, #1065): `sync validate` and `sync plan` are the read-only pull-request "
+        "checks of a code-first tree. `sync validate` checks the local files; `sync plan` "
+        "computes what `sync push` would do, without write permission.",
+        "New (#1069, #1065): `sync push` takes `--change-description` and `--activate-schedules`. "
+        "`--change-description TEXT` labels every config and row version the push writes, and "
+        "`--activate-schedules` activates the pushed schedules on the Scheduler service. Without the options, push behaves as before.",
+        "New (#1067, #1065): `sync ci-init` writes the GitHub Actions workflows of a code-first "
+        "repository. They are the pull-request check, the apply on merge, the hourly drift run and the "
+        "Drift PR rejection. The workflows install the pinned kbagent version.",
+        "New (#1072, #1065): `sync drift` shows configurations changed in Keboola outside git. "
+        "With `--open-pr` it opens Drift PRs (branches `kbagent-drift/...`, label "
+        "`kbagent-drift`). Merging a Drift PR keeps the Keboola change in git.",
+        "New (#1076, #1065): a Drift PR closed with the label `kbagent-reject` writes the git "
+        "version back to Keboola, after the environment approval. `sync init --gitops` also "
+        "marks the project (`KBC.kbagent.codeFirst`); `sync gitops-status` shows the marker. A "
+        "governed write to a marked project from outside its tree is refused with "
+        "`CODE_FIRST_PROJECT`.",
+        "New (#1068, #1065): `sync report` shows who changed what, how often and what failed. "
+        "It reads one sync tree: git history, break-glass writes, drift, job failures and flows "
+        "without an owner. It only reads.",
+        "New (#1066, #1065): read-only snapshots of table triggers, notifications and tokens. "
+        "With `sync init --with-snapshots`, `sync pull` writes them to `snapshots/*.json`, so git shows their changes. `sync push` never writes them; "
+        "`sync pull --no-snapshots` skips them.",
+        "New (#1075, #1065): `sync preview` runs the transformations a pull request changes in "
+        "a Keboola dev branch and comments each job's result on the PR. `sync preview-delete` "
+        "removes the preview branch. The preview token lives only in a GitHub Environment with "
+        "required reviewers.",
+        "New (#1079, #1065): every production apply writes an apply receipt to "
+        "`.keboola/receipts/` and to Keboola. When an apply did not finish, the next one "
+        "refuses with `APPLY_RECOVERY_REQUIRED` until `sync recover` records what it created, "
+        "so nothing is created twice. A pull request that touches a config of an open Drift PR "
+        "(`OVERLAPS_OPEN_DRIFT`) or changed in Keboola since the base "
+        "(`REMOTE_CHANGED_SINCE_BASE`) fails its checks.",
+        "New (#1077, #1065): a weekly digest issue, PR labels and ownership as code. "
+        "`sync digest-publish` posts the digest, `sync pr-labels` labels kbagent PRs by area and "
+        "risk, and `OWNERS.yml` defines ownership; `sync owners generate-codeowners` renders it into CODEOWNERS. `change finish` "
+        "regenerates CODEOWNERS when `OWNERS.yml` exists (#1083).",
+        "New (#1078, #1065): `sync doctor` checks that a code-first repository is ready. It "
+        "checks the tree, the workflows and their kbagent version, the GitHub settings and secrets, the "
+        "project marker and the last apply. `sync report` and `sync doctor` state what "
+        "code-first mode covers and what it does not.",
+        "Fix (#1080, #1081, #1082, #1065): problems found in the end-to-end pilot run of "
+        "code-first mode. A no-op apply writes no receipt file, a Drift PR rejection runs once, "
+        "a rejection preview works without git credentials, and `sync plan` / `sync validate` "
+        "work on a plain git branch of a code-first tree.",
+        "Note (#1074, #1065): oversized sync modules were split. No behavior change.",
+        "Fix (#1041): `merge-request detail` adds the live conflicts to the server's merge "
+        "blockers. Before, a merge request with an empty server list but live conflicts read "
+        "`mergeable: true`.",
+        "Fix (#993): `merge-request detail` and `list` treat an unknown or missing merge "
+        "request state as a blocker, so such a merge request is never `mergeable`.",
+        "New (#991, #1042): `storage upload-table` and `storage load-file` take "
+        "`--import-method auto|single_statement|multi_statement` (Snowflake only). Another "
+        "backend is `INVALID_ARGUMENT` (exit 2) before anything is uploaded or imported.",
+        "Note (#1039, #1051, #1027, #992): data-app docs. Deploying a Data App with policy "
+        "lists needs the `row-level-security` feature and an OAuth/OIDC login, governed "
+        "workspaces work on BigQuery, `keboola.data-app-control` starts data apps, and the "
+        "removed `data-apps-storage-workspace` flag and the E2B example are gone.",
+        "Note (#984, #985): dependency updates in the web UI and its backend.",
+    ],
     "1.4.1": [
         "Fix (#1026, #725): `config update --merge` with an empty body no longer erases the "
         "configuration. `--configuration '{}'` with `--merge` (also on `config row-update`) now "
