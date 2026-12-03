@@ -266,8 +266,9 @@ class LocalTreeSink(LocalRowsMixin):
         raise KeboolaApiError(
             message=(
                 f"Configuration '{config_id}' of {component_id} is not tracked in the "
-                f"code-first tree {self.tree_dir}. Run 'kbagent sync pull' on the base branch "
-                "first, or check the id."
+                f"code-first tree {self.tree_dir}, so this change cannot edit it. If an open "
+                "Drift PR brings it, merge that PR first; else run 'kbagent sync pull' on the "
+                "base branch. Or check the id."
             ),
             status_code=404,
             error_code=ErrorCode.NOT_FOUND,

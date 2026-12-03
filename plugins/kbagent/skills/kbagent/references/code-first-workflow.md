@@ -42,6 +42,9 @@ kbagent change finish                                  # encrypt secrets, commit
   A new schedule or row is a folder without an id (`local:<path>`); `sync push`
   creates it. Nothing is activated until then (`sync push --activate-schedules`).
   A deleted row is a removed folder: `sync push --force` deletes it in Keboola.
+  A target the tree does not track is `NOT_FOUND`: merge the open Drift PR that
+  brings it, or `sync pull` on the base branch, first. `flow schedule` refuses
+  (`CHANGE_REFUSED`) when production already has an untracked schedule for the flow.
   `--change-description` is not kept in the files (`CHANGE_DESCRIPTION_IGNORED`).
 - `change finish [--draft] [--no-pr] [--dry-run]` encrypts every plaintext `#` value in the
   changed `_config.yml` files (Encryption API; the ciphertext is written back),

@@ -165,8 +165,9 @@ class LocalRowsMixin:
         raise KeboolaApiError(
             message=(
                 f"Row '{row_id}' of configuration '{config_id}' ({component_id}) is not tracked "
-                f"in the code-first tree {self.tree_dir}. Run 'kbagent sync pull' on the base "
-                "branch first, or check the id."
+                f"in the code-first tree {self.tree_dir}, so this change cannot edit it. If an "
+                "open Drift PR brings it, merge that PR first; else run 'kbagent sync pull' on "
+                "the base branch. Or check the id."
             ),
             status_code=404,
             error_code=ErrorCode.NOT_FOUND,
