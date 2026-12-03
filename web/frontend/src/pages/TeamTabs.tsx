@@ -157,7 +157,19 @@ export function PeopleTab({
               </div>
             ),
           },
-          { header: "Reviews done", cell: (p) => <PrLinks refs={prRefs(p.reviews)} empty="none" /> },
+          {
+            header: "Reviews / merges",
+            cell: (p) => (
+              <div className="text-xs space-y-1">
+                <PrLinks refs={prRefs(p.reviews)} empty="no review" />
+                {p.merged_for_others.length ? (
+                  <div className="text-zinc-500">
+                    merged for others: <PrLinks refs={p.merged_for_others} />
+                  </div>
+                ) : null}
+              </div>
+            ),
+          },
           {
             header: "Drift / break-glass",
             cell: (p) => (
@@ -253,9 +265,14 @@ export function ChangesTab({ data }: { data: TeamOverview }) {
             cell: (c) => (
               <div>
                 {c.url ? <ExtLink url={c.url}>#{c.number}</ExtLink> : `#${c.number}`} <span>{c.title}</span>
+                {c.scope === "unknown" ? (
+                  <Pill tone="amber" title="Its changed files could not be read; it may not touch this tree.">
+                    scope unknown
+                  </Pill>
+                ) : null}
                 <div className="text-xs text-zinc-500 mt-0.5">
                   {c.author ?? "unknown"}
-                  {c.ui_changed_by ? ` · changed in Keboola UI by ${c.ui_changed_by}` : ""}
+                  {c.ui_changed_by.length ? ` · changed in Keboola UI by ${c.ui_changed_by.join(", ")}` : ""}
                   {c.merged_by && c.merged_by !== c.author ? ` · merged by ${c.merged_by}` : ""}
                   {c.reviews.length ? ` · reviewed by ${distinct(c.reviews.map((r) => r.login)).join(", ")}` : ""}
                 </div>

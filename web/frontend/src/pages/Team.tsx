@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Download, ExternalLink, RefreshCw } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "../api/client";
@@ -8,7 +8,10 @@ import { DetailTabs } from "../components/DetailTabs";
 import { Empty, ErrorBox, Loading, PageTitle } from "../components/Empty";
 import { useHashSelection } from "../useHashSelection";
 import {
+  PERIODS,
   SEVERITY_TONE,
+  buildTeamSel,
+  parseTeamSel,
   formatAge,
   statusTone,
   type AttentionItem,
@@ -32,13 +35,15 @@ const TABS = [
   { id: "changes", label: "Changes" },
   { id: "report", label: "Report" },
 ];
-const PERIODS = [7, 28, 90];
 
 export function TeamPage() {
   const [sel, setSel] = useHashSelection();
-  const [days, setDays] = useState(28);
   const qc = useQueryClient();
-  const [tab, person] = (sel ?? "attention").split("/", 2);
+  // The period lives in the URL with the tab and the timeline, so a shared
+  // link opens the same window (see parseTeamSel).
+  const { tab, person, days } = parseTeamSel(sel);
+  const go = (next: Partial<{ tab: string; person: string | null; days: number }>) =>
+    setSel(buildTeamSel({ tab, person, days, ...next }));
   const q = useQuery<TeamOverview>({
     queryKey: ["code-first", "overview", days],
     queryFn: () => api.get("/code-first/overview", { query: { days } }),
@@ -65,7 +70,7 @@ export function TeamPage() {
                   key={p}
                   type="button"
                   className={`nerd-btn text-xs ${days === p ? "border-keboola text-keboola" : ""}`}
-                  onClick={() => setDays(p)}
+                  onClick={() => go({ days: p })}
                 >
                   {p} days
                 </button>
@@ -83,13 +88,13 @@ export function TeamPage() {
       {d && d.available ? (
         <>
           <Header data={d} />
-          <DetailTabs tabs={TABS} active={tab} onChange={(id) => setSel(id === "attention" ? null : id)} />
+          <DetailTabs tabs={TABS} active={tab} onChange={(id) => go({ tab: id, person: null })} />
           {tab === "attention" ? <AttentionTab data={d} /> : null}
           {tab === "people" ? (
             <PeopleTab
               data={d}
-              selected={person ?? null}
-              onSelect={(login) => setSel(login ? `people/${login}` : "people")}
+              selected={person}
+              onSelect={(login) => go({ tab: "people", person: login })}
             />
           ) : null}
           {tab === "changes" ? <ChangesTab data={d} /> : null}
@@ -237,7 +242,11 @@ function ControlRow({ control }: { control: Control }) {
 
 function ReportTab({ days }: { days: number }) {
   const [raw, setRaw] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copy, setCopy] = useState<"idle" | "copied" | "manual">("idle");
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
   const q = useQuery<TeamReport>({
     queryKey: ["code-first", "report", days],
     queryFn: () => api.get("/code-first/report", { query: { days } }),
@@ -247,10 +256,26 @@ function ReportTab({ days }: { days: number }) {
   if (q.error) return <ErrorBox message={(q.error as Error).message} />;
   const md = q.data?.markdown;
   if (!md) return <Empty title="No report" hint={q.data?.reason} />;
-  const copy = async () => {
-    await navigator.clipboard.writeText(md);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+  // Like CopyJsonButton: no clipboard API (plain HTTP on a remote host) or a
+  // refused write shows the Markdown source to copy by hand.
+  const onCopy = () => {
+    const clip = navigator.clipboard;
+    if (!clip || typeof clip.writeText !== "function") {
+      setCopy("manual");
+      setRaw(true);
+      return;
+    }
+    clip.writeText(md).then(
+      () => {
+        setCopy("copied");
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(() => setCopy("idle"), 2000);
+      },
+      () => {
+        setCopy("manual");
+        setRaw(true);
+      },
+    );
   };
   const download = () => {
     const url = URL.createObjectURL(new Blob([md], { type: "text/markdown" }));
@@ -263,8 +288,8 @@ function ReportTab({ days }: { days: number }) {
   return (
     <div className="space-y-2">
       <div className="flex gap-2">
-        <button type="button" className="nerd-btn text-xs flex items-center gap-1" onClick={copy}>
-          <Copy className="w-3 h-3" /> {copied ? "Copied" : "Copy Markdown"}
+        <button type="button" className="nerd-btn text-xs flex items-center gap-1" onClick={onCopy}>
+          <Copy className="w-3 h-3" /> {copy === "copied" ? "Copied" : "Copy Markdown"}
         </button>
         <button type="button" className="nerd-btn text-xs flex items-center gap-1" onClick={download}>
           <Download className="w-3 h-3" /> Download .md
@@ -273,12 +298,21 @@ function ReportTab({ days }: { days: number }) {
           {raw ? "Rendered" : "Markdown source"}
         </button>
       </div>
+      {copy === "manual" ? (
+        <div className="text-xs text-amber-700 dark:text-neon-amber">
+          The browser does not allow copying here: select the Markdown below and copy it by hand.
+        </div>
+      ) : null}
       {raw ? (
         <pre className="nerd-code whitespace-pre-wrap">{md}</pre>
       ) : (
         <div className="nerd-card markdown-body">
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
+            // No remote content loads when the report opens: images (also one
+            // smuggled in a PR title) are dropped, raw HTML is not rendered.
+            disallowedElements={["img"]}
+            skipHtml
             components={{
               a: ({ href, children }) => (
                 <a href={href} target="_blank" rel="noreferrer" className="text-keboola hover:underline">

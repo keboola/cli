@@ -107,7 +107,10 @@ export interface Change {
   teams: string[];
   services: string[];
   jobs_after: JobAfter[];
-  ui_changed_by: string | null;
+  /** Who changed Keboola outside git, for a Drift PR (every author its title names). */
+  ui_changed_by: string[];
+  /** `unknown` when the PR's changed files could not be read (tree in a subdirectory). */
+  scope?: string;
 }
 
 export interface ChangeRef {
@@ -150,6 +153,8 @@ export interface Person {
   shipped: ChangeRef[];
   reviews: { pr: number; url: string | null; state: string; submitted_at: string; title: string }[];
   drift: ChangeRef[];
+  /** PRs this person merged for someone else: a role, not shipping. */
+  merged_for_others: ChangeRef[];
   break_glass: BreakGlass[];
   job_failures: JobAfter[];
   outcomes: Record<string, number>;
@@ -240,7 +245,7 @@ export function involves(change: Change, login: string): boolean {
   return (
     change.author === login ||
     change.merged_by === login ||
-    change.ui_changed_by === login ||
+    change.ui_changed_by.includes(login) ||
     change.reviews.some((r) => r.login === login)
   );
 }
@@ -308,6 +313,9 @@ export function personTimeline(person: Person): TimelineEvent[] {
   for (const d of person.drift) {
     events.push({ at: d.merged_at ?? d.created_at ?? "", what: `#${d.number} ${d.title} (${(d.roles ?? []).join(", ")})`, url: d.url, tone: "amber", tag: "drift" });
   }
+  for (const c of person.merged_for_others) {
+    events.push({ at: c.merged_at ?? "", what: `#${c.number} ${c.title} (merged for someone else)`, url: c.url, tone: "default", tag: "merged for" });
+  }
   for (const g of person.break_glass) {
     events.push({ at: g.time, what: `${g.command}: ${g.reason}`, url: g.follow_up_url, tone: g.follow_up_pr ? "default" : "amber", tag: "break-glass" });
   }
@@ -322,4 +330,38 @@ export function formatAge(days: number | null | undefined): string {
   if (days == null) return "—";
   if (days < 1) return `${Math.max(1, Math.round(days * 24))} h`;
   return `${days.toFixed(days < 10 ? 1 : 0)} d`;
+}
+
+export const PERIODS = [7, 28, 90] as const;
+export const DEFAULT_PERIOD = 28;
+
+export interface TeamSel {
+  tab: string;
+  person: string | null;
+  days: number;
+}
+
+/**
+ * The Team page's `?sel=`: `[<days>d/]<tab>[/<login>]`, e.g. `90d/report` or
+ * `people/padak`. A missing or unsupported period falls back to 28 days, so
+ * links shared before the period was in the URL still open.
+ */
+export function parseTeamSel(sel: string | null): TeamSel {
+  const parts = (sel ?? "").split("/").filter((p) => p !== "");
+  let days = DEFAULT_PERIOD;
+  const m = /^(\d+)d$/.exec(parts[0] ?? "");
+  if (m) {
+    parts.shift();
+    const n = Number(m[1]);
+    if ((PERIODS as readonly number[]).includes(n)) days = n;
+  }
+  return { tab: parts[0] ?? "attention", person: parts[1] ?? null, days };
+}
+
+export function buildTeamSel(s: TeamSel): string | null {
+  const parts: string[] = [];
+  if (s.days !== DEFAULT_PERIOD) parts.push(`${s.days}d`);
+  if (s.tab !== "attention" || s.person) parts.push(s.tab);
+  if (s.person) parts.push(s.person);
+  return parts.length ? parts.join("/") : null;
 }

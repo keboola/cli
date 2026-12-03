@@ -44,8 +44,9 @@ from ..sync.manifest import Manifest, load_manifest
 from ..sync.owners import load_owners
 from . import _team_view_github as github
 from . import _team_view_model as model
-from ._change_status import read_apply_record
+from ._change_status import receipt_summary
 from ._doctor_github import host
+from ._sync_apply_record import read_record
 from ._sync_owners import tree_configs
 from ._sync_report_sources import Runner, _run, read_git_history
 from ._team_view_report import render_report
@@ -163,7 +164,12 @@ class TeamViewService(BaseService):
         """The registered project whose ID and stack are the manifest's."""
         # The config directly: resolve_projects() would record every project
         # as a target of the request (Kbagent-Targets).
-        projects = self._config_store.load().projects
+        try:
+            projects = self._config_store.load().projects
+        except ConfigError as exc:
+            warnings.append({"code": "PROJECT_UNREADABLE", "message": f"The project registry could "
+                             f"not be read ({exc.message}): Keboola parts are unknown."})  # fmt: skip
+            return None
         matches = sorted(
             alias
             for alias, project in projects.items()
@@ -207,6 +213,7 @@ class TeamViewService(BaseService):
             history = pool.submit(read_git_history, root, inputs.since, self._runner)
         pr_result = prs.result()
         inputs.prs, inputs.prs_reason = pr_result.items, pr_result.unavailable_reason
+        inputs.prs = self._scope_to_tree(tree, inputs, warnings)
         if pr_result.limit_reached:
             warnings.append({"code": "GH_PR_LIMIT_REACHED", "message": f"Only the newest "
                              f"{github.PR_LIMIT} pull requests were read."})  # fmt: skip
@@ -219,7 +226,7 @@ class TeamViewService(BaseService):
         inputs.receipts += _record_receipt(inputs.apply_record, inputs.receipts)
         inputs.identities = _identities(history.result().merges, inputs.prs)
         self._read_owners(tree, inputs, warnings)
-        project = self._project_info(tree)
+        project = self._project_info(tree, warnings)
         inputs.ui_base = project["ui_url"] if project else None
         warnings += self._staleness(tree, inputs)
         warnings += (inputs.report or {}).get("warnings") or []
@@ -247,6 +254,52 @@ class TeamViewService(BaseService):
             "warnings": warnings,
         }
 
+    def _scope_to_tree(
+        self, tree: _Tree, inputs: model.TeamInputs, warnings: list[dict[str, str]]
+    ) -> list[dict[str, Any]]:
+        """The PRs of this tree: kbagent PRs, and others whose changed files touch the tree.
+
+        A tree at the repository root owns every PR. In a subdirectory a PR
+        that changed only other paths (a website, another tree) is dropped; one
+        whose files could not be read stays, marked ``scope: unknown``.
+        """
+        rel = _tree_rel(tree)
+        if rel == ".":
+            return inputs.prs
+        others = [
+            pr
+            for pr in inputs.prs
+            if pr.get("kind") == "other" and model.in_period(pr, inputs.since)
+        ]
+        repo_dir = tree.git_root or tree.root
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            files = dict(
+                zip(
+                    [pr["number"] for pr in others],
+                    pool.map(
+                        lambda pr: github.read_pr_files(repo_dir, pr["number"], self._runner),
+                        others,
+                    ),
+                    strict=True,
+                )
+            )
+        kept, unknown = [], 0
+        for pr in inputs.prs:
+            if pr.get("number") not in files:
+                kept.append(pr)
+                continue
+            changed = files[pr["number"]]
+            if changed is None:
+                unknown += 1
+                kept.append({**pr, "scope": "unknown"})
+            elif github.touches_tree(changed, rel):
+                kept.append(pr)
+        if unknown:
+            warnings.append({"code": "PR_SCOPE_UNKNOWN", "message": f"The changed files of {unknown} "
+                             f"pull request(s) could not be read; they are shown although they may not "
+                             f"touch {rel}/."})  # fmt: skip
+        return kept
+
     def _read_report(self, tree: _Tree, days: int) -> tuple[dict[str, Any] | None, str | None]:
         options = ReportOptions(
             project_root=tree.root, alias=tree.alias, days=days, stale_days=_STALE_DAYS
@@ -265,17 +318,19 @@ class TeamViewService(BaseService):
     def _read_apply_record(self, tree: _Tree) -> tuple[dict[str, Any] | None, str | None]:
         if tree.alias is None:
             return None, "no Keboola project registered for this tree"
-        directory = "."
-        if tree.git_root is not None:
-            directory = tree.root.resolve().relative_to(tree.git_root.resolve()).as_posix() or "."
         try:
             project = self.resolve_projects([tree.alias])[tree.alias]
-            record = read_apply_record(
-                project, self._client_factory, tree.manifest.project.id, directory
-            )
+            client = self._client_factory(project.stack_url, project.token)
+            try:
+                raw = read_record(client, _tree_rel(tree), tree.manifest.project.id)
+            finally:
+                client.close()
         except _READ_ERRORS as exc:
             return None, f"not read: {_reason(exc)}"
-        return record, None if record else "Keboola keeps no apply record for this tree"
+        if not raw:
+            return None, "Keboola keeps no apply record for this tree"
+        # The summary `change detail` uses, plus the compact record's no-op flag.
+        return {**receipt_summary(None, raw), "no_op": bool(raw.get("no_op"))}, None
 
     @staticmethod
     def _read_owners(tree: _Tree, inputs: model.TeamInputs, warnings: list[dict[str, str]]) -> None:
@@ -286,10 +341,15 @@ class TeamViewService(BaseService):
             warnings.append({"code": "OWNERS_FILE_INVALID", "message": exc.message})
         inputs.tree_configs = tree_configs(tree.manifest)
 
-    def _project_info(self, tree: _Tree) -> dict[str, Any] | None:
+    def _project_info(self, tree: _Tree, warnings: list[dict[str, str]]) -> dict[str, Any] | None:
         if tree.alias is None:
             return None
-        project = self.resolve_projects([tree.alias])[tree.alias]
+        try:
+            project = self.resolve_projects([tree.alias])[tree.alias]
+        except ConfigError as exc:
+            warnings.append({"code": "PROJECT_UNREADABLE", "message": f"Project '{tree.alias}' "
+                             f"could not be read ({exc.message}): Keboola links are unknown."})  # fmt: skip
+            return None
         base = project.stack_url.rstrip("/")
         return {
             "alias": tree.alias,
@@ -318,10 +378,15 @@ class TeamViewService(BaseService):
                                  f"commit(s) behind origin/{base} (as last fetched): newer apply receipts "
                                  "are missing here. Run 'git pull'."})  # fmt: skip
         record = inputs.apply_record or {}
-        local = {name for name, _ in inputs.receipts}
-        # An apply that changed nothing commits no receipt; one that changed
-        # configurations does, so its absence here means a stale checkout.
-        if record.get("receipt") and record["receipt"] not in local and record.get("configs"):
+        local = [r for r in inputs.receipts if r[1].get("source") != "keboola_record"]
+        names = {name for name, _ in local}
+        shas = {str(r.get("source_sha")) for _, r in local}
+        # A no-op apply commits no receipt (the record says `no_op`); any other
+        # finished apply does, so its absence here means a stale checkout.
+        # The compact record carries no configurations: never count them.
+        finished = record.get("status") in ("ok", "partial", "failed", "recovered")
+        missing = record.get("receipt") not in names and str(record.get("source_sha")) not in shas
+        if record.get("receipt") and finished and not record.get("no_op") and missing:
             warnings.append({"code": "RECEIPTS_BEHIND_KEBOOLA", "message": f"Keboola recorded the apply "
                              f"{record['receipt']} ({record.get('finished_at')}), which is not in the local "
                              "checkout: pull the repository."})  # fmt: skip
@@ -339,12 +404,20 @@ def _record_receipt(
     if not record or not record.get("receipt") or record["receipt"] in {n for n, _ in local}:
         return []
     keys = ("receipt", "source_sha", "included_prs", "status", "unknown_outcome", "state_persisted",
-            "finished_at")  # fmt: skip
+            "finished_at", "no_op")  # fmt: skip
     receipt = {k: record.get(k) for k in keys}
-    receipt.update(
-        configs=[], errors=[], source="keboola_record", config_count=record.get("configs")
-    )
+    receipt.update(configs=[], errors=[], source="keboola_record")
     return [(str(record["receipt"]), receipt)]
+
+
+def _tree_rel(tree: _Tree) -> str:
+    """The tree directory relative to the repository root (``.`` at the root)."""
+    if tree.git_root is None:
+        return "."
+    try:
+        return tree.root.resolve().relative_to(tree.git_root.resolve()).as_posix() or "."
+    except ValueError:
+        return "."
 
 
 def _identities(merges: list[Any], prs: list[dict[str, Any]]) -> dict[str, str]:

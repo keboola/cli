@@ -18,14 +18,17 @@ import pytest
 
 from code_first_repo import make_repo
 from keboola_agent_cli.config_store import ConfigStore
+from keboola_agent_cli.errors import ConfigError
 from keboola_agent_cli.services import _team_view_model as model
 from keboola_agent_cli.services._team_view_github import GhResult, normalize_pr, pr_kind
 from keboola_agent_cli.services._team_view_report import render_report
 from keboola_agent_cli.services.team_view_service import (
     TeamViewService,
     _record_receipt,
+    _Tree,
     find_trees,
 )
+from keboola_agent_cli.sync.manifest import load_manifest
 from keboola_agent_cli.sync.owners import TreeConfigRef, parse_owners
 
 NOW = datetime(2026, 12, 3, 18, 0, tzinfo=UTC)
@@ -411,7 +414,7 @@ def test_report_links_every_pr_and_says_unknown() -> None:
     assert f"[#1]({REPO}/pull/1)" in text and f"[#4]({REPO}/pull/4)" in text
     assert "| UNKNOWN |" in text
     assert "sync doctor (controls): sync doctor failed: x" in text
-    assert "PR #4 merged but not applied" in text
+    assert "PR \\#4 merged but not applied" in text
     assert "### Alice A (@alice)" in text
 
 
@@ -571,3 +574,151 @@ def test_routes_denied_by_a_deny_policy(tmp_path: Path) -> None:
     with TestClient(app) as client:
         res = client.get("/code-first/overview", headers={"Authorization": "Bearer t"})
     assert res.status_code == 403
+
+
+# --------------------------------------------------------------------------- #
+# review fixes (#1086)
+# --------------------------------------------------------------------------- #
+
+
+def test_merged_change_without_run_is_unknown_when_run_history_is_cut() -> None:
+    runs = GhResult(items=[{"headSha": "other", "status": "completed", "conclusion": "success"}],
+                    limit_reached=True)  # fmt: skip
+    inputs = _inputs(prs=[_pr(3)], apply_runs=runs)
+    changes = model.build_changes(inputs)
+    assert changes[0]["apply"]["status"] == "unknown"
+    assert model.build_attention(inputs, changes, []) == []
+
+
+def test_no_op_record_counts_as_applied() -> None:
+    record = {"receipt": "r9.json", "source_sha": "sha9", "included_prs": [9], "status": "ok",
+              "no_op": True}  # fmt: skip
+    inputs = _inputs(prs=[_pr(9)], receipts=_record_receipt(record, []))
+    apply = model.build_changes(inputs)[0]["apply"]
+    assert apply["status"] == "ok" and apply["no_op"] is True
+    assert apply["source"] == "keboola_record"
+
+
+def test_drift_pr_credits_every_author_it_names() -> None:
+    title = "Drift: 3 changes by alice@\u200bacme.com, bob@\u200bacme.com +1 more (17:00 UTC)"
+    ids = {"alice@acme.com": "alice"}
+    assert model.email_logins(title, ids) == ["alice", "bob@acme.com"]
+    inputs = _inputs(prs=[_pr(4, kind="drift", author="github-actions", title=title,
+                               merged_by="carol")], identities=ids)  # fmt: skip
+    changes = model.build_changes(inputs)
+    people = {p["login"]: p for p in model.build_people(inputs, changes, [])}
+    assert people["alice"]["drift"][0]["roles"] == ["changed in Keboola UI"]
+    assert people["bob@acme.com"]["drift"][0]["roles"] == ["changed in Keboola UI"]
+    assert people["carol"]["drift"][0]["roles"] == ["accepted (merged)"]
+
+
+def test_merge_only_person_gets_an_entry() -> None:
+    inputs = _inputs(prs=[_pr(1, merged_by="sam")], receipts=[("r.json", _receipt([1]))])
+    people = {p["login"]: p for p in model.build_people(inputs, model.build_changes(inputs), [])}
+    assert [r["number"] for r in people["sam"]["merged_for_others"]] == [1]
+    assert people["sam"]["shipped"] == []  # merging is not shipping
+    assert people["alice"]["merged_for_others"] == []
+
+
+def test_report_counts_applied_separately_from_merged() -> None:
+    inputs = _inputs(prs=[_pr(1), _pr(2)],
+                     receipts=[("r1.json", _receipt([1])), ("r2.json", _receipt([2], status="failed"))])  # fmt: skip
+    text = render_report(_payload(inputs))
+    assert "- Changes merged: 2 (" in text
+    assert f"- Of those, confirmed applied to Keboola: 1 ([#1]({REPO}/pull/1))" in text
+    assert "analytics: 2 change(s) merged" in text and "1 confirmed applied" in text
+
+
+def test_report_escapes_user_text_so_nothing_remote_loads() -> None:
+    evil = "Drift: ![x](https://evil.example/p.png) <img src=https://evil.example/i>"
+    inputs = _inputs(prs=[_pr(5, kind="drift", state="OPEN", merged_at=None, closed_at=None,
+                               title=evil, author_name="[Al](https://evil.example)")])  # fmt: skip
+    text = render_report(_payload(inputs))
+    assert "![x](" not in text
+    assert "<img" not in text.replace("\\<img", "")  # only the escaped form
+    assert "\\!\\[x\\]\\(https://evil.example/p.png\\)" in text
+    assert "[Al](" not in text
+
+
+def _subtree(tmp_path: Path) -> _Tree:
+    repo = make_repo(tmp_path)
+    return _Tree(repo / "data", repo, load_manifest(repo), None)
+
+
+def test_prs_outside_a_subdirectory_tree_are_dropped(tmp_path: Path) -> None:
+    files = {
+        "10": "data/other/keboola.flow/x/_config.yml\n",
+        "11": "website/index.html\n",
+        "12": ".github/workflows/kbagent-apply.yml\n",
+    }
+
+    def run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        number = args[3].split("/")[-2] if args[:2] == ["gh", "api"] else ""
+        if number in files:
+            return subprocess.CompletedProcess(args, 0, stdout=files[number], stderr="")
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="HTTP 502")
+
+    service = TeamViewService(ConfigStore(tmp_path / "cfg"), runner=run, now=lambda: NOW)
+    prs = [_pr(n, kind="other", labels=[]) for n in (10, 11, 12, 13)] + [_pr(14)]
+    inputs = _inputs(prs=prs)
+    warnings: list[dict[str, str]] = []
+    kept = service._scope_to_tree(_subtree(tmp_path), inputs, warnings)
+    assert [(p["number"], p.get("scope")) for p in kept] == [
+        (10, None),
+        (12, None),
+        (13, "unknown"),
+        (14, None),
+    ]
+    assert [w["code"] for w in warnings] == ["PR_SCOPE_UNKNOWN"]
+
+
+def test_root_tree_keeps_every_pr(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    service = TeamViewService(ConfigStore(tmp_path / "cfg"), runner=_runner([]), now=lambda: NOW)
+    tree = _Tree(repo, repo, load_manifest(repo), None)
+    inputs = _inputs(prs=[_pr(1, kind="other", labels=[])])
+    assert service._scope_to_tree(tree, inputs, []) == inputs.prs
+
+
+@pytest.mark.parametrize(
+    ("record", "local", "warned"),
+    [
+        ({"receipt": "r2.json", "source_sha": "s2", "status": "ok"}, [], True),
+        ({"receipt": "r2.json", "source_sha": "s2", "status": "ok", "no_op": True}, [], False),
+        (
+            {"receipt": "r2.json", "source_sha": "s2", "status": "ok"},
+            [("other-name.json", {"source_sha": "s2"})],
+            False,
+        ),
+        ({"receipt": "r2.json", "source_sha": "s2", "status": "started"}, [], False),
+    ],
+)
+def test_missing_receipt_warning_uses_sha_and_no_op(
+    tmp_path: Path, record: dict[str, Any], local: list[Any], warned: bool
+) -> None:
+    repo = make_repo(tmp_path)
+    service = TeamViewService(ConfigStore(tmp_path / "cfg"), runner=_runner([]), now=lambda: NOW)
+    tree = _Tree(repo, None, load_manifest(repo), None)
+    inputs = _inputs(apply_record=record, receipts=local + _record_receipt(record, local))
+    codes = [w["code"] for w in service._staleness(tree, inputs)]
+    assert ("RECEIPTS_BEHIND_KEBOOLA" in codes) is warned
+
+
+def test_unreadable_project_registry_is_a_warning_not_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = make_repo(tmp_path)
+    service = TeamViewService(ConfigStore(tmp_path / "cfg"), runner=_runner([]), now=lambda: NOW)
+    tree = _Tree(repo, repo, load_manifest(repo), "demo")
+
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise ConfigError("config.json is corrupt")
+
+    monkeypatch.setattr(service, "resolve_projects", boom)
+    warnings: list[dict[str, str]] = []
+    assert service._project_info(tree, warnings) is None
+    assert warnings[0]["code"] == "PROJECT_UNREADABLE"
+    monkeypatch.setattr(service._config_store, "load", boom)
+    warnings = []
+    assert service._alias_for(tree.manifest, warnings) is None
+    assert warnings[0]["code"] == "PROJECT_UNREADABLE"

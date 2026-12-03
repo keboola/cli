@@ -172,3 +172,31 @@ def last_run(result: GhResult) -> dict[str, Any] | None:
     if not known:
         return None
     return max(known, key=lambda pair: pair[0])[1]
+
+
+# Repository paths that manage the tree without being in it: a PR touching
+# only these still belongs to the tree's team view.
+TREE_MANAGEMENT_PATHS = (".github/workflows/kbagent-", ".github/CODEOWNERS", "CODEOWNERS")
+
+
+def read_pr_files(
+    repo_root: Path, number: int, runner: Runner = subprocess.run
+) -> list[str] | None:
+    """Every path a pull request changed (all pages), or None when ``gh`` gave no answer."""
+    args = [
+        "gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/pulls/{number}/files",
+        "--jq", ".[].filename",
+    ]  # fmt: skip
+    try:
+        result = _run(runner, args, repo_root)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    return [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
+
+
+def touches_tree(files: list[str], tree_rel: str) -> bool:
+    """True when a changed path is under the tree directory or is a tree-management path."""
+    prefix = tree_rel.strip("/") + "/"
+    return any(f.startswith(prefix) or f.startswith(TREE_MANAGEMENT_PATHS) for f in files)

@@ -97,11 +97,23 @@ def _age_days(when: datetime | None, now: datetime) -> float | None:
 
 def email_login(text: str | None, identities: dict[str, str]) -> str | None:
     """The login of the first email in ``text`` (``Name <a@b>`` or a title), else the email."""
-    match = _EMAIL.search((text or "").translate(_INVISIBLE))
-    if not match:
-        return None
-    email = match.group(0).lower()
-    return identities.get(email, email)
+    logins = email_logins(text, identities)
+    return logins[0] if logins else None
+
+
+def email_logins(text: str | None, identities: dict[str, str]) -> list[str]:
+    """The logins of every email in ``text``, in order, each once; an unknown email stays an email.
+
+    A Drift PR title names all its authors (``by a@x, b@y``); a name cut off
+    as ``+N more`` is not guessed.
+    """
+    found: list[str] = []
+    for match in _EMAIL.finditer((text or "").translate(_INVISIBLE)):
+        email = match.group(0).lower()
+        login = identities.get(email, email)
+        if login not in found:
+            found.append(login)
+    return found
 
 
 # --------------------------------------------------------------------------- #
@@ -173,6 +185,9 @@ def _apply(pr: dict[str, Any], inputs: TeamInputs, by_pr: Any, runs: Any) -> dic
             # `receipt` (a file in .keboola/receipts) or `keboola_record` (the
             # record Keboola keeps of the last apply; no file for a no-op apply).
             "source": receipt.get("source") or "receipt",
+            # A no-op apply (nothing to push) commits no receipt file; Keboola's
+            # record still says it ran and ended `ok`.
+            "no_op": bool(receipt.get("no_op")),
             "coalesced_with": [n for n in summary["included_prs"] if n != pr.get("number")],
             "finished_at": receipt.get("finished_at"),
             "state_persisted": receipt.get("state_persisted"),
@@ -199,9 +214,13 @@ def _apply(pr: dict[str, Any], inputs: TeamInputs, by_pr: Any, runs: Any) -> dic
     merged = parse_time(pr.get("merged_at"))
     if merged and inputs.now - merged < APPLY_GRACE:
         return {**base, "status": "pending"}
-    if inputs.apply_runs.unavailable_reason:
+    if pr.get("kind") != "change":
+        return {**base, "status": "not_applicable"}
+    # Without the full run history a missing run proves nothing: the apply
+    # (a no-op one leaves no receipt) may be among the runs not read.
+    if inputs.apply_runs.unavailable_reason or inputs.apply_runs.limit_reached:
         return {**base, "status": UNKNOWN}
-    return {**base, "status": "not_applied" if pr.get("kind") == "change" else "not_applicable"}
+    return {**base, "status": "not_applied"}
 
 
 def _jobs_by_pr(inputs: TeamInputs) -> dict[int, list[dict[str, Any]]]:
@@ -256,9 +275,9 @@ def build_changes(inputs: TeamInputs) -> list[dict[str, Any]]:
             "services": sorted({c["service"] for c in configs if c.get("service")}),
             "jobs_after": jobs.get(int(pr.get("number") or 0), []),
             # A Drift PR names who changed Keboola outside git.
-            "ui_changed_by": email_login(pr["title"], inputs.identities)
+            "ui_changed_by": email_logins(pr["title"], inputs.identities)
             if pr.get("kind") == "drift"
-            else None,
+            else [],
         }
         changes.append(change)
     epoch = inputs.since - timedelta(days=36500)
@@ -319,7 +338,7 @@ def _attention_for_change(change: dict[str, Any], now: datetime) -> list[dict[st
     if change.get("kind") == "drift":
         items.append(
             _item("open_drift_pr", MEDIUM, f"Drift PR #{change['number']} open: {change['title']}",
-                  **{**common, "people": [p for p in [change.get("ui_changed_by")] if p]}, links=links)
+                  **{**common, "people": list(change.get("ui_changed_by") or [])}, links=links)
         )  # fmt: skip
         return items
     if change.get("checks") == "failing":
@@ -504,6 +523,8 @@ def _person(login: str) -> dict[str, Any]:
         "shipped": [],
         "reviews": [],
         "drift": [],
+        # Non-drift PRs this person merged for someone else (a role, not shipping).
+        "merged_for_others": [],
         "break_glass": [],
         "job_failures": [],
         "outcomes": {},
@@ -565,10 +586,15 @@ def build_people(
                     {"pr": change["number"], "url": change.get("url"), "state": review.get("state"),
                      "submitted_at": review.get("submitted_at"), "title": change.get("title")}
                 )  # fmt: skip
+        merger = change.get("merged_by")
+        merged_at = parse_time(change.get("merged_at"))
+        in_period = merged_at is not None and merged_at >= inputs.since
+        if change.get("kind") != "drift" and merger and merger != author and in_period:
+            get(merger)["merged_for_others"].append(_ref(change))
         if change.get("kind") == "drift":
             roles: dict[str, list[str]] = {}
-            if change.get("ui_changed_by"):
-                roles.setdefault(change["ui_changed_by"], []).append("changed in Keboola UI")
+            for login in change.get("ui_changed_by") or []:
+                roles.setdefault(login, []).append("changed in Keboola UI")
             if change.get("state") == "MERGED" and change.get("merged_by"):
                 roles.setdefault(change["merged_by"], []).append("accepted (merged)")
             for login, what in roles.items():
