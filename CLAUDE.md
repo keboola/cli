@@ -1718,6 +1718,16 @@ kbagent sync recover [--project ALIAS] [--directory DIR] [--dry-run]
 #   APPLY_RECOVER_CLOCK_MARGIN_SECONDS; two matches or no creation time = error; data apps = manual)
 #   and sets the record to `recovered`; push then adopts each id (#926). One record per sync
 #   directory (key suffix = hash of the directory), with project_id, cut to APPLY_RECORD_MAX_CHARS.
+# Live E2E fixes (#1065 v5): `receipt prs` retries `gh pr view` (RECEIPT_PR_VIEW_ATTEMPTS), then
+#   `gh api .../commits/<sha>/pulls`, then the merge commit (services/_sync_receipt_prs.py;
+#   PR_INFO_FALLBACK warning, prs[].source). A no-op apply (push status no_changes, no errors)
+#   removes its started receipt file (receipt.file_written false: no state commit); the record is
+#   still closed. A pending_creates folder is marked in diff (pending_create_id, summary.adopt; its id
+#   leaves remote_only), plan (action adopt) and push (`adopted`, pushed_details adopted + real id).
+#   A change holds OWNERS.yml and the repository CODEOWNERS file too; sync init --gitops returns
+#   next_step for the OWNERS.yml example. config new without --push gets no NOT_GOVERNED. The CLI
+#   CODE_FIRST_PROJECT envelope fills error.project (KeboolaApiError.project). Version gate in
+#   gotchas.md.
 #   Creates gone from Keboola need no recovery. Reconcile pushes skip the guard (guard_apply=False).
 #   sync drift trusts only the version ranges receipts record (description rule only without
 #   receipts); a 412 in code-first push says the config changed in Keboola after review.
