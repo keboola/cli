@@ -111,28 +111,41 @@ def print_schedule_sync(formatter: Any, result: dict[str, Any]) -> None:
     """
     if "schedules_activated" not in result:
         return
-    would = "would be " if result.get("status") == "dry_run" else ""
-    activated = result.get("schedules_activated") or []
+    prefix = "would be: " if result.get("status") == "dry_run" else ""
+    applied = result.get("schedules_activated") or []
     deregistered = result.get("schedules_deregistered") or []
-    summary = result.get("schedules_summary") or {}
-    formatter.console.print(
-        f"  Schedules: {len(activated)} {would}activated ({summary.get('new', 0)} new, "
-        f"{summary.get('existing', 0)} already registered, {summary.get('unknown', 0)} "
-        f"unknown), {len(deregistered)} {would}deregistered"
-    )
-    for entry in activated:
-        # A disabled schedule is activated too: registered, but paused. A new
-        # enabled one starts to run -- the line a reviewer must not miss.
-        notes = []
-        if entry.get("registration") == "new":
-            notes.append("[yellow]new[/yellow]")
+    formatter.console.print(f"  Schedules {prefix}{schedule_summary_line(result)}")
+    for entry in applied:
+        # A new schedule is registered now (an enabled one starts to run: the
+        # line a reviewer must not miss); an existing one is only re-applied.
+        registration = entry.get("registration")
+        marker, note = _REGISTRATION_MARKS.get(str(registration), ("?", "registration unknown"))
+        notes = [note]
         if entry.get("state") != "enabled":
             notes.append("paused")
-        suffix = f" ({', '.join(notes)})" if notes else ""
-        formatter.console.print(f"    + {_schedule_label(entry)}{suffix}")
+        formatter.console.print(f"    {marker} {_schedule_label(entry)} ({', '.join(notes)})")
     for entry in deregistered:
         reason = escape(str(entry.get("reason", "")))
         formatter.console.print(f"    - {_schedule_label(entry)} [dim]({reason})[/dim]")
+
+
+# registration -> (line marker, note) of an applied schedule.
+_REGISTRATION_MARKS = {
+    "new": ("+", "[yellow]new[/yellow]"),
+    "existing": ("=", "already registered, re-applied"),
+}
+
+
+def schedule_summary_line(result: dict[str, Any]) -> str:
+    """``N new, M already registered (re-applied), ...``: never "N activated"."""
+    summary = result.get("schedules_summary") or {}
+    line = (
+        f"{summary.get('new', 0)} new, "
+        f"{summary.get('already_registered', 0)} already registered (re-applied)"
+    )
+    if summary.get("unknown"):
+        line += f", {summary['unknown']} registration unknown"
+    return f"{line}, {summary.get('deregistered', 0)} deregistered"
 
 
 def _schedule_label(entry: dict[str, Any]) -> str:
@@ -207,6 +220,19 @@ def dry_run_one_liner(result: dict[str, Any]) -> str:
 
 def push_summary(result: dict[str, Any]) -> str:
     """The headline text of a single-project ``sync push``.
+
+    With ``--activate-schedules`` it ends with the schedule counts, which never
+    call a re-applied (already registered) schedule "activated".
+    """
+    text = _push_config_summary(result)
+    if "schedules_summary" not in result:
+        return text
+    would = " would be" if result.get("status") == "dry_run" else ""
+    return f"{text} Schedules{would}: {schedule_summary_line(result)}."
+
+
+def _push_config_summary(result: dict[str, Any]) -> str:
+    """The config part of the headline.
 
     A dry run counts what it planned, what the real run would refuse, and
     what would actually be pushed, separately.

@@ -2611,7 +2611,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
     --force delete deregisters first. A schedule whose new target id is not linked yet is not
     activated. Every failure is an errors[] item (exit 1). Read schedules_activated (with state)
     / schedules_deregistered. Each activation has registration new|existing|unknown (read from
-    GET /schedules; schedules_summary counts them): a NEW enabled schedule starts to run, so run
+    GET /schedules; schedules_summary: new / already_registered (re-applied, no change) /
+    unknown / deregistered): a NEW enabled schedule starts to run, so run
     --dry-run first. Always explicit (gitops: true does not set it); needs flow.schedule.
     Every secret is encrypted BEFORE the first write (since 0.99.0, #792 F): an
     ENCRYPTION_FAILED stops the push before anything reaches the remote (message ends

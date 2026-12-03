@@ -213,9 +213,8 @@ class TestReconcile:
         ]
         assert result["schedules_deregistered"] == []
         assert result["schedules_summary"] == {
-            "activated": 2,
             "new": 1,
-            "existing": 1,
+            "already_registered": 1,
             "unknown": 0,
             "deregistered": 0,
         }
@@ -386,7 +385,12 @@ class TestReconcile:
         assert env.scheduler_built == 0
         assert result["errors"] == []
         assert result["schedules_activated"] == []
-        assert result["schedules_summary"]["activated"] == 0
+        assert result["schedules_summary"] == {
+            "new": 0,
+            "already_registered": 0,
+            "unknown": 0,
+            "deregistered": 0,
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -746,3 +750,80 @@ def test_manifest_gitops_round_trips_and_is_written_only_while_true(tmp_path: Pa
     save_manifest(tmp_path, manifest)
     assert "gitops" not in (tmp_path / ".keboola" / "manifest.json").read_text("utf-8")
     assert load_manifest(tmp_path).gitops is False
+
+
+# ---------------------------------------------------------------------------
+# reporting: a re-applied schedule is never called "activated" (#1069 E2E)
+# ---------------------------------------------------------------------------
+
+
+def test_unchanged_registered_schedule_reports_zero_new(tmp_config_dir: Path) -> None:
+    """An apply with nothing new: 0 new, 1 already registered -- on every run."""
+    env = _Env(tmp_config_dir)
+    env.storage.list_component_configs.return_value = [_sched_cfg("sch-1", "Paused", "disabled")]
+    manifest = _manifest([(SCHED, "sch-1", "s/a", PROD_ID)])
+    for _ in range(2):
+        result: dict[str, Any] = {"errors": []}
+        env.sync().reconcile(result, manifest)
+        assert result["schedules_summary"] == {
+            "new": 0,
+            "already_registered": 1,
+            "unknown": 0,
+            "deregistered": 0,
+        }
+        assert "activated" not in result["schedules_summary"]
+        assert result["schedules_activated"][0]["registration"] == "existing"
+    # Still re-applied every time (idempotent): it repairs a stale mirror.
+    assert env.scheduler.activate_schedule.call_count == 2
+
+
+def _applied_result(status: str) -> dict[str, Any]:
+    return {
+        "status": status,
+        "created": 0,
+        "updated": 0,
+        "deleted": 0,
+        "errors": [],
+        "summary": {"added": 0, "modified": 0, "deleted": 0},
+        "schedules_activated": [
+            {
+                "config_id": "sch-1",
+                "name": "Paused",
+                "state": "disabled",
+                "registration": "existing",
+            },
+            {"config_id": "sch-2", "name": "Nightly", "state": "enabled", "registration": "new"},
+        ],
+        "schedules_deregistered": [],
+        "schedules_summary": {"new": 1, "already_registered": 1, "unknown": 0, "deregistered": 0},
+    }
+
+
+@pytest.mark.parametrize(("status", "would"), [("no_changes", ""), ("dry_run", " would be")])
+def test_headline_names_new_and_reapplied(status: str, would: str) -> None:
+    from keboola_agent_cli.commands._sync_push_render import push_summary
+
+    headline = push_summary(_applied_result(status))
+    assert headline.endswith(
+        f"Schedules{would}: 1 new, 1 already registered (re-applied), 0 deregistered."
+    )
+    assert "activated" not in headline
+
+
+def test_human_lines_do_not_call_reapplied_schedules_activated() -> None:
+    from io import StringIO
+
+    from rich.console import Console
+
+    from keboola_agent_cli.commands._sync_push_render import print_schedule_sync
+
+    buffer = StringIO()
+    formatter = MagicMock()
+    formatter.console = Console(file=buffer, width=200, no_color=True)
+    print_schedule_sync(formatter, _applied_result("no_changes"))
+    text = buffer.getvalue()
+
+    assert "1 new, 1 already registered (re-applied)" in text
+    assert "= keboola.scheduler/sch-1  Paused (already registered, re-applied, paused)" in text
+    assert "+ keboola.scheduler/sch-2  Nightly (new)" in text
+    assert "activated" not in text

@@ -1387,7 +1387,9 @@ kbagent sync push [--project ALIAS] [--all-projects] [--dry-run] [--force] [--al
 #   `gitops: true` (sync/manifest.py, written only while true) changes no push default (spec S8):
 #   --activate-schedules is always explicit. Each activation reports registration new|existing|unknown
 #   from one GET /schedules (no paging, 1000 max; a failed or full read = unknown + warnings[]
-#   SCHEDULE_LIST_UNAVAILABLE); schedules_summary counts them; --dry-run reads it too. POST /schedules
+#   SCHEDULE_LIST_UNAVAILABLE); schedules_summary {new, already_registered, unknown, deregistered} and the
+#   headline ("N new, M already registered (re-applied)") never call a re-applied schedule activated;
+#   --dry-run reads the list too. POST /schedules
 #   is not retried (spec R3). A policy denying flow.schedule blocks --activate-schedules (exit 6).
 #   sync clone never activates. No serve route (filesystem-local).
 #   Version gate lives in gotchas.md.

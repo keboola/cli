@@ -8125,7 +8125,10 @@ request and revision history; the result shape is the same; `serve`'s
   `schedules_summary.new`. `unknown` + `warnings[]` `SCHEDULE_LIST_UNAVAILABLE` = the list
   could not be read (or hit its 1,000-item page).
 - Read `schedules_activated` / `schedules_deregistered` in the result; `--dry-run` lists
-  them from the local files and only reads `GET /schedules` (no write).
+  them from the local files and only reads `GET /schedules` (no write). Every tracked
+  schedule is re-applied on every push, so judge a run by `schedules_summary.new`, not by
+  the length of `schedules_activated`: an unchanged tree reports `0 new, M already
+  registered (re-applied)`.
 
 ## `sync validate` / `sync plan`: the read-only PR checks of a code-first tree
 
