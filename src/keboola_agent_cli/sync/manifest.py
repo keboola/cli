@@ -241,10 +241,8 @@ class Manifest(BaseModel):
     # this tree. kbagent-only: ``kbc`` ignores unknown manifest keys on load.
     # ``save_manifest`` writes the key only while it is true.
     sync_workspaces: bool = Field(default=False, alias="syncWorkspaces")
-    # Code-first mode (#1065): kbagent's governed write commands (`flow
-    # schedule`, `flow update`, `config update`, `transformation edit`) write
-    # this tree instead of the API, inside a `kbagent change`. Off by default;
-    # ``save_manifest`` writes the key only while it is true.
+    # Code-first mode switch (#1065), kbagent-only like ``syncWorkspaces`` and
+    # written only while true.
     gitops: bool = False
     branches: list[ManifestBranch] = Field(default_factory=list)
     configurations: list[ManifestConfiguration] = Field(default_factory=list)

@@ -1,6 +1,6 @@
 """Git plumbing of ``kbagent change`` (code-first mode, #1065).
 
-A *change* is a git branch started by ``kbagent change start``. Its title and
+A *change* is a git branch started by ``kbagent change create``. Its title and
 the commit it started from live in the branch's own git config
 (``branch.<name>.kbagentChange`` / ``branch.<name>.kbagentChangeBase``), so a
 branch deleted with ``git branch -D`` takes its change record with it and two
@@ -21,7 +21,7 @@ from ..errors import ErrorCode, KeboolaApiError
 CHANGE_TITLE_KEY = "kbagentChange"
 CHANGE_BASE_KEY = "kbagentChangeBase"
 # Sync-tree paths that were already uncommitted when the change started: they
-# are not the change's own work, so `change abort` never discards them.
+# are not the change's own work, so `change delete` never discards them.
 CHANGE_CARRIED_KEY = "kbagentChangeCarried"
 # A slug longer than this is cut: git refs have no hard limit, but GitHub
 # shows a branch name in one line.

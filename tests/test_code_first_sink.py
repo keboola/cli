@@ -7,6 +7,7 @@ contract that a project without ``gitops`` behaves exactly as before.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ import pytest
 import yaml
 
 from code_first_repo import (
+    EXTRACTOR_DIR,
     FLOW_DIR,
     TRANSFORMATION_DIR,
     git,
@@ -93,7 +95,7 @@ class TestChooseSink:
         with pytest.raises(KeboolaApiError) as exc:
             choose_sink(service, "demo", client, None, command="config update")
         assert exc.value.error_code == ErrorCode.USAGE_ERROR
-        assert "kbagent change start" in exc.value.message
+        assert "kbagent change create" in exc.value.message
 
     def test_refuses_on_a_plain_branch_and_detached_head(
         self, repo: Path, store: Any, client: MagicMock
@@ -171,10 +173,29 @@ class TestChooseSink:
             service, "demo", client, None, command="config update", direct_reason="hotfix\tnow"
         )
         assert choice.sink is client
-        assert choice.break_glass is not None
-        line = (repo / ".keboola" / "break-glass.log").read_text(encoding="utf-8").splitlines()
-        fields = line[-1].split("\t")
-        assert fields[1:] == ["config update", "hotfix now", "Tester <tester@example.com>"]
+        log = repo / ".keboola" / "break-glass.log"
+        assert not log.exists()  # written after the write, with its outcome
+        choice.close()
+        entry = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
+        assert entry["command"] == "config update"
+        assert entry["reason"] == "hotfix\tnow"
+        assert entry["user"] == "Tester <tester@example.com>"
+        assert entry["outcome"] == "ok"
+        assert entry["time"].endswith("Z")
+
+    def test_failed_direct_write_is_logged_with_its_error(
+        self, repo: Path, store: Any, client: MagicMock
+    ) -> None:
+        client.update_config.side_effect = KeboolaApiError(
+            "no such config", status_code=404, error_code=ErrorCode.NOT_FOUND
+        )
+        service = ConfigService(config_store=store, client_factory=lambda u, t: client)
+        with pytest.raises(KeboolaApiError):
+            service.update_config("demo", "keboola.flow", "999", name="X", direct_reason="why")
+        entry = json.loads(
+            (repo / ".keboola" / "break-glass.log").read_text("utf-8").splitlines()[-1]
+        )
+        assert entry["outcome"] == "NOT_FOUND"
 
     def test_direct_without_reason_is_usage_error(
         self, repo: Path, store: Any, client: MagicMock
@@ -441,7 +462,91 @@ class TestGovernedServices:
         assert "orders_active" in text
 
 
+class TestRows:
+    def test_row_update_writes_the_row_file(
+        self, repo: Path, store: Any, client: MagicMock
+    ) -> None:
+        start_change(repo)
+        service = ConfigService(config_store=store, client_factory=lambda u, t: client)
+        result = service.update_config_row(
+            "demo", "keboola.ex-http", "321", "r1", set_paths=[("parameters.limit", 5)]
+        )
+        client.update_config_row.assert_not_called()
+        client.get_config_row.assert_not_called()
+        assert result["sink"] == "local"
+        row = _read(repo, f"{EXTRACTOR_DIR}/rows/users")
+        assert row["parameters"] == {"endpoint": "users", "limit": 5}
+        assert row["_keboola"]["row_id"] == "r1"
+
+    def test_row_create_scaffolds_a_row_without_id(
+        self, repo: Path, store: Any, client: MagicMock
+    ) -> None:
+        start_change(repo)
+        service = ConfigService(config_store=store, client_factory=lambda u, t: client)
+        result = service.create_config_row(
+            "demo", "keboola.ex-http", "321", "Orders", configuration={"parameters": {"a": 1}}
+        )
+        client.create_config_row.assert_not_called()
+        assert result["id"].startswith("local:")
+        row = _read(repo, f"{EXTRACTOR_DIR}/rows/orders")
+        assert row["name"] == "Orders"
+        assert "row_id" not in row["_keboola"]
+
+    def test_row_delete_removes_the_row_folder(
+        self, repo: Path, store: Any, client: MagicMock
+    ) -> None:
+        start_change(repo)
+        service = ConfigService(config_store=store, client_factory=lambda u, t: client)
+        result = service.delete_config_row("demo", "keboola.ex-http", "321", "r1")
+        client.delete_config_row.assert_not_called()
+        assert result["sink"] == "local"
+        assert not (repo / EXTRACTOR_DIR / "rows" / "users").exists()
+
+    def test_unknown_row_is_not_found(self, repo: Path, store: Any, client: MagicMock) -> None:
+        start_change(repo)
+        service = ConfigService(config_store=store, client_factory=lambda u, t: client)
+        with pytest.raises(KeboolaApiError) as exc:
+            service.delete_config_row("demo", "keboola.ex-http", "321", "nope")
+        assert exc.value.error_code == ErrorCode.NOT_FOUND
+
+
+class TestBranchZeroManifest:
+    def test_schedule_lookup_logs_no_branch_warning_flood(
+        self,
+        repo: Path,
+        store: Any,
+        client: MagicMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        manifest_path = repo / ".keboola" / "manifest.json"
+        manifest = json.loads(manifest_path.read_text("utf-8"))
+        for entry in manifest["configurations"]:
+            entry["branchId"] = 0  # what a git-branching pull writes
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        start_change(repo)
+        service = FlowService(
+            config_store=store,
+            client_factory=lambda u, t: client,
+            scheduler_client_factory=lambda u, t: MagicMock(),
+        )
+        with caplog.at_level("WARNING"):
+            service.set_flow_schedule("demo", "555", "0 6 * * *")
+        assert "not found in manifest" not in caplog.text
+
+
 class TestTransformationShowReadsLocal:
+    def test_show_takes_no_lock(
+        self, repo: Path, store: Any, client: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from keboola_agent_cli.services import _config_sink
+
+        def no_lock(*_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("a read must not take the sync directory lock")
+
+        monkeypatch.setattr(_config_sink, "sync_dir_lock", no_lock)
+        service = TransformationService(config_store=store, client_factory=lambda u, t: client)
+        assert service.show("demo", config_id="777")["source"] == "local"
+
     def test_show_numbers_blocks_from_the_local_file(
         self, repo: Path, store: Any, client: MagicMock
     ) -> None:

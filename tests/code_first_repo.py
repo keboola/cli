@@ -20,6 +20,27 @@ PROJECT_ID = 123
 STACK = "https://connection.keboola.com"
 FLOW_DIR = "main/other/keboola.flow/my-flow"
 TRANSFORMATION_DIR = "main/transformation/keboola.snowflake-transformation/my-sql"
+EXTRACTOR_DIR = "main/extractor/keboola.ex-http/api"
+
+EXTRACTOR_YAML = """version: 2
+name: API
+description: ''
+parameters:
+  baseUrl: https://example.com
+_keboola:
+  component_id: keboola.ex-http
+  config_id: '321'
+"""
+
+ROW_YAML = """version: 2
+name: Users
+description: ''
+parameters:
+  endpoint: users
+_keboola:
+  component_id: keboola.ex-http
+  row_id: r1
+"""
 
 FLOW_YAML = """version: 2
 name: My flow
@@ -86,6 +107,13 @@ def manifest(gitops: bool = True, project_id: int = PROJECT_ID) -> dict[str, Any
                 "id": "777",
                 "path": "transformation/keboola.snowflake-transformation/my-sql",
             },
+            {
+                "branchId": 1,
+                "componentId": "keboola.ex-http",
+                "id": "321",
+                "path": "extractor/keboola.ex-http/api",
+                "rows": [{"id": "r1", "path": "rows/users"}],
+            },
         ],
     }
 
@@ -105,7 +133,12 @@ def make_repo(tmp_path: Path, *, gitops: bool = True, project_id: int = PROJECT_
     (repo / ".keboola" / "manifest.json").write_text(
         json.dumps(manifest(gitops, project_id), indent=2), encoding="utf-8"
     )
-    for rel, body in ((FLOW_DIR, FLOW_YAML), (TRANSFORMATION_DIR, TRANSFORMATION_YAML)):
+    for rel, body in (
+        (FLOW_DIR, FLOW_YAML),
+        (TRANSFORMATION_DIR, TRANSFORMATION_YAML),
+        (EXTRACTOR_DIR, EXTRACTOR_YAML),
+        (f"{EXTRACTOR_DIR}/rows/users", ROW_YAML),
+    ):
         (repo / rel).mkdir(parents=True)
         (repo / rel / "_config.yml").write_text(body, encoding="utf-8", newline="")
     (repo / "README.md").write_text("project\n", encoding="utf-8")
@@ -128,7 +161,7 @@ def register_project(
 
 
 def start_change(repo: Path, branch: str = "my-change", title: str = "My change") -> None:
-    """Open a change by hand, the way `kbagent change start` records it."""
+    """Open a change by hand, the way `kbagent change create` records it."""
     base = git(repo, "rev-parse", "HEAD")
     git(repo, "checkout", "-q", "-b", branch)
     git(repo, "config", f"branch.{branch}.kbagentChange", title)

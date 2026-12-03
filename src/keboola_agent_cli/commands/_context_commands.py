@@ -144,22 +144,22 @@ Manage development branches
 Work on a code-first sync tree through reviewed changes (git branch + pull
 request).
 
-  kbagent change abort [--directory PATH] [--yes] [--dry-run]
+  kbagent change create TITLE [--directory PATH] [--with-dev-branch]
+      [--project PROJECT] [--dry-run]
+    Create a change: a git branch from the base branch, checked out.
+
+  kbagent change delete [--directory PATH] [--yes] [--dry-run]
     Abort the open change: return to the base branch and delete the change
     branch.
 
-  kbagent change finish [--directory PATH] [--draft] [--no-pr]
-      [--project PROJECT]
-    Finish the change: encrypt secrets, commit the sync tree, push, open the
-    PR.
-
-  kbagent change start TITLE [--directory PATH] [--with-dev-branch]
-      [--project PROJECT]
-    Start a change: create and check out a git branch from the base branch.
-
-  kbagent change status [--directory PATH]
+  kbagent change detail [--directory PATH]
     Show the open change: title, branch, base and the files changed under the
     sync tree.
+
+  kbagent change finish [--directory PATH] [--draft] [--no-pr]
+      [--project PROJECT] [--dry-run]
+    Finish the change: encrypt secrets, commit the sync tree, push, open the
+    PR.
 """,
     "changelog": """\
 ### changelog
@@ -284,10 +284,12 @@ Browse and inspect configurations
       --config-id ID --name NAME [--description DESCRIPTION]
       [--configuration CONFIGURATION] [--configuration-file PATH]
       [--is-disabled] [--branch N] [--allow-plaintext-on-encrypt-failure]
+      [--direct] [--reason REASON] [--reason-file PATH]
     Create a new configuration row.
 
   kbagent config row-delete [--project PROJECT] --component-id ID
-      --config-id ID --row-id ID [--branch N] [--yes]
+      --config-id ID --row-id ID [--branch N] [--yes] [--direct]
+      [--reason REASON] [--reason-file PATH]
     Delete a configuration row.
 
   kbagent config row-update [--project PROJECT] --component-id ID
@@ -295,7 +297,8 @@ Browse and inspect configurations
       [--configuration CONFIGURATION] [--configuration-file PATH]
       [--set SET ...] [--merge] [--change-description DESCRIPTION] [--dry-run]
       [--is-disabled] [--is-enabled] [--branch N]
-      [--allow-plaintext-on-encrypt-failure]
+      [--allow-plaintext-on-encrypt-failure] [--direct] [--reason REASON]
+      [--reason-file PATH]
     Update an existing configuration row.
 
   kbagent config search --query QUERY [--project PROJECT ...] [--all-projects]

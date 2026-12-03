@@ -18,7 +18,7 @@ edit``. Their services read and write configurations through a *sink*:
 governed: a ``kbagent serve`` route always gets the remote sink. Then the working directory
 must be inside a code-first tree of the command's project and the target
 branch must be production. Inside such a tree a write needs an open change
-(``kbagent change start``); ``--direct --reason`` writes to the API instead
+(``kbagent change create``); ``--direct --reason`` writes to the API instead
 and appends a line to ``.keboola/break-glass.log``.
 """
 
@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -35,12 +36,7 @@ import yaml
 from ..constants import CONFIG_FILENAME
 from ..errors import ErrorCode, KeboolaApiError
 from ..sync import git_change
-from ..sync.branch_scope import (
-    branch_tree_path,
-    find_untracked_configs,
-    is_production,
-    same_branch,
-)
+from ..sync.branch_scope import branch_tree_path, is_production, same_branch
 from ..sync.code_extraction import (
     PYPROJECT_FILENAME,
     declared_dependencies,
@@ -51,6 +47,7 @@ from ..sync.code_extraction import (
 from ..sync.code_first import (
     CodeFirstTree,
     append_break_glass,
+    break_glass_log,
     cached_code_first_tree,
     current_dir,
     is_cli_invocation,
@@ -61,6 +58,7 @@ from ..sync.dir_lock import REFUSE, sync_dir_lock
 from ..sync.manifest import ManifestConfiguration
 from ..sync.naming import config_path
 from ..sync.pyproject_identity import refresh_pyproject
+from ._config_sink_rows import LocalRowsMixin
 
 if TYPE_CHECKING:
     from .base import BaseService
@@ -73,7 +71,7 @@ MASK = "***"
 
 
 @dataclass
-class LocalTreeSink:
+class LocalTreeSink(LocalRowsMixin):
     """Reads and writes configurations in the production tree of a code-first sync dir.
 
     A config is found through its manifest entry (production) or, for a
@@ -217,22 +215,34 @@ class LocalTreeSink:
     def _config_dirs(self, component_id: str) -> list[Path]:
         """Every config of *component_id*: tracked ones, then the ones this change created.
 
-        The untracked ones come from the sync engine's own discovery
-        (``find_untracked_configs``), the same set `sync push` would create.
+        A config this change created is a ``_config.yml`` with the component
+        and no config id that sits under no other config directory (a file
+        under one is a row). The tree is walked once; the manifest's branch is
+        resolved once (``sync pull`` of a git-branching tree writes
+        ``branchId: 0``, which a per-entry lookup warns about every time).
         """
+        tracked = {self.tree_dir / c.path for c in self._tracked()}
         dirs = [self.tree_dir / c.path for c in self._tracked() if c.component_id == component_id]
-        untracked = find_untracked_configs(
-            self.tree.root,
-            self.tree.manifest,
-            self._read_or_none,
-            only_branch_path=branch_tree_path(self.tree.manifest, None),
-        )
-        dirs += [
-            self.tree_dir / entry["path"]
-            for entry in untracked
-            if entry["component_id"] == component_id and not entry["config_id"]
-        ]
+        if self.tree_dir.is_dir():
+            for config_file in sorted(self.tree_dir.rglob(CONFIG_FILENAME)):
+                config_dir = config_file.parent
+                if config_dir == self.tree_dir or config_dir in tracked:
+                    continue
+                if self._inside_another_config(config_dir):
+                    continue
+                data = self._read_or_none(config_dir)
+                footer = (data or {}).get("_keboola") or {}
+                if footer.get("component_id") == component_id and not footer.get("config_id"):
+                    dirs.append(config_dir)
         return [d for d in dirs if (d / CONFIG_FILENAME).is_file()]
+
+    def _inside_another_config(self, config_dir: Path) -> bool:
+        parent = config_dir.parent
+        while parent != self.tree_dir and self.tree_dir in parent.parents:
+            if (parent / CONFIG_FILENAME).is_file():
+                return True
+            parent = parent.parent
+        return False
 
     def _config_dir(self, component_id: str, config_id: str) -> Path:
         candidate: Path | None = None
@@ -340,7 +350,30 @@ class SinkChoice:
     _hold: contextlib.ExitStack = field(default_factory=contextlib.ExitStack)
 
     def close(self) -> None:
+        """Release the lock; for a ``--direct`` write, log it with its outcome.
+
+        Called from the service's ``finally``: an exception on its way out is
+        the failed write (``outcome`` = its error code), none means ``ok``.
+        The log line is written AFTER the API call, so a refused or failed
+        write is recorded as such, never as done.
+        """
         self._hold.close()
+        glass = self.break_glass
+        if glass is None or glass.get("logged"):
+            return
+        failure = sys.exc_info()[1]
+        outcome = "ok"
+        if failure is not None:
+            outcome = str(getattr(failure, "error_code", "") or type(failure).__name__)
+        append_break_glass(
+            Path(glass["root"]),
+            command=glass["command"],
+            reason=glass["reason"],
+            user=glass["user"],
+            outcome=outcome,
+        )
+        glass["logged"] = True
+        glass["outcome"] = outcome
 
     def annotate(self, result: dict[str, Any]) -> dict[str, Any]:
         """Add the code-first keys to *result*; a remote write outside a tree gets none."""
@@ -358,7 +391,11 @@ class SinkChoice:
                 else "production unchanged; dry run read the code-first tree"
             )
         elif self.break_glass is not None:
-            result["break_glass"] = self.break_glass
+            result["break_glass"] = {
+                key: value
+                for key, value in self.break_glass.items()
+                if key in ("reason", "log", "user", "command", "outcome")
+            }
         elif self.not_governed is not None:
             result["not_governed"] = self.not_governed
         return result
@@ -427,14 +464,14 @@ def choose_sink(
     if direct_reason is not None:
         if dry_run:  # a preview writes nothing, so nothing is logged
             return SinkChoice(sink=client)
-        user = git_change.user_name(repo)
-        log = append_break_glass(tree.root, command=command, reason=direct_reason, user=user)
+        # Logged by SinkChoice.close, after the write, with its outcome.
         return SinkChoice(
             sink=client,
             break_glass={
                 "reason": direct_reason.strip(),
-                "log": str(log),
-                "user": user,
+                "log": str(break_glass_log(tree.root)),
+                "root": str(tree.root),
+                "user": git_change.user_name(repo),
                 "command": command,
             },
         )
@@ -444,7 +481,7 @@ def choose_sink(
             message=(
                 f"{tree.root} is a code-first tree: '{command}' writes the files of an "
                 "open change, and none is open here. Start one with "
-                "'kbagent change start \"<title>\"', or pass --direct --reason TEXT to "
+                "'kbagent change create \"<title>\"', or pass --direct --reason TEXT to "
                 "write to production without review."
             ),
             status_code=400,
@@ -453,5 +490,6 @@ def choose_sink(
         )
     local = LocalTreeSink(tree=tree, repo=repo, change=change)
     choice = SinkChoice(sink=local, local=local)
-    choice._hold.enter_context(sync_dir_lock(tree.root, outside=REFUSE))
+    if not dry_run:  # a read (dry run, `transformation show`) needs no lock
+        choice._hold.enter_context(sync_dir_lock(tree.root, outside=REFUSE))
     return choice

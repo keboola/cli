@@ -737,7 +737,7 @@ def flow_update(
     """Update a flow's name, description, or phases/tasks.
 
     In a code-first sync tree (manifest `gitops: true`) the update goes to the
-    flow's local files in the open change (`kbagent change start`), not to
+    flow's local files in the open change (`kbagent change create`), not to
     Keboola; --direct --reason writes to Keboola instead.
 
     \b

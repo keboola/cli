@@ -21,34 +21,39 @@ The base branch is `gitBranching.defaultBranch` (default `main`).
 ## The journey (human or agent)
 
 ```bash
-kbagent change start "Run the orders flow hourly"     # git branch from main, named after the title
+kbagent change create "Run the orders flow hourly"     # git branch from main, named after the title
 kbagent flow schedule --project ALIAS --flow-id 123 --cron "0 * * * *"
 kbagent config update --project ALIAS --component-id C --config-id ID --set 'parameters.x=1'
-kbagent change status                                  # what changed under the sync tree
+kbagent change detail                                  # what changed under the sync tree
 kbagent change finish                                  # encrypt secrets, commit, push, open the PR
 ```
 
-- `change start TITLE [--with-dev-branch] [--project ALIAS]` creates and checks
-  out a branch from the base branch. A TITLE of `-` reads it from
-  `KBAGENT_CHANGE` (useful for an agent harness); an explicit TITLE always wins. `--with-dev-branch` also links a Keboola
-  dev branch (like `sync branch-link`); a failed link is a warning, the change
-  stays started.
+- `change create TITLE [--with-dev-branch] [--project ALIAS] [--dry-run]` creates
+  and checks out a branch from the base branch. TITLE is required.
+  `--with-dev-branch` also links a Keboola dev branch (like `sync branch-link`,
+  same permission); a failed link is a `DEV_BRANCH_NOT_LINKED` warning, the
+  change stays created.
 - **Governed commands** -- `flow schedule`, `flow update`, `config update`,
+  `config row-create`, `config row-update`, `config row-delete`,
   `transformation edit` -- write the production tree of the sync dir instead of
   the API and print `production unchanged; N file(s) changed in change
   '<title>'` (`--json`: `sink: "local"`, `production_unchanged`, `change`,
   `files_changed`). They run the same validation as before, on the LOCAL file.
-  A new schedule is a folder without an id (`schedule_id` `local:<path>`);
-  `sync push` creates it. Nothing is activated until then.
-- `change finish [--draft] [--no-pr]` encrypts every plaintext `#` value in the
+  A new schedule or row is a folder without an id (`local:<path>`); `sync push`
+  creates it. Nothing is activated until then (`sync push --activate-schedules`).
+  A deleted row is a removed folder: `sync push --force` deletes it in Keboola.
+  `--change-description` is not kept in the files (`CHANGE_DESCRIPTION_IGNORED`).
+- `change finish [--draft] [--no-pr] [--dry-run]` encrypts every plaintext `#` value in the
   changed `_config.yml` files (Encryption API; the ciphertext is written back),
   commits only `.keboola/` and the branch folders, pushes, and opens the PR with
   `gh` (title = change title, body lists the changed configs). Without `gh` it
-  prints the GitHub compare URL as a warning and exits 0. Re-running it reuses
-  the commit, the pushed branch and an open PR.
-- `change abort [--dry-run] [--yes]` (destructive) discards the change's own work: back to
+  prints the GitHub compare URL in a `GH_PR_NOT_OPENED` warning and exits 0
+  (also when `gh` fails after the push). Re-running it reuses the commit, the
+  pushed branch and an open PR. `--dry-run` prints the plan: files to commit,
+  secrets to encrypt, refusals, the push and the PR.
+- `change delete [--dry-run] [--yes]` (destructive) discards the change's own work: back to
   the base branch, the change branch deleted. Files that were already uncommitted at
-  `change start` make it refuse; `.keboola/break-glass.log` is kept. A pushed branch and
+  `change create` make it refuse; `.keboola/break-glass.log` is kept. A pushed branch and
   its PR stay on the remote.
 - `change finish` refuses to push when a commit of the change holds a plaintext `#`
   value (a commit made by hand) or a `#` key has a non-string value; it names the
@@ -58,17 +63,22 @@ kbagent change finish                                  # encrypt secrets, commit
 ## Rules an agent must know
 
 - **On the base branch (or a detached HEAD, or any branch not started by
-  `change start`) a governed command is refused** with `USAGE_ERROR` (exit 2)
-  naming `kbagent change start`. Start a change; do not switch to `--direct`.
+  `change create`) a governed command is refused** with `USAGE_ERROR` (exit 2)
+  naming `kbagent change create`. Start a change; do not switch to `--direct`.
 - `--dry-run` of `config update` / `transformation edit` works without a change:
   it reads the local tree and writes nothing.
 - **Break-glass:** `--direct --reason TEXT` (or `--reason-file PATH`) on a governed command writes to
-  Keboola as before, appends `time, command, reason, git user` to
-  `.keboola/break-glass.log` and adds a `BREAK_GLASS_WRITE` warning. Only on an
+  Keboola as before, appends one JSON line (`time`, `command`, `reason`, `user`,
+  `outcome`: `ok` or the error code) to `.keboola/break-glass.log` AFTER the
+  API call, and adds a `BREAK_GLASS_WRITE` warning. Only on an
   explicit user request (an incident); the log is committed with the next change.
 - **Every other write or destructive command** run inside a code-first tree of
-  its project still writes to Keboola and adds a top-level `NOT_GOVERNED`
-  warning naming the command and object. Tell the user the write skipped review.
+  its project (also `http post/patch/delete`) still writes to Keboola and adds a
+  top-level `NOT_GOVERNED` warning naming the command and object. Not for a
+  `--dry-run`, `job run` or `flow run`. Tell the user the write skipped review.
+- **A guard rail, not a lock** (ADR 0002): governance depends on the working
+  directory of a CLI command. Run from outside the tree, with `--direct`, or
+  through `kbagent serve`, a write still reaches production.
 - A dev-branch target (`--branch ID`, `branch use`) writes to that branch as before,
   with a `NOT_GOVERNED` warning. `--direct` is destructive-class (blocked by
   `--deny-destructive`). Write results mask plaintext `#` values (`***`) and list them

@@ -1458,7 +1458,8 @@ kbagent sync branch-status [--directory DIR]
 #   start TITLE` creates it from gitBranching.defaultBranch (default main), named after the title
 #   (-2, -3 on a collision), and records the title and base commit in the branch's git config
 #   (branch.<name>.kbagentChange / kbagentChangeBase / kbagentChangeCarried = sync files already
-#   uncommitted at start). TITLE '-' reads KBAGENT_CHANGE. --with-dev-branch checks sync.branch-link.
+#   uncommitted at start). TITLE is required. --with-dev-branch checks sync.branch-link. create and
+#   finish take --dry-run (finish prints the commit, push and PR plan). Verbs per spec N2.
 #   `--with-dev-branch` also links a Keboola dev branch like `sync branch-link` (failure = warning).
 #   `change finish` encrypts every plaintext # value in the changed _config.yml files (written
 #   back), commits ONLY .keboola/ and the manifest branch folders with the title, pushes to origin
@@ -1466,30 +1467,35 @@ kbagent sync branch-status [--directory DIR]
 #   compare URL as a warning, exit 0. Idempotent: commit, pushed branch and open PR are reused.
 #   Before the push, finish refuses (CHANGE_REFUSED, key paths, never values) when a commit in
 #   base..HEAD holds a plaintext # value (squash: git reset --soft <base>), and a non-string value
-#   under a # key. `change abort` (destructive; --dry-run, --yes) refuses while a carried file is
+#   under a # key. `change delete` (destructive; --dry-run, --yes) refuses while a carried file is
 #   uncommitted, keeps .keboola/break-glass.log, resets the tree, returns to the base branch and deletes
 #   the change branch (a pushed branch stays). start/finish/abort refuse (CHANGE_REFUSED, exit 1)
 #   on a detached HEAD, inside another change / without one, or with uncommitted files outside the
 #   sync tree; a failed git/gh call is GIT_COMMAND_FAILED. All four are local git: no serve route.
-#   Governed commands (the sink, services/_config_sink.py): `flow schedule`, `flow update`,
+#   Governed commands (the sink, services/_config_sink.py): `config row-create/row-update/
+#   row-delete` (services/_config_rows.py, _config_sink_rows.py), `flow schedule`, `flow update`,
 #   `config update`, `transformation edit` run inside such a tree of their project, on production,
 #   read and write the local files (a new schedule = a folder without an id, schedule_id
 #   local:<path>, nothing activated) and return sink "local", production_unchanged, change,
-#   files_changed; on the base branch they are USAGE_ERROR naming `kbagent change start`.
+#   files_changed; on the base branch they are USAGE_ERROR naming `kbagent change create`.
 #   `--direct --reason TEXT` writes to the API as before, appends a line to
-#   .keboola/break-glass.log and adds a BREAK_GLASS_WRITE warning (`<cmd> --direct` is destructive
+#   .keboola/break-glass.log (JSON Lines: time, command, reason, user, outcome; written after the
+#   API call) and adds a BREAK_GLASS_WRITE warning (`<cmd> --direct` is destructive
 #   in FLAG_ESCALATIONS). A dev-branch target writes to the API with NOT_GOVERNED. Results mask
 #   plaintext # values (`***`); `transformation show` reads the local tree. Every other write/destructive
 #   command there writes to the API and adds a top-level NOT_GOVERNED warning
-#   (commands/_code_first.py, hooked in LeafCommand.invoke; not for --dry-run, job run, flow run).
+#   (commands/_code_first.py, hooked in LeafCommand.invoke; http post/patch/delete included; not
+#   for --dry-run, job run, flow run). A guard rail, not a lock (ADR 0002): outside the tree,
+#   --direct and serve write production. Warning codes: NOT_GOVERNED, BREAK_GLASS_WRITE,
+#   CHANGE_DESCRIPTION_IGNORED, GH_PR_NOT_OPENED, DEV_BRANCH_NOT_LINKED.
 #   Only CLI invocations are governed (D1): `kbagent serve` routes always write to the API and add
 #   no NOT_GOVERNED, whatever the server's working directory (sync/code_first.cli_invocation).
-#   TODO: `sync push` defaults to --activate-schedules in a gitops tree once that flag lands.
+#   `gitops: true` changes no `sync push` default (spec S8): --activate-schedules stays explicit.
 #   Version gate lives in gotchas.md.
-kbagent change start TITLE [--directory DIR] [--with-dev-branch] [--project ALIAS]
-kbagent change status [--directory DIR]
-kbagent change finish [--directory DIR] [--draft] [--no-pr] [--project ALIAS]
-kbagent change abort [--directory DIR] [--dry-run] [--yes]
+kbagent change create TITLE [--directory DIR] [--with-dev-branch] [--project ALIAS] [--dry-run]
+kbagent change detail [--directory DIR]
+kbagent change finish [--directory DIR] [--draft] [--no-pr] [--project ALIAS] [--dry-run]
+kbagent change delete [--directory DIR] [--dry-run] [--yes]
 
 kbagent dev-portal identity add --alias A --username U [--password P | --password-stdin]
                                 [--role-hint vendor|admin] [--vendor V] [--portal-url URL]

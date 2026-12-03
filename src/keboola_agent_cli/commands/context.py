@@ -2431,21 +2431,22 @@ remain branch-aware because modifying a dev branch is the expected intent.
 #### Code-first changes (#1065)
 
   A sync tree whose manifest has "gitops": true (`sync init --gitops`) takes changes through git:
-    change start "<title>"   -> git branch from the base branch (gitBranching.defaultBranch)
+    change create "<title>"   -> git branch from the base branch (gitBranching.defaultBranch)
     flow schedule / flow update / config update / transformation edit
                              -> write the LOCAL files of the change, not Keboola
                                 ("production unchanged; N file(s) changed in change '<title>'")
     change finish            -> encrypt plaintext # values, commit only the sync tree, push, open PR
   Production changes only after the PR is merged and CI runs `sync push`. Never report a governed
   write as applied in Keboola.
-  On the base branch a governed write is USAGE_ERROR naming `kbagent change start`: start a
+  On the base branch a governed write is USAGE_ERROR naming `kbagent change create`: start a
   change, do not reach for --direct. `--direct --reason TEXT` is break-glass (writes to Keboola,
   logged in .keboola/break-glass.log, BREAK_GLASS_WRITE warning): only on the user's explicit ask.
   Every other write inside such a tree still writes to Keboola and adds a NOT_GOVERNED warning:
   tell the user it skipped review. A dev-branch target (--branch, branch use) is not governed.
-  `change start -` reads the title from KBAGENT_CHANGE. `change finish` without gh prints the
+  The config row-* commands are governed too. Governance is a guard rail, not a lock.
+  `change create/finish --dry-run` show the plan. `change finish` without gh prints the
   compare URL (warning, exit 0) and is safe to re-run; it refuses a plaintext # value in any
-  commit of the change (squash first). `change abort` (destructive, --dry-run) discards it.
+  commit of the change (squash first). `change delete` (destructive, --dry-run) discards it.
   Git state refusals are CHANGE_REFUSED (exit 1); a failed git/gh call is GIT_COMMAND_FAILED.
 """,
     "sync": """\

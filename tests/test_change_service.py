@@ -39,7 +39,6 @@ def service(tmp_path: Path, client: MagicMock) -> ChangeService:
 def _no_gh(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test reaches the real gh; tests that need it patch the seam."""
     monkeypatch.setattr(change_module, "_gh_available", lambda: False)
-    monkeypatch.delenv(change_module.ENV_CHANGE_TITLE, raising=False)
 
 
 def _edit_flow(repo: Path, name: str = "Renamed") -> None:
@@ -63,26 +62,21 @@ class TestStart:
         assert change.title == "Run the orders flow hourly"
         assert change.base_commit == base
 
-    def test_dash_title_reads_env_var(
+    def test_dash_title_is_invalid_and_no_env_var_is_read(
         self, service: ChangeService, repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("KBAGENT_CHANGE", "From the environment")
-        result = service.start(repo, "-")
-        assert result["title"] == "From the environment"
-        assert result["branch"] == "from-the-environment"
-
-    def test_explicit_title_wins_over_env_var(
-        self, service: ChangeService, repo: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("KBAGENT_CHANGE", "From the environment")
-        assert service.start(repo, "From the argument")["title"] == "From the argument"
-
-    def test_dash_title_without_env_var_is_invalid(
-        self, service: ChangeService, repo: Path
-    ) -> None:
         with pytest.raises(KeboolaApiError) as exc:
             service.start(repo, "-")
         assert exc.value.error_code == ErrorCode.INVALID_ARGUMENT
+        assert service.start(repo, "From the argument")["title"] == "From the argument"
+
+    def test_dry_run_creates_nothing(self, service: ChangeService, repo: Path) -> None:
+        plan = service.start(repo, "Planned change", dry_run=True)
+        assert plan["status"] == "dry_run"
+        assert plan["branch"] == "planned-change"
+        assert git_change.current_branch(repo) == "main"
+        assert git(repo, "branch", "--list", "planned-change") == ""
 
     def test_invalid_base_branch_name_is_config_error(
         self, service: ChangeService, repo: Path
@@ -156,7 +150,8 @@ class TestStart:
         monkeypatch.setattr(SyncService, "branch_link", _fail)
         result = service.start(repo, "With branch", with_dev_branch=True)
         assert git_change.open_change(repo) is not None
-        assert "sync branch-link" in result["warnings"][0]
+        assert "sync branch-link" in result["warnings"][0]["message"]
+        assert result["warnings"][0]["code"] == "DEV_BRANCH_NOT_LINKED"
 
 
 class TestStatus:
@@ -238,7 +233,26 @@ class TestFinish:
         assert result["pull_request"]["url"] == (
             "https://github.com/acme/data/compare/main...rename-flow?expand=1"
         )
-        assert "gh" in result["warnings"][0]
+        assert "gh" in result["warnings"][0]["message"]
+        assert result["warnings"][0]["code"] == "GH_PR_NOT_OPENED"
+
+    def test_dry_run_prints_the_plan_and_changes_nothing(
+        self, service: ChangeService, repo: Path, client: MagicMock
+    ) -> None:
+        service.start(repo, "Plan")
+        path = repo / FLOW_DIR / "_config.yml"
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data["parameters"] = {"#token": "plain-value"}
+        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        plan = service.finish(repo, dry_run=True)
+        assert plan["status"] == "dry_run"
+        assert plan["files_to_commit"] == [f"{FLOW_DIR}/_config.yml"]
+        assert plan["secrets_to_encrypt_in"] == [f"{FLOW_DIR}/_config.yml"]
+        assert plan["refusals"] == []
+        assert plan["push"] == "origin plan"
+        client.encrypt_values.assert_not_called()
+        assert "plain-value" in path.read_text(encoding="utf-8")
+        assert git(repo, "rev-list", "--count", "main..HEAD") == "0"
 
     def test_nothing_to_finish(self, service: ChangeService, repo: Path) -> None:
         service.start(repo, "Empty")
@@ -342,7 +356,8 @@ class TestFinish:
         result = service.finish(repo)
         assert result["pushed"] is True
         assert result["pull_request"]["status"] == "not_created"
-        assert "compare/main...rename-flow" in result["warnings"][0]
+        assert "compare/main...rename-flow" in result["warnings"][0]["message"]
+        assert result["warnings"][0]["code"] == "GH_PR_NOT_OPENED"
 
     def test_encryption_failure_commits_nothing(
         self, service: ChangeService, repo: Path, client: MagicMock

@@ -417,7 +417,7 @@ def transformation_edit(
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
     emit_result_warnings(formatter, result)
-    if report_code_first(formatter, result):
+    if report_code_first(formatter, result, change_description_given=True):
         return
 
     def _human(console: Console, data: dict[str, Any]) -> None:

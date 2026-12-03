@@ -17,6 +17,7 @@ from rich.markup import escape
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..sync.code_first import (
     BREAK_GLASS_CODE,
+    CHANGE_DESCRIPTION_IGNORED_CODE,
     NOT_GOVERNED_CODE,
     cached_code_first_tree,
     current_dir,
@@ -39,7 +40,15 @@ REASON_CALLBACK = RefuseAtFile("--reason-file").callback
 # commands whose writes are not Keboola project changes (kbagent's own
 # configuration, the sync tree itself, local git).
 GOVERNED_OPERATIONS = frozenset(
-    {"flow.schedule", "flow.update", "config.update", "transformation.edit"}
+    {
+        "flow.schedule",
+        "flow.update",
+        "config.update",
+        "config.row-create",
+        "config.row-update",
+        "config.row-delete",
+        "transformation.edit",
+    }
 )
 _UNGOVERNED_EXEMPT_PREFIXES = (
     "change.",
@@ -48,7 +57,6 @@ _UNGOVERNED_EXEMPT_PREFIXES = (
     "permissions.",
     "agent.",
     "dev-portal.",
-    "http.",
     "encrypt.",
 )
 _UNGOVERNED_EXEMPT = frozenset(
@@ -104,7 +112,9 @@ def direct_reason(
     return reason or ""
 
 
-def report_code_first(formatter: Any, result: dict[str, Any]) -> bool:
+def report_code_first(
+    formatter: Any, result: dict[str, Any], *, change_description_given: bool = False
+) -> bool:
     """Output a governed command's code-first result; ``False`` when the caller renders it.
 
     A break-glass write adds its ``BREAK_GLASS_WRITE`` warning and returns
@@ -132,6 +142,12 @@ def report_code_first(formatter: Any, result: dict[str, Any]) -> bool:
         )
     if result.get("sink") != "local" or result.get("dry_run"):
         return False
+    if change_description_given:
+        formatter.warning(
+            "--change-description is not stored in the local files: the version that "
+            "'sync push' creates after the merge gets push's own description.",
+            code=CHANGE_DESCRIPTION_IGNORED_CODE,
+        )
     if formatter.json_mode:
         formatter.output(result)
         return True
@@ -153,8 +169,8 @@ def _exempt(operation: str) -> bool:
 
 
 def _object_label(params: dict[str, Any]) -> str:
-    """The object a command acts on, from its ``*_id`` / ``*-id`` options."""
-    parts: list[str] = []
+    """The object a command acts on, from its ``*_id`` options (``http``: its PATH)."""
+    parts: list[str] = [str(params["path"])] if isinstance(params.get("path"), str) else []
     for key, value in params.items():
         if not key.endswith("_id") or value in (None, (), []):
             continue

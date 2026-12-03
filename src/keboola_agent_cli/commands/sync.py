@@ -195,7 +195,7 @@ def sync_init(
             )
         if result.get("gitops"):
             formatter.console.print(
-                "  Code-first (gitops): on -- start with 'kbagent change start'"
+                "  Code-first (gitops): on -- start with 'kbagent change create'"
             )
         for f in result["files_created"]:
             formatter.console.print(f"  Created: {f}")
@@ -1033,9 +1033,6 @@ def _render_diff_result(formatter: Any, result: dict[str, Any]) -> None:
     _format_orphaned(formatter, result.get("orphaned", []))
 
 
-# TODO(#1065, code-first): when the manifest has `gitops: true`, `sync push`
-# defaults to --activate-schedules. That flag lands in another slice of #1065;
-# wire the default here once it is on main.
 @sync_app.command("push")
 def sync_push(
     ctx: typer.Context,

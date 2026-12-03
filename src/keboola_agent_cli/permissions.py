@@ -430,10 +430,10 @@ OPERATION_REGISTRY: dict[str, str] = {
     "sync.branch-unlink": "write",
     "sync.branch-status": "read",
     # Code-first changes (#1065): local git only (finish pushes to git, not Keboola).
-    "change.start": "write",
-    "change.status": "read",
+    "change.create": "write",
+    "change.detail": "read",
     "change.finish": "write",
-    "change.abort": "destructive",
+    "change.delete": "destructive",
     # Flow operations
     "flow.list": "read",
     "flow.detail": "read",
@@ -522,6 +522,9 @@ FLAG_ESCALATIONS: dict[str, str] = {
     "flow.update --direct": "destructive",
     "flow.schedule --direct": "destructive",
     "transformation.edit --direct": "destructive",
+    "config.row-create --direct": "destructive",
+    "config.row-update --direct": "destructive",
+    "config.row-delete --direct": "destructive",
 }
 
 # Operations that also need ANOTHER operation's permission, because they do

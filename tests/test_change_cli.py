@@ -26,7 +26,6 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     repo = make_repo(tmp_path)
     monkeypatch.chdir(repo)
     monkeypatch.setattr(change_module, "_gh_available", lambda: False)
-    monkeypatch.delenv(change_module.ENV_CHANGE_TITLE, raising=False)
     return repo
 
 
@@ -42,7 +41,7 @@ def _run(config_dir: Path, *args: str, **kwargs: Any) -> Any:
 
 class TestChangeCommands:
     def test_start_status_finish_abort_json(self, repo: Path, config_dir: Path) -> None:
-        started = _run(config_dir, "--json", "change", "start", "Rename the flow")
+        started = _run(config_dir, "--json", "change", "create", "Rename the flow")
         assert started.exit_code == 0, started.output
         assert json.loads(started.stdout)["data"]["branch"] == "rename-the-flow"
 
@@ -50,7 +49,7 @@ class TestChangeCommands:
             (repo / FLOW_DIR / "_config.yml").read_text("utf-8").replace("My flow", "Renamed"),
             encoding="utf-8",
         )
-        status = json.loads(_run(config_dir, "--json", "change", "status").stdout)["data"]
+        status = json.loads(_run(config_dir, "--json", "change", "detail").stdout)["data"]
         assert status["open"] is True
         assert status["files_changed"] == [f"{FLOW_DIR}/_config.yml"]
 
@@ -58,20 +57,20 @@ class TestChangeCommands:
         assert finished.exit_code == 0, finished.output
         assert json.loads(finished.stdout)["data"]["committed"] is True
 
-        aborted = _run(config_dir, "--json", "change", "abort")
+        aborted = _run(config_dir, "--json", "change", "delete")
         assert aborted.exit_code == 0, aborted.output
         assert git(repo, "branch", "--show-current") == "main"
 
     def test_abort_without_terminal_needs_yes(self, repo: Path, config_dir: Path) -> None:
         start_change(repo)
-        result = _run(config_dir, "change", "abort", input="y\n")
+        result = _run(config_dir, "change", "delete", input="y\n")
         assert result.exit_code == 2
         assert "CONFIRMATION_REQUIRED" in result.output
         assert git(repo, "branch", "--show-current") == "my-change"
 
     def test_abort_dry_run_changes_nothing(self, repo: Path, config_dir: Path) -> None:
         start_change(repo)
-        result = _run(config_dir, "--json", "change", "abort", "--dry-run")
+        result = _run(config_dir, "--json", "change", "delete", "--dry-run")
         assert result.exit_code == 0, result.output
         assert json.loads(result.stdout)["data"]["status"] == "dry_run"
         assert git(repo, "branch", "--show-current") == "my-change"
@@ -86,13 +85,13 @@ class TestChangeCommands:
             raise typer.Exit(code=6)
 
         with patch("keboola_agent_cli.commands.change.check_cli_operation", side_effect=deny):
-            result = _run(config_dir, "change", "start", "X", "--with-dev-branch")
+            result = _run(config_dir, "change", "create", "X", "--with-dev-branch")
         assert result.exit_code == 6
         assert git(repo, "branch", "--show-current") == "main"
 
     def test_start_refused_inside_change_exits_1(self, repo: Path, config_dir: Path) -> None:
         start_change(repo)
-        result = _run(config_dir, "--json", "change", "start", "Again")
+        result = _run(config_dir, "--json", "change", "create", "Again")
         assert result.exit_code == 1
         assert json.loads(result.stdout)["error"]["code"] == "CHANGE_REFUSED"
 
@@ -100,7 +99,7 @@ class TestChangeCommands:
         self, tmp_path: Path, config_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.chdir(tmp_path)
-        result = _run(config_dir, "--json", "change", "status")
+        result = _run(config_dir, "--json", "change", "detail")
         assert result.exit_code == 5
         assert json.loads(result.stdout)["error"]["code"] == "CONFIG_ERROR"
 
@@ -273,8 +272,39 @@ class TestNotGoverned:
         assert not [w for w in warnings if w["code"] == "NOT_GOVERNED"]
 
     def test_read_command_does_not_warn(self, repo: Path, config_dir: Path) -> None:
-        result = _run(config_dir, "--json", "change", "status")
+        result = _run(config_dir, "--json", "change", "detail")
         assert "NOT_GOVERNED" not in result.stdout
+
+
+class TestNewWarnings:
+    def test_http_write_is_not_governed(self, repo: Path, tmp_path: Path) -> None:
+        from keboola_agent_cli.commands._code_first import warn_not_governed
+
+        formatter = MagicMock()
+        warn_not_governed(formatter, None, "http.patch", "write", {"path": "/configs/demo/x/1"})
+        kwargs = formatter.warning.call_args.kwargs
+        assert kwargs["code"] == "NOT_GOVERNED"
+        assert kwargs["object"] == "/configs/demo/x/1"
+
+    def test_change_description_on_a_local_write_warns(self) -> None:
+        from keboola_agent_cli.commands._code_first import report_code_first
+
+        formatter = MagicMock()
+        formatter.json_mode = True
+        result = {"sink": "local", "message": "m", "files_changed": []}
+        assert report_code_first(formatter, result, change_description_given=True)
+        assert formatter.warning.call_args.kwargs["code"] == "CHANGE_DESCRIPTION_IGNORED"
+
+    def test_finish_dry_run_human_plan(self, repo: Path, config_dir: Path) -> None:
+        start_change(repo)
+        (repo / FLOW_DIR / "_config.yml").write_text(
+            (repo / FLOW_DIR / "_config.yml").read_text("utf-8").replace("My flow", "X"),
+            encoding="utf-8",
+        )
+        result = _run(config_dir, "change", "finish", "--dry-run")
+        assert result.exit_code == 0, result.output
+        assert "Dry run" in result.stdout
+        assert git(repo, "rev-list", "--count", "main..HEAD") == "0"
 
 
 class TestNotGovernedRules:
@@ -307,7 +337,7 @@ class TestNotGovernedRules:
 
         for operation in ("config.update", "flow.update", "flow.schedule", "transformation.edit"):
             assert FLAG_ESCALATIONS[f"{operation} --direct"] == "destructive"
-        assert OPERATION_REGISTRY["change.abort"] == "destructive"
+        assert OPERATION_REGISTRY["change.delete"] == "destructive"
 
     def test_dev_branch_write_reports_not_governed(self) -> None:
         from keboola_agent_cli.commands._code_first import report_code_first

@@ -15464,7 +15464,7 @@ class TestE2EMergeRequestLifecycle:
 @skip_without_credentials
 @pytest.mark.e2e
 class TestE2ECodeFirstChange:
-    """`sync init --gitops`, `change start/status/finish/abort` and the governed refusal.
+    """`sync init --gitops`, `change create/status/finish/abort` and the governed refusal.
 
     Nothing is written to Keboola: the change is pushed to a local bare
     `origin`, `finish` runs with --no-pr, and the governed `config update`
@@ -15513,9 +15513,9 @@ class TestE2ECodeFirstChange:
         assert refused.exit_code == 2
         assert _json(refused)["error"]["code"] == "USAGE_ERROR"
 
-        _step(3, "change start / status")
-        started = self._run_ok("change", "start", f"{RUN_ID} e2e change")
-        assert self._run_ok("change", "status")["open"] is True
+        _step(3, "change create / status")
+        started = self._run_ok("change", "create", f"{RUN_ID} e2e change")
+        assert self._run_ok("change", "detail")["open"] is True
         note = self.repo / "main" / "e2e-note" / "_config.yml"
         note.parent.mkdir(parents=True)
         note.write_text("version: 2\nname: note\n", encoding="utf-8")
@@ -15526,7 +15526,7 @@ class TestE2ECodeFirstChange:
         assert self._run_ok("change", "finish", "--no-pr")["committed"] is False
         assert _git(self.repo, "ls-remote", "origin", started["branch"])
 
-        _step(5, "change abort")
-        aborted = self._run_ok("change", "abort", "--yes")
+        _step(5, "change delete")
+        aborted = self._run_ok("change", "delete", "--yes")
         assert aborted["remote_branch_kept"] is True
         assert _git(self.repo, "branch", "--show-current") == "main"
