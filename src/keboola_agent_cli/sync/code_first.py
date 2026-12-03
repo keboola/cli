@@ -61,16 +61,34 @@ _TREE_CACHE: ContextVar[dict[str, CodeFirstTree | None] | None] = ContextVar(
 )
 
 
+# The registered alias of the code-first tree's project, when the command runs
+# inside such a tree: the default project of the command (#1065, W20).
+_TREE_ALIAS: ContextVar[str | None] = ContextVar("kbagent_code_first_alias", default=None)
+
+
 @contextlib.contextmanager
 def cli_invocation() -> Iterator[None]:
     """Mark the code inside as one CLI command run, which code-first mode governs."""
     token = _CLI_INVOCATION.set(True)
     cache_token = _TREE_CACHE.set({})
+    alias_token = _TREE_ALIAS.set(None)
     try:
         yield
     finally:
+        _TREE_ALIAS.reset(alias_token)
         _TREE_CACHE.reset(cache_token)
         _CLI_INVOCATION.reset(token)
+
+
+def set_tree_alias(alias: str | None) -> None:
+    """Make *alias* (the code-first tree's project) the default project of this CLI command."""
+    if is_cli_invocation():
+        _TREE_ALIAS.set(alias)
+
+
+def tree_alias() -> str | None:
+    """The default project the code-first tree gave this CLI command, or ``None``."""
+    return _TREE_ALIAS.get() if is_cli_invocation() else None
 
 
 def is_cli_invocation() -> bool:

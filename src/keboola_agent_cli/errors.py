@@ -63,6 +63,8 @@ class ErrorCode(StrEnum):
 
     # Configuration
     CONFIG_ERROR = "CONFIG_ERROR"
+    # A command run inside a code-first sync tree named another project (#1065).
+    PROJECT_MISMATCH = "PROJECT_MISMATCH"
     NOT_INITIALIZED = "NOT_INITIALIZED"
     INIT_ERROR = "INIT_ERROR"
     # A client-side pre-flight found the project lacks a required feature
@@ -314,6 +316,19 @@ class FeatureNotEnabledError(ConfigError):
         self.error_code = ErrorCode.FEATURE_NOT_ENABLED
 
 
+class ProjectMismatchError(ConfigError):
+    """A command run inside a code-first sync tree targets another project (#1065).
+
+    Inside such a tree the tree's project is the default of every command, and
+    a ``--project`` (or ``KBAGENT_PROJECT``) naming another project is refused
+    before the command runs, so a write never lands in the wrong project.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.error_code = ErrorCode.PROJECT_MISMATCH
+
+
 class SyncConflictError(Exception):
     """Raised when ``sync pull --force`` would overwrite locally-modified
     configs whose remote **also** changed since the last pull -- a true 3-way
@@ -484,6 +499,7 @@ ERROR_CODE_TABLE: dict[str, ErrorClass] = {
     ErrorCode.INTERNAL_ERROR: ErrorClass("api", 1),
     # Configuration
     ErrorCode.CONFIG_ERROR: ErrorClass("configuration", 5),
+    ErrorCode.PROJECT_MISMATCH: ErrorClass("configuration", 5),
     ErrorCode.NOT_INITIALIZED: ErrorClass("api", 1),
     ErrorCode.INIT_ERROR: ErrorClass("api", 1),
     ErrorCode.FEATURE_NOT_ENABLED: ErrorClass("configuration", 5),

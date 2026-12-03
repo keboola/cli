@@ -53,7 +53,7 @@ class TestChangeCommands:
         assert status["open"] is True
         assert status["files_changed"] == [f"{FLOW_DIR}/_config.yml"]
 
-        finished = _run(config_dir, "--json", "change", "finish", "--no-pr")
+        finished = _run(config_dir, "--json", "change", "finish", "--no-pr", "--skip-checks")
         assert finished.exit_code == 0, finished.output
         assert json.loads(finished.stdout)["data"]["committed"] is True
 
@@ -301,7 +301,7 @@ class TestNewWarnings:
             (repo / FLOW_DIR / "_config.yml").read_text("utf-8").replace("My flow", "X"),
             encoding="utf-8",
         )
-        result = _run(config_dir, "change", "finish", "--dry-run")
+        result = _run(config_dir, "change", "finish", "--dry-run", "--skip-checks")
         assert result.exit_code == 0, result.output
         assert "Dry run" in result.stdout
         assert git(repo, "rev-list", "--count", "main..HEAD") == "0"

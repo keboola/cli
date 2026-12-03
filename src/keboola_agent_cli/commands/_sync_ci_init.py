@@ -14,7 +14,9 @@ from typing import Any
 import typer
 
 from ..services.sync_ci_service import DEFAULT_ENVIRONMENT, ci_init
-from ._helpers import get_formatter
+from ._helpers import check_cli_operation, get_formatter
+from ._project_ref import PROJECT_HELP
+from ._sync_doctor import finish_doctor, run_doctor
 from ._sync_errors import sync_errors
 
 _STATUS_LABEL = {
@@ -51,6 +53,18 @@ def sync_ci_init(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Show the files that would be written without writing them"
     ),
+    verify: bool = typer.Option(
+        False,
+        "--verify",
+        help="After writing, run 'sync doctor' (GitHub settings, workflows, project) and "
+        "exit 1 when a check fails",
+    ),
+    project: str | None = typer.Option(
+        None,
+        "--project",
+        "-p",
+        help=f"{PROJECT_HELP}; used only by --verify (the token and marker checks)",
+    ),
     no_plan_comment: bool = typer.Option(
         False,
         "--no-plan-comment",
@@ -72,6 +86,7 @@ def sync_ci_init(
     read-only token) and kbagent-drift-reject.yml (a Drift PR closed without
     merging: sync reconcile --from-pr N --yes, then commit back). Only local
     files are written. Existing files with other content need --force.
+    --verify then runs 'sync doctor' on the result.
     """
     formatter = get_formatter(ctx)
     with sync_errors(formatter):
@@ -84,6 +99,15 @@ def sync_ci_init(
             plan_comment=not no_plan_comment,
         ).to_dict()
 
+    if verify and not dry_run:
+        check_cli_operation(ctx, "sync.doctor")
+        report = run_doctor(ctx, formatter, directory, project, environment)
+        result["verify"] = report
+        if not formatter.json_mode:
+            _print_result(formatter, result)
+            formatter.console.print("")
+        finish_doctor(formatter, result if formatter.json_mode else report, report)
+        return
     if formatter.json_mode:
         formatter.output(result)
         return

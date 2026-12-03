@@ -44,6 +44,7 @@ from typer.core import TyperCommand, TyperGroup
 
 from . import telemetry
 from .commands._code_first import warn_not_governed
+from .commands._code_first_project import apply_tree_project
 from .commands._helpers import removed_argument, removed_form
 from .commands._project_ref import ProjectRefGroup, add_project_ref_callbacks, use_active_project
 from .errors import ErrorCode
@@ -196,6 +197,8 @@ class LeafCommand(TyperCommand):
         formatter = root_obj.get("formatter") if isinstance(root_obj, dict) else None
         if formatter is not None:
             formatter.command_category = OPERATION_REGISTRY.get(self.operation, "write")
+            if governed:  # inside a code-first tree its project is the default (#1065)
+                apply_tree_project(ctx, self, formatter, root_obj.get("config_store"))
             use_active_project(ctx, self)
             if governed:  # a write that bypasses the change is visible
                 warn_not_governed(

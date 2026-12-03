@@ -79,6 +79,7 @@ A command that fails with an error code exits with the code's `Exit` value below
 | Code | Exit | Type | Description |
 |---|---|---|---|
 | `CONFIG_ERROR` | 5 | `configuration` | kbagent config problem (e.g. unknown project alias) |
+| `PROJECT_MISMATCH` | 5 | `configuration` | A command run inside a code-first sync tree names another project (`--project` or `KBAGENT_PROJECT`), or no registered project is the tree's project |
 | `NOT_INITIALIZED` | 1 | `api` | `.keboola/manifest.json` not found; run `sync init` first |
 | `INIT_ERROR` | 1 | `api` | Error during `sync init` auto-init path |
 | `FEATURE_NOT_ENABLED` | 5 | `configuration` | A client-side pre-flight found the project lacks a required feature flag (e.g. `branches-merge-requests` for `merge-request` writes); the server would answer an opaque 403/404 |

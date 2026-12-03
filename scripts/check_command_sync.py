@@ -74,14 +74,16 @@ def _walk(
 ) -> tuple[list[CommandPath], list[CommandPath]]:
     """Walk the Click command tree; return (leaf_paths, group_paths).
 
-    Hidden commands and groups (e.g. the `sl` alias) are skipped together with
-    their entire subtree -- they are not part of the documented surface.
+    Hidden groups (e.g. the `sl` alias) are skipped together with their entire
+    subtree -- they are not part of the documented surface. A hidden leaf
+    command (a CI-only step such as `sync reconcile`) is kept: it still has a
+    permission key and is documented in CLAUDE.md, context.py and the reference.
     """
     leaves: list[CommandPath] = []
     groups: list[CommandPath] = []
     for name in group.list_commands(ctx):
         cmd = group.get_command(ctx, name)
-        if cmd is None or getattr(cmd, "hidden", False):
+        if cmd is None or (getattr(cmd, "hidden", False) and _is_group(cmd)):
             continue
         path = (*prefix, name)
         if _is_group(cmd):

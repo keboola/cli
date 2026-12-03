@@ -146,6 +146,12 @@ def sync_init(
         "--gitops",
         help="Code-first mode: writes go through 'kbagent change' (implies --git-branching).",
     ),
+    ci: bool = typer.Option(
+        False,
+        "--ci",
+        help="With --gitops: then pull, write the GitHub workflows (sync ci-init) and run "
+        "sync doctor",
+    ),
 ) -> None:
     """Initialize a sync working directory for a Keboola project.
 
@@ -171,11 +177,15 @@ def sync_init(
     Use --gitops for code-first mode: the governed write commands then write
     this tree inside a 'kbagent change', and Keboola gets the change through
     a reviewed pull request and 'sync push'. With --adopt-existing it turns
-    gitops (and git-branching) on in an existing manifest.
+    gitops (and git-branching) on in an existing manifest. --gitops --ci
+    then also pulls, writes the GitHub workflows and runs 'sync doctor'.
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "sync_service")
     project_root = directory.resolve()
+    if ci and not gitops:
+        formatter.error(message="--ci goes with --gitops.", error_code=ErrorCode.USAGE_ERROR)
+        raise typer.Exit(code=2)
 
     try:
         result = service.init_sync(
@@ -197,6 +207,11 @@ def sync_init(
         emit_api_error(formatter, exc)
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
+    if ci:
+        from ._sync_init_ci import run_init_ci
+
+        run_init_ci(ctx, formatter, result, project_root)
+        return
     if formatter.json_mode:
         formatter.output(result)
     else:
@@ -1248,3 +1263,9 @@ _register_report_command(sync_app)
 from ._sync_drift import register as _register_drift_commands  # noqa: E402
 
 _register_drift_commands(sync_app)
+
+
+# `sync doctor` (#1065) lives in its own module (this file is near the commands hard ceiling).
+from ._sync_doctor import register as _register_doctor_command  # noqa: E402
+
+_register_doctor_command(sync_app)

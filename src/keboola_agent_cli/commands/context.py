@@ -2448,6 +2448,18 @@ remain branch-aware because modifying a dev branch is the expected intent.
   compare URL (warning, exit 0) and is safe to re-run; it refuses a plaintext # value in any
   commit of the change (squash first). `change delete` (destructive, --dry-run) discards it.
   Git state refusals are CHANGE_REFUSED (exit 1); a failed git/gh call is GIT_COMMAND_FAILED.
+  (since vNEXT) `change finish` first runs `sync validate --changed` and `sync plan`: a validate
+  error refuses it (fix the files; --skip-checks only on the user's ask), the plan goes into the PR
+  body; --return-to-base checks out the base branch afterwards (else it prints the git command).
+  `change detail` shows last_checks, pull_request (state, checks), overlapping_drift_prs (merge
+  them first), the apply receipt after the merge and next_step: read next_step to say what to do.
+  Inside a code-first tree its project is the default --project of every command; a --project or
+  KBAGENT_PROJECT naming another project is PROJECT_MISMATCH (exit 5): run that command outside
+  the tree.
+  Coverage (state it, never say "enforced"): governed = configurations changed through a
+  reviewed change; detected after the fact = configurations changed outside git (Drift PR
+  within an hour); not covered = table data, jobs, tokens, triggers and notifications
+  (snapshots only), writes through kbagent serve or other tokens until the next drift run.
 """,
     "sync": """\
 #### Project Sync
@@ -2539,6 +2551,22 @@ remain branch-aware because modifying a dev branch is the expected intent.
     user to set secrets KBC_TOKEN + KBC_TOKEN_READONLY, variable KBC_STORAGE_API_URL, the
     environment's required reviewers, and to let github-actions[bot] push to the base
     branch (or set secret KBAGENT_PUSH_TOKEN).
+
+  sync doctor (since vNEXT, #1065)
+    Read-only readiness check of a code-first repository; each check pass|warn|fail|skip with
+    `fix` (the exact command): code_first, git_repository, github (gh), secrets KBC_TOKEN +
+    KBC_TOKEN_READONLY (names only), push_token KBAGENT_PUSH_TOKEN (recommended default: a GitHub
+    App or fine-grained token), variable KBC_STORAGE_API_URL, environment (required reviewers),
+    actions_pull_requests, branch_protection (can github-actions[bot] push), workflows (equal to
+    sync ci-init output), kbagent_version, project (token = manifest project), project_marker
+    (KBC.kbagent.codeFirst). Exit 1 when a check fails. Run it after setup and when a workflow
+    fails; relay each fix to the user (secrets and settings are theirs to set).
+    `sync ci-init --verify` runs it after writing; `sync init --gitops --ci` = init + pull +
+    ci-init + doctor.
+
+  CI-only (hidden from `kbagent sync --help`, still runnable): `sync reconcile` (the
+  kbagent-drift-reject.yml workflow) and `sync drift-merge`. See "sync drift / sync reconcile /
+  sync drift-merge" below.
 
   sync status
     Show local changes since last pull (SHA256-based). LOCAL check only --

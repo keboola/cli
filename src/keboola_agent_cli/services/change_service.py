@@ -42,10 +42,13 @@ from ..sync.code_first import (
 )
 from ..sync.config_format import dump_config_yaml
 from ..sync.dir_lock import REFUSE, sync_dir_lock
+from . import _change_status as change_status
 from ._encryption import collect_secrets, encrypt_secrets_in_config
 from .base import BaseService
 
 REMOTE = "origin"
+# `change finish --return-to-base` could not check out the base branch.
+RETURN_TO_BASE_FAILED_CODE = "RETURN_TO_BASE_FAILED"
 
 _GITHUB_REMOTE = re.compile(r"github\.com[:/](?P<repo>[^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 
@@ -229,6 +232,7 @@ class ChangeService(BaseService):
             "base_branch": ctx.base_branch,
         }
         if change is None:
+            result["next_step"] = 'Create a change: kbagent change create "<title>"'
             return result
         change = self._require_change(ctx)
         files = git_change.changed_since(ctx.repo, change.base_commit, ctx.pathspecs)
@@ -237,7 +241,26 @@ class ChangeService(BaseService):
             base_commit=change.base_commit,
             files_changed=files,
             configs_changed=self._changed_configs(ctx, files),
+            last_checks=change_status.last_checks(ctx.repo, change.branch),
         )
+        if _gh_available():
+            result.update(
+                change_status.github_status(ctx, change, result["configs_changed"], _run_gh)
+            )
+        else:
+            result.update(
+                pull_request=None,
+                overlapping_drift_prs=[],
+                receipt=None,
+                warnings=[
+                    {
+                        "code": change_status.GH_STATUS_CODE,
+                        "message": "gh (GitHub CLI) is not installed: the pull request, its "
+                        "checks and open Drift PRs were not read.",
+                    }
+                ],
+            )
+        result["next_step"] = change_status.next_step(result)
         return result
 
     # ---- finish ----------------------------------------------------------
@@ -250,19 +273,41 @@ class ChangeService(BaseService):
         no_pr: bool = False,
         alias: str | None = None,
         dry_run: bool = False,
+        checks: dict[str, Any] | None = None,
+        plan_markdown: str | None = None,
+        return_to_base: bool = False,
     ) -> dict[str, Any]:
         """Encrypt, commit the sync tree, push and open (or reuse) the pull request.
 
         ``dry_run`` returns the plan (files to commit, files whose secrets
         would be encrypted, what would be refused, the push and the pull
         request) and changes nothing.
+
+        ``checks`` is the result of the local ``sync validate --changed`` (and
+        ``sync plan``) the command ran first: it is recorded for ``change
+        detail``, and an error in it refuses the finish (``CHANGE_REFUSED``).
+        ``plan_markdown`` goes into the body of a new pull request.
+        ``return_to_base`` checks out the base branch after a pull request
+        was opened or found (or with ``no_pr``).
         """
         ctx = self._context(directory)
         repo = ctx.repo
         change = self._require_change(ctx)
         self._refuse_dirty_outside(ctx)
+        failed = int(((checks or {}).get("validate") or {}).get("failed") or 0)
         if dry_run:
-            return self._finish_plan(ctx, change, no_pr)
+            plan = self._finish_plan(ctx, change, no_pr)
+            plan["checks"] = checks
+            if failed:
+                plan["refusals"].append(_checks_refusal(failed))
+            return plan
+        if checks is not None:
+            change_status.record_checks(repo, change.branch, checks)
+        if failed:
+            raise git_change.refused(
+                _checks_refusal(failed),
+                errors=((checks or {}).get("validate") or {}).get("errors", [])[:20],
+            )
         with sync_dir_lock(ctx.tree.root, outside=REFUSE):
             files = git_change.changed_since(repo, change.base_commit, ctx.pathspecs)
             encrypted = self._encrypt_changed(ctx, files, alias)
@@ -301,11 +346,46 @@ class ChangeService(BaseService):
             "pull_request": None,
             "warnings": [],
         }
+        result["checks"] = checks
         if not no_pr:
             result["pull_request"] = self._pull_request(
-                ctx, change, configs, draft, remote_url.stdout.strip(), result["warnings"]
+                ctx,
+                change,
+                configs,
+                draft,
+                remote_url.stdout.strip(),
+                result["warnings"],
+                plan_markdown,
             )
+        submitted = no_pr or (result["pull_request"] or {}).get("status") in ("created", "exists")
+        result["returned_to_base"] = False
+        if return_to_base and submitted:
+            self._return_to_base(ctx, result)
         return result
+
+    def check_can_finish(self, directory: Path) -> None:
+        """Raise what ``finish`` would refuse first (no tree, no open change, dirty files).
+
+        The command calls it before the local checks, so a refused finish does
+        not run ``sync validate`` and ``sync plan`` first.
+        """
+        ctx = self._context(directory)
+        self._require_change(ctx)
+        self._refuse_dirty_outside(ctx)
+
+    def _return_to_base(self, ctx: ChangeContext, result: dict[str, Any]) -> None:
+        """Check out the base branch; a failure is a warning (the change is submitted)."""
+        done = git_change.run(ctx.repo, "checkout", ctx.base_branch, check=False)
+        if done.returncode == 0:
+            result["returned_to_base"] = True
+            return
+        result["warnings"].append(
+            {
+                "code": RETURN_TO_BASE_FAILED_CODE,
+                "message": f"The change is submitted, but 'git checkout {ctx.base_branch}' "
+                f"failed: {(done.stderr or done.stdout).strip()[:300]}",
+            }
+        )
 
     def _pull_request(
         self,
@@ -315,6 +395,7 @@ class ChangeService(BaseService):
         draft: bool,
         remote_url: str,
         warnings: list[dict[str, str]],
+        plan_markdown: str | None = None,
     ) -> dict[str, Any]:
         """Reuse the open pull request of the branch, or create one; without ``gh`` a compare URL.
 
@@ -333,7 +414,7 @@ class ChangeService(BaseService):
             )
             return {"status": "not_created", "url": url, "number": None}
         try:
-            return self._gh_pull_request(ctx, change, configs, draft)
+            return self._gh_pull_request(ctx, change, configs, draft, plan_markdown)
         except (KeboolaApiError, ValueError, KeyError, IndexError, TypeError) as exc:
             message = getattr(exc, "message", None) or str(exc)
             warnings.append(
@@ -351,6 +432,7 @@ class ChangeService(BaseService):
         change: git_change.OpenChange,
         configs: list[dict[str, Any]],
         draft: bool,
+        plan_markdown: str | None = None,
     ) -> dict[str, Any]:
         listed = _run_gh(
             ctx.repo, "pr", "list", "--head", change.branch, "--state", "open",
@@ -361,7 +443,7 @@ class ChangeService(BaseService):
             return {"status": "exists", "url": existing[0]["url"], "number": existing[0]["number"]}
         args = [
             "pr", "create", "--base", ctx.base_branch, "--head", change.branch,
-            "--title", change.title, "--body", _pr_body(change.title, configs),
+            "--title", change.title, "--body", _pr_body(change.title, configs, plan_markdown),
         ]  # fmt: skip
         if draft:
             args.append("--draft")
@@ -738,7 +820,14 @@ def secret_paths(data: Any, prefix: str = "") -> list[str]:
     return sorted(found)
 
 
-def _pr_body(title: str, configs: list[dict[str, Any]]) -> str:
+def _checks_refusal(failed: int) -> str:
+    return (
+        f"sync validate --changed found errors in {failed} config(s); fix them (run "
+        "'kbagent sync validate --changed' to see them), or pass --skip-checks."
+    )
+
+
+def _pr_body(title: str, configs: list[dict[str, Any]], plan_markdown: str | None = None) -> str:
     lines = [f"Change: {title}", "", "Configurations changed:"]
     for cfg in configs:
         ident = f"{cfg.get('component_id') or '?'}/{cfg.get('config_id') or 'new'}"
@@ -747,4 +836,7 @@ def _pr_body(title: str, configs: list[dict[str, Any]]) -> str:
     if not configs:
         lines.append("- (none: only other files of the sync tree)")
     lines += ["", "Applied to Keboola by `kbagent sync push` after the merge."]
+    plan = change_status.plan_for_body(plan_markdown)
+    if plan:
+        lines += ["", plan]
     return "\n".join(lines)

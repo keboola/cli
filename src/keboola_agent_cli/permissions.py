@@ -435,6 +435,8 @@ OPERATION_REGISTRY: dict[str, str] = {
     "sync.branch-unlink": "write",
     "sync.branch-status": "read",
     "sync.report": "read",
+    # Reads git, GitHub (gh) and the project; writes nothing (#1065).
+    "sync.doctor": "read",
     # Code-first changes (#1065): local git only (finish pushes to git, not Keboola).
     "change.create": "write",
     "change.detail": "read",

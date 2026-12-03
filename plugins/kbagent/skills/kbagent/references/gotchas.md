@@ -8228,3 +8228,37 @@ request and revision history; the result shape is the same; `serve`'s
 - `gh` missing or signed out, or an `origin` that is not a GitHub repository, is `GH_UNAVAILABLE`
   (exit 5); the message says which. Without `--open-pr`, `sync drift` only
   warns and does not join open PRs.
+
+## Code-first: `sync doctor`, the tree's project, `change finish` checks
+
+*(since vNEXT)* (#1065)
+
+- **Inside a code-first tree the tree's project is the default `--project`** of every command
+  (`project_source` `code_first_tree`), ahead of `project use`. A `--project` or
+  `KBAGENT_PROJECT` naming another project is `PROJECT_MISMATCH` (exit 5) BEFORE the command
+  runs, also for reads: run a command for another project from outside the tree. With no
+  registered project that is the tree's project, an omitted `--project` is `PROJECT_MISMATCH`
+  too (register it with `project add`). A project registered without a project ID (the headless
+  `__env__` project in CI) is never refused.
+- `sync doctor` reads secret NAMES only (`gh secret list`, organization secrets, the Environment's
+  secrets for `KBC_TOKEN`); it never sees a value. Listing secrets, Environments and branch
+  protection needs admin access to the repository: without it the check is `warn` ("cannot
+  read"), not `pass`. Branch protection is read from classic protection AND rulesets; a rule that
+  requires pull requests, status checks or signed commits stops `github-actions[bot]` from pushing
+  the state commit, so without `KBAGENT_PUSH_TOKEN` that is `fail`.
+- `sync doctor`'s `workflows` check renders `sync ci-init` for the version and Environment the
+  files pin and compares; a hand-edited workflow is `warn`, never rewritten. `kbagent_version`
+  fails below 1.5.0 (the first release with code-first mode).
+- A missing project marker (`KBC.kbagent.codeFirst`) is only `warn`: the marker is a guard rail
+  for writes outside the tree, not security.
+- `change finish` refuses on a `sync validate --changed` error BEFORE it commits or pushes
+  (`CHANGE_REFUSED`); fix the files rather than reaching for `--skip-checks`. Without a project
+  the validation runs offline and the plan is skipped (`PLAN_NOT_AVAILABLE`); CI still posts it.
+  The plan goes into the body of a NEW pull request only; an existing PR keeps its body.
+- `change detail` reads GitHub through `gh` when it is installed; a failed read is a
+  `GH_STATUS_UNAVAILABLE` warning and the local part is still shown. The apply receipt is read from
+  the local `origin/<base>` ref without a fetch: fetch first after a merge.
+- `sync reconcile` and `sync drift-merge` are hidden from `kbagent sync --help` (CI-only) but work as
+  before.
+- Coverage: say "auditable by convention", never "enforced". Table data, jobs, tokens, table
+  triggers and notifications are not reviewed (snapshots only show them).

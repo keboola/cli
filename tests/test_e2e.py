@@ -5274,6 +5274,24 @@ class TestE2ESyncWorkflow:
         assert result.exit_code == 1
         assert json.loads(result.output)["error"]["code"] == "ALREADY_EXISTS"
 
+    def test_sync_doctor(self) -> None:
+        """sync doctor (#1065): readiness of a code-first repo; this one has no GitHub origin."""
+        directory = str(self.project_dir)
+        _step(1, "sync init --gitops")
+        self._run_ok("sync", "init", "--project", self.alias, "--directory", directory, "--gitops")
+
+        _step(2, "sync doctor: token and marker read, workflows and GitHub missing")
+        result = self._run("sync", "doctor", "--project", self.alias, "--directory", directory)
+        assert result.exit_code == 1, result.output
+        data = json.loads(result.output)["data"]
+        checks = {c["check"]: c for c in data["checks"]}
+        assert checks["code_first"]["status"] == "pass"
+        assert checks["project"]["status"] == "pass", checks["project"]
+        assert checks["project_marker"]["status"] in ("pass", "warn")
+        assert checks["git_repository"]["status"] == "fail"
+        assert checks["workflows"]["status"] == "fail"
+        assert data["summary"]["failed"] >= 2
+
     def test_sync_workflow(self) -> None:
         """Full sync lifecycle: init, pull, status, diff, push --dry-run."""
 

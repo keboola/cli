@@ -164,7 +164,9 @@ def register(app: typer.Typer) -> None:
             render=render,
         )
 
-    @app.command("reconcile")
+    # CI-only (#1065, W20): the drift-reject workflow runs it. Hidden from the
+    # default help; `kbagent context sync` documents it under "CI".
+    @app.command("reconcile", hidden=True)
     def sync_reconcile(
         ctx: typer.Context,
         project: str | None = typer.Option(None, "--project", "-p", help=PROJECT_HELP),
@@ -243,7 +245,8 @@ def register(app: typer.Typer) -> None:
             render=lambda: _print_reconcile(formatter, result),
         )
 
-    @app.command("drift-merge")
+    # CI-only like `reconcile` (hidden; documented in `kbagent context sync`).
+    @app.command("drift-merge", hidden=True)
     def sync_drift_merge(
         ctx: typer.Context,
         pr: list[int] = typer.Option(

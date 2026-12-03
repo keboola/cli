@@ -551,6 +551,7 @@
       "sync ci-init": "terminal-only: writes workflow files into the caller's local git repository",
       "sync clone": "terminal-only: works on a local directory tree of the caller",
       "sync diff": "terminal-only: works on a local directory tree of the caller",
+      "sync doctor": "terminal-only: checks the caller's local git repository and its GitHub settings",
       "sync drift": "terminal-only: works on a local directory tree of the caller",
       "sync drift-merge": "terminal-only: works on a local directory tree of the caller",
       "sync init": "terminal-only: works on a local directory tree of the caller",

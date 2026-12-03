@@ -318,6 +318,15 @@ class TestGitSections:
         assert "| Eve \\| Ops | 1 |" in text
         assert "- #14 Fix a \\| b \\`x\\` (#14)" in text
 
+    def test_coverage_line_heads_the_report(self, repo: Path, tmp_path: Path) -> None:
+        # W19: the coverage matrix in one line, "auditable by convention", never "enforced".
+        report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+        assert "auditable by convention" in report["coverage"]
+        text = render_markdown(report)
+        header = text.split("## Activity", 1)[0]
+        assert report["coverage"] in header
+        assert "not enforced" in header
+
     def test_description_file_counts_as_description(self, repo: Path, tmp_path: Path) -> None:
         (repo / TREE / FLOW_A / "_description.md").write_text("Owner: data team\n")
         report = _service(_store(tmp_path), _client()).build_report(_options(repo))

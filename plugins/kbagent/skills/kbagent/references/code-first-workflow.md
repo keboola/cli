@@ -9,6 +9,21 @@ Changes made outside git (Keboola UI) come back as Drift PRs
 (branches `kbagent-drift/...`, commits starting `drift:`, label `kbagent-drift`). An emergency
 write that skips the PR is a break-glass write, recorded in `.keboola/break-glass.log`.
 
+## Coverage: what code-first mode covers
+
+*(since vNEXT)* Code-first mode makes changes **auditable by convention**; it does not enforce
+them (a guard rail, not a lock). State the coverage when you describe the mode; `sync report`
+prints it as its header line and `sync doctor` under its checks.
+
+| Class | What | How |
+|---|---|---|
+| Governed (reviewed before production) | component configurations and their rows (flows, schedules, transformations, extractors, writers) changed through a `kbagent change` in the code-first tree | pull request review, then the apply workflow (`sync push`) after the Environment approval |
+| Detected after the fact | configurations changed in Keboola outside git: the UI, the API, another token, `kbagent serve`, a write outside the tree, a break-glass `--direct` write | `sync drift` opens a Drift PR within an hour (hourly drift workflow); snapshots show trigger, notification and token changes as a diff |
+| Not covered | table data, jobs and their runs, Storage buckets and tables, tokens, table triggers and notification subscriptions (read-only snapshots only), any write through `kbagent serve` or another token before the next drift run | their own commands and the Keboola audit log |
+
+The project marker (branch metadata `KBC.kbagent.codeFirst`, when set) makes kbagent flag or
+refuse writes from outside the tree too; it is a guard rail as well, not security.
+
 ## What git does not govern
 
 `sync push` applies component configurations (and their rows) only. Some
@@ -285,6 +300,29 @@ kbagent change finish                                  # encrypt secrets, commit
   commit, file and key path, never the value. Squash with `git reset --soft <base>`
   and run `change finish` again.
 
+### Checks before the pull request, and following it
+
+*(since vNEXT)*
+
+- `change finish` first runs `sync validate --changed` (offline when no project resolves) and
+  `sync plan` on the tree. A validate error refuses the finish with `CHANGE_REFUSED` before
+  anything is committed; fix the files (`sync validate --changed` lists them). `--skip-checks`
+  skips both (CI still runs them). A plan that cannot be computed is a `PLAN_NOT_AVAILABLE`
+  warning. The plan Markdown goes into the body of a NEW pull request; the result has `checks`
+  (`validate`: `configs`, `failed`, `warnings`, `offline`, `summary`, `errors`; `plan`:
+  `summary`, `changes`, `errors`).
+- `change finish --return-to-base` checks out the base branch once the pull request is opened or
+  found (or with `--no-pr`): `returned_to_base`. A failed checkout is a `RETURN_TO_BASE_FAILED`
+  warning; the change is submitted either way.
+- `change detail --json` keys: `open`, `directory`, `branch`, `base_branch`, `title`,
+  `base_commit`, `files_changed`, `configs_changed`, `last_checks` (what the last `change finish`
+  checked, with `checked_at` and `head`), `pull_request` (`number`, `url`, `state`
+  OPEN/MERGED/CLOSED, `draft`, `checks` passing/failing/pending/none, `checks_count`; `null`
+  before `change finish`), `overlapping_drift_prs` (`number`, `url`, `configs`: merge them first),
+  `receipt` (after the merge: `path`, `source_commit`, `status`, `state_persisted`, `configs`,
+  `errors` of the apply receipt on `origin/<base>` that names the PR; read without a fetch),
+  `next_step` (one line) and `warnings` (`GH_STATUS_UNAVAILABLE` when `gh` is missing or fails).
+
 ### Rules an agent must know
 
 - **On the base branch (or a detached HEAD, or any branch not created by
@@ -403,6 +441,8 @@ What `--open-pr` does:
 Accept or reject:
 
 - **Merge** a Drift PR to accept the change. The tree then matches production for those configs.
+- `sync reconcile` and `sync drift-merge` are CI steps *(since vNEXT: hidden from `kbagent sync
+  --help`, still runnable)*.
 - **Close** it without a merge to reject. `sync reconcile --from-pr N` (the reject workflow runs it
   in the production environment) writes the base branch version, read from a fresh
   `origin/<base>` (never the working tree), back over production. It takes only a Drift PR closed
@@ -447,6 +487,10 @@ folder; started elsewhere, they work on another folder or none.
 
 ### 1. Set up (once per repository)
 
+*(since vNEXT)* Shortcut: `sync init --project ALIAS --directory DIR --gitops --ci` runs steps 1
+and 2 (init, pull, `sync ci-init`) and then `sync doctor`, which lists what step 3 still needs,
+each with the command that fixes it. A failed step stops the run and names the steps done.
+
 1. `sync init --project ALIAS --directory DIR --gitops` -- the manifest gets `"gitops": true`, the
    code-first switch. Then `sync pull --project ALIAS --directory DIR` and commit the tree to the
    base branch (`gitBranching.defaultBranch`, default `main`).
@@ -458,7 +502,14 @@ folder; started elsewhere, they work on another folder or none.
    (without one of them the Drift PRs are refused). Let `github-actions[bot]` push to the base
    branch, or use `KBAGENT_PUSH_TOKEN`.
 
-Success: `sync status --directory DIR` prints "No local changes detected."
+Success: `sync status --directory DIR` prints "No local changes detected.", and
+`sync doctor --directory DIR` *(since vNEXT)* has no `FAIL` line.
+
+**Recommended default for the push identity: `KBAGENT_PUSH_TOKEN`** (a GitHub App installation
+token or a fine-grained personal access token with contents and pull-request write on the
+repository, allowed to bypass the base branch rules). With it the state commit passes branch
+protection, the Drift PRs open without the Actions setting, and their checks run without a manual
+approval. `github.token` plus the Actions setting works but needs both workarounds.
 
 ### 2. Change something (the loop)
 
@@ -472,6 +523,7 @@ Work on the base branch checkout, up to date (`git checkout main && git pull`).
 | Check | `sync validate --project ALIAS --changed` | "Success: N config(s) validated", possibly followed by ", N warning(s)" or ", N check(s) not run (see skipped_checks)"; warnings and skipped checks do not fail it |
 | Preview | `sync plan --project ALIAS` | the creates/updates the merge will apply, each with its risk |
 | Submit | `change finish` | `committed and pushed on BRANCH` and `Opened: <PR URL>` |
+| Follow | `change detail` | the PR state, its checks, Drift PRs on the same configs, the next step |
 
 Then: `kbagent-check.yml` posts the plan on the PR; a reviewer merges; `kbagent-apply.yml` (after
 the environment approval) pushes to Keboola and commits back new IDs with `[skip ci]`. Verify
@@ -492,7 +544,9 @@ rule working, not an error to work around.
 
 ### 4. Rules from the live run
 
-- **Always pass `--project ALIAS`** (except `sync status`, `change *`, `sync ci-init`).
+- **Inside the tree `--project` may be left out** *(since vNEXT)*: the tree's project is the
+  default of every command. Passing it is still fine; a `--project` (or `KBAGENT_PROJECT`) naming
+  ANOTHER project is `PROJECT_MISMATCH` (exit 5) -- run that command outside the tree.
 - **`sync status` is local only**: it never contacts Keboola; use `sync plan` / `sync diff` for
   the remote.
 - **Run a "UI-like" WRITE (one meant to change Keboola directly, like a colleague in the UI)
@@ -505,10 +559,40 @@ rule working, not an error to work around.
   objects.** A change started from a tree that lacks a config the Drift PR adds can create a
   second copy instead of updating the existing one.
 - **After `change finish`, return to the base branch** (`git checkout main && git pull`); it
-  leaves you on the change branch.
+  leaves you on the change branch unless you pass `--return-to-base` *(since vNEXT)*.
 - **Deletions run only through `kbagent-apply-deletions.yml`** (by hand, approved in the
   environment). The apply on merge never deletes; it lists the held-back deletions in its job
   summary.
+
+## Readiness: `kbagent sync doctor`
+
+*(since vNEXT)* Read-only. Run it after the setup, after `sync ci-init` (or `sync ci-init
+--verify`), and whenever a workflow fails for a reason that is not the change itself.
+
+```bash
+kbagent sync doctor --directory DIR [--project ALIAS] [--environment keboola-production]
+```
+
+| Check | `fail` / `warn` when | Fix it prints |
+|---|---|---|
+| `code_first` | the manifest has no `gitops: true` | `sync init --adopt-existing --gitops` |
+| `git_repository` | no git repository, or `origin` is not on GitHub | add a GitHub `origin` remote |
+| `github` | (`skip`) `gh` missing or cannot read the repository | `gh auth login` |
+| `secrets` | `KBC_TOKEN` or `KBC_TOKEN_READONLY` missing (repository, organization or, for `KBC_TOKEN`, the Environment) | `gh secret set NAME -R OWNER/REPO` |
+| `push_token` | (`warn`) `KBAGENT_PUSH_TOKEN` not set -- the recommended default | `gh secret set KBAGENT_PUSH_TOKEN ...` |
+| `variable` | `KBC_STORAGE_API_URL` missing or another stack than the manifest | `gh variable set ...` |
+| `environment` | the Environment is missing or has no required reviewers | `gh api -X PUT .../environments/NAME` + reviewers |
+| `actions_pull_requests` | "Allow GitHub Actions to create and approve pull requests" off and no push token | `gh api -X PUT .../actions/permissions/workflow ...` |
+| `branch_protection` | `warn`: base branch unprotected; `fail`: rules stop `github-actions[bot]` pushing the state commit and no push token | protect the branch / set the push token |
+| `workflows` | a file missing (`fail`) or not equal to what `sync ci-init` writes for its pinned version (`warn`) | `sync ci-init ... --force` |
+| `kbagent_version` | pinned below 1.5.0 (`fail`) or older than the running kbagent (`warn`) | `sync ci-init --kbagent-version X --force` |
+| `project` | the token's project is not the manifest's project | register the right project |
+| `project_marker` | (`warn`) no `KBC.kbagent.codeFirst` marker, or it names another repository or directory | `sync init --adopt-existing --gitops` |
+
+It reads secret names only, never values. Without admin access to the repository the GitHub checks
+are `warn` ("cannot read"). Without `gh` or a registered project those checks are `skip`. Exit 1
+when any check is `fail`; `--json` gives `checks[]` (`check`, `status`, `message`, `fix`),
+`summary` (`total`, `passed`, `warnings`, `failed`, `skipped`) and `ok`.
 
 ## CI: `kbagent sync ci-init`
 
@@ -542,7 +626,8 @@ back what the push rewrote (new IDs, ciphertext, manifest): only the files that
 changed under the sync directory during the push, plus its `.keboola/`, never
 the rest of the repository. The commit carries `[skip ci]`.
 
-Set up in the GitHub repository before the first run (the command prints these):
+Set up in the GitHub repository before the first run (the command prints these; `--verify`
+*(since vNEXT)* runs `sync doctor` right after writing and exits 1 when a check fails):
 
 - secret `KBC_TOKEN`: a Storage API token of the project, used only by the two apply workflows;
 - secret `KBC_TOKEN_READONLY`: a READ-ONLY Storage token of the same project, used by the PR check and the drift run;

@@ -10,6 +10,7 @@ import typer
 from rich.markup import escape
 
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
+from ._change_checks import run_change_checks
 from ._helpers import (
     _confirm_or_abort,
     check_cli_operation,
@@ -128,10 +129,20 @@ def change_detail(
     ctx: typer.Context,
     directory: Path = typer.Option(Path("."), "--directory", "-d", help=DIRECTORY_HELP),
 ) -> None:
-    """Show the open change: title, branch, base and the files changed under the sync tree."""
+    """Show the open change: its files, last checks, pull request, Drift PRs and next step.
+
+    Local: title, branch, base and the files changed under the sync tree, and
+    the result of the checks the last 'change finish' ran. Through gh (when
+    installed; a failure is a warning): the pull request with its state and
+    checks, open Drift PRs that hold a configuration of the change, and
+    after the merge the apply receipt that names the pull request. Ends with
+    the next step.
+    """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "change_service")
     result = _call(formatter, service.detail, directory)
+    if not formatter.json_mode:
+        _warn(formatter, result)
     if formatter.json_mode:
         formatter.output(result)
         return
@@ -151,6 +162,7 @@ def change_detail(
     formatter.console.print(f"  {len(files)} file(s) changed under the sync tree:")
     for path in files:
         formatter.console.print(f"    {escape(path)}")
+    _print_status(formatter, result)
 
 
 @change_app.command("finish")
@@ -171,18 +183,37 @@ def change_finish(
         "--dry-run",
         help="Show what would be encrypted, committed, pushed and opened; change nothing.",
     ),
+    skip_checks: bool = typer.Option(
+        False,
+        "--skip-checks",
+        help="Do not run sync validate --changed and sync plan first (CI still runs them).",
+    ),
+    return_to_base: bool = typer.Option(
+        False,
+        "--return-to-base",
+        help="After the pull request is opened (or found), check out the base branch.",
+    ),
 ) -> None:
-    """Finish the change: encrypt secrets, commit the sync tree, push, open the PR.
+    """Finish the change: check, encrypt secrets, commit the sync tree, push, open the PR.
 
-    Every plaintext '#' value in a changed _config.yml is encrypted first and
-    written back, so plaintext is never committed. Only files under the sync
-    tree are committed (refused when other files are uncommitted). The pull
-    request goes to the base branch through 'gh'; without gh the command
-    prints the compare URL. Safe to re-run: an existing commit, pushed branch
-    or open pull request is reused.
+    First runs 'sync validate --changed' and 'sync plan' on the tree: a
+    validate error refuses the finish (--skip-checks skips both), and the
+    plan goes into the body of the new pull request. Every plaintext '#'
+    value in a changed _config.yml is encrypted first and written back, so
+    plaintext is never committed. Only files under the sync tree are
+    committed (refused when other files are uncommitted). The pull request
+    goes to the base branch through 'gh'; without gh the command prints the
+    compare URL. Safe to re-run: an existing commit, pushed branch or open
+    pull request is reused. --return-to-base then checks out the base branch.
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "change_service")
+    checks, plan = None, None
+    if not skip_checks:
+        _call(formatter, service.check_can_finish, directory)
+        check_cli_operation(ctx, "sync.validate")
+        check_cli_operation(ctx, "sync.plan")
+        checks, plan = run_change_checks(ctx, formatter, directory, project)
     result = _call(
         formatter,
         service.finish,
@@ -191,7 +222,12 @@ def change_finish(
         no_pr=no_pr,
         alias=project,
         dry_run=dry_run,
+        checks=checks,
+        plan_markdown=plan,
+        return_to_base=return_to_base,
     )
+    for warning in (checks or {}).get("warnings", []):
+        result.setdefault("warnings", []).append(warning)
     _warn(formatter, result)
     if formatter.json_mode:
         formatter.output(result)
@@ -205,10 +241,30 @@ def change_finish(
         formatter.console.print(
             f"  Encrypted secrets in {len(result['secrets_encrypted_in'])} file(s)."
         )
+    _print_checks(formatter, result.get("checks"))
     pr = result.get("pull_request")
     if pr and pr.get("url"):
         label = {"created": "Opened", "exists": "Already open"}.get(pr["status"], "Open")
         formatter.console.print(f"  {label}: {escape(pr['url'])}")
+    if result.get("returned_to_base"):
+        formatter.console.print(f"  Back on {escape(result['base_branch'])}.")
+    else:
+        formatter.console.print(
+            f"  Next: git checkout {result['base_branch']} && git pull "
+            "(or pass --return-to-base next time).",
+            markup=False,
+        )
+
+
+def _print_checks(formatter: Any, checks: dict[str, Any] | None) -> None:
+    if not checks:
+        formatter.console.print("  Checks: skipped (--skip-checks).")
+        return
+    validate = checks["validate"]
+    where = " (offline)" if validate.get("offline") else ""
+    formatter.console.print(f"  Validate{where}: {escape(validate['summary'])}")
+    if checks.get("plan"):
+        formatter.console.print(f"  Plan: {escape(checks['plan']['summary'])}")
 
 
 @change_app.command("delete")
@@ -278,5 +334,41 @@ def _print_finish_plan(formatter: Any, plan: dict[str, Any]) -> None:
     if plan["refusals"]:
         for refusal in plan["refusals"]:
             formatter.console.print(f"  Would refuse: {escape(refusal)}")
+    _print_checks(formatter, plan.get("checks"))
     formatter.console.print(f"  Push: {escape(plan['push'])}")
     formatter.console.print(f"  Pull request: {escape(plan['pull_request'])}")
+
+
+def _print_status(formatter: Any, result: dict[str, Any]) -> None:
+    """Human view of what `change detail` read besides the files."""
+    console = formatter.console
+    checks = result.get("last_checks")
+    if checks:
+        validate = checks.get("validate") or {}
+        console.print(
+            f"  Last checks ({escape(str(checks.get('checked_at')))}): "
+            f"{escape(str(validate.get('summary', 'validate not run')))}"
+        )
+        if (checks.get("plan") or {}).get("summary"):
+            console.print(f"    Plan: {escape(checks['plan']['summary'])}")
+    else:
+        console.print("  Last checks: none ('change finish' runs them).")
+    pr = result.get("pull_request")
+    if pr:
+        console.print(
+            f"  Pull request #{pr.get('number')}: {escape(str(pr.get('state')))}"
+            f"{' (draft)' if pr.get('draft') else ''}, checks {escape(str(pr.get('checks')))} "
+            f"{escape(str(pr.get('url') or ''))}"
+        )
+    for drift in result.get("overlapping_drift_prs") or []:
+        console.print(
+            f"  Drift PR #{drift['number']} holds {escape(', '.join(drift['configs']))} "
+            f"{escape(str(drift.get('url') or ''))}"
+        )
+    receipt = result.get("receipt")
+    if receipt:
+        console.print(
+            f"  Apply receipt {escape(receipt['path'])}: {receipt['configs']} config(s), "
+            f"{receipt['errors']} error(s), state persisted: {receipt.get('state_persisted')}"
+        )
+    console.print(f"  Next: {escape(result.get('next_step', ''))}")
