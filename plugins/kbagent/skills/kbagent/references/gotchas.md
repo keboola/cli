@@ -8210,6 +8210,10 @@ request and revision history; the result shape is the same; `serve`'s
   version differs from the PR's, a config the PR does not change, a config with a row deleted in
   Keboola (restore it first), and never deletes a config created in Keboola nor restores one deleted
   there. Rows added in Keboola ARE deleted.
+- "No drift" means production matches the tree. Configs that differ but are already in an open
+  Drift PR are listed as "already in open Drift PR #X" (`summary.in_open_prs`). `--open-pr` rebuilds
+  a stale Drift PR (behind `origin/<base>`): in place when only kbagent committed to it, else as a
+  replacement PR.
 - `sync drift`, `drift --open-pr` and `drift-merge` are `read` for permission policies: they change
   git and GitHub, never Keboola (spec S1). Only `reconcile` is `destructive`.
 - `--json` values (`author`, `config_name`, `change_description`) are the raw Keboola text; only

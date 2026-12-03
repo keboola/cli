@@ -109,12 +109,14 @@ class DriftReading:
 
     Attributes:
         changes: One per drift version.
+        in_open_prs: PR number -> drifted configs it already holds at the current version.
         versions: Current production version per drifted config.
         history_ok: False when a version history could not be read.
         git_only: Configs whose newer versions all came from git (not drift).
     """
 
     changes: list[DriftChange] = field(default_factory=list)
+    in_open_prs: dict[int, list[str]] = field(default_factory=dict)
     versions: dict[str, int | None] = field(default_factory=dict)
     history_ok: bool = True
     git_only: list[str] = field(default_factory=list)
@@ -207,7 +209,7 @@ class SyncDriftService(BaseService):
                 open_prs=git.open_prs,
                 history_available=reading.history_ok,
             )
-            if options.open_pr and cascades and git.repo is not None:
+            if options.open_pr and git.repo is not None:
                 outcome = self._publish(options, cascades, reading, git, scope, sync, prod)
         warnings += outcome.warnings
         return {
@@ -227,6 +229,7 @@ class SyncDriftService(BaseService):
                 "cascades": len(cascades),
                 "conflicts": len(found.conflicts),
                 "git_originated": len(reading.git_only),
+                "in_open_prs": {str(n): keys for n, keys in reading.in_open_prs.items()},
             },
         }
 
@@ -342,6 +345,8 @@ class SyncDriftService(BaseService):
                 if block is None or recorded is not None:
                     version = deleted_version(client, ref.component_id, ref.config_id, prod, trash)
                     reading.changes.append(make_change(key, info, version))
+                else:
+                    reading.in_open_prs.setdefault(owner[key].number, []).append(key)
                 continue
             try:
                 history = client.list_config_versions(
@@ -363,7 +368,9 @@ class SyncDriftService(BaseService):
                 reading.git_only.append(key)
                 continue
             if not pick.picked and block is not None:
-                continue  # the open Drift PR already holds this state
+                # The open Drift PR already holds this state.
+                reading.in_open_prs.setdefault(owner[key].number, []).append(key)
+                continue
             for version in pick.picked or history[:1] or [{}]:
                 reading.changes.append(make_change(key, info, version))
         return reading
@@ -398,7 +405,9 @@ class SyncDriftService(BaseService):
         repo = git.repo
         assert repo is not None
         today = self._clock().strftime("%Y-%m-%d")
-        plans = plan_publish(repo.gh, cascades, git.open_prs, scope, today)
+        plans = plan_publish(repo.gh, cascades, git.open_prs, scope, today, repo.base)
+        if not plans:
+            return PublishOutcome()
         if options.dry_run:
             return PublishOutcome(prs=preview(plans, reading.versions, scope))
         with scratch_dir("kbagent-drift-pull-") as scratch:

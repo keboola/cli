@@ -1714,6 +1714,168 @@ class TestLiveE2EFixes:
         assert service.apply_reconcile(plan)["change_description"] == "kbagent sync reconcile"
 
 
+STALE_BRANCH = "kbagent-drift/2026-12-02-5"
+
+
+def _stale_pr(repo: Path, human: bool = False) -> list[dict[str, Any]]:
+    """An open Drift PR whose branch main has moved past (another PR merged since)."""
+    _git(repo, "checkout", "-q", "-b", STALE_BRANCH, "main")
+    target = repo / "kbc" / "main" / TRANSFORM / "_config.yml"
+    data = _read(target)
+    data["parameters"] = {"v": "old-drift"}
+    target.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "drift: 1 change(s) by Bob (12:00-12:00 UTC)")
+    if human:
+        (repo / "kbc" / "HUMAN.md").write_text("note\n", encoding="utf-8")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "fix by hand")
+    _git(repo, "push", "-q", "origin", STALE_BRANCH)
+    _git(repo, "checkout", "-q", "main")
+    (repo / "kbc" / "NOTES.md").write_text("merged elsewhere\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "another PR")
+    _git(repo, "push", "-q", "origin", "main")
+    block = _block({TR: 7}, "2026-12-03T12:00:00Z")
+    return [_open_pr_item(5, block, headRefName=STALE_BRANCH)]
+
+
+class TestStaleDriftPrs:
+    def test_bot_only_branch_is_rebuilt_on_fresh_origin(self, repo: Path, tmp_path: Path) -> None:
+        gh = FakeGh(prs=_stale_pr(repo))
+        result = _drift(repo, tmp_path, gh, open_pr=True)
+        assert result["errors"] == []
+        (item,) = result["prs"]
+        assert item["action"] == "rebuilt" and item["pr"] == 5
+        _git(repo, "fetch", "-q", "origin")
+        _git(repo, "merge-base", "--is-ancestor", "origin/main", f"origin/{STALE_BRANCH}")
+        assert (
+            _git(repo, "rev-list", "--count", f"origin/main..origin/{STALE_BRANCH}").strip() == "1"
+        )
+        tr = _git(repo, "show", f"origin/{STALE_BRANCH}:kbc/main/{TRANSFORM}/_config.yml")
+        assert yaml.safe_load(tr)["parameters"]["v"] == "remote"
+        assert gh.made("pr", "edit") and gh.made("pr", "close") == []
+        block = DriftBlock.parse(gh.bodies[-1])
+        assert block is not None and block.base_versions[TR] == 8
+
+    def test_branch_with_a_human_commit_gets_a_replacement_pr(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        gh = FakeGh(prs=_stale_pr(repo, human=True))
+        result = _drift(repo, tmp_path, gh, open_pr=True)
+        assert result["errors"] == []
+        (item,) = result["prs"]
+        assert item["action"] == "created" and item["replaces"] == 5
+        assert item["branch"] == "kbagent-drift/2026-12-03-1"
+        # The human branch is untouched; the old PR loses its label before it is closed.
+        _git(repo, "fetch", "-q", "origin")
+        assert "fix by hand" in _git(repo, "log", "-1", "--format=%s", f"origin/{STALE_BRANCH}")
+        unlabel = next(i for i, c in enumerate(gh.calls) if "--remove-label" in c)
+        close = next(i for i, c in enumerate(gh.calls) if c[1:3] == ["pr", "close"])
+        assert gh.calls[unlabel][3] == "5" and unlabel < close
+        block = DriftBlock.parse(gh.bodies[-1])
+        assert block is not None and TR in block.configs
+
+    def test_dry_run_names_the_rebuild(self, repo: Path, tmp_path: Path) -> None:
+        gh = FakeGh(prs=_stale_pr(repo))
+        result = _drift(repo, tmp_path, gh, open_pr=True, dry_run=True)
+        assert [p["action"] for p in result["prs"]] == ["would_rebuild"]
+        assert gh.made("pr", "edit") == []
+
+    def test_report_names_configs_already_in_an_open_pr(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        diff = {
+            "changes": [
+                {
+                    "change_type": "remote_modified",
+                    "component_id": "keboola.snowflake-transformation",
+                    "config_id": "r1",
+                    "is_row": True,
+                    "parent_config_id": "301",
+                }
+            ]
+        }
+        prs = [_open_pr_item(5, _block({TR: 8}, "2026-12-03T12:30:00Z"))]
+        service = _service(tmp_path, _client(), FakeSync(diff), FakeGh(prs=prs))
+        result = service.drift(DriftOptions(project_root=repo / "kbc", alias="prod"))
+        assert result["cascades"] == []
+        assert result["summary"]["in_open_prs"] == {"5": [TR]}
+        monkeypatch.setattr(
+            "keboola_agent_cli.cli.SyncDriftService", lambda **_: service, raising=False
+        )
+        out = runner.invoke(
+            app,
+            [
+                "--config-dir",
+                str(service._config_store.config_dir),
+                "sync",
+                "drift",
+                "-p",
+                "prod",
+                "-d",
+                str(repo / "kbc"),
+            ],
+        )
+        assert out.exit_code == 0, out.output
+        assert "1 config(s) already in open Drift PR #5." in out.stdout
+        assert "No drift" not in out.stdout
+
+
+TR_ROW_DIFF = {
+    "changes": [
+        {
+            "change_type": "remote_modified",
+            "component_id": "keboola.snowflake-transformation",
+            "config_id": "r1",
+            "is_row": True,
+            "parent_config_id": "301",
+        }
+    ]
+}
+
+
+def _main_matches_production(repo: Path) -> None:
+    """Another PR brought TR's production state to main (as FakeSync.pull writes it)."""
+    for path in (repo / "kbc" / "main" / TRANSFORM).rglob("_config.yml"):
+        if VARIABLES in path.as_posix():
+            continue
+        data = _read(path)
+        data["parameters"] = {"v": "remote"}
+        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "TR merged elsewhere")
+    _git(repo, "push", "-q", "origin", "main")
+
+
+class TestEmptyStaleDriftPr:
+    def test_stale_pr_with_nothing_left_is_closed(self, repo: Path, tmp_path: Path) -> None:
+        prs = _stale_pr(repo)
+        _main_matches_production(repo)
+        gh = FakeGh(prs=prs)
+        result = _drift(repo, tmp_path, gh, FakeSync(TR_ROW_DIFF), open_pr=True)
+        assert result["errors"] == []
+        (item,) = result["prs"]
+        assert item["action"] == "closed_empty" and item["pr"] == 5
+        unlabel = next(i for i, c in enumerate(gh.calls) if "--remove-label" in c)
+        close = next(i for i, c in enumerate(gh.calls) if c[1:3] == ["pr", "close"])
+        assert unlabel < close
+        comment = gh.calls[close][gh.calls[close].index("--comment") + 1]
+        assert comment.startswith("Nothing left to apply: main already matches production")
+        assert gh.made("pr", "create") == []
+        # The PR branch is not force-pushed: it still holds its old commit.
+        _git(repo, "fetch", "-q", "origin")
+        assert _git(repo, "log", "-1", "--format=%s", f"origin/{STALE_BRANCH}").startswith(
+            "drift: 1 change(s) by Bob"
+        )
+
+    def test_failed_close_is_a_warning(self, repo: Path, tmp_path: Path) -> None:
+        prs = _stale_pr(repo)
+        _main_matches_production(repo)
+        gh = FakeGh(prs=prs, fail_close=True)
+        result = _drift(repo, tmp_path, gh, FakeSync(TR_ROW_DIFF), open_pr=True)
+        assert result["prs"][0]["action"] == "closed_empty"
+        assert "DRIFT_PR_NOT_CLOSED" in {w["code"] for w in result["warnings"]}
+
+
 def test_cascade_dicts_are_json_ready() -> None:
     cascade = Cascade(changes=[_change(EX, _t(10)), _change(TR, _t(10) + timedelta(minutes=5))])
     data = json.loads(json.dumps(cascade.to_dict()))
