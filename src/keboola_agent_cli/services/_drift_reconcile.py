@@ -29,6 +29,7 @@ from ._drift_github import GitHub
 from ._drift_model import (
     DRIFT_COMMIT_PREFIX,
     DRIFT_LABEL,
+    DRIFT_REJECT_LABEL,
     DriftBlock,
     DriftScope,
     merge_blocks,
@@ -305,6 +306,14 @@ def _request(
     data = gh.pr(options.from_pr)
     _closed_unmerged(options.from_pr, data)
     block = drift_pr_block(repo, scope, options.from_pr, data)
+    if DRIFT_REJECT_LABEL not in _labels(data):
+        # D6 = B (#1065 W16): a plain close (duplicate, superseded, abandoned)
+        # changes nothing in production; only an explicit rejection does.
+        raise invalid(
+            f"PR #{options.from_pr} was closed without the label {DRIFT_REJECT_LABEL}: a plain "
+            "close changes nothing in Keboola. Add the label to reject it (the reject "
+            "workflow then reconciles after the environment approval)."
+        )
     outside = [k for k in keys if k not in block.configs]
     if outside:
         raise invalid(

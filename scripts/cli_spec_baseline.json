@@ -553,6 +553,7 @@
       "sync diff": "terminal-only: works on a local directory tree of the caller",
       "sync drift": "terminal-only: works on a local directory tree of the caller",
       "sync drift-merge": "terminal-only: works on a local directory tree of the caller",
+      "sync gitops-status": "terminal-only: compares the project marker with the caller's local directory tree",
       "sync init": "terminal-only: works on a local directory tree of the caller",
       "sync plan": "terminal-only: works on a local directory tree of the caller",
       "sync pull": "terminal-only: works on a local directory tree of the caller",

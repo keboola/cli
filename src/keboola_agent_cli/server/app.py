@@ -39,6 +39,7 @@ from ..permissions import PermissionEngine, apply_firewall_flags
 from ._serve_command_map import SERVE_COMMAND_MAP
 from .agents_store import AgentStore
 from .auth import PUBLIC_PATHS, AuthSettings, install_auth
+from .code_first_guard import warn_code_first_project
 from .dependencies import (
     ServiceRegistry,
     install_permission_engine,
@@ -876,6 +877,8 @@ def create_app(
             Depends(enforce_route_permission),
             Depends(reject_undeclared_dry_run),
             Depends(translate_project_refs("project")),
+            # A write to a code-first project gets NOT_GOVERNED (#1065 W17).
+            Depends(warn_code_first_project),
         ],
         title="kbagent serve",
         description=APP_DESCRIPTION,

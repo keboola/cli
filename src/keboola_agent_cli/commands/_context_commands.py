@@ -1443,9 +1443,13 @@ Sync project configurations with local filesystem
   kbagent sync drift-merge --pr N ... [--directory PATH] [--dry-run]
     Combine Drift PRs into the first one and close the others.
 
+  kbagent sync gitops-status [--project PROJECT] [--directory PATH]
+    Show whether a project is code first: its marker, and whether this tree is
+    the one.
+
   kbagent sync init [--project PROJECT] [--directory PATH] [--git-branching]
       [--adopt-existing] [--with-workspaces/--no-with-workspaces]
-      [--with-snapshots/--no-with-snapshots] [--gitops]
+      [--with-snapshots/--no-with-snapshots] [--gitops/--no-gitops]
     Initialize a sync working directory for a Keboola project.
 
   kbagent sync plan [--project PROJECT] [--directory PATH] [--branch N]

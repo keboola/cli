@@ -5238,6 +5238,30 @@ class TestE2ESyncWorkflow:
         # The temp repo has no GitHub remote, so gh degrades to a warning.
         assert "GH_UNAVAILABLE" in {w["code"] for w in data.get("warnings", [])}
 
+    def test_sync_gitops_marker(self) -> None:
+        """sync init --gitops writes the project marker, --no-gitops removes it (#1065 W17)."""
+        directory = str(self.project_dir)
+        try:
+            _step(1, "sync init --gitops writes the marker")
+            data = self._run_ok(
+                "sync", "init", "--project", self.alias, "--directory", directory, "--gitops"
+            )["data"]
+            assert data["marker"]["status"] in ("written", "replaced", "unchanged"), data
+            status = self._run_ok(
+                "sync", "gitops-status", "--project", self.alias, "--directory", directory
+            )["data"]
+            assert status["code_first"] is True
+            assert status["tree"]["matches_marker"] is True
+        finally:
+            _step(2, "sync init --adopt-existing --no-gitops removes it")
+            data = self._run_ok(
+                "sync", "init", "--project", self.alias, "--directory", directory,
+                "--adopt-existing", "--no-gitops",
+            )["data"]  # fmt: skip
+        assert data["marker"]["status"] == "removed"
+        status = self._run_ok("sync", "gitops-status", "--project", self.alias)["data"]
+        assert status["code_first"] is False
+
     def test_sync_ci_init(self) -> None:
         """sync ci-init writes the code-first workflows into the git repo (#1065)."""
         _step(1, "sync init")

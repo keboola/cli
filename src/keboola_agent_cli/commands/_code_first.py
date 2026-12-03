@@ -15,6 +15,7 @@ from typing import Any
 from rich.markup import escape
 
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
+from ..services.code_first_marker import MARKER_UNKNOWN_CODE
 from ..sync.code_first import (
     BREAK_GLASS_CODE,
     CHANGE_DESCRIPTION_IGNORED_CODE,
@@ -124,21 +125,37 @@ def report_code_first(
     """
     ungoverned = result.get("not_governed")
     if ungoverned:
+        where = (
+            f"{escape(ungoverned['directory'])} is a code-first tree"
+            if ungoverned.get("directory")
+            else f"the project is code first ({escape(str(ungoverned.get('repo')))})"
+        )
         formatter.warning(
             f"Wrote to dev branch {ungoverned.get('branch_id')} directly: "
-            f"{escape(ungoverned['directory'])} is a code-first tree, and this write is not "
-            "reviewed in a pull request.",
+            f"{where}, and this write is not reviewed in a pull request.",
             code=NOT_GOVERNED_CODE,
-            directory=ungoverned["directory"],
+            directory=ungoverned.get("directory"),
             branch_id=ungoverned.get("branch_id"),
         )
     glass = result.get("break_glass")
     if glass:
+        logged = (
+            f"Logged to {escape(glass['log'])}."
+            if glass.get("log")
+            else "Not logged: no code-first tree here; the change comes back as a Drift PR "
+            f"in {escape(str(glass.get('repo')))}."
+        )
         formatter.warning(
-            f"Wrote to production directly (break-glass): {escape(glass['reason'])}. "
-            f"Logged to {escape(glass['log'])}.",
+            f"Wrote to production directly (break-glass): {escape(glass['reason'])}. {logged}",
             code=BREAK_GLASS_CODE,
-            log=glass["log"],
+            log=glass.get("log"),
+        )
+    unknown = result.get("code_first_marker_unknown")
+    if unknown:
+        formatter.warning(
+            "Could not read the project's code-first marker, so this write went to Keboola "
+            f"without the code-first check: {escape(str(unknown))}",
+            code=MARKER_UNKNOWN_CODE,
         )
     if result.get("sink") != "local" or result.get("dry_run"):
         return False
@@ -160,7 +177,8 @@ def report_code_first(
     return True
 
 
-def _exempt(operation: str) -> bool:
+def is_exempt(operation: str) -> bool:
+    """True for a governed command and for writes that are not Keboola project changes."""
     return (
         operation in GOVERNED_OPERATIONS
         or operation in _UNGOVERNED_EXEMPT
@@ -190,22 +208,31 @@ def warn_not_governed(
     Never raises: a broken config or manifest is left to the command, which
     reports it itself.
     """
-    if category not in ("write", "destructive") or _exempt(operation):
+    if category not in ("write", "destructive") or is_exempt(operation):
         return
     if params.get("dry_run"):
         return  # a preview writes nothing
     cwd = current_dir()
     tree = cached_code_first_tree(cwd) if cwd is not None else None
-    if tree is None:
-        return
     alias = params.get("project")
+    project = None
     if isinstance(alias, str) and alias and config_store is not None:
         try:
             project = config_store.load().projects.get(alias)
         except ConfigError:
             return
-        if project is not None and tree_matches_project(tree, project) is False:
-            return
+    # A write into a second project (`config clone --target-project`) is checked
+    # against that project's marker too, from any folder (#1065 W17).
+    target_alias = params.get("target_project")
+    if isinstance(target_alias, str) and target_alias and target_alias != alias:
+        target_project = _registered(config_store, target_alias)
+        _warn_marked_project(
+            formatter, config_store, operation, params, target_alias, target_project
+        )
+    if tree is None or (project is not None and tree_matches_project(tree, project) is False):
+        # Outside the project's code-first tree: the project marker (#1065 W17).
+        _warn_marked_project(formatter, config_store, operation, params, alias, project)
+        return
     command = operation.replace(".", " ")
     target = _object_label(params)
     formatter.warning(
@@ -216,4 +243,51 @@ def warn_not_governed(
         operation=operation,
         object=target or None,
         directory=str(tree.root),
+    )
+
+
+def _registered(config_store: Any, alias: str) -> Any:
+    try:
+        return config_store.load().projects.get(alias) if config_store is not None else None
+    except ConfigError:
+        return None
+
+
+def _warn_marked_project(
+    formatter: Any,
+    config_store: Any,
+    operation: str,
+    params: dict[str, Any],
+    alias: Any,
+    project: Any,
+) -> None:
+    """``NOT_GOVERNED`` for a write to a project whose code-first marker is set.
+
+    One marker read per process (cached); a failed read adds nothing, so it
+    never blocks the write or slows it beyond one bounded attempt. A command
+    without a resolved project (no ``--project`` option, or a fan-out) is not
+    checked: ``LeafCommand`` fills ``--project`` from the active project before
+    this runs, so every single-project command has one.
+    """
+    if project is None or config_store is None:
+        return
+    from ..services.base import make_client_factory
+    from ..services.code_first_marker import read_marker
+
+    marker = read_marker(project, make_client_factory(config_store)).marker
+    if marker is None:
+        return
+    command = operation.replace(".", " ")
+    target = _object_label(params)
+    formatter.warning(
+        f"'kbagent {escape(command)}'{' on ' + escape(target) if target else ''} writes "
+        f"to Keboola directly: project '{escape(str(alias))}' is code "
+        f"first ({escape(marker.where())}), and this write is not reviewed in a pull request.",
+        code=NOT_GOVERNED_CODE,
+        operation=operation,
+        object=target or None,
+        directory=None,
+        project=alias,
+        repo=marker.repo,
+        sync_dir=marker.sync_dir,
     )
