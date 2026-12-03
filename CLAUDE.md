@@ -1351,8 +1351,8 @@ kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME]
 # sync doctor (#1065 W18, read, filesystem-local + gh, no serve route): PASS/WARN/FAIL/SKIP per check with
 #   the exact fix command: code_first (gitops), git_repository (origin on GitHub), github (gh can read
 #   the repo), secrets KBC_TOKEN (repo, org or Environment) + KBC_TOKEN_READONLY (names only:
-#   gh secret list + actions/organization-secrets), push_token KBAGENT_PUSH_TOKEN (WARN when missing,
-#   the recommended default), variable KBC_STORAGE_API_URL (matches apiHost), environment (exists,
+#   gh secret list + actions/organization-secrets; a user-owned repository has none, read from
+#   .owner.type once), push_token KBAGENT_PUSH_TOKEN (WARN when missing, the recommended default), variable KBC_STORAGE_API_URL (matches apiHost), environment (exists,
 #   required reviewers), actions_pull_requests (can_approve_pull_request_reviews or push token),
 #   branch_protection (classic + rulesets; FAIL when github-actions[bot] cannot push the state commit
 #   and no push token), workflows (present, equal to sync ci-init output for the pinned version and
@@ -1390,8 +1390,10 @@ kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME]
 #   <!-- kbagent-reject-preview -->: config, version now, version the PR was built from, action); job
 #   `apply` (needs preview, in the environment) runs sync reconcile --from-pr N --yes with KBC_TOKEN,
 #   then commits back. A failed preview (a refused config) stops it. preview: job permissions
-#   contents read + pull-requests write, checkout persist-credentials false, only the status in the
-#   log. No workflow-level concurrency (GitHub admits a run into a group before job if: filters, so
+#   contents read + pull-requests write, checkout persist-credentials false (reconcile then reads
+#   the origin/<base> the checkout wrote, warning BASE_NOT_FETCHED, when it cannot fetch); the log
+#   gets status, error code + message, warnings and refused configs (one line each, <=300 chars),
+#   the PR comment the error code only. No workflow-level concurrency (GitHub admits a run into a group before job if: filters, so
 #   a group shared with apply let any PR event replace a waiting apply); the apply job has a
 #   job-level group per PR, kbagent-reject-<project>-<PR>, and relies on If-Match / the version guard
 #   beside a running apply. KBC_TOKEN belongs in the environment's secrets (required reviewers,
@@ -1665,7 +1667,8 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   REST {project}, every ?project=, body project / target_project, form project, else the active one. Reads never read it; SDK / direct service calls are not checked.
 #   `gitops: true` changes no `sync push` default (spec S8): --activate-schedules stays explicit.
 #   In a gitops tree the sync commands resolve a `change create` branch with no dev-branch link to
-#   production (sync/code_first.is_change_branch); other unlinked git branches stay refused.
+#   production (sync/code_first.is_change_branch); other unlinked git branches stay refused, except
+#   by sync plan / sync validate, which treat every unlinked branch of a gitops tree as production.
 #   A governed target the tree does not track is NOT_FOUND (merge the Drift PR / sync pull);
 #   `flow schedule` reads production once and refuses (CHANGE_REFUSED) an untracked schedule.
 #   Version gate lives in gotchas.md.
