@@ -407,6 +407,8 @@ class TestSyncInitGitops:
         assert str(owners) in result["files_created"]
         # All comments: a valid, empty owners file until someone fills it in.
         assert yaml.safe_load(owners.read_text("utf-8")) is None
+        # #1065 E2E D1: the caller is told the new file has to reach git.
+        assert "Commit OWNERS.yml" in result["next_step"]
 
     def test_adopt_gitops_keeps_an_existing_owners_file(
         self, tmp_path: Path, config_dir: Path
@@ -415,4 +417,5 @@ class TestSyncInitGitops:
         (root / "OWNERS.yml").write_text("version: 1\nrules: []\n", encoding="utf-8")
         result = self._service(config_dir).init_sync("demo", root, adopt_existing=True, gitops=True)
         assert result["files_created"] == []
+        assert "next_step" not in result
         assert (root / "OWNERS.yml").read_text("utf-8") == "version: 1\nrules: []\n"
