@@ -463,6 +463,12 @@ Set up in the GitHub repository before the first run (the command prints these):
   or fine-grained token that may push (the checkout then uses it). The drift run also opens
   its PRs with it: PRs opened with `github.token` start no workflow, so without it the Drift
   PRs get no `kbagent-check.yml`.
+- Drift PRs: GitHub refuses a pull request opened with `github.token` unless **Settings >
+  Actions > General > Workflow permissions > "Allow GitHub Actions to create and approve pull
+  requests"** is on, and it is OFF by default. Turn it on, or set `KBAGENT_PUSH_TOKEN` (which also
+  runs `kbagent-check.yml` on the Drift PRs). Without either, the drift run pushes the
+  `kbagent-drift/...` branch and then fails; its last step prints an error naming the setting
+  and the secret.
 
 The workflows run kbagent headless (`KBAGENT_PROJECT_FROM_ENV=1`, `--project __env__`); a token is
 never written to a file or echoed.

@@ -37,6 +37,7 @@ from pydantic import ValidationError
 from .. import __version__
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..sync.ci_templates import (
+    ACTIONS_PR_SETTING,
     DELETIONS_WORKFLOW_NAME,
     PUSH_TOKEN_SECRET,
     READONLY_TOKEN_SECRET,
@@ -291,5 +292,6 @@ def ci_init(
             "variable_value": _stack_url(manifest.project.api_host),
             "environment": environment,
             "deletions_workflow": DELETIONS_WORKFLOW_NAME,
+            "actions_pr_setting": ACTIONS_PR_SETTING,
         },
     )
