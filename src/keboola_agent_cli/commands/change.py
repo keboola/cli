@@ -241,6 +241,7 @@ def change_finish(
         formatter.console.print(
             f"  Encrypted secrets in {len(result['secrets_encrypted_in'])} file(s)."
         )
+    _print_codeowners(formatter, result.get("codeowners"))
     _print_checks(formatter, result.get("checks"))
     pr = result.get("pull_request")
     if pr and pr.get("url"):
@@ -328,6 +329,17 @@ def change_delete(
         )
 
 
+def _print_codeowners(formatter: Any, codeowners: dict[str, Any] | None) -> None:
+    """The CODEOWNERS file `change finish` regenerates from OWNERS.yml (or would)."""
+    if not codeowners or codeowners["status"] == "unchanged":
+        return
+    verb = "Would regenerate" if codeowners["status"] == "would_change" else "Regenerated"
+    formatter.console.print(
+        f"  {verb} {escape(codeowners['codeowners_path'])} from OWNERS.yml "
+        f"({codeowners['rules']} rule(s)); it is part of the commit."
+    )
+
+
 def _print_finish_plan(formatter: Any, plan: dict[str, Any]) -> None:
     """Human output of `change finish --dry-run`."""
     formatter.console.print(
@@ -340,6 +352,7 @@ def _print_finish_plan(formatter: Any, plan: dict[str, Any]) -> None:
         formatter.console.print(
             f"  Encrypt plaintext secrets in {len(plan['secrets_to_encrypt_in'])} file(s) first"
         )
+    _print_codeowners(formatter, plan.get("codeowners"))
     if plan["refusals"]:
         for refusal in plan["refusals"]:
             formatter.console.print(f"  Would refuse: {escape(refusal)}")

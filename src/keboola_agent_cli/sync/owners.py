@@ -430,7 +430,11 @@ def render_block(
             # Kept even when nothing matches yet: it owns the configs added later.
             lines.append(f"{_escape(base + rule.path)}{suffix}")
             continue
-        lines.extend(f"{_escape(base + c.path)}/{suffix}" for c in matched)
+        # Sorted, never in listing order: new folders come from a filesystem walk, whose
+        # order differs between machines, and the CI check compares exact text. Lines
+        # of one rule share its owners, so their order means nothing (rule order does).
+        paths = sorted({c.path for c in matched})
+        lines.extend(f"{_escape(base + path)}/{suffix}" for path in paths)
     if owners.meta_owners:
         lines.append("# The ownership files and the kbagent workflows (meta_owners).")
         meta = " ".join(owners.meta_owners)

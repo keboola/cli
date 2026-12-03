@@ -2437,7 +2437,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
                                 ("production unchanged; N file(s) changed in change '<title>'")
     change finish            -> encrypt plaintext # values, commit only the sync tree, push, open PR
                                 (the sync tree = .keboola/, the branch folders, OWNERS.yml and
-                                the repository's CODEOWNERS file; since vNEXT)
+                                the repository's CODEOWNERS file, which finish regenerates
+                                from OWNERS.yml; since vNEXT)
   Production changes only after the PR is merged and CI runs `sync push`. Never report a governed
   write as applied in Keboola.
   On the base branch a governed write is USAGE_ERROR naming `kbagent change create`: create a

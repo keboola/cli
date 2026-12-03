@@ -733,3 +733,28 @@ class TestDevinReview:
         repo = _git_repo(tmp_path / "repo")
         with pytest.raises(KeboolaApiError):
             write_text_safely(repo, tmp_path / "elsewhere" / "CODEOWNERS", "x\n")
+
+
+class TestDeterministicBlock:
+    """#1083 Devin: the block must not depend on the order the tree is listed in."""
+
+    def test_two_listing_orders_render_the_same_text(self) -> None:
+        from keboola_agent_cli.sync.owners import TreeConfigRef, render_block
+
+        owners = parse_owners(OWNERS, FILE)
+        configs = [
+            TreeConfigRef("keboola.flow", "other/keboola.flow/zeta"),
+            TreeConfigRef("keboola.flow", "other/keboola.flow/alpha"),
+            TreeConfigRef("keboola.snowflake-transformation", TRANSFORM),
+            TreeConfigRef("keboola.flow", "other/keboola.flow/mid"),
+            TreeConfigRef("keboola.ex-db", EXTRACTOR),
+        ]
+        first = render_block(owners, configs, "kbc/main", "kbc").lines
+        second = render_block(owners, list(reversed(configs)), "kbc/main", "kbc").lines
+        assert first == second
+        flows = [line for line in first if "keboola.flow/" in line]
+        assert flows == sorted(flows)
+        # Rule order (last match wins) is kept: the flow rule's lines come last.
+        rules = [line for line in first if line.startswith("/kbc/main/")]
+        assert rules[0].startswith("/kbc/main/extractor")
+        assert rules[-1].startswith("/kbc/main/other/keboola.flow/zeta/")
