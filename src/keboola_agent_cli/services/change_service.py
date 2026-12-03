@@ -45,10 +45,16 @@ from ..sync.code_first import (
 )
 from ..sync.config_format import dump_config_yaml
 from ..sync.dir_lock import REFUSE, sync_dir_lock
+from ..sync.owners import OWNERS_FILENAME
 from . import _change_status as change_status
 from ._encryption import collect_secrets, encrypt_secrets_in_config
 from ._gh_labels import CHANGE_LABEL, apply_labels, areas, label_update
-from ._sync_owners import ownership_pathspecs, ownership_warning
+from ._sync_owners import (
+    generate_codeowners,
+    local_tree_configs,
+    ownership_pathspecs,
+    ownership_warning,
+)
 from .base import BaseService
 
 REMOTE = "origin"
@@ -353,6 +359,8 @@ class ChangeService(BaseService):
                 codes=((checks or {}).get("validate") or {}).get("codes", []),
             )
         with sync_dir_lock(ctx.tree.root, outside=REFUSE):
+            # Before the file list: a regenerated CODEOWNERS is committed with the change.
+            codeowners = self._sync_codeowners(ctx, dry_run=False)
             files = git_change.changed_since(repo, change.base_commit, ctx.pathspecs)
             encrypted = self._encrypt_changed(ctx, files, alias)
             git_change.run(repo, "add", "-A", "--", *ctx.live_pathspecs())
@@ -389,6 +397,7 @@ class ChangeService(BaseService):
             "secrets_encrypted_in": encrypted,
             "pull_request": None,
             "warnings": [],
+            "codeowners": codeowners,
         }
         ownership = ctx.ownership_files_changed(change.base_commit)
         if ownership:
@@ -570,6 +579,17 @@ class ChangeService(BaseService):
     ) -> dict[str, Any]:
         """What `change finish` would do, read-only (``--dry-run``)."""
         files = git_change.changed_since(ctx.repo, change.base_commit, ctx.pathspecs)
+        codeowners = self._sync_codeowners(ctx, dry_run=True)
+        regenerated = (
+            [codeowners["codeowners_path"]]
+            if codeowners and (codeowners["status"] == "would_change")
+            else []
+        )
+        files = sorted({*files, *regenerated})
+        warnings: list[dict[str, Any]] = []
+        ownership = sorted({*ctx.ownership_files_changed(change.base_commit), *regenerated})
+        if ownership:
+            warnings.append(ownership_warning(ownership))
         to_encrypt: list[str] = []
         refusals: list[str] = []
         for rel in files:
@@ -603,7 +623,42 @@ class ChangeService(BaseService):
             "refusals": refusals,
             "push": f"{REMOTE} {change.branch}",
             "pull_request": pull_request,
-            "warnings": [],
+            "codeowners": codeowners,
+            "warnings": warnings,
+        }
+
+    def _sync_codeowners(self, ctx: ChangeContext, *, dry_run: bool) -> dict[str, Any] | None:
+        """Regenerate the CODEOWNERS block from ``OWNERS.yml`` (``generate-codeowners``).
+
+        The check workflow fails a PR whose CODEOWNERS is out of date, and a
+        new configuration a ``component`` rule matches changes the block
+        (#1065 live retest N1). ``None`` without an ``OWNERS.yml``. A failure
+        refuses the finish (``CHANGE_REFUSED``) before anything is committed.
+        """
+        if not (ctx.tree.root / OWNERS_FILENAME).is_file():
+            return None
+        from .sync_service import SyncService
+
+        sync = SyncService(config_store=self._config_store, client_factory=self._client_factory)
+        manifest = ctx.tree.manifest
+        try:
+            result = generate_codeowners(
+                ctx.tree.root,
+                manifest,
+                local_tree_configs(sync, manifest, ctx.tree.root),
+                dry_run=dry_run,
+            )
+        except KeboolaApiError as exc:
+            raise git_change.refused(
+                f"CODEOWNERS could not be regenerated from {OWNERS_FILENAME}: {exc.message} "
+                "Fix it and run 'kbagent change finish' again (the pull request's "
+                "CODEOWNERS check would fail otherwise). Nothing was committed.",
+                cause_code=str(exc.error_code),
+            ) from None
+        return {
+            "status": result["status"],
+            "codeowners_path": result["codeowners_path"],
+            "rules": result["rules"],
         }
 
     def _refuse_plaintext_history(self, ctx: ChangeContext, change: git_change.OpenChange) -> None:

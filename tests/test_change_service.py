@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import MagicMock
 
 import pytest
@@ -637,3 +637,84 @@ class TestFinishLabels:
         assert result["pull_request"]["status"] == "created"
         assert result["pull_request"]["labels"] == []
         assert [w["code"] for w in result["warnings"]] == ["GH_LABELS_NOT_SET"]
+
+
+class TestFinishCodeowners:
+    """#1065 live retest N1: `change finish` keeps CODEOWNERS in step with OWNERS.yml."""
+
+    OWNERS: ClassVar[dict[str, Any]] = {
+        "version": 1,
+        "teams": {"platform": {"github": ["@acme/platform"]}},
+        "rules": [{"component": "keboola.flow", "team": "platform"}],
+    }
+
+    def _owned_repo(self, service: ChangeService, repo: Path) -> None:
+        from keboola_agent_cli.services._sync_owners import generate_codeowners, local_tree_configs
+        from keboola_agent_cli.services.sync_service import SyncService
+        from keboola_agent_cli.sync.manifest import load_manifest
+
+        (repo / "OWNERS.yml").write_text(yaml.safe_dump(self.OWNERS), encoding="utf-8")
+        manifest = load_manifest(repo)
+        sync = SyncService(config_store=service._config_store)
+        generate_codeowners(repo, manifest, local_tree_configs(sync, manifest, repo))
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "owners")
+
+    def _new_flow(self, repo: Path) -> None:
+        source = (repo / FLOW_DIR / "_config.yml").read_text(encoding="utf-8")
+        new = repo / "main" / "other" / "keboola.flow" / "second"
+        new.mkdir(parents=True)
+        body = source.replace("name: My flow", "name: Second").replace("  config_id: '555'\n", "")
+        (new / "_config.yml").write_text(body, encoding="utf-8")
+
+    def test_a_new_config_a_component_rule_matches_updates_codeowners(
+        self, service: ChangeService, repo: Path
+    ) -> None:
+        self._owned_repo(service, repo)
+        service.create(repo, "Second flow")
+        self._new_flow(repo)
+        result = service.finish(repo, no_pr=True)
+
+        assert result["codeowners"]["status"] == "written"
+        committed = git(repo, "show", "--name-only", "--format=", "HEAD").splitlines()
+        assert ".github/CODEOWNERS" in committed
+        text = (repo / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+        assert "/main/other/keboola.flow/second/" in text
+        codes = [w["code"] for w in result["warnings"]]
+        assert "OWNERSHIP_FILES_CHANGED" in codes
+        assert git(repo, "status", "--porcelain") == ""
+
+    def test_unchanged_codeowners_is_not_reported(self, service: ChangeService, repo: Path) -> None:
+        self._owned_repo(service, repo)
+        service.create(repo, "Rename")
+        _edit_flow(repo)
+        result = service.finish(repo, no_pr=True)
+        assert result["codeowners"]["status"] == "unchanged"
+        assert not [w for w in result["warnings"] if w["code"] == "OWNERSHIP_FILES_CHANGED"]
+
+    def test_dry_run_reports_the_regeneration_and_writes_nothing(
+        self, service: ChangeService, repo: Path
+    ) -> None:
+        self._owned_repo(service, repo)
+        before = (repo / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+        service.create(repo, "Second flow")
+        self._new_flow(repo)
+        plan = service.finish(repo, no_pr=True, dry_run=True)
+        assert plan["codeowners"]["status"] == "would_change"
+        assert ".github/CODEOWNERS" in plan["files_to_commit"]
+        assert [w["code"] for w in plan["warnings"]] == ["OWNERSHIP_FILES_CHANGED"]
+        assert (repo / ".github" / "CODEOWNERS").read_text(encoding="utf-8") == before
+
+    def test_an_owners_file_that_cannot_be_rendered_refuses(
+        self, service: ChangeService, repo: Path
+    ) -> None:
+        (repo / "OWNERS.yml").write_text("version: 9\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "broken owners")
+        service.create(repo, "Rename")
+        _edit_flow(repo)
+        with pytest.raises(KeboolaApiError) as exc:
+            service.finish(repo, no_pr=True)
+        assert exc.value.error_code == ErrorCode.CHANGE_REFUSED
+        assert "CODEOWNERS could not be regenerated" in exc.value.message
+        assert git(repo, "rev-list", "--count", "main..HEAD") == "0"

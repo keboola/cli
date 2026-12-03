@@ -392,6 +392,12 @@ kbagent change finish                                  # encrypt secrets, commit
   `OWNERSHIP_FILES_CHANGED` warning (`files`), and the PR body and the `sync plan` markdown start
   with "Changes who must review: OWNERS.yml / CODEOWNERS". `sync ci-init` puts the CODEOWNERS
   paths into the check workflow's `paths:` filter, so a CODEOWNERS-only PR is checked too.
+  *(since vNEXT)* When the sync directory has an `OWNERS.yml`, `change finish` regenerates the
+  CODEOWNERS block first (the same code as `sync owners generate-codeowners`) and commits it with
+  the change, so a new configuration a `component` rule matches never fails the PR's CODEOWNERS
+  check. The result's `codeowners` (`status` `written` / `unchanged`, `--dry-run`: `would_change`,
+  `codeowners_path`, `rules`) says so; a changed file adds `OWNERSHIP_FILES_CHANGED`. An
+  `OWNERS.yml` it cannot render refuses the finish with `CHANGE_REFUSED` before any commit.
 - **Break-glass:** `--direct --reason TEXT` (or `--reason-file PATH`) on a governed command writes to
   Keboola as before, appends one JSON line (`time`, `command`, `reason`, `user`,
   `outcome`: `ok` or the error code) to `.keboola/break-glass.log` AFTER the

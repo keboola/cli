@@ -1733,7 +1733,9 @@ kbagent sync recover [--project ALIAS] [--directory DIR] [--dry-run]
 #   pending_create_id, and adopt (summary.adopt, leaves remote_only) only at remote version 1;
 #   another version is a refused create (SYNC_CONFLICT, like push); push counts it in `adopted`. A change holds OWNERS.yml and the
 #   CODEOWNERS file GitHub honours (OWNERSHIP_FILES_CHANGED warning, PR body and plan markdown
-#   line); the check workflow's paths: filter lists the CODEOWNERS paths. sync init --gitops returns
+#   line); the check workflow's paths: filter lists the CODEOWNERS paths. With an OWNERS.yml,
+#   change finish regenerates CODEOWNERS (generate_codeowners) and commits it (result `codeowners`;
+#   --dry-run would_change; a render failure is CHANGE_REFUSED before any commit). sync init --gitops returns
 #   next_step for the OWNERS.yml example. config new without --push gets no NOT_GOVERNED. The CLI
 #   CODE_FIRST_PROJECT envelope fills error.project (KeboolaApiError.project). Version gate in
 #   gotchas.md.
