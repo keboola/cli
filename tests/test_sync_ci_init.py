@@ -125,6 +125,9 @@ class TestWorkflowRegistry:
         uses = [s["uses"] for s in job["steps"] if "uses" in s]
         assert "actions/checkout@v5" in uses
         assert any(u.startswith("astral-sh/setup-uv@") for u in uses)
+        # No lock file to key a cache on: a cache would only warn on every run.
+        setup_uv = next(s for s in job["steps"] if s.get("name") == "Install uv")
+        assert setup_uv["with"]["enable-cache"] is False
         for action in uses:
             if action.startswith("actions/"):
                 assert re.search(r"@v\d+$", action), action

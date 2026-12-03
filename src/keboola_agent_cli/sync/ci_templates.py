@@ -216,6 +216,9 @@ def _install_steps(params: CiTemplateParams) -> str:
     return (
         "      - name: Install uv\n"
         f"        uses: {_SETUP_UV}\n"
+        "        with:\n"
+        "          # Only `uv tool install` runs here: no lock file to key a cache on.\n"
+        "          enable-cache: false\n"
         "      - name: Install kbagent\n"
         "        env:\n"
         f'          KBAGENT_VERSION: "{params.kbagent_version}"\n'
