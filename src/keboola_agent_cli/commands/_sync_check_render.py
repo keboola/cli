@@ -7,6 +7,7 @@ from typing import Any
 
 from rich.markup import escape
 
+from ..sync.code_first import OWNERSHIP_LINE
 from ._sync_owners_render import ownership_markdown, print_ownership
 
 # The first line of `sync plan --format markdown`: CI finds its own earlier
@@ -14,7 +15,7 @@ from ._sync_owners_render import ownership_markdown, print_ownership
 PLAN_MARKER = "<!-- kbagent-sync-plan -->"
 # Impact is read from the local tree; a flow or schedule only in Keboola is not seen.
 IMPACT_NOTE = "flows and schedules of the local tree only"
-_SYMBOLS = {"create": "+", "update": "~", "delete": "-"}
+_SYMBOLS = {"create": "+", "adopt": "=", "update": "~", "delete": "-"}
 # Characters with a meaning in GitHub Markdown; escaped in text from the PR.
 # Only what can start markup inside one table cell: emphasis, code, links and
 # images (a `[`), strikethrough and the cell separator. Parentheses, `#`, `+`
@@ -34,6 +35,8 @@ def change_label(change: dict[str, Any]) -> str:
     if change.get("is_row"):
         parent = change.get("parent_config_id") or change.get("parent_path") or "?"
         return f"{component}/{parent} row {own}".rstrip()
+    if change.get("adopt") and change.get("pending_create_id"):  # push adopts this id
+        return f"{component}/{change['pending_create_id']}"
     return f"{component}/{own}" if own else component
 
 
@@ -94,8 +97,10 @@ def plan_summary(result: dict[str, Any]) -> str:
     """One sentence: what push would do and what it holds back."""
     s = result["summary"]
     # A plain push deletes nothing: deletions are held back (counted below).
-    total = s["create"] + s["update"]
-    text = f"{total} change(s) planned: {s['create']} create, {s['update']} update"
+    adopt = s.get("adopt", 0)  # found again by a pending id (`sync recover`), not created
+    total = s["create"] + adopt + s["update"]
+    found = f", {adopt} adopt" if adopt else ""
+    text = f"{total} change(s) planned: {s['create']} create{found}, {s['update']} update"
     if s["changes_what_runs"]:
         # Right after the planned changes, so "them" can only mean those.
         runs = s["changes_what_runs"]
@@ -215,6 +220,10 @@ def _code(text: Any) -> str:
 def plan_markdown(result: dict[str, Any]) -> str:
     """The plan as a PR comment: marker line, summary, change table, impact, held-back items."""
     lines = [PLAN_MARKER, "### kbagent sync plan", "", f"**{plan_summary(result)}**", ""]
+    owner_files = result.get("ownership_files_changed") or []
+    if owner_files:  # who must review changes: visible at the top (#1081 review NB-2)
+        shown = ", ".join(_code(f) for f in owner_files)
+        lines += [f"**{OWNERSHIP_LINE}:** {shown}", ""]
     changes = result["changes"]
     if changes:
         lines += ["| Config | Change | Risk |", "|---|---|---|"]

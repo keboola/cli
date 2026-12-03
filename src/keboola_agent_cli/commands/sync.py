@@ -101,6 +101,10 @@ def _change_label(change: dict) -> str:
     path = change.get("path", "")
     name = change.get("config_name", "")
     component = change["component_id"]
+    pending = change.get("pending_create_id")
+    if pending and change.get("change_type") == "added":  # `sync recover` / a lost create
+        verb = "adopts existing" if change.get("adopt") else "creates it as"
+        return f"{component}/{path or name} ({verb} {pending})"
     if path:
         return f"{component}/{path}"
     if name:
@@ -258,6 +262,8 @@ def sync_init(
             formatter.console.print(f"  Code-first project marker: {marker['status']}")
         for f in result["files_created"]:
             formatter.console.print(f"  Created: {f}")
+        if result.get("next_step"):
+            formatter.console.print(f"  Next: {result['next_step']}")
 
 
 def _format_pull_result(formatter: Any, result: dict) -> None:

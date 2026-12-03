@@ -382,6 +382,16 @@ kbagent change finish                                  # encrypt secrets, commit
   naming `kbagent change create`. Create a change; do not switch to `--direct`.
 - `--dry-run` of `config update` / `transformation edit` works without a change:
   it reads the local tree and writes nothing.
+- *(since vNEXT)* **What a change holds:** `.keboola/` (receipts included), the branch folders,
+  `OWNERS.yml` of the sync directory and the ONE CODEOWNERS file GitHub honours at the
+  repository root (the first of `.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS`; with none,
+  `.github/CODEOWNERS`). An uncommitted `OWNERS.yml` (the example `sync init --gitops` writes)
+  comes along into `change create` and is committed by `change finish`; any other uncommitted
+  file outside these (a stray second CODEOWNERS too) refuses with `CHANGE_REFUSED`. A change that
+  edits `OWNERS.yml` or CODEOWNERS changes who must review: `change finish` adds an
+  `OWNERSHIP_FILES_CHANGED` warning (`files`), and the PR body and the `sync plan` markdown start
+  with "Changes who must review: OWNERS.yml / CODEOWNERS". `sync ci-init` puts the CODEOWNERS
+  paths into the check workflow's `paths:` filter, so a CODEOWNERS-only PR is checked too.
 - **Break-glass:** `--direct --reason TEXT` (or `--reason-file PATH`) on a governed command writes to
   Keboola as before, appends one JSON line (`time`, `command`, `reason`, `user`,
   `outcome`: `ok` or the error code) to `.keboola/break-glass.log` AFTER the
@@ -390,7 +400,8 @@ kbagent change finish                                  # encrypt secrets, commit
 - **Every other write or destructive command** run inside a code-first tree of
   its project (also `http post/patch/delete`) still writes to Keboola and adds a
   top-level `NOT_GOVERNED` warning naming the command and object. Not for a
-  `--dry-run`, `job run` or `flow run`. Tell the user the write skipped review.
+  `--dry-run`, `job run` or `flow run`, and *(since vNEXT)* not for `config new` without
+  `--push` (it writes local files only). Tell the user the write skipped review.
 - **A guard rail, not a lock** (ADR 0002): inside the tree, governance depends on the
   working directory of a CLI command. Outside it, the project marker (below) refuses
   the governed commands; `--direct`, an older kbagent and any other client still
@@ -417,6 +428,18 @@ kbagent change finish                                  # encrypt secrets, commit
 | `GIT_COMMAND_FAILED` | 1 | A `git` / `gh` command failed (`details.command`, `details.stderr`); re-run `change finish` after fixing it |
 | `CONFIG_ERROR` | 5 | The directory is not in a code-first tree |
 | `CODE_FIRST_PROJECT` | 1 (HTTP 409) | Governed write to production of a marked project outside its tree, or over `kbagent serve` |
+
+Warning codes (`warnings[]`, exit 0):
+
+| Code | Where | Meaning |
+|---|---|---|
+| `NOT_GOVERNED` | any write in / of a code-first tree | the write reached Keboola without review |
+| `BREAK_GLASS_WRITE` | `--direct` | the break-glass write and where it was logged |
+| `GH_PR_NOT_OPENED` | `change finish` | the branch is pushed, no PR opened; the compare URL |
+| `DEV_BRANCH_NOT_LINKED` | `change create --with-dev-branch` | no Keboola dev branch linked |
+| `OWNERSHIP_FILES_CHANGED` *(since vNEXT)* | `change finish`, `sync plan` | the change edits `OWNERS.yml` or the CODEOWNERS file GitHub honours (`files`): it changes who must review. The PR body and the `sync plan` markdown start with "Changes who must review: OWNERS.yml / CODEOWNERS" |
+| `PR_INFO_FALLBACK` *(since vNEXT)* | `sync receipt prs` | a PR's title came from the GitHub API or the merge commit; a merge commit never gives the author |
+| `RECEIPT_RECORD_UNREAD` *(since vNEXT)* | `sync receipt prs` | Keboola's record of the last apply was not read; the PR range starts at the newest receipt file |
 
 ### Project marker
 
@@ -629,7 +652,17 @@ same record in Keboola (branch metadata `KBC.kbagent.applyReceipt` on the defaul
 | `state_persisted` | whether the commit-back carried this state into git |
 
 The workflow commits the receipt back with the state, shows it in the job summary and uploads it
-as the `kbagent-receipt` artifact.
+as the `kbagent-receipt` artifact. *(since vNEXT)* An apply with nothing to push (push status
+`no_changes`, no errors) leaves no receipt file, so the workflow makes no state commit for it;
+the record in Keboola is still closed as `ok` (with `no_op: true`), and the push result's
+`receipt.file_written` is `false`. The record is written first; the `started` file is removed
+only when the manifest was read and the record was closed, else it stays. `sync receipt prs`
+starts the next apply's PR range at the record's `source_sha` when that commit is newer than
+the newest `ok` receipt file, so a no-op apply's PRs are not named again and a first no-op
+apply still leaves a start (a record that cannot be read: `RECEIPT_RECORD_UNREAD` warning, the
+files decide). Receipt file names end in 6 random hex characters, so two applies started in the
+same second at one commit never share a file; the apply workflow also runs in one
+non-cancelling concurrency group per project.
 
 **Recovery.** Before its first write, every production push in a code-first tree reads the record.
 When the last apply did not finish (`started`) or created configs or rows the tree does not track
@@ -645,7 +678,17 @@ kbagent change finish                            # review and merge it
 ```
 
 `sync recover` writes a `pending_creates` record per created config or row; the next push reads
-each id, finds the object and tracks it instead of creating it. After a killed run or an unknown
+each id, finds the object and tracks it instead of creating it. *(since vNEXT)* `sync diff`,
+`sync plan` and `push --dry-run` say what push will do with such a folder (its change carries
+`pending_create_id`), from the remote listing the diff already read:
+the id is in Keboola at version 1 -> `adopt: true`, plan `action: "adopt"` (`= ADOPT`,
+`summary.adopt`), the config leaves `remote_only`; at another version (edited in Keboola since)
+-> `pending_create_conflict` (the message): plan and `push --dry-run` list it as a refused create
+(`SYNC_CONFLICT`, the fix: `sync pull`, move the changes, delete the folder), exactly what the
+push returns, and the config stays in `remote_only` so `sync drift` still sees the edit; not in Keboola -> a
+create under that id. The push counts an adopted config in `adopted`, not `created` (its
+`pushed_details[]` entry carries the real `config_id` and `adopted_pending: true`, its receipt
+item the id, the version and `adopted: true`). After a killed run or an unknown
 outcome the creates are not all listed: recover matches the change's new folders (and new rows) by
 name among the objects created since the run started, minus a 10-minute clock margin (Keboola's
 `created` has second precision and comes from the server's clock). This is a heuristic and says so.
@@ -896,7 +939,16 @@ Rules and pitfalls:
 - **The apply jobs check out the branch tip**, not the merged commit, so they see the state the
   previous apply committed back. When several PRs merge while an apply runs, the last waiting run
   applies all of them, and *(since vNEXT)* its change description names all of them
-  (`PRs #41, #42 <sha> by alice, bob: ...`, from `sync receipt prs`).
+  (`PRs #41, #42 <sha> by alice, bob: ...`, from `sync receipt prs`). *(since vNEXT)* The author
+  comes only from GitHub's API: `gh pr view` (up to 3 tries; a 404, a rate limit or a signed-out
+  `gh` is not retried, and once `gh` is unavailable it is not called again), then `gh api
+  repos/{owner}/{repo}/commits/<sha>/pulls`. The merge commit gives the title only (a merge
+  commit's body, a squash subject); its `from <owner>/` part and its git author are never taken
+  as the author, so without the API the description says `by unknown`. Each fallback adds a
+  `PR_INFO_FALLBACK` warning and `prs[].source` names it (`gh_pr_view`, `github_api`, `commit`,
+  `none`). Titles and logins are cleaned (control and bidi characters removed, whitespace
+  collapsed) and capped (title 200, login 100 characters) in the description, the receipt and
+  `prs[]`.
 - **A commit-back that cannot be pushed** (branch protection, a conflicting commit) fails the job
   with a message that names the fix and uploads the state as the `kbagent-state` artifact (a
   `git format-patch` file): apply it to the base branch by hand before the next merge.
@@ -1059,7 +1111,8 @@ raw report JSON (job messages, version descriptions).
 
 *(since vNEXT)* Ownership as code (W25). `OWNERS.yml` sits at the root of the sync directory, next
 to `.keboola/`. `sync init --gitops` (also with `--adopt-existing`) writes a commented example;
-it never overwrites an existing file.
+it never overwrites an existing file. *(since vNEXT)* The result's `next_step` (human: `Next:`)
+says to commit it; it is part of a change, so the first `change create` carries it.
 
 ```yaml
 version: 1

@@ -325,6 +325,12 @@ class TestNotGovernedRules:
         assert self._warnings("flow.run", {"project": "demo"}, tmp_path) == []
         assert len(self._warnings("config.delete", {"project": "demo"}, tmp_path)) == 1
 
+    def test_config_new_scaffold_is_local(self, repo: Path, tmp_path: Path) -> None:
+        """#1065 E2E O2: `config new` without --push writes only local files."""
+        params = {"project": "demo", "component_id": "keboola.flow", "push": False}
+        assert self._warnings("config.new", params, tmp_path) == []
+        assert len(self._warnings("config.new", {**params, "push": True}, tmp_path)) == 1
+
     def test_deleted_cwd_does_not_crash(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -401,6 +407,8 @@ class TestSyncInitGitops:
         assert str(owners) in result["files_created"]
         # All comments: a valid, empty owners file until someone fills it in.
         assert yaml.safe_load(owners.read_text("utf-8")) is None
+        # #1065 E2E D1: the caller is told the new file has to reach git.
+        assert "Commit OWNERS.yml" in result["next_step"]
 
     def test_adopt_gitops_keeps_an_existing_owners_file(
         self, tmp_path: Path, config_dir: Path
@@ -409,4 +417,5 @@ class TestSyncInitGitops:
         (root / "OWNERS.yml").write_text("version: 1\nrules: []\n", encoding="utf-8")
         result = self._service(config_dir).init_sync("demo", root, adopt_existing=True, gitops=True)
         assert result["files_created"] == []
+        assert "next_step" not in result
         assert (root / "OWNERS.yml").read_text("utf-8") == "version: 1\nrules: []\n"

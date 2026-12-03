@@ -51,6 +51,8 @@ GOVERNED_OPERATIONS = frozenset(
         "transformation.edit",
     }
 )
+# Write commands that write only local files unless the named flag is given.
+_LOCAL_UNLESS = {"config.new": "push"}
 _UNGOVERNED_EXEMPT_PREFIXES = (
     "change.",
     "sync.",
@@ -212,6 +214,9 @@ def warn_not_governed(
         return
     if params.get("dry_run"):
         return  # a preview writes nothing
+    flag = _LOCAL_UNLESS.get(operation)
+    if flag is not None and not params.get(flag):
+        return  # only local files (`config new` without --push, #1065 E2E O2)
     cwd = current_dir()
     tree = cached_code_first_tree(cwd) if cwd is not None else None
     alias = params.get("project")

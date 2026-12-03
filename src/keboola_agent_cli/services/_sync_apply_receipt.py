@@ -26,9 +26,7 @@ after it (also when the push raises or is interrupted).
 
 from __future__ import annotations
 
-import json
 import logging
-import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -184,11 +182,25 @@ def _run_recorded(
     receipt["errors"] = errors
     after_versions = _versions(client, branch_id, receipt)
     receipt["skipped_deletions"] = len(result.get("skipped_deletions") or [])
+    # A push with nothing to apply leaves no receipt file (#1065 E2E O1): the
+    # file is what the apply workflow commits back, and a no-op apply must
+    # not add a state commit. The record in Keboola is still closed as `ok`.
+    noop = result.get("status") == "no_changes" and not unapplied
+    if noop:  # the record (not a file) is the start of the next apply's PR range (NB-4)
+        receipt["no_op"] = True
     path = _close(
-        client, receipt, root, before, branch_id, result, (before_versions, after_versions)
+        client,
+        receipt,
+        root,
+        before,
+        branch_id,
+        result,
+        (before_versions, after_versions),
+        keep_file=not noop,
     )
     result["receipt"] = {
         "path": str(path.relative_to(root).as_posix()) if path else None,
+        "file_written": path is not None,
         "status": receipt["status"],
         "source_sha": sha,
         "included_prs": receipt["included_prs"],
@@ -205,8 +217,13 @@ def _close(
     branch_id: int | None,
     result: dict[str, Any] | None = None,
     versions: tuple[dict[str, int], dict[str, int]] | None = None,
+    keep_file: bool = True,
 ) -> Path | None:
-    """Record the outcome in the file and in Keboola; a failure here never hides the push's."""
+    """Record the outcome in the file and in Keboola; a failure here never hides the push's.
+
+    With *keep_file* false (a no-op apply) the ``started`` file is removed
+    instead, unless the push created something after all.
+    """
     receipt["finished_at"] = receipts.utc_now().isoformat()
     try:
         after = load_manifest(root)
@@ -223,17 +240,30 @@ def _close(
         if lost:
             receipt["unknown_creates"] = lost
             receipt["unknown_outcome"] = True
-    path: Path | None = None
-    try:
-        path = receipts.write_receipt(root, receipt)
-    except (OSError, ValueError) as exc:
-        logger.warning("The apply receipt could not be written: %s", exc)
+    # Keboola's record first: the `started` file of a no-op apply is removed only
+    # when the manifest was read and the record is closed; else it stays as the
+    # evidence the record points to (#1081 review NB-3).
+    recorded = True
     try:
         write_record(client, compact_record(receipt))
     except Exception as exc:
         # The record still says `started`: the next push asks for recovery,
         # which is the safe side.
         logger.warning("The apply record could not be updated in Keboola: %s", exc)
+        recorded = False
+    path: Path | None = None
+    if not keep_file and not receipt["created"] and after is not None and recorded:
+        started = receipts.receipts_dir(root) / str(receipt["receipt"])
+        try:
+            if started.is_file() and not started.is_symlink():
+                started.unlink()
+        except OSError as exc:
+            logger.warning("The no-op apply receipt could not be removed: %s", exc)
+    else:
+        try:
+            path = receipts.write_receipt(root, receipt)
+        except (OSError, ValueError) as exc:
+            logger.warning("The apply receipt could not be written: %s", exc)
     return path
 
 
@@ -323,6 +353,8 @@ def _item(
         item["schedule"] = schedules[config_id]
     if error and change.get("error_code"):
         item["error_code"] = str(change["error_code"])
+    if change.get("adopted_pending"):  # found by its pending id, not created (`sync recover`)
+        item["adopted"] = True
     return item
 
 
@@ -449,107 +481,3 @@ def finalize(
         "receipt": path.name,
         "state_persisted": persisted,
     }
-
-
-# --------------------------------------------------------------------------- #
-# `sync receipt prs`: the pull requests an apply includes
-# --------------------------------------------------------------------------- #
-
-_MERGE_PR = re.compile(r"^Merge pull request #(\d+)\b")
-_SQUASH_PR = re.compile(r"\(#(\d+)\)\s*$")
-_FIELD = "\x1f"
-
-
-def pr_numbers(subjects: Sequence[str]) -> list[int]:
-    """PR numbers of merge (``Merge pull request #N``) and squash (``... (#N)``) subjects, in order."""
-    found: list[int] = []
-    for subject in subjects:
-        match = _MERGE_PR.search(subject) or _SQUASH_PR.search(subject)
-        if match and int(match.group(1)) not in found:
-            found.append(int(match.group(1)))
-    return found
-
-
-def describe(short_sha: str, prs: list[dict[str, Any]], head_author: str, head_subject: str) -> str:
-    """The change description an apply writes; names every included PR.
-
-    One PR keeps the established form ``PR #N <sha> by <login>: <title>``;
-    several become ``PRs #41, #42 <sha> by alice, bob: <title>; <title>``.
-    Without a PR: ``Commit <sha> by <author>: <subject>``.
-    """
-    if not prs:
-        text = f"Commit {short_sha} by {head_author or 'unknown'}: {head_subject}"
-    elif len(prs) == 1:
-        pr = prs[0]
-        text = f"PR #{pr['number']} {short_sha} by {pr['login'] or 'unknown'}: {pr['title'][:200]}"
-    else:
-        numbers = ", ".join(f"#{pr['number']}" for pr in prs)
-        logins = ", ".join(dict.fromkeys(pr["login"] or "unknown" for pr in prs))
-        titles = "; ".join(pr["title"][:100] for pr in prs)
-        text = f"PRs {numbers} {short_sha} by {logins}: {titles}"
-    return text[:APPLY_DESCRIPTION_MAX_CHARS]
-
-
-def included_pull_requests(project_root: Path, gh: GitHub) -> dict[str, Any]:
-    """The pull requests merged since the last ``ok`` receipt, and the change description.
-
-    The range is ``<last ok receipt's source_sha>..HEAD`` on the first-parent
-    line (the merge and squash commits of the base branch). Without such a
-    receipt only HEAD is read. When that commit is not in this checkout (a
-    shallow clone) only HEAD is read too, with a ``RECEIPT_RANGE_UNKNOWN``
-    warning. Each PR's author and title come from ``gh``; when ``gh`` fails
-    they stay empty (one ``GH_UNAVAILABLE`` warning) and the description still
-    names every PR number.
-    """
-    warnings: list[dict[str, str]] = []
-    head = gh.run(["git", "rev-parse", "HEAD"]).strip()
-    last = receipts.last_successful(project_root)
-    since = str(last["source_sha"]) if last else ""
-    subjects: list[str] = []
-    if since and since != head:
-        if gh.ok(["git", "cat-file", "-e", f"{since}^{{commit}}"]):
-            out = gh.run(
-                ["git", "log", "--first-parent", "--reverse", "--format=%s", f"{since}..HEAD"]
-            )
-            subjects = out.splitlines()
-        else:
-            warnings.append(
-                {
-                    "code": "RECEIPT_RANGE_UNKNOWN",
-                    "message": f"The last applied commit {since[:12]} is not in this checkout "
-                    "(a shallow clone?); only the newest commit was read. Check out with "
-                    "fetch-depth: 0.",
-                }
-            )
-    head_line = gh.run(["git", "log", "-1", f"--format=%an{_FIELD}%s", "HEAD"]).strip()
-    author, _, subject = head_line.partition(_FIELD)
-    if not subjects and since != head:
-        subjects = [subject]
-    prs = [_pr_info(gh, number, warnings) for number in pr_numbers(subjects)]
-    return {
-        "since_sha": since or None,
-        "head_sha": head,
-        "prs": prs,
-        "change_description": describe(head[:7], prs, author, subject),
-        "warnings": warnings,
-    }
-
-
-def _pr_info(gh: GitHub, number: int, warnings: list[dict[str, str]]) -> dict[str, Any]:
-    """Author login and title of one PR; empty when ``gh`` cannot read it."""
-    info: dict[str, Any] = {"number": number, "login": "", "title": ""}
-    try:
-        out = gh.run(["gh", "pr", "view", str(number), "--json", "number,title,author"])
-        data = json.loads(out or "{}")
-    except (KeboolaApiError, ValueError) as exc:
-        if not any(w["code"] == "GH_UNAVAILABLE" for w in warnings):
-            message = getattr(exc, "message", None) or str(exc)
-            warnings.append(
-                {"code": "GH_UNAVAILABLE", "message": f"PR authors and titles not read: {message}"}
-            )
-        return info
-    if isinstance(data, dict):
-        author = data.get("author")
-        info["login"] = str(author.get("login") or "") if isinstance(author, dict) else ""
-        info["title"] = " ".join(str(data.get("title") or "").split())
-    return info

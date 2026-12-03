@@ -2436,13 +2436,15 @@ remain branch-aware because modifying a dev branch is the expected intent.
                              -> write the LOCAL files of the change, not Keboola
                                 ("production unchanged; N file(s) changed in change '<title>'")
     change finish            -> encrypt plaintext # values, commit only the sync tree, push, open PR
+                                (the sync tree = .keboola/, the branch folders, OWNERS.yml and
+                                the repository's CODEOWNERS file; since vNEXT)
   Production changes only after the PR is merged and CI runs `sync push`. Never report a governed
   write as applied in Keboola.
   On the base branch a governed write is USAGE_ERROR naming `kbagent change create`: create a
   change, do not reach for --direct. `--direct --reason TEXT` is break-glass (writes to Keboola,
   logged in .keboola/break-glass.log, BREAK_GLASS_WRITE warning): only on the user's explicit ask.
   Every other write inside such a tree still writes to Keboola and adds a NOT_GOVERNED warning:
-  tell the user it skipped review. A dev-branch target (--branch, branch use) is not governed.
+  tell the user it skipped review (not `config new` without --push: local files only). A dev-branch target (--branch, branch use) is not governed.
   The config row-* commands are governed too. Governance is a guard rail, not a lock.
   Project marker (since vNEXT): `sync init --gitops` also writes Storage branch metadata
   KBC.kbagent.codeFirst (host/owner/repo, sync dir); `sync gitops-status` shows it, `sync init

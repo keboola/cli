@@ -270,6 +270,11 @@ def create_refusals(
         manifest, project_root, branch_id
     )
     for change in creates:
+        conflict = change.get("pending_create_conflict")
+        if conflict:  # its pending id changed in Keboola: plan_create refuses it (#1081)
+            refusals.append(_refusal(change, str(conflict), ErrorCode.SYNC_CONFLICT.value))
+            refusals += _dependent_row_refusals(ErrorCode.SYNC_CONFLICT.value, change, changes)
+            continue
         config_dir = source_dir / change.get("path", "")
         local_data = service._read_config_file(config_dir)
         if not isinstance(local_data, dict):
@@ -288,18 +293,20 @@ def create_refusals(
                 change["component_id"], local_data, change.get("path", "")
             )
         except KeboolaApiError as exc:
-            refusals.append(
-                {
-                    "change_type": "added",
-                    "component_id": change["component_id"],
-                    "config_id": change.get("config_id", ""),
-                    "path": change.get("path", ""),
-                    "message": exc.message,
-                    "error_code": str(exc.error_code),
-                }
-            )
+            refusals.append(_refusal(change, exc.message, str(exc.error_code)))
             refusals += _dependent_row_refusals(str(exc.error_code), change, changes)
     return refusals
+
+
+def _refusal(change: dict[str, Any], message: str, code: str) -> dict[str, str]:
+    return {
+        "change_type": "added",
+        "component_id": change["component_id"],
+        "config_id": change.get("config_id", ""),
+        "path": change.get("path", ""),
+        "message": message,
+        "error_code": code,
+    }
 
 
 def _dependent_row_refusals(

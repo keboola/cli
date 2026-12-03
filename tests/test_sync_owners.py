@@ -445,6 +445,58 @@ class TestPlanOwnership:
         assert ownership_lines(result, change_label)[0].endswith("ingest / CRM sync")
 
 
+class TestOwnershipFilesChanged:
+    """#1081 review NB-2: a change of OWNERS.yml / CODEOWNERS changes who must review."""
+
+    def test_plan_markdown_says_so_at_the_top(self) -> None:
+        result = {
+            "branch_path": "main",
+            "changes": [],
+            "skipped_deletions": [],
+            "conflicts": [],
+            "remote_changes": [],
+            "impact": {"flows": [], "schedules": []},
+            "ownership": {"checked": False},
+            "ownership_files_changed": ["kbc/OWNERS.yml", ".github/CODEOWNERS"],
+            "errors": [],
+            "warnings": [],
+            "summary": {"create": 0, "update": 0, "skipped_deletions": 0, "conflicts": 0,
+                        "remote_changes": 0, "remote_only": 0, "changes_what_runs": 0,
+                        "errors": 0, "refused_creates": 0},
+        }  # fmt: skip
+        lines = plan_markdown(result).splitlines()
+        line = next(x for x in lines if "Changes who must review" in x)
+        assert lines.index(line) < 8  # next to the summary, not buried below
+        assert "`kbc/OWNERS.yml`" in line and "`.github/CODEOWNERS`" in line
+
+    def test_branch_against_base(self, tmp_path: Path) -> None:
+        from keboola_agent_cli.services._sync_owners import ownership_files_changed
+
+        repo = tmp_path / "repo"
+        (repo / "kbc").mkdir(parents=True)
+        for args in (
+            ["init", "-q", "-b", "main"],
+            ["config", "user.email", "t@e.x"],
+            ["config", "user.name", "T"],
+            ["config", "commit.gpgsign", "false"],
+        ):
+            subprocess.run(["git", *args], cwd=repo, check=True)  # fmt: skip
+        (repo / "kbc" / "OWNERS.yml").write_text("version: 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+        subprocess.run(["git", "checkout", "-q", "-b", "pr"], cwd=repo, check=True)
+        assert ownership_files_changed(repo / "kbc", "main") == []
+        (repo / "kbc" / "OWNERS.yml").write_text("version: 1\nteams: {}\n", encoding="utf-8")
+        (repo / ".github").mkdir()
+        (repo / ".github" / "CODEOWNERS").write_text("* @t\n", encoding="utf-8")
+        assert ownership_files_changed(repo / "kbc", "main") == [
+            ".github/CODEOWNERS",
+            "kbc/OWNERS.yml",
+        ]
+        # No base ref: unknown, not "nothing changed".
+        assert ownership_files_changed(repo / "kbc", "release") is None
+
+
 class TestReportOwnership:
     def test_per_team_and_service_and_ownerless_flows(self, tmp_path: Path) -> None:
         tree = _tree(

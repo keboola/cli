@@ -32,6 +32,10 @@ CHANGE_DESCRIPTION_IGNORED_CODE = "CHANGE_DESCRIPTION_IGNORED"
 GH_PR_NOT_OPENED_CODE = "GH_PR_NOT_OPENED"
 # `change create --with-dev-branch` created the change but linked no Keboola dev branch.
 DEV_BRANCH_NOT_LINKED_CODE = "DEV_BRANCH_NOT_LINKED"
+# A change edits OWNERS.yml or the CODEOWNERS file: it changes who must review
+# (`change finish` warning, a line in the PR body and in `sync plan` markdown).
+OWNERSHIP_FILES_CHANGED_CODE = "OWNERSHIP_FILES_CHANGED"
+OWNERSHIP_LINE = "Changes who must review: OWNERS.yml / CODEOWNERS"
 
 
 @dataclass(frozen=True)

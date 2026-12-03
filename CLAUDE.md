@@ -1723,6 +1723,20 @@ kbagent sync recover [--project ALIAS] [--directory DIR] [--dry-run]
 #   APPLY_RECOVER_CLOCK_MARGIN_SECONDS; two matches or no creation time = error; data apps = manual)
 #   and sets the record to `recovered`; push then adopts each id (#926). One record per sync
 #   directory (key suffix = hash of the directory), with project_id, cut to APPLY_RECORD_MAX_CHARS.
+# Live E2E fixes (#1065 v5): `receipt prs` takes the PR author only from GitHub's API (`gh pr view`,
+#   RECEIPT_PR_VIEW_ATTEMPTS, no retry on 404/rate limit/signed out; then `gh api
+#   .../commits/<sha>/pulls`); the merge commit gives the title only (services/_sync_receipt_prs.py;
+#   PR_INFO_FALLBACK, prs[].source; titles/logins cleaned + capped). Its range starts at Keboola's
+#   record when newer than the last ok receipt file (RECEIPT_RECORD_UNREAD). A no-op apply closes
+#   the record (no_op: true) first, then removes its started receipt file (receipt.file_written
+#   false: no state commit); receipt names carry 6 random hex. A pending_creates folder: diff marks
+#   pending_create_id, and adopt (summary.adopt, leaves remote_only) only at remote version 1;
+#   another version is a refused create (SYNC_CONFLICT, like push); push counts it in `adopted`. A change holds OWNERS.yml and the
+#   CODEOWNERS file GitHub honours (OWNERSHIP_FILES_CHANGED warning, PR body and plan markdown
+#   line); the check workflow's paths: filter lists the CODEOWNERS paths. sync init --gitops returns
+#   next_step for the OWNERS.yml example. config new without --push gets no NOT_GOVERNED. The CLI
+#   CODE_FIRST_PROJECT envelope fills error.project (KeboolaApiError.project). Version gate in
+#   gotchas.md.
 #   Creates gone from Keboola need no recovery. Reconcile pushes skip the guard (guard_apply=False).
 #   sync drift trusts only the version ranges receipts record (description rule only without
 #   receipts); a 412 in code-first push says the config changed in Keboola after review.

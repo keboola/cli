@@ -20,6 +20,7 @@ import contextlib
 import json
 import os
 import re
+import secrets
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,7 +41,9 @@ STATUS_FAILED = "failed"  # the push raised before it finished
 # Set by `sync recover` on the record Keboola keeps (never on a local file).
 STATUS_RECOVERED = "recovered"
 
-_NAME = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{7,40}\.json$")
+# `-<6 hex>` (since the #1081 review): two applies started in the same second
+# at one commit never share a file. Names without it stay valid.
+_NAME = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{7,40}(-[0-9a-f]{6})?\.json$")
 
 
 def is_receipt_name(name: str) -> bool:
@@ -59,9 +62,10 @@ def utc_now() -> datetime:
 
 
 def receipt_name(started_at: datetime, source_sha: str) -> str:
-    """``<YYYYmmddTHHMMSSZ>-<12-char sha>.json``; names sort in time order."""
+    """``<YYYYmmddTHHMMSSZ>-<12-char sha>-<6 random hex>.json``; names sort in time order."""
     sha = (source_sha or "0000000").lower()[:12]
-    return f"{started_at.astimezone(UTC).strftime('%Y%m%dT%H%M%SZ')}-{sha}.json"
+    stamp = started_at.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    return f"{stamp}-{sha}-{secrets.token_hex(3)}.json"
 
 
 def write_receipt(project_root: Path, receipt: dict[str, Any], name: str | None = None) -> Path:

@@ -130,7 +130,7 @@ from ._sync_link_recovery import resolve_transformation_links
 from ._sync_local_files import check_local_files, drop_held, load_config_yaml
 from ._sync_models import LocalConfigHashes
 from ._sync_moves import move_fields, persist_moves, relocate, settle_moves
-from ._sync_owners import write_example_owners_file
+from ._sync_owners import owners_next_step, write_example_owners_file
 from ._sync_pending_removals import RemovalJournal, recover_pending_removals, relocate_records
 from ._sync_project_guard import (
     adopt_existing_manifest,
@@ -161,7 +161,9 @@ from ._sync_push_create import (
     CreateTarget,
     checkpoint_manifest,
     is_fatal_push_error,
+    mark_pending_adoptions,
     record_created_config,
+    tally_create,
 )
 from ._sync_push_ops import detect_name_drift, plan_push, push_create, record_push_error
 from ._sync_push_rows import RowPhase, push_rows
@@ -419,6 +421,7 @@ class SyncService(BaseService):
             "gitops": bool(gitops),
             "files_created": created_files,
         }
+        owners_next_step(result, created_files)
         return self._with_marker(result, project, project_root, gitops)
 
     def gitops_status(self, alias: str, directory: Path | None) -> dict[str, Any]:
@@ -1345,6 +1348,7 @@ class SyncService(BaseService):
             ),
             DiffExtras(never_fetched, orphaned, diff_warnings, bad.errors),
         )
+        mark_pending_adoptions(report, manifest, branch_id, remote_raw)
         return with_not_governed(moves.report(report), project_root, manifest)
 
     # ------------------------------------------------------------------
@@ -1654,8 +1658,8 @@ class SyncService(BaseService):
                                 warnings=warnings,
                                 errors=errors,
                             )
-                            created += 1
-                            pushed_details.append(change)
+                            # #1065 E2E O3: a config found by its pending id is adopted.
+                            created = tally_create(pushed_details, change, result, created)
 
                     elif change_type == "modified":
                         parent_writes[(component_id, config_id)] = push_modified(
@@ -1804,6 +1808,7 @@ class SyncService(BaseService):
         result_data: dict[str, Any] = {
             "status": "pushed",
             "created": created,
+            "adopted": sum(1 for d in pushed_details if d.get("adopted_pending")),
             "updated": updated,
             "deleted": deleted,
             "errors": errors,

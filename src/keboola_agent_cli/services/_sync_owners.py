@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 from ..errors import KeboolaApiError
 from ..sync import git_change
 from ..sync.branch_scope import branch_tree_path, entry_tree, promoted_from
+from ..sync.code_first import OWNERSHIP_FILES_CHANGED_CODE, OWNERSHIP_LINE
 from ..sync.manifest import Manifest
 from ..sync.owners import (
     OWNERS_FILENAME,
@@ -59,10 +60,27 @@ def _load(root: Path, warnings: list[dict[str, str]]) -> tuple[Owners | None, st
     return owners, "" if owners else NO_OWNERS_REASON
 
 
+OWNERS_COMMIT_STEP = (
+    "Commit OWNERS.yml (and the manifest) to the base branch, or let the first "
+    "'kbagent change create' carry it into that change: it is part of the sync tree."
+)
+
+
 def write_example_owners_file(root: Path) -> list[str]:
     """``[path]`` of the example ``OWNERS.yml`` written by ``sync init --gitops``; [] if kept."""
     written = write_example_owners(root)
     return [str(written)] if written else []
+
+
+def owners_next_step(result: dict[str, Any], files_created: list[str]) -> dict[str, Any]:
+    """Add ``next_step`` to a ``sync init`` result that wrote the example ``OWNERS.yml``.
+
+    The file is new and uncommitted; the E2E run (#1065 D1) showed that nobody
+    is told it has to reach git.
+    """
+    if any(Path(f).name == OWNERS_FILENAME for f in files_created):
+        result["next_step"] = OWNERS_COMMIT_STEP
+    return result
 
 
 def tree_configs(manifest: Manifest) -> list[TreeConfigRef]:
@@ -305,4 +323,51 @@ def generate_codeowners(
         "rules": len(owners.rules),
         "lines": [line for line in block.lines if not line.startswith("#")],
         "warnings": block.warnings + manual_overrides(existing, block.lines),
+    }
+
+
+def ownership_pathspecs(repo: Path, sync_rel: str) -> list[str]:
+    """``OWNERS.yml`` of the sync dir and the ONE CODEOWNERS file GitHub honours (repo-relative).
+
+    GitHub reads the first of ``.github/CODEOWNERS``, ``CODEOWNERS`` and
+    ``docs/CODEOWNERS``; with none, ``.github/CODEOWNERS`` (where
+    ``sync owners generate-codeowners`` writes it). A stray copy elsewhere is
+    not an ownership file (#1081 review NB-2).
+    """
+    prefix = f"{sync_rel}/" if sync_rel else ""
+    codeowners = find_codeowners(repo).relative_to(repo).as_posix()
+    return [f"{prefix}{OWNERS_FILENAME}", codeowners]
+
+
+def ownership_files_changed(project_root: Path, base_branch: str) -> list[str] | None:
+    """The ownership files the checked-out branch changes against *base_branch*.
+
+    For ``sync plan`` (CI checks out the pull request): compared with the
+    merge base of HEAD and ``origin/<base>`` (else the local ``<base>``).
+    ``None`` when git cannot tell (no repository, no base ref in a shallow
+    checkout): the plan then says nothing rather than guess.
+    """
+    try:
+        repo = git_change.toplevel(project_root)
+        rel = project_root.resolve().relative_to(repo).as_posix()
+        ref = next(
+            (r for r in (f"origin/{base_branch}", base_branch) if git_change.ref_exists(repo, r)),
+            None,
+        )
+        if ref is None:
+            return None
+        base = git_change.output(repo, "merge-base", "HEAD", ref)
+        specs = ownership_pathspecs(repo, "" if rel == "." else rel)
+        return git_change.changed_since(repo, base, specs)
+    except (KeboolaApiError, ValueError, OSError):
+        return None
+
+
+def ownership_warning(files: list[str]) -> dict[str, Any]:
+    """``OWNERSHIP_FILES_CHANGED``: a change edits who must review (#1081 review NB-2)."""
+    return {
+        "code": OWNERSHIP_FILES_CHANGED_CODE,
+        "message": f"{OWNERSHIP_LINE}: {', '.join(files)}. Review that edit with the owners "
+        "of those files (meta_owners), not only with the owners of the changed configs.",
+        "files": files,
     }
