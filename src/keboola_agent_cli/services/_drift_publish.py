@@ -345,9 +345,19 @@ def publish_one(ctx: PublishContext, plan: PublishPlan, outcome: PublishOutcome)
             gh.run(["git", "push", "origin", f"HEAD:refs/heads/{plan.branch}"], cwd=worktree)
     finally:
         gh.ok(["git", "worktree", "remove", "--force", str(worktree)])
+    stale = plan.replaces or (cascade.pr if plan.rebuild else None)
+    if stale is not None and not committed:
+        # Rebuilt on origin/<base>, the PR holds nothing: main already matches production.
+        _retire(ctx, stale, EMPTY_COMMENT, outcome)
+        item = pr_item(plan, block, "closed_empty")
+        item.update(pr=stale.number, url=stale.url, committed=False)
+        item.update(written=applied.written, removed=applied.removed, skipped=applied.skipped)
+        outcome.prs.append(item)
+        return
     item = _open_or_update(ctx, plan, block, [c.to_dict() for c in new_changes], committed)
     if plan.replaces is not None and item.get("url"):
-        _retire(ctx, plan.replaces, item["url"], outcome)
+        comment = f"Replaced by {item['url']}: rebuilt on {ctx.base} by `kbagent sync drift`."
+        _retire(ctx, plan.replaces, comment, outcome)
         item["replaces"] = plan.replaces.number
     if plan.rebuild == REBUILD_FORCE:
         item["action"] = "rebuilt"
@@ -356,21 +366,24 @@ def publish_one(ctx: PublishContext, plan: PublishPlan, outcome: PublishOutcome)
     outcome.prs.append(item)
 
 
-def _retire(ctx: PublishContext, old: OpenDriftPr, url: str, outcome: PublishOutcome) -> None:
-    """Close a superseded Drift PR; the label goes first, so the reject workflow does not fire."""
+EMPTY_COMMENT = "Nothing left to apply: main already matches production for these configs."
+
+
+def _retire(ctx: PublishContext, old: OpenDriftPr, comment: str, outcome: PublishOutcome) -> bool:
+    """Close a Drift PR; the label goes first, so the reject workflow does not fire."""
     try:
         ctx.gh.run(["gh", "pr", "edit", str(old.number), "--remove-label", DRIFT_LABEL])
-        ctx.gh.close_pr(
-            old.number, f"Replaced by {url}: rebuilt on {ctx.base} by `kbagent sync drift`."
-        )
+        ctx.gh.close_pr(old.number, comment)
     except KeboolaApiError as exc:
         outcome.warnings.append(
             {
                 "code": "DRIFT_PR_NOT_CLOSED",
-                "message": f"PR #{old.number} was replaced by {url} but could not be closed: "
-                f"{exc.message} Remove its {DRIFT_LABEL} label, then close it by hand.",
+                "message": f"PR #{old.number} could not be closed: {exc.message} Remove its "
+                f"{DRIFT_LABEL} label, then close it by hand.",
             }
         )
+        return False
+    return True
 
 
 def _open_or_update(

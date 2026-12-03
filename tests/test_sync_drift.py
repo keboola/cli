@@ -1821,6 +1821,61 @@ class TestStaleDriftPrs:
         assert "No drift" not in out.stdout
 
 
+TR_ROW_DIFF = {
+    "changes": [
+        {
+            "change_type": "remote_modified",
+            "component_id": "keboola.snowflake-transformation",
+            "config_id": "r1",
+            "is_row": True,
+            "parent_config_id": "301",
+        }
+    ]
+}
+
+
+def _main_matches_production(repo: Path) -> None:
+    """Another PR brought TR's production state to main (as FakeSync.pull writes it)."""
+    for path in (repo / "kbc" / "main" / TRANSFORM).rglob("_config.yml"):
+        if VARIABLES in path.as_posix():
+            continue
+        data = _read(path)
+        data["parameters"] = {"v": "remote"}
+        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "TR merged elsewhere")
+    _git(repo, "push", "-q", "origin", "main")
+
+
+class TestEmptyStaleDriftPr:
+    def test_stale_pr_with_nothing_left_is_closed(self, repo: Path, tmp_path: Path) -> None:
+        prs = _stale_pr(repo)
+        _main_matches_production(repo)
+        gh = FakeGh(prs=prs)
+        result = _drift(repo, tmp_path, gh, FakeSync(TR_ROW_DIFF), open_pr=True)
+        assert result["errors"] == []
+        (item,) = result["prs"]
+        assert item["action"] == "closed_empty" and item["pr"] == 5
+        unlabel = next(i for i, c in enumerate(gh.calls) if "--remove-label" in c)
+        close = next(i for i, c in enumerate(gh.calls) if c[1:3] == ["pr", "close"])
+        assert unlabel < close
+        comment = gh.calls[close][gh.calls[close].index("--comment") + 1]
+        assert comment.startswith("Nothing left to apply: main already matches production")
+        assert gh.made("pr", "create") == []
+        # The PR branch is not force-pushed: it still holds its old commit.
+        _git(repo, "fetch", "-q", "origin")
+        assert _git(repo, "log", "-1", "--format=%s", f"origin/{STALE_BRANCH}").startswith(
+            "drift: 1 change(s) by Bob"
+        )
+
+    def test_failed_close_is_a_warning(self, repo: Path, tmp_path: Path) -> None:
+        prs = _stale_pr(repo)
+        _main_matches_production(repo)
+        gh = FakeGh(prs=prs, fail_close=True)
+        result = _drift(repo, tmp_path, gh, FakeSync(TR_ROW_DIFF), open_pr=True)
+        assert result["prs"][0]["action"] == "closed_empty"
+        assert "DRIFT_PR_NOT_CLOSED" in {w["code"] for w in result["warnings"]}
+
+
 def test_cascade_dicts_are_json_ready() -> None:
     cascade = Cascade(changes=[_change(EX, _t(10)), _change(TR, _t(10) + timedelta(minutes=5))])
     data = json.loads(json.dumps(cascade.to_dict()))
