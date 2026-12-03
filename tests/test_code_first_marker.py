@@ -934,12 +934,26 @@ class TestServe:
             return MarkerLookup(marker=MARKER if project.project_id == 999 else None)
 
         monkeypatch.setattr(cfm, "_fetch", by_project)
+        client = MagicMock()
+        client.get_config_detail.return_value = {
+            "id": "555", "name": "f", "configuration": {}, "rows": [],
+        }  # fmt: skip
+        client.create_config.return_value = {"id": "9", "name": "Copy", "version": 1}
+        application = _serve(config_dir, client)
         res = _send(
-            _serve(config_dir, MagicMock()), "POST", "/configs/demo/keboola.flow/555/clone",
+            application, "POST", "/configs/demo/keboola.flow/555/clone",
             json={"name": "Copy", "target_project": "other"},
         )  # fmt: skip
+        assert res.status_code == 200, res.text
         warnings = json.loads(res.headers.get(WARNINGS_HEADER, "[]"))
         assert [w["project"] for w in warnings if w["code"] == "NOT_GOVERNED"] == ["other"]
+        # A dry run in the body writes nothing: no warning.
+        res = _send(
+            application, "POST", "/configs/demo/keboola.flow/555/clone",
+            json={"name": "Copy", "target_project": "other", "dry_run": True},
+        )  # fmt: skip
+        assert res.status_code == 200, res.text
+        assert "NOT_GOVERNED" not in res.headers.get(WARNINGS_HEADER, "")
 
     def test_route_without_a_project_uses_the_active_project(
         self, config_dir: Path, outside: Path, marked: FakeFetch

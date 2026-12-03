@@ -50,12 +50,12 @@ _TRUE = frozenset({"true", "1", "yes", "on", "t", "y"})
 _BODY_PROJECT_KEYS = ("project", "target_project")
 
 
-async def _body_projects(request: Request) -> list[str]:
-    """``project`` / ``target_project`` of a JSON body or form the route declares."""
+async def _route_body(request: Request) -> dict[str, Any]:
+    """The JSON body or form the route declares (FastAPI parsed it already), else ``{}``."""
     route = request.scope.get("route")
     dependant = getattr(route, "dependant", None)
     if dependant is None or not flat_params(dependant).body_params:
-        return []
+        return {}
     content_type = (request.headers.get("content-type") or "").lower()
     try:
         if "json" in content_type:
@@ -63,22 +63,32 @@ async def _body_projects(request: Request) -> list[str]:
         elif "form" in content_type:
             body = dict(await request.form())
         else:
-            return []
+            return {}
     except Exception:  # a malformed body is the route's to report
-        return []
-    if not isinstance(body, dict):
-        return []
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _body_projects(body: dict[str, Any]) -> list[str]:
     values = [body.get(k) for k in _BODY_PROJECT_KEYS]
     return [v for v in values if isinstance(v, str) and v]
 
 
-async def _route_projects(request: Request, registry: ServiceRegistry) -> list[str]:
+def _is_dry_run(request: Request, body: dict[str, Any]) -> bool:
+    """``dry_run`` true in the query string or the top-level body: a preview writes nothing."""
+    if request.query_params.get("dry_run", "").strip().lower() in _TRUE:
+        return True
+    value = body.get("dry_run")
+    return value is True or (isinstance(value, str) and value.strip().lower() in _TRUE)
+
+
+def _route_projects(request: Request, registry: Any, body: dict[str, Any]) -> list[str]:
     found: list[str] = []
     path_project = (request.scope.get("path_params") or {}).get("project")
     if path_project:
         found.append(str(path_project))
     found += [value for value in request.query_params.getlist("project") if value]
-    found += await _body_projects(request)
+    found += _body_projects(body)
     if not found:
         try:
             alias, _source = resolve_implicit_alias(
@@ -93,7 +103,7 @@ async def _route_projects(request: Request, registry: ServiceRegistry) -> list[s
     return list(dict.fromkeys(found))
 
 
-def _project_config(registry: ServiceRegistry, alias: str) -> Any:
+def _project_config(registry: Any, alias: str) -> Any:
     try:
         projects = registry.config_store.load().projects
     except Exception:  # the route reports a broken config itself
@@ -119,13 +129,16 @@ async def warn_code_first_project(
     governed = operation in GOVERNED_OPERATIONS
     if not governed and is_exempt(operation):
         return
-    if request.query_params.get("dry_run", "").strip().lower() in _TRUE:
+    if getattr(registry, "config_store", None) is None:
+        return  # a test registry without a configuration
+    body = await _route_body(request)
+    if _is_dry_run(request, body):
         return
-    factory = make_client_factory(registry.config_store)
-    for alias in await _route_projects(request, registry):
+    for alias in _route_projects(request, registry, body):
         project = _project_config(registry, alias)
         if project is None:
             continue
+        factory = make_client_factory(registry.config_store)
         lookup = await run_in_threadpool(read_marker, project, factory)
         if governed:
             if not lookup.known:

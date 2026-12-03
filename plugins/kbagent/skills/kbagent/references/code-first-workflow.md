@@ -373,7 +373,8 @@ checked. A REST route is checked for its `{project}` path parameter, every `proj
 parameter, the top-level `project` / `target_project` of its JSON body or the `project` form
 field (`POST /storage/files/upload`, `POST /components/{id}/actions/{action}`, `POST
 /configs/.../clone`), else the active project (`KBAGENT_PROJECT`, `project use`, the only
-project). A project ID in a body is matched to its alias.
+project). A project ID in a body is matched to its alias. A `dry_run` true in the query string or
+the top-level body skips the check (a preview writes nothing).
 
 - **Read once per process.** One GET of the branch metadata, no retry, a 5 s read
   timeout, one read in flight per project (concurrent `kbagent serve` requests wait for
