@@ -101,12 +101,13 @@ def adopt_existing_manifest(
     project: Any,
     sync_workspaces: bool | None = None,
     sync_snapshots: bool | None = None,
-    gitops: bool = False,
+    gitops: bool | None = None,
 ) -> dict[str, Any]:
     """Validate and normalise an existing manifest written by kbc or kbagent.
 
-    ``gitops`` turns code-first mode on (#1065), with git-branching, which it
-    needs; neither is ever turned off here.
+    ``gitops`` ``True`` turns code-first mode on (#1065), with git-branching,
+    which it needs; ``False`` turns code-first mode off (git-branching stays);
+    ``None`` keeps it (spec A7).
 
     Idempotent: loads the manifest, confirms project_id matches the alias,
     then saves it back through kbagent's serialiser (fills missing optional
@@ -137,6 +138,8 @@ def adopt_existing_manifest(
         existing.sync_snapshots = sync_snapshots
     if gitops:
         enable_gitops(existing, project_root)
+    elif gitops is False:
+        existing.gitops = False
     save_manifest(project_root, existing)
 
     return {

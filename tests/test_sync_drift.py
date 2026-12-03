@@ -1133,7 +1133,8 @@ def _pr_view(number: int, block: DriftBlock, state: str = "CLOSED", **kw: Any) -
         "isCrossRepository": False,
         "body": render_body(block),
         "url": f"https://github.com/acme/kbc/pull/{number}",
-        "labels": [{"name": "kbagent-drift"}],
+        # Closed WITH the reject label: an explicit rejection (#1065 W16).
+        "labels": [{"name": "kbagent-drift"}, {"name": "kbagent-reject"}],
         "files": [
             {"path": f"kbc/main/{TRANSFORM}/_config.yml"},
             {"path": f"kbc/main/{ORDERS}/_config.yml"},
@@ -1219,6 +1220,16 @@ class TestReconcile:
         with pytest.raises(KeboolaApiError) as exc:
             self._plan(repo, self._service(tmp_path, view))
         assert exc.value.error_code == ErrorCode.INVALID_ARGUMENT
+
+    def test_plain_close_without_the_reject_label_changes_nothing(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """D6 = B: a Drift PR closed as a duplicate or superseded is never reconciled."""
+        view = _pr_view(42, _block({TR: 8}), labels=[{"name": "kbagent-drift"}])
+        with pytest.raises(KeboolaApiError) as exc:
+            self._plan(repo, self._service(tmp_path, view))
+        assert exc.value.error_code == ErrorCode.INVALID_ARGUMENT
+        assert "kbagent-reject" in exc.value.message
 
     def test_pr_of_another_sync_directory_is_refused(self, repo: Path, tmp_path: Path) -> None:
         view = _pr_view(42, _block({TR: 8}, directory="other"))

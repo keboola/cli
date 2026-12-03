@@ -23,7 +23,7 @@ from typing import Any
 
 from ..constants import DRIFT_COMMAND_TIMEOUT, DRIFT_GH_PR_LIMIT
 from ..errors import ErrorCode, KeboolaApiError
-from ._drift_model import DRIFT_LABEL, DriftBlock, OpenDriftPr
+from ._drift_model import DRIFT_LABEL, DRIFT_REJECT_LABEL, DriftBlock, OpenDriftPr
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -33,6 +33,10 @@ GH_PR_LIMIT = DRIFT_GH_PR_LIMIT
 _URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]+@")
 LABEL_COLOR = "d4c5f9"
 LABEL_DESCRIPTION = "Configuration changed in Keboola outside git (kbagent sync drift)"
+REJECT_LABEL_COLOR = "b60205"
+REJECT_LABEL_DESCRIPTION = (
+    "Reject this Drift PR: close it with this label to write git's version back to Keboola"
+)
 _STDERR_CHARS = 2000
 _REPOSITORY_ENV = frozenset(
     {
@@ -301,20 +305,28 @@ class GitHub:
         return self.run(["git", "log", "-1", "--format=%B", ref])
 
     def ensure_label(self) -> None:
-        """Create the ``kbagent-drift`` label; ``--force`` resets the color and description of an existing one."""
-        self.run(
-            [
-                "gh",
-                "label",
-                "create",
-                DRIFT_LABEL,
-                "--force",
-                "--color",
-                LABEL_COLOR,
-                "--description",
-                LABEL_DESCRIPTION,
-            ]
-        )
+        """Create the ``kbagent-drift`` and ``kbagent-reject`` labels.
+
+        ``--force`` resets the color and description of an existing one. The
+        reject label is what a reviewer adds to reject a Drift PR (#1065 W16).
+        """
+        for name, color, description in (
+            (DRIFT_LABEL, LABEL_COLOR, LABEL_DESCRIPTION),
+            (DRIFT_REJECT_LABEL, REJECT_LABEL_COLOR, REJECT_LABEL_DESCRIPTION),
+        ):
+            self.run(
+                [
+                    "gh",
+                    "label",
+                    "create",
+                    name,
+                    "--force",
+                    "--color",
+                    color,
+                    "--description",
+                    description,
+                ]
+            )
 
     def create_pr(self, *, base: str, branch: str, title: str, body_file: Path) -> str:
         """Open a PR with the drift label; its URL."""
