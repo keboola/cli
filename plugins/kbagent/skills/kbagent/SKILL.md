@@ -294,6 +294,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Show the branch mapping status for the current git branch | `kbagent sync branch-status` |
 | Validate the local files of a synced tree before they are pushed | `kbagent sync validate --project PROJECT` |
 | Show what 'sync push' would do, with the risk of each change | `kbagent sync plan --project PROJECT` |
+| Report who changes what, how often, and what breaks in a sync tree | `kbagent sync report --project PROJECT` |
 | Encrypt #-prefixed secret values for a Keboola component | `kbagent encrypt values --project PROJECT --component-id COMPONENT-ID` |
 | Encrypt the project's storage token for transformation `user_properties` | `kbagent semantic-layer token --project PROJECT --component-id COMPONENT-ID` |
 | Build a semantic-layer model from a list of storage tables (non-interactive) | `kbagent semantic-layer build --project PROJECT` |
@@ -487,6 +488,7 @@ For detailed response parsing rules and common pitfalls, see [gotchas](reference
 | Sync & Git-branching (GitOps) | [sync-workflow](references/sync-workflow.md) |
 | Code-first mode: what git does not govern, read-only `snapshots/` files of triggers, notifications, tokens (`syncSnapshots`) | [code-first-workflow](references/code-first-workflow.md) |
 | **Code-first PR checks** (`sync validate --changed` + `sync plan --format markdown` in CI; plan is read-class, `push --dry-run` is not) | [code-first-workflow](references/code-first-workflow.md) |
+| **Code-first mode** (changes through reviewed PRs; `sync report`: activity, drift, break-glass writes, failures traced to a PR, unowned flows) | [code-first-workflow](references/code-first-workflow.md) |
 | Sync row-level internals (manifest v3, hoist, encryption) | [sync-rows-workflow](references/sync-rows-workflow.md) |
 | **GitOps / CI/CD deploy pipeline** (headless `__env__`, `--branch` everywhere, pinned version, reading results, per-version pitfalls and workarounds) | [gitops-cicd-workflow](references/gitops-cicd-workflow.md) |
 | **Promote configs source -> destination project** (from-scratch GitHub Actions pull -> validate -> push pipeline built on `sync`; PR-gated, cross-project dry-run diff) -- a **separate skill**, not a reference doc | [kbagent-promotion-pipeline](../kbagent-promotion-pipeline/SKILL.md) |

@@ -1511,6 +1511,25 @@ kbagent sync plan [--project ALIAS] [--directory DIR] [--branch ID] [--format te
 #   and remote_only (new in Keboola) apart; the headline counts items (changes + held-back configs). --format markdown: stdout is only the document, starting with the line
 #   `<!-- kbagent-sync-plan -->` (names escaped: no markup, HTML or @mention); the HO2 headline goes
 #   to stderr there. Exit 1 when errors[] is non-empty. Version gate in gotchas.md.
+kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days N] [--format text|markdown]
+# sync report (#1065, code-first mode): read-class, filesystem-local (no serve route), takes no
+#   directory lock. "Who changes what, how often, what breaks": git history of the sync directory
+#   in the window (--days, default 7): commits per author / top-level folder / config,
+#   merged PRs (merge "Merge pull request #N" or squash "... (#N)"); Drift commits ("drift:")
+#   and Drift PRs (branch kbagent-drift/...), plus `gh pr list --label kbagent-drift` counts when
+#   gh works (else warnings[] GH_UNAVAILABLE); .keboola/break-glass.log entries (JSON lines
+#   time/command/reason/user/outcome; missing file = none); jobs in error joined to the
+#   configuration version that ran (result.configVersion; new client get_config_version, one
+#   GET .../versions/{version}) and to `PR #N` in its changeDescription
+#   (else pr_reason); production keboola.flow configs with no commit for --stale-days (90) and no
+#   description, and flows with no cron schedule and no table trigger (cross-project not checked).
+#   --project follows the T1 chain; with no project the Keboola sections are skipped (NO_PROJECT
+#   warning) -- OWN_PROJECT_DEFAULT_COMMANDS. A failed Keboola read goes to errors[] and exits 1
+#   after the full report. --format markdown prints a weekly digest (under --json: data.markdown).
+#   Counts are labelled activity, never productivity. Failures filter on endTime; versions are
+#   read one by one (budget 50 reads/run, VERSION_READ_BUDGET_REACHED); a failed version read is an
+#   errors[] entry, a 404 a pr_reason. A shallow clone (GIT_SHALLOW_CLONE) or failed git read
+#   (STALE_FLOWS_UNKNOWN) reports no stale flows. Version gate lives in gotchas.md.
 
 kbagent dev-portal identity add --alias A --username U [--password P | --password-stdin]
                                 [--role-hint vendor|admin] [--vendor V] [--portal-url URL]

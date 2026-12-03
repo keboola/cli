@@ -438,6 +438,38 @@ class _ConfigsMixin(_CoreClient):
         )
         return resp.json()
 
+    def get_config_version(
+        self,
+        component_id: str,
+        config_id: str,
+        version: int,
+        branch_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Read one version of a configuration.
+
+        ``GET /v2/storage/branch/{branchId}/components/{componentId}/configs/
+        {configId}/versions/{version}`` (the route without ``branch/`` is
+        deprecated, so production is sent as ``branch/default``). The answer
+        carries ``version``, ``created``, ``creatorToken {id, description}``,
+        ``changeDescription`` and the configuration body.
+
+        Args:
+            component_id: Component identifier.
+            config_id: Configuration ID.
+            version: Version number.
+            branch_id: Branch ID; ``None`` or ``0`` means the default branch.
+
+        Returns:
+            The version dict.
+        """
+        branch = str(branch_id) if branch_id else "default"
+        response = self._request(
+            "GET",
+            f"/v2/storage/branch/{branch}/components/{quote(component_id, safe='')}"
+            f"/configs/{quote(config_id, safe='')}/versions/{int(version)}",
+        )
+        return response.json()
+
     def create_config_copy(
         self,
         component_id: str,

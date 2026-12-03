@@ -1452,3 +1452,9 @@ def sync_branch_status(
 from ._sync_check_cmd import register as _register_check_commands  # noqa: E402
 
 _register_check_commands(sync_app)
+
+
+# `sync report` lives in its own module (this file is near the commands hard ceiling).
+from ._sync_report import register as _register_report_command  # noqa: E402
+
+_register_report_command(sync_app)

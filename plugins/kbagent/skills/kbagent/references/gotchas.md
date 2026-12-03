@@ -8128,3 +8128,23 @@ request and revision history; the result shape is the same; `serve`'s
 - **The impact is local.** `impact.scope` is `local_tree`: a flow or schedule that is
   not in the synced tree is not seen.
 - Older versions have neither command (`No such command`).
+
+## `sync report`: activity counts, partial answers and what it does not see
+
+*(since vNEXT)*
+
+- Commit and PR counts are **activity, not productivity**. Never rank people by them.
+- `failures[].pr` comes from the change description of the configuration version the job ran
+  (`PR #N <sha> by <login>: <title>`, written by the code-first apply workflow). `pr: null` with
+  `pr_reason` means the change description names no PR, the job recorded no version, the
+  configuration was deleted, or the version-read budget (50 per report) was used up -- not that
+  no PR exists. A failed version read is also an `errors[]` entry (exit 1).
+- A shallow clone (`GIT_SHALLOW_CLONE`) or a failed git read (`STALE_FLOWS_UNKNOWN`) means stale
+  flows are NOT reported (`stale_flows_checked: false`), never that none are stale. In CI check out
+  with `fetch-depth: 0`.
+- `unowned.untriggered_flows` sees cron schedules and table triggers of production only; a
+  trigger-queue config in another project is not checked. Confirm a flow with `flow triggers`.
+- It reads the git history of `HEAD`: run it on the base branch.
+- Without a project, a missing `gh`, or a tree that is not a git repository, the report degrades
+  with a warning (`NO_PROJECT`, `GH_UNAVAILABLE`, `GIT_HISTORY_UNAVAILABLE`) and exits 0. A failed
+  Keboola read is an `errors[]` entry and exits 1 after the full report.
