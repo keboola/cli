@@ -1039,17 +1039,18 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     the bare list of example configs.
 
   flow validate
-    With --project: fetch the live schema from the stack -> full structural + semantic
-    validation (fetch failure degrades to semantic-only + a note). Without --project:
-    semantic-only validation + a note that structural validation was skipped (no schema
-    source). Exit 0 valid, exit 2 on errors. --json adds {valid, errors, warnings, notes}.
+    Runs local condition and semantic checks, plus the live schema checks when the
+    chosen project provides a schema. If no schema is available, the command notes
+    why it was skipped. Exit 0 valid, exit 2 on errors. --json adds
+    {valid, errors, warnings, notes}.
 
   flow new
     Create a new conditional flow. --definition (inline) or --definition-file PATH (- for
     stdin) takes YAML/JSON with 'phases' and 'tasks' keys.
     Validated against the LIVE conditional-flow schema fetched from the stack
     (INVALID_FLOW_DEFINITION on failure). A schema-fetch failure does NOT block the write:
-    structural check skipped, semantic checks still run, a warning is surfaced.
+    live schema checks are skipped, local condition and semantic checks still run, and
+    a warning is surfaced.
     IDs are STRINGS; phases use next[].goto (a phase id or null); tasks are typed
     (job/notification/variable). Execute with: flow run --flow-id ID.
     Omit the definition to create an EMPTY flow on purpose; a given definition that
@@ -1062,7 +1063,7 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     replaces the side(s) it carries (phases and/or tasks); the other is kept.
     Omitting the definition leaves the flow body unchanged. Validated against the live conditional-flow
     schema on write (merge-aware; INVALID_FLOW_DEFINITION on failure; schema-fetch failure ->
-    semantic-only + warning).
+    local condition and semantic checks + warning).
 
   flow delete
     Soft-delete a flow into the trash. Does NOT remove associated keboola.scheduler configs.
