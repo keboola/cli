@@ -153,13 +153,13 @@ request).
     branch.
 
   kbagent change detail [--directory PATH]
-    Show the open change: title, branch, base and the files changed under the
-    sync tree.
+    Show the open change: its files, last checks, pull request, Drift PRs and
+    next step.
 
   kbagent change finish [--directory PATH] [--draft] [--no-pr]
-      [--project PROJECT] [--dry-run]
-    Finish the change: encrypt secrets, commit the sync tree, push, open the
-    PR.
+      [--project PROJECT] [--dry-run] [--skip-checks] [--return-to-base]
+    Finish the change: check, encrypt secrets, commit the sync tree, push,
+    open the PR.
 """,
     "changelog": """\
 ### changelog
@@ -1424,7 +1424,8 @@ Sync project configurations with local filesystem
     Remove the branch mapping for the current git branch.
 
   kbagent sync ci-init [--directory PATH] [--kbagent-version VERSION]
-      [--environment ENVIRONMENT] [--force] [--dry-run] [--no-plan-comment]
+      [--environment ENVIRONMENT] [--force] [--dry-run] [--verify]
+      [--project PROJECT] [--no-plan-comment]
     Write GitHub Actions workflows that check pull requests and apply merges.
 
   kbagent sync clone --source PATH --target TARGET --target-dir PATH
@@ -1440,12 +1441,14 @@ Sync project configurations with local filesystem
       [--dry-run]
     Create or update the pinned 'kbagent weekly digest' issue from a report.
 
+  kbagent sync doctor [--directory PATH] [--project PROJECT]
+      [--environment ENVIRONMENT]
+    Check that a code-first repository is ready: GitHub settings, workflows,
+    project.
+
   kbagent sync drift [--project PROJECT] [--directory PATH] [--gap-minutes N]
       [--open-pr] [--dry-run]
     Find changes made in Keboola outside git and group them into Drift PRs.
-
-  kbagent sync drift-merge --pr N ... [--directory PATH] [--dry-run]
-    Combine Drift PRs into the first one and close the others.
 
   kbagent sync gitops-status [--project PROJECT] [--directory PATH]
     Show whether a project is code first: its marker, and whether this tree is
@@ -1453,7 +1456,7 @@ Sync project configurations with local filesystem
 
   kbagent sync init [--project PROJECT] [--directory PATH] [--git-branching]
       [--adopt-existing] [--with-workspaces/--no-with-workspaces]
-      [--with-snapshots/--no-with-snapshots] [--gitops/--no-gitops]
+      [--with-snapshots/--no-with-snapshots] [--gitops/--no-gitops] [--ci]
     Initialize a sync working directory for a Keboola project.
 
   kbagent sync owners generate-codeowners [--directory PATH] [--dry-run]
@@ -1489,22 +1492,6 @@ Sync project configurations with local filesystem
       [--change-description DESCRIPTION] [--change-description-file PATH]
       [--activate-schedules] [--included-pr N ...]
     Push local configuration changes to a Keboola project.
-
-  kbagent sync receipt finalize [--directory PATH]
-      [--persisted/--not-persisted] [--receipt RECEIPT] [--dry-run]
-    Record on a receipt whether its state reached git (state_persisted).
-
-  kbagent sync receipt prs [--directory PATH]
-    List the pull requests the next apply includes, and its change
-    description.
-
-  kbagent sync reconcile [--project PROJECT] [--directory PATH]
-      [--component-id ID] [--config-id ID] [--from-pr N] [--dry-run] [--yes]
-    Write the base branch version of configs over production (rejects drift).
-
-  kbagent sync recover [--project PROJECT] [--directory PATH] [--dry-run]
-    Let the next apply adopt what an unfinished apply created
-    (APPLY_RECOVERY_REQUIRED).
 
   kbagent sync report [--directory PATH] [--project PROJECT] [--days N]
       [--stale-days N] [--format text|markdown]

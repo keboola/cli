@@ -33,6 +33,7 @@ from ..constants import MAX_JOB_LIMIT
 from ..errors import ErrorCode, KeboolaApiError
 from ..sync.branch_scope import branch_tree_path, entry_tree, promoted_from
 from ..sync.code_extraction import DESCRIPTION_FILENAME
+from ..sync.coverage import COVERAGE_LINE
 from ..sync.manifest import Manifest, ManifestNaming, load_manifest
 from ._sync_owners import report_ownership
 from ._sync_project_guard import load_project_manifest
@@ -169,6 +170,8 @@ class SyncReportService(BaseService):
             "directory": str(root),
             "project_alias": options.alias,
             "project_id": manifest.project.id,
+            # What code-first mode covers (W19): auditable by convention, not enforced.
+            "coverage": COVERAGE_LINE,
             "window": {
                 "days": options.days,
                 "from": since.isoformat(),

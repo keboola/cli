@@ -17,6 +17,7 @@ import typer
 from rich.markup import escape
 
 from ..services.sync_report_service import ReportOptions
+from ..sync.coverage import COVERAGE_LINE
 from ._helpers import finish_items, get_formatter, get_service, resolve_project_alias_or_none
 from ._project_ref import PROJECT_HELP
 from ._sync_errors import sync_errors
@@ -72,6 +73,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"Project ID {report['project_id']}"
         + (f" ({_md(report['project_alias'])})" if report["project_alias"] else "")
         + ".",
+        "",
+        f"_{COVERAGE_LINE}_",
         "",
         "## Activity",
         "",
@@ -189,6 +192,7 @@ def _print_text(formatter: Any, report: dict[str, Any]) -> None:
         f"[bold]Sync report[/bold] last {window['days']} day(s) "
         f"[dim]({escape(window['from'][:16])} to {escape(window['to'][:16])} UTC)[/dim]"
     )
+    console.print(COVERAGE_LINE, style="dim", markup=False)
     console.print(f"\n[bold]Activity[/bold] [dim]{escape(activity['note'])}[/dim]")
     console.print(
         f"  {activity['commits']} commit(s), {len(activity['merged_prs'])} merged PR(s), "

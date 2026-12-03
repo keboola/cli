@@ -427,7 +427,7 @@
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "Show the open change: title, branch, base and the files changed under the sync tree.",
+      "help": "Show the open change: its files, last checks, pull request, Drift PRs and next step.\n\nLocal: title, branch, base and the files changed under the sync tree, and\nthe result of the checks the last 'change finish' ran. Through gh (when\ninstalled; a failure is a warning): the pull request with its state and\nchecks, open Drift PRs that hold a configuration of the change, and\nafter the merge the apply receipt that names the pull request. Ends with\nthe next step.",
       "params": [
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "A directory inside the code-first sync tree (default: the current one)."}
       ]
@@ -437,13 +437,15 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Finish the change: encrypt secrets, commit the sync tree, push, open the PR.\n\nEvery plaintext '#' value in a changed _config.yml is encrypted first and\nwritten back, so plaintext is never committed. Only files under the sync\ntree are committed (refused when other files are uncommitted). The pull\nrequest goes to the base branch through 'gh'; without gh the command\nprints the compare URL. Safe to re-run: an existing commit, pushed branch\nor open pull request is reused.",
+      "help": "Finish the change: check, encrypt secrets, commit the sync tree, push, open the PR.\n\nFirst runs 'sync validate --changed' and 'sync plan' on the tree: a\nvalidate error refuses the finish (--skip-checks skips both), and the\nplan goes into the body of the new pull request. Every plaintext '#'\nvalue in a changed _config.yml is encrypted first and written back, so\nplaintext is never committed. Only files under the sync tree are\ncommitted (refused when other files are uncommitted). The pull request\ngoes to the base branch through 'gh'; without gh the command prints the\ncompare URL. Safe to re-run: an existing commit, pushed branch or open\npull request is reused. --return-to-base then checks out the base branch.",
       "params": [
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "A directory inside the code-first sync tree (default: the current one)."},
         {"kind": "option", "name": "draft", "opts": ["--draft"], "type": "boolean", "is_flag": true, "default": false, "help": "Open the pull request as a draft."},
         {"kind": "option", "name": "no_pr", "opts": ["--no-pr"], "type": "boolean", "is_flag": true, "default": false, "help": "Commit and push only; open no PR."},
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID; used only to encrypt plaintext secrets (default: the registered project of the sync tree, then KBAGENT_PROJECT and the active project)."},
-        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Show what would be encrypted, committed, pushed and opened; change nothing."}
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Show what would be encrypted, committed, pushed and opened; change nothing."},
+        {"kind": "option", "name": "skip_checks", "opts": ["--skip-checks"], "type": "boolean", "is_flag": true, "default": false, "help": "Do not run sync validate --changed and sync plan first (CI still runs them)."},
+        {"kind": "option", "name": "return_to_base", "opts": ["--return-to-base"], "type": "boolean", "is_flag": true, "default": false, "help": "After the pull request is opened (or found), check out the base branch."}
       ]
     },
     {
@@ -4217,13 +4219,15 @@
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "Write GitHub Actions workflows that check pull requests and apply merges.\n\nWrites .github/workflows/kbagent-check.yml (pull requests: sync validate\n--changed and sync plan with a read-only token, posted as one PR comment or,\nwith --no-plan-comment, the job summary; a fork PR gets offline validation\nonly) and kbagent-apply.yml (push to the base branch from\ngitBranching.defaultBranch: sync push --activate-schedules in a GitHub\nEnvironment, never deleting; then commits back the state the push rewrote)\nand kbagent-apply-deletions.yml (run by hand: sync push --force, approved\nby the environment's reviewers) into the git repository that holds the sync\ndirectory. Also kbagent-drift.yml (hourly: sync drift --open-pr with the\nread-only token) and kbagent-drift-reject.yml (a Drift PR closed without\nmerging: sync reconcile --from-pr N --yes, then commit back). Only local\nfiles are written. Existing files with other content need --force.",
+      "help": "Write GitHub Actions workflows that check pull requests and apply merges.\n\nWrites .github/workflows/kbagent-check.yml (pull requests: sync validate\n--changed and sync plan with a read-only token, posted as one PR comment or,\nwith --no-plan-comment, the job summary; a fork PR gets offline validation\nonly) and kbagent-apply.yml (push to the base branch from\ngitBranching.defaultBranch: sync push --activate-schedules in a GitHub\nEnvironment, never deleting; then commits back the state the push rewrote)\nand kbagent-apply-deletions.yml (run by hand: sync push --force, approved\nby the environment's reviewers) into the git repository that holds the sync\ndirectory. Also kbagent-drift.yml (hourly: sync drift --open-pr with the\nread-only token) and kbagent-drift-reject.yml (a Drift PR closed without\nmerging: sync reconcile --from-pr N --yes, then commit back). Only local\nfiles are written. Existing files with other content need --force.\n--verify then runs 'sync doctor' on the result.",
       "params": [
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/) inside a git repository"},
         {"kind": "option", "name": "kbagent_version", "opts": ["--kbagent-version"], "type": "text", "default": null, "help": "kbagent version the workflows install (default: the running version)"},
         {"kind": "option", "name": "environment", "opts": ["--environment"], "type": "text", "default": "keboola-production", "help": "GitHub Environment the apply workflow runs in (add required reviewers there)"},
         {"kind": "option", "name": "force", "opts": ["--force"], "type": "boolean", "is_flag": true, "default": false, "help": "Overwrite workflow files that exist with other content"},
         {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Show the files that would be written without writing them"},
+        {"kind": "option", "name": "verify", "opts": ["--verify"], "type": "boolean", "is_flag": true, "default": false, "help": "After writing, run 'sync doctor' (GitHub settings, workflows, project) and exit 1 when a check fails"},
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project); used only by --verify (the token and marker checks)"},
         {"kind": "option", "name": "no_plan_comment", "opts": ["--no-plan-comment"], "type": "boolean", "is_flag": true, "default": false, "help": "Write the plan to the job summary instead of a PR comment (a comment shows configuration to everyone who can read the repository)"}
       ]
     },
@@ -4272,6 +4276,18 @@
       ]
     },
     {
+      "path": "sync doctor",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "Check that a code-first repository is ready: GitHub settings, workflows, project.\n\nEach check is PASS, WARN, FAIL or SKIP with the exact command that fixes\nit: secrets KBC_TOKEN and KBC_TOKEN_READONLY (names only, through gh),\nthe recommended KBAGENT_PUSH_TOKEN, variable KBC_STORAGE_API_URL, the\nGitHub Environment and its required reviewers, \"Allow GitHub Actions to\ncreate and approve pull requests\", branch protection of the base branch\nand whether the github-actions bot can push, the workflow files against\n'sync ci-init' and the kbagent version they pin, the token's project\nagainst the manifest, and the project marker. Writes nothing. Exits 1\nwhen a check fails.",
+      "params": [
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (contains .keboola/)"},
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project). Without a project the token and marker checks are skipped"},
+        {"kind": "option", "name": "environment", "opts": ["--environment"], "type": "text", "default": null, "help": "GitHub Environment of the apply workflow (default: the one the workflow names, else keboola-production)"}
+      ]
+    },
+    {
       "path": "sync drift",
       "kind": "command",
       "hidden": false,
@@ -4288,7 +4304,7 @@
     {
       "path": "sync drift-merge",
       "kind": "command",
-      "hidden": false,
+      "hidden": true,
       "category": "read",
       "help": "Combine Drift PRs into the first one and close the others.\n\nWrites the other PRs' configs into the first PR's branch, unites the\nkbagent-drift blocks and closes the others with a link to the first.\nRefused (SYNC_CONFLICT) when one config carries two different base\nversions. Never writes Keboola.",
       "params": [
@@ -4313,7 +4329,7 @@
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "Initialize a sync working directory for a Keboola project.\n\nCreates the .keboola/ directory with manifest.json containing\nproject metadata and naming conventions. Optionally enables\ngit-branching mode for branch-to-branch mapping.\n\nUse --adopt-existing to register a directory that was already initialised\nby the official kbc CLI without overwriting the manifest.\n\nUse --with-workspaces to set syncWorkspaces in the manifest: pull, diff,\npush and clone then also handle shared SQL workspaces. With --adopt-existing\nit turns the key on in an existing manifest, --no-with-workspaces turns it\noff, and leaving both out keeps it.\n\nUse --with-snapshots to set syncSnapshots in the manifest: every pull\nthen writes read-only JSON snapshots of table triggers (production only),\nnotification subscriptions and Storage tokens under snapshots/, so a\nchange made outside git shows up as a git diff. Push never applies them.\nWith --adopt-existing, --with-snapshots / --no-with-snapshots turn the key\non or off; leaving both out keeps it.\n\nUse --gitops for code-first mode: the governed write commands then write\nthis tree inside a 'kbagent change', and Keboola gets the change through\na reviewed pull request and 'sync push'. With --adopt-existing it turns\ngitops (and git-branching) on in an existing manifest. --gitops also\nwrites the project marker (Storage branch metadata KBC.kbagent.codeFirst:\nrepository, sync directory, who and when), which every kbagent write\noutside this tree reads; --no-gitops turns code-first mode off and\nremoves the marker.",
+      "help": "Initialize a sync working directory for a Keboola project.\n\nCreates the .keboola/ directory with manifest.json containing\nproject metadata and naming conventions. Optionally enables\ngit-branching mode for branch-to-branch mapping.\n\nUse --adopt-existing to register a directory that was already initialised\nby the official kbc CLI without overwriting the manifest.\n\nUse --with-workspaces to set syncWorkspaces in the manifest: pull, diff,\npush and clone then also handle shared SQL workspaces. With --adopt-existing\nit turns the key on in an existing manifest, --no-with-workspaces turns it\noff, and leaving both out keeps it.\n\nUse --with-snapshots to set syncSnapshots in the manifest: every pull\nthen writes read-only JSON snapshots of table triggers (production only),\nnotification subscriptions and Storage tokens under snapshots/, so a\nchange made outside git shows up as a git diff. Push never applies them.\nWith --adopt-existing, --with-snapshots / --no-with-snapshots turn the key\non or off; leaving both out keeps it.\n\nUse --gitops for code-first mode: the governed write commands then write\nthis tree inside a 'kbagent change', and Keboola gets the change through\na reviewed pull request and 'sync push'. With --adopt-existing it turns\ngitops (and git-branching) on in an existing manifest. --gitops also\nwrites the project marker (Storage branch metadata KBC.kbagent.codeFirst:\nrepository, sync directory, who and when), which every kbagent write\noutside this tree reads; --no-gitops turns code-first mode off and\nremoves the marker. --gitops --ci then also pulls, writes the GitHub\nworkflows and runs 'sync doctor'.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Target directory for the project files"},
@@ -4321,7 +4337,8 @@
         {"kind": "option", "name": "adopt_existing", "opts": ["--adopt-existing"], "type": "boolean", "is_flag": true, "default": false, "help": "Adopt an existing .keboola/manifest.json (e.g. written by kbc) instead of failing. Validates the manifest's project_id against the alias and normalises the file. Idempotent."},
         {"kind": "option", "name": "with_workspaces", "opts": ["--with-workspaces"], "secondary_opts": ["--no-with-workspaces"], "type": "boolean", "is_flag": true, "default": null, "help": "Also sync shared SQL workspaces (keboola.sandboxes). Omitted with --adopt-existing: keep the manifest's value."},
         {"kind": "option", "name": "with_snapshots", "opts": ["--with-snapshots"], "secondary_opts": ["--no-with-snapshots"], "type": "boolean", "is_flag": true, "default": null, "help": "Pull also writes read-only snapshots of table triggers, notifications and tokens under snapshots/ (never pushed). Omitted with --adopt-existing: keep the manifest's value."},
-        {"kind": "option", "name": "gitops", "opts": ["--gitops"], "secondary_opts": ["--no-gitops"], "type": "boolean", "is_flag": true, "default": null, "help": "Code-first mode: writes go through 'kbagent change' (implies --git-branching) and the project gets the code-first marker. --no-gitops turns it off and removes the marker."}
+        {"kind": "option", "name": "gitops", "opts": ["--gitops"], "secondary_opts": ["--no-gitops"], "type": "boolean", "is_flag": true, "default": null, "help": "Code-first mode: writes go through 'kbagent change' (implies --git-branching) and the project gets the code-first marker. --no-gitops turns it off and removes the marker."},
+        {"kind": "option", "name": "ci", "opts": ["--ci"], "type": "boolean", "is_flag": true, "default": false, "help": "With --gitops: then pull, write the GitHub workflows (sync ci-init) and run sync doctor"}
       ]
     },
     {
@@ -4448,13 +4465,13 @@
     {
       "path": "sync receipt",
       "kind": "group",
-      "hidden": false,
+      "hidden": true,
       "help": "Apply receipts of a code-first sync tree (used by the apply workflow)."
     },
     {
       "path": "sync receipt finalize",
       "kind": "command",
-      "hidden": false,
+      "hidden": true,
       "category": "write",
       "help": "Record on a receipt whether its state reached git (state_persisted).\n\nWrites the local receipt file only (write class: --deny-writes stops it). It\nwrites back to the file it read and validated under .keboola/receipts/,\nnever through a symbolic link.",
       "params": [
@@ -4467,7 +4484,7 @@
     {
       "path": "sync receipt prs",
       "kind": "command",
-      "hidden": false,
+      "hidden": true,
       "category": "read",
       "help": "List the pull requests the next apply includes, and its change description.\n\nThe merge and squash commits of the base branch since the source commit of\nthe newest receipt with status ok (only HEAD without one). Authors and\ntitles come from gh; without it the numbers are still listed. Reads git\nand gh only.",
       "params": [
@@ -4477,7 +4494,7 @@
     {
       "path": "sync reconcile",
       "kind": "command",
-      "hidden": false,
+      "hidden": true,
       "category": "destructive",
       "help": "Write the base branch version of configs over production (rejects drift).\n\nA config is overwritten only while production still holds the version\nthe Drift PR was built from (--from-pr); a newer version stops that\nconfig with SYNC_CONFLICT. The write is `sync push --force` limited to\nthese configs (encryption, rows, If-Match). Configs added or deleted\nin Keboola are not deleted or restored. Overwrites production.",
       "params": [
@@ -4493,7 +4510,7 @@
     {
       "path": "sync recover",
       "kind": "command",
-      "hidden": false,
+      "hidden": true,
       "category": "write",
       "help": "Let the next apply adopt what an unfinished apply created (APPLY_RECOVERY_REQUIRED).\n\nReads the last apply's record (branch metadata on the default branch).\nEach config or row it created that the tree does not track gets a\npending_creates record in .keboola/manifest.json: the next sync push\nfinds it by its id and tracks it, never creates it again. After a\nkilled run the creates are matched by name among the configs created\nsince it started; a name with several matches is an error and nothing\nis written for it. Run it in a change on the base branch, then finish\nand merge the change.",
       "params": [

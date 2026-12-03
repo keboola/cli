@@ -1404,6 +1404,67 @@ class TestSecondSchedule:
         assert tree.client.method_calls == []
 
 
+class TestPlanNeverCarriesASecretValue:
+    """No path of `sync plan` output that reaches a PR comment or body carries a `#` value.
+
+    The renderers print config labels, names, key paths and messages that never
+    quote a value; the Markdown is also masked against the tree's plaintext
+    values. Each case checks the RAW renderer (the proof) and the CLI output.
+    """
+
+    def test_plaintext_secret_in_a_changed_config(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", _leaky_extractor)
+        result = tree.checker().plan("prod", tree.root)
+        assert SECRET_VALUE not in plan_markdown(result)
+        cli = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"])
+        assert SECRET_VALUE not in cli.stdout + cli.stderr
+
+    @pytest.mark.parametrize(
+        "broken",
+        [
+            f"parameters:\n  '#password': {SECRET_VALUE}\n  bad: [\n",
+            f"parameters:\n  '#password': '{SECRET_VALUE}\n",
+            f"parameters:\n\t'#password': {SECRET_VALUE}\n",
+            f"parameters: {{'#password': {SECRET_VALUE}\n",
+        ],
+    )
+    def test_invalid_yaml_holding_a_secret(self, tmp_path: Path, broken: str) -> None:
+        tree = Tree(tmp_path)
+        tree.config_file("cfg-1").write_text(broken, encoding="utf-8")
+        result = tree.checker().plan("prod", tree.root)
+        assert result["errors"]  # the file is reported ...
+        assert SECRET_VALUE not in plan_markdown(result)  # ... without its content
+        cli = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"])
+        assert SECRET_VALUE not in cli.stdout + cli.stderr
+        validate = tree.invoke(["sync", "validate", "-d", str(tree.root)])
+        assert SECRET_VALUE not in validate.stdout + validate.stderr
+
+    def test_markdown_is_masked_even_if_a_message_carried_one(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", _leaky_extractor)
+        checker = tree.checker()
+        real_plan = checker.plan
+
+        def leaky_plan(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            result = real_plan(*args, **kwargs)
+            result["warnings"].append({"message": f"echo {SECRET_VALUE}"})
+            return result
+
+        checker.plan = leaky_plan  # type: ignore[method-assign]
+        with (
+            patch("keboola_agent_cli.cli.ConfigStore") as store_cls,
+            patch("keboola_agent_cli.cli.ProjectService") as project_cls,
+            patch("keboola_agent_cli.cli.SyncCheckService") as check_cls,
+        ):
+            store_cls.return_value = tree.store
+            project_cls.return_value = ProjectService(config_store=tree.store)
+            check_cls.return_value = checker
+            cli = runner.invoke(app, ["sync", "plan", "-d", str(tree.root), "--format", "markdown"])
+        assert "echo ***" in cli.stdout
+        assert SECRET_VALUE not in cli.stdout
+
+
 _OWNERS_YML = (
     "version: 1\n"
     "rules:\n"

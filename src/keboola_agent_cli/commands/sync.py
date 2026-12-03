@@ -151,6 +151,12 @@ def sync_init(
         "and the project gets the code-first marker. --no-gitops turns it off and removes "
         "the marker.",
     ),
+    ci: bool = typer.Option(
+        False,
+        "--ci",
+        help="With --gitops: then pull, write the GitHub workflows (sync ci-init) and run "
+        "sync doctor",
+    ),
 ) -> None:
     """Initialize a sync working directory for a Keboola project.
 
@@ -180,7 +186,8 @@ def sync_init(
     writes the project marker (Storage branch metadata KBC.kbagent.codeFirst:
     repository, sync directory, who and when), which every kbagent write
     outside this tree reads; --no-gitops turns code-first mode off and
-    removes the marker.
+    removes the marker. --gitops --ci then also pulls, writes the GitHub
+    workflows and runs 'sync doctor'.
     """
     formatter = get_formatter(ctx)
     if gitops is not None:
@@ -188,6 +195,12 @@ def sync_init(
         check_cli_operation(ctx, "sync.init --gitops" if gitops else "sync.init --no-gitops")
     service = get_service(ctx, "sync_service")
     project_root = directory.resolve()
+    if ci and not gitops:
+        formatter.error(message="--ci goes with --gitops.", error_code=ErrorCode.USAGE_ERROR)
+        raise typer.Exit(code=2)
+    if ci:  # every step's permission before the first write (no half-done setup)
+        for operation in ("sync.pull", "sync.ci-init", "sync.doctor"):
+            check_cli_operation(ctx, operation)
 
     try:
         result = service.init_sync(
@@ -210,6 +223,11 @@ def sync_init(
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
     _warn_marker(formatter, result.get("marker"))
+    if ci:
+        from ._sync_init_ci import run_init_ci
+
+        run_init_ci(ctx, formatter, result, project_root)
+        return
     if formatter.json_mode:
         formatter.output(result)
     else:
@@ -1270,6 +1288,10 @@ _register_drift_commands(sync_app)
 _register_receipt_commands(sync_app)
 
 
+# `sync doctor` (#1065) lives in its own module (this file is near the commands hard ceiling).
+from ._sync_doctor import register as _register_doctor_command  # noqa: E402
+
+_register_doctor_command(sync_app)
 # `sync pr-labels` / `digest-publish` / `owners` (#1065, W21 + W25) live in their
 # own module (this file is near the commands hard ceiling).
 from ._sync_github_cmd import register as _register_github_commands  # noqa: E402

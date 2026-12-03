@@ -283,7 +283,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Execute SQL query in a workspace via Query Service | `kbagent workspace query --project PROJECT --workspace-id WORKSPACE-ID` |
 | Garbage-collect orphaned workspaces | `kbagent workspace gc --project PROJECT` |
 | Create a workspace from a transformation config | `kbagent workspace from-transformation --project PROJECT --component-id COMPONENT-ID --config-id CONFIG-ID` |
-| Write GitHub Actions workflows that check pull requests and apply merges | `kbagent sync ci-init` |
+| Write GitHub Actions workflows that check pull requests and apply merges | `kbagent sync ci-init --project PROJECT` |
 | Show whether a project is code first: its marker, and whether this tree is the one | `kbagent sync gitops-status --project PROJECT` |
 | Initialize a sync working directory for a Keboola project | `kbagent sync init --project PROJECT` |
 | Download configurations from a Keboola project to local files | `kbagent sync pull --project PROJECT` |
@@ -301,6 +301,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Write the base branch version of configs over production (rejects drift) | `kbagent sync reconcile --project PROJECT` |
 | Combine Drift PRs into the first one and close the others | `kbagent sync drift-merge --pr PR` |
 | Let the next apply adopt what an unfinished apply created (APPLY_RECOVERY_REQUIRED) | `kbagent sync recover --project PROJECT` |
+| Check that a code-first repository is ready: GitHub settings, workflows, project | `kbagent sync doctor --project PROJECT` |
 | Label a pull request from its plan: kbagent-change, risk:*, area:* | `kbagent sync pr-labels --pr PR --project PROJECT` |
 | Create or update the pinned 'kbagent weekly digest' issue from a report | `kbagent sync digest-publish --file FILE` |
 | Run a pull request's changed transformations in a Keboola dev branch | `kbagent sync preview --pr PR --project PROJECT` |
@@ -309,8 +310,8 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Record on a receipt whether its state reached git (state_persisted) | `kbagent sync receipt finalize` |
 | Write the GitHub CODEOWNERS block of this sync tree from its OWNERS.yml | `kbagent sync owners generate-codeowners` |
 | Create a change: a git branch from the base branch, checked out | `kbagent change create <TITLE> --project PROJECT` |
-| Show the open change: title, branch, base and the files changed under the sync tree | `kbagent change detail` |
-| Finish the change: encrypt secrets, commit the sync tree, push, open the PR | `kbagent change finish --project PROJECT` |
+| Show the open change: its files, last checks, pull request, Drift PRs and next step | `kbagent change detail` |
+| Finish the change: check, encrypt secrets, commit the sync tree, push, open the PR | `kbagent change finish --project PROJECT` |
 | Abort the open change: return to the base branch and delete the change branch | `kbagent change delete` |
 | Encrypt #-prefixed secret values for a Keboola component | `kbagent encrypt values --project PROJECT --component-id COMPONENT-ID` |
 | Encrypt the project's storage token for transformation `user_properties` | `kbagent semantic-layer token --project PROJECT --component-id COMPONENT-ID` |

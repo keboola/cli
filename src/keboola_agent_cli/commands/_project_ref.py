@@ -65,6 +65,8 @@ NOT_A_TARGET_COMMANDS: frozenset[tuple[str, ...]] = frozenset(
 # - `sync pr-labels`: with --file it needs no project; else the T1 chain.
 # - `change create` / `change finish`: they need a project only for a dev
 #   branch or to encrypt secrets; then the sync tree's registered project.
+# - `sync doctor` / `sync ci-init` (--verify): without a project the doctor
+#   skips the token and marker checks.
 OWN_PROJECT_DEFAULT_COMMANDS: frozenset[tuple[str, ...]] = frozenset(
     {
         ("change", "finish"),
@@ -74,6 +76,8 @@ OWN_PROJECT_DEFAULT_COMMANDS: frozenset[tuple[str, ...]] = frozenset(
         ("project", "invite"),
         ("sync", "validate"),
         ("sync", "report"),
+        ("sync", "doctor"),
+        ("sync", "ci-init"),
         ("sync", "pr-labels"),
     }
 )

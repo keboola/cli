@@ -47,7 +47,8 @@ def _emit_warnings(formatter: Any, result: dict[str, Any]) -> None:
         formatter.warning(escape(warning["message"]), code=warning["code"])
 
 
-@receipt_app.command("prs")
+# CI-only (W20): hidden from the default help; `kbagent context sync` documents it.
+@receipt_app.command("prs", hidden=True)
 def receipt_prs(
     ctx: typer.Context,
     directory: Path = typer.Option(Path("."), "--directory", "-d", help=DIRECTORY_HELP),
@@ -73,7 +74,7 @@ def receipt_prs(
     console.print(result["change_description"], markup=False)
 
 
-@receipt_app.command("finalize")
+@receipt_app.command("finalize", hidden=True)
 def receipt_finalize(
     ctx: typer.Context,
     directory: Path = typer.Option(Path("."), "--directory", "-d", help=DIRECTORY_HELP),
@@ -137,9 +138,11 @@ def _print_recover(formatter: Any, result: dict[str, Any]) -> None:
 
 def register(app: typer.Typer) -> None:
     """Mount ``receipt`` and ``recover`` onto ``app`` (the ``sync`` Typer group)."""
-    app.add_typer(receipt_app, name="receipt")
+    # CI-only (W20): the whole group is hidden; `kbagent context sync` documents it.
+    app.add_typer(receipt_app, name="receipt", hidden=True)
 
-    @app.command("recover")
+    # CI-only (W20): the apply recovery step; hidden, documented in `kbagent context sync`.
+    @app.command("recover", hidden=True)
     def sync_recover(
         ctx: typer.Context,
         project: str | None = typer.Option(None, "--project", "-p", help=PROJECT_HELP),

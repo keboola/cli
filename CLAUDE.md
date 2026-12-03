@@ -1334,7 +1334,11 @@ kbagent config new --component-id ID [--name NAME] [--project NAME] [--output-di
 #   Version gate in gotchas.md.
 
 # sync: GitOps -- configs as local files. init/pull/push/diff are filesystem-local (no serve REST surface).
-kbagent sync init [--project ALIAS] [--directory DIR] [--git-branching] [--adopt-existing] [--with-workspaces | --no-with-workspaces] [--with-snapshots | --no-with-snapshots] [--gitops | --no-gitops]
+kbagent sync init [--project ALIAS] [--directory DIR] [--git-branching] [--adopt-existing] [--with-workspaces | --no-with-workspaces] [--with-snapshots | --no-with-snapshots] [--gitops [--ci] | --no-gitops]
+# `sync init --gitops --ci` (#1065 W20): after init runs sync pull, sync ci-init (default options) and
+#   sync doctor, each with its own permission key; a failed step stops and names the steps done
+#   (commands/_sync_init_ci.py). --ci without --gitops is USAGE_ERROR (exit 2). Exit 1 when a doctor
+#   check fails. Version gate in gotchas.md.
 # `sync init --with-snapshots` (#1065) sets the manifest key `syncSnapshots`: every pull writes read-only snapshots snapshots/table-triggers.json (production only), snapshots/notifications.json, snapshots/tokens.json at the tree root (services/_sync_snapshots.py). Allowlisted fields only: no token value, a webhook URL becomes url_scheme + url_host + url_sha256 (12 hex), emails kept; lastRun / lastUsed* / isExpired left out, items and keys sorted, an unchanged file is not rewritten. Any failing or partial source (API error, ConfigError, transport error, a payload that is not a list = INVALID_FORMAT, a token without canManageTokens -- the API answers 200 with only itself, checked via tokens/verify and the listing = ACCESS_DENIED) keeps its old file and is a SNAPSHOT_SKIPPED warnings[] entry (file, reason, error_code; project under --all-projects), exit 0. `pull --no-snapshots` skips them for one run. Push never reads snapshots/; `sync status` / `sync diff` list the files under `not_governed` (diff: summary.not_governed) while syncSnapshots is on. With --adopt-existing, --with-snapshots / --no-with-snapshots (and --with-workspaces / --no-with-workspaces) turn the key on / off and an omitted flag keeps it (spec A7). not_governed[].status is `read_only_snapshot`. Named snapshots, not state: state is a config's runtime state. Version gate for this entry lives in gotchas.md.
 # `sync init --with-workspaces` (CLI-25) sets the manifest key `syncWorkspaces`: pull/diff/push/clone then also sync shared SQL workspaces (keboola.sandboxes with no parameters.id and runtime.shared true; Python/R and legacy SQL sandboxes stay skipped), config only (services/_sync_workspace.py). A `push --force` delete removes the workspace's SQL editor sessions (Editor service, client/editor.py) before the config, `push --dry-run --force` lists them, and a plain push holds the delete back under skipped_deletions; clone warns about workspace input tables missing in the target. With --adopt-existing it turns the key on in an existing manifest. Version gate for this entry lives in gotchas.md.
 kbagent sync pull [--project ALIAS] [--all-projects] [--force] [--theirs] [--dry-run] [--with-samples] [--no-storage] [--no-snapshots] [--no-jobs] [--job-limit N] [--branch ID]
@@ -1342,7 +1346,27 @@ kbagent sync pull [--project ALIAS] [--all-projects] [--force] [--theirs] [--dry
 # `sync pull --force` is conflict-aware (since 0.53.0): locally-modified config whose remote is UNCHANGED is preserved (delta stays pushable, never silently re-stamped); a true merge conflict (local AND remote both changed since last pull) aborts (exit 1, SYNC_CONFLICT, --json lists details.conflicts); local-untouched + remote-changed takes remote.
 # `sync pull --theirs` (0.72.0+) is the supported reconcile path for a drifted tree: remote wins everywhere -- overwrites locally-modified configs/rows, restores deleted/missing files, resolves conflicts by taking remote (no abort). Since 0.72.0 plain pull also re-materializes a tracked config whose local dir was deleted (manifest<->disk invariant), so delete-dir-then-pull refetches; config-level isDisabled round-trips as sparse `is_disabled: true` in _config.yml (pull/diff/push).
 kbagent sync status [--directory DIR]
-kbagent sync ci-init [--directory DIR] [--kbagent-version VERSION] [--environment NAME] [--no-plan-comment] [--force] [--dry-run]
+kbagent sync ci-init [--directory DIR] [--kbagent-version VERSION] [--environment NAME] [--no-plan-comment] [--force] [--dry-run] [--verify [--project ALIAS]]
+kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME]
+# sync doctor (#1065 W18, read, filesystem-local + gh, no serve route): PASS/WARN/FAIL/SKIP per check with
+#   the exact fix command: code_first (gitops), git_repository (origin on GitHub), github (gh can read
+#   the repo), secrets KBC_TOKEN (repo, org or Environment) + KBC_TOKEN_READONLY (names only:
+#   gh secret list + actions/organization-secrets), push_token KBAGENT_PUSH_TOKEN (WARN when missing,
+#   the recommended default), variable KBC_STORAGE_API_URL (matches apiHost), environment (exists,
+#   required reviewers), actions_pull_requests (can_approve_pull_request_reviews or push token),
+#   branch_protection (classic + rulesets; FAIL when github-actions[bot] cannot push the state commit
+#   and no push token), workflows (present, equal to sync ci-init output for the pinned version and
+#   environment, plan comment on or off), kbagent_version (WARN, never FAIL, below
+#   CODE_FIRST_MIN_VERSION -- a guessed 1.5.0 the release PR sets; a pre-release of it counts), project (token project == manifest project), project_marker (branch
+#   metadata KBC.kbagent.codeFirst names this repo + sync dir; missing = WARN), preview (KBC_TOKEN_PREVIEW
+#   only in the kbagent-preview Environment, which has required reviewers, when KBAGENT_PREVIEW=1),
+#   last_apply (the KBC.kbagent.applyReceipt record of this sync dir: recovery_need -> FAIL naming
+#   sync recover; partial/failed -> WARN). change detail reads the receipt (included_prs) on
+#   origin/<base> and, after the merge, that record (apply_record); change finish names
+#   OVERLAPS_OPEN_DRIFT / REMOTE_CHANGED_SINCE_BASE in its refusal. sync receipt prs|finalize and
+#   sync recover are hidden CI-only commands (CI_ONLY_COMMANDS). Without gh / a project the
+#   checks are SKIP. Exit 1 when a check fails (finish_items). `sync ci-init --verify` runs it after
+#   writing (result key `verify`). services/sync_doctor_service.py. Version gate in gotchas.md.
 # sync ci-init (#1065, code-first): writes the workflows below into the git repo holding the sync dir.
 #   kbagent-check.yml (PR): sync validate --changed + sync plan --format markdown with the
 #   READ-ONLY secret KBC_TOKEN_READONLY on those two steps only (no token at job level, no write token
@@ -1647,7 +1671,30 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   Version gate lives in gotchas.md.
 kbagent change create TITLE [--directory DIR] [--with-dev-branch] [--project ALIAS] [--dry-run]
 kbagent change detail [--directory DIR]
-kbagent change finish [--directory DIR] [--draft] [--no-pr] [--project ALIAS] [--dry-run]
+kbagent change finish [--directory DIR] [--draft] [--no-pr] [--project ALIAS] [--dry-run] [--skip-checks] [--return-to-base]
+# change finish (W20): first sync validate --changed (offline without a project) on the PRODUCTION
+#   tree/branch (commands/_change_checks.py); a validate error refuses (CHANGE_REFUSED, nothing
+#   committed, --skip-checks skips the checks) except SYNC_PLAINTEXT_SECRET (finish encrypts it:
+#   checks.validate.will_encrypt). sync plan runs after the encryption and commit, masked with the
+#   tree's former plaintext values, and goes into a new PR body only when kbagent-check.yml posts
+#   plan comments (one switch: ci-init --no-plan-comment); a plan that cannot run is a
+#   PLAN_NOT_AVAILABLE warning. sync plan --format markdown masks the same way. The result
+#   is kept in git config branch.<b>.kbagentChangeChecks; the plan Markdown (without its marker line,
+#   cut at 40000 chars outside tables, body at 60000, sent with --body-file) goes into the body of a NEW pull request. --return-to-base checks out the base
+#   branch after the PR was opened or found (or with --no-pr); a failed checkout is a
+#   RETURN_TO_BASE_FAILED warning. change detail adds last_checks, pull_request (number, url, state,
+#   draft, checks passing|failing|pending|none), overlapping_drift_prs, receipt (after the merge: the
+#   newest origin/<base> .keboola/receipts/*.json naming the PR, no fetch), next_step, warnings
+#   (GH_STATUS_UNAVAILABLE; no gh = warning). services/_change_status.py. Version gate in gotchas.md.
+# Code-first project default (W20, commands/_code_first_project.py, hooked in LeafCommand._invoke before
+#   use_active_project): inside a code-first tree (from --directory, else the cwd) a command with one
+#   target --project uses the tree's registered project (project_source code_first_tree; after
+#   KBAGENT_PROJECT, before the active project). A --project or KBAGENT_PROJECT naming another
+#   project: a write/destructive/admin command is PROJECT_MISMATCH (exit 5) before it runs; a read
+#   runs with a PROJECT_OUTSIDE_TREE warning (warnings[]; one stderr line in human mode). Same split
+#   for an omitted one when no registered project is the tree's (unless one has no project_id, or
+#   --offline). Not for project/
+#   auth/org/permissions/agent/dev-portal commands, not for serve. Version gate in gotchas.md.
 kbagent change delete [--directory DIR] [--dry-run] [--yes]
 kbagent sync receipt prs [--directory DIR]
 kbagent sync receipt finalize [--directory DIR] [--persisted | --not-persisted] [--receipt NAME] [--dry-run]
@@ -1730,6 +1777,8 @@ kbagent sync gitops-status [--project ALIAS] [--directory DIR]
 #   marker {repo, sync_dir, enabled_at, enabled_by} | null, marker_key, tree {directory, gitops,
 #   same_project, matches_marker}. No serve route (compares with the caller's local tree).
 kbagent sync drift [--project ALIAS] [--directory DIR] [--gap-minutes 60] [--open-pr] [--dry-run]
+# sync reconcile and sync drift-merge are CI-only (W20): hidden from `kbagent sync --help` and the
+#   manifest (CI_ONLY_COMMANDS in scripts/check_cli_spec.py), documented in `kbagent context sync`.
 kbagent sync reconcile [--project ALIAS] [--directory DIR] (--component-id C --config-id ID | --from-pr N [--component-id C --config-id ID]) [--dry-run] [--yes]
 kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]
 # sync drift / reconcile / drift-merge (#1065, code-first mode D2): filesystem-local, no serve route.

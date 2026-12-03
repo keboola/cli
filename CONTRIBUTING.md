@@ -704,6 +704,9 @@ silent-drift risks summarized in the
    command the user has. The release PR is the only place it can be fixed.
    When a replaced placeholder is inside a command or option help string,
    also run `make cli-manifest` and commit `docs/cli-manifest.json`.
+   In the release that first ships code-first mode (#1065), also set
+   `CODE_FIRST_MIN_VERSION` in `src/keboola_agent_cli/services/sync_doctor_service.py`
+   to that version (it is a guess until then; `sync doctor` only warns below it).
 
    **This is now CI-enforced.** The `check` job runs the same check on any PR
    that RAISES `pyproject.toml`'s version, so a missed placeholder is a red

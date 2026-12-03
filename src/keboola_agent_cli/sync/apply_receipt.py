@@ -43,6 +43,11 @@ STATUS_RECOVERED = "recovered"
 _NAME = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{7,40}\.json$")
 
 
+def is_receipt_name(name: str) -> bool:
+    """True for a bare receipt file name (``<YYYYmmddTHHMMSSZ>-<sha>.json``)."""
+    return bool(_NAME.match(name))
+
+
 def receipts_dir(project_root: Path) -> Path:
     """``<sync dir>/.keboola/receipts``."""
     return project_root / KEBOOLA_DIR_NAME / RECEIPTS_DIR_NAME

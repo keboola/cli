@@ -36,7 +36,8 @@ BranchSource = Literal[
 ]
 # Where the project came from: a flag, KBAGENT_PROJECT, the saved active
 # project (`project use`), the only registered project, or --all-projects.
-ProjectSource = Literal["explicit", "env", "active_project", "sole", "all"]
+# code_first_tree: the project of the code-first sync tree the command runs in (#1065).
+ProjectSource = Literal["explicit", "env", "code_first_tree", "active_project", "sole", "all"]
 TargetRole = Literal["target", "source"]
 
 
@@ -193,6 +194,7 @@ def recorded_targets() -> list[BranchTarget]:
 _PROJECT_SOURCES: dict[str, ProjectSource] = {
     "explicit": "explicit",
     "env": "env",
+    "code_first_tree": "code_first_tree",
     "active_project": "active_project",
     "sole": "sole",
     "all": "all",

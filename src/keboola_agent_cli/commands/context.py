@@ -2455,6 +2455,20 @@ remain branch-aware because modifying a dev branch is the expected intent.
   compare URL (warning, exit 0) and is safe to re-run; it refuses a plaintext # value in any
   commit of the change (squash first). `change delete` (destructive, --dry-run) discards it.
   Git state refusals are CHANGE_REFUSED (exit 1); a failed git/gh call is GIT_COMMAND_FAILED.
+  (since vNEXT) `change finish` first runs `sync validate --changed` on the production tree: a
+  validate error refuses it (fix the files; --skip-checks only on the user's ask), a plaintext #
+  value is encrypted, not refused; `sync plan` runs after the encryption and goes into the PR
+  body only when kbagent-check.yml posts plan comments; --return-to-base checks out the base branch afterwards (else it prints the git command).
+  `change detail` shows last_checks, pull_request (state, checks), overlapping_drift_prs (merge
+  them first), the apply receipt after the merge and next_step: read next_step to say what to do.
+  Inside a code-first tree its project is the default --project of every command; a --project or
+  KBAGENT_PROJECT naming another project refuses a WRITE with PROJECT_MISMATCH (exit 5): run that
+  write outside the tree. A read of another project runs, with a PROJECT_OUTSIDE_TREE warning.
+  Coverage (state it, never say "enforced"): governed (reviewed before production, by
+  convention) = configurations changed through a change; detected after the fact =
+  configurations changed outside git (a Drift PR typically within an hour; GitHub runs
+  schedules late and disables them after 60 days without repository activity); not covered = table data, jobs, tokens, triggers and notifications
+  (snapshots only), writes through kbagent serve or other tokens until the next drift run.
 """,
     "sync": """\
 #### Project Sync
@@ -2552,6 +2566,30 @@ remain branch-aware because modifying a dev branch is the expected intent.
     user to set secrets KBC_TOKEN + KBC_TOKEN_READONLY, variable KBC_STORAGE_API_URL, the
     environment's required reviewers, and to let github-actions[bot] push to the base
     branch (or set secret KBAGENT_PUSH_TOKEN).
+
+  sync doctor (since vNEXT, #1065)
+    Read-only readiness check of a code-first repository; each check pass|warn|fail|skip with
+    `fix` (the exact command): code_first, git_repository, github (gh), secrets KBC_TOKEN +
+    KBC_TOKEN_READONLY (names only), push_token KBAGENT_PUSH_TOKEN (recommended default: a GitHub
+    App or fine-grained token; an Environment-only one serves the apply jobs, not the drift job
+    -- set it as a repository secret), variable KBC_STORAGE_API_URL, environment (required
+    reviewers), actions_pull_requests, branch_protection (can github-actions[bot] push),
+    workflows (every file sync ci-init writes, equal to its output), kbagent_version, preview
+    (KBC_TOKEN_PREVIEW only in the kbagent-preview Environment with required reviewers; a
+    repository copy fails), project (token = manifest project), project_marker
+    (KBC.kbagent.codeFirst), last_apply (the record of the last apply: started / unknown outcome /
+    creates the tree lacks = the next apply refuses with APPLY_RECOVERY_REQUIRED). Unknown answers
+    (no admin, old gh) are warn, never fail; ok is false when GitHub was not checked.
+    Exit 1 when a check fails. Run it after setup and when a workflow
+    fails; relay each fix to the user (secrets and settings are theirs to set).
+    `sync ci-init --verify` runs it after writing; `sync init --gitops --ci` = init + pull +
+    ci-init + doctor.
+
+  CI-only (hidden from `kbagent sync --help`, still runnable): `sync reconcile` (the
+  kbagent-drift-reject.yml workflow), `sync drift-merge`, `sync receipt prs`, `sync receipt
+  finalize` (steps of kbagent-apply.yml) and `sync recover` (after APPLY_RECOVERY_REQUIRED). See
+  "sync drift / sync reconcile / sync drift-merge" and "sync receipt prs / sync receipt finalize
+  / sync recover" below.
 
   sync status
     Show local changes since last pull (SHA256-based). LOCAL check only --
