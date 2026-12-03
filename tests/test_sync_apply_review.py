@@ -394,6 +394,16 @@ class TestDevinFindings:
         assert json.loads(path.read_text("utf-8"))["state_persisted"] is True
         assert (root / ".keboola" / "manifest.json").read_bytes() == before
 
+    def test_finalize_dry_run_writes_nothing(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path / "kbc")
+        name = "20261203T100000Z-abcdef1.json"
+        receipts.write_receipt(root, {"receipt": name, "status": "ok"})
+        path = receipts.receipts_dir(root) / name
+        before = path.read_bytes()
+        result = apply_ops.finalize(root, True, name, dry_run=True)
+        assert result["status"] == "dry_run" and result["would_change"] is True
+        assert path.read_bytes() == before
+
     def test_a_symlinked_receipt_is_never_written(self, tmp_path: Path) -> None:
         root = _tree(tmp_path / "kbc")
         outside = tmp_path / "outside.json"

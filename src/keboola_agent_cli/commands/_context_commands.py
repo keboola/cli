@@ -1479,7 +1479,7 @@ Sync project configurations with local filesystem
     Push local configuration changes to a Keboola project.
 
   kbagent sync receipt finalize [--directory PATH]
-      [--persisted/--not-persisted] [--receipt RECEIPT]
+      [--persisted/--not-persisted] [--receipt RECEIPT] [--dry-run]
     Record on a receipt whether its state reached git (state_persisted).
 
   kbagent sync receipt prs [--directory PATH]

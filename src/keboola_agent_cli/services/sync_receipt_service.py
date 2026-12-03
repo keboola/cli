@@ -87,11 +87,11 @@ class SyncReceiptService(BaseService):
         return apply_ops.included_pull_requests(project_root, GitHub(project_root, self._runner))
 
     def finalize(
-        self, project_root: Path, persisted: bool, name: str | None = None
+        self, project_root: Path, persisted: bool, name: str | None = None, dry_run: bool = False
     ) -> dict[str, Any]:
         """Set ``state_persisted`` on receipt *name* (default: the newest local receipt)."""
         load_manifest(project_root)
-        return apply_ops.finalize(project_root, persisted, name)
+        return apply_ops.finalize(project_root, persisted, name, dry_run)
 
     def recover(self, alias: str, project_root: Path, dry_run: bool = False) -> dict[str, Any]:
         """Let the next push adopt what the last apply created, instead of creating it again."""

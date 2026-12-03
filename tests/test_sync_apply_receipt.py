@@ -749,4 +749,4 @@ class TestCli:
 
         assert OPERATION_REGISTRY["sync.recover"] == "write"
         assert OPERATION_REGISTRY["sync.receipt.prs"] == "read"
-        assert OPERATION_REGISTRY["sync.receipt.finalize"] == "read"
+        assert OPERATION_REGISTRY["sync.receipt.finalize"] == "write"

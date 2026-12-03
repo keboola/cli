@@ -4415,7 +4415,8 @@
       "params": [
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/)"},
         {"kind": "option", "name": "persisted", "opts": ["--persisted"], "secondary_opts": ["--not-persisted"], "type": "boolean", "is_flag": true, "default": true, "help": "Whether the apply's state (new IDs, ciphertext, manifest) reached git. The workflow sets it before the commit-back and resets it when that push fails"},
-        {"kind": "option", "name": "receipt", "opts": ["--receipt"], "type": "text", "default": null, "help": "The receipt file name (in .keboola/receipts/); default: the newest"}
+        {"kind": "option", "name": "receipt", "opts": ["--receipt"], "type": "text", "default": null, "help": "The receipt file name (in .keboola/receipts/); default: the newest"},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Say whether the receipt would change, write nothing"}
       ]
     },
     {

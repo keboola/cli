@@ -392,6 +392,23 @@ class TestApplyWorkflow:
         assert keep["uses"] == "actions/upload-artifact@v4"
 
 
+def _job_names(workflow: dict[str, Any], name: str) -> list[str]:
+    """Step names of the job that has step *name* (drift-reject has two jobs)."""
+    for job in workflow["jobs"].values():
+        names = [str(step.get("name") or "") for step in job["steps"]]
+        if name in names:
+            return names
+    raise AssertionError(f"no job has step {name!r}")
+
+
+def _job_step(workflow: dict[str, Any], name: str) -> dict[str, Any]:
+    for job in workflow["jobs"].values():
+        for step in job["steps"]:
+            if step.get("name") == name:
+                return step
+    raise AssertionError(f"no step {name!r}")
+
+
 class TestApplyReceiptSteps:
     """W14: every apply names its PRs, records state_persisted and keeps its receipt."""
 
@@ -401,7 +418,7 @@ class TestApplyReceiptSteps:
 
     @pytest.mark.parametrize("name", ["apply", "apply-deletions", "drift-reject"])
     def test_commit_back_sets_state_persisted_around_the_push(self, name: str) -> None:
-        run = _step(_render(name), "Commit back the pushed state")["run"]
+        run = _job_step(_render(name), "Commit back the pushed state")["run"]
         lines = [ln.strip() for ln in run.splitlines()]
         persisted = lines.index("finalize --persisted")
         assert persisted < lines.index('xargs -0 git add -A -- < "$rewritten"')
@@ -413,12 +430,12 @@ class TestApplyReceiptSteps:
     @pytest.mark.parametrize("name", ["apply", "apply-deletions", "drift-reject"])
     def test_receipt_goes_to_the_summary_and_an_artifact(self, name: str) -> None:
         wf = _render(name)
-        names = _names(wf)
+        names = _job_names(wf, "Show the apply receipt")
         assert names.index("Commit back the pushed state") < names.index("Show the apply receipt")
-        show = _step(wf, "Show the apply receipt")
+        show = _job_step(wf, "Show the apply receipt")
         assert show["if"] == "${{ always() }}"
         assert "GITHUB_STEP_SUMMARY" in show["run"] and "GITHUB_OUTPUT" in show["run"]
-        keep = _step(wf, "Keep the apply receipt")
+        keep = _job_step(wf, "Keep the apply receipt")
         assert keep["uses"] == "actions/upload-artifact@v4"
         assert keep["with"]["name"] == "kbagent-receipt"
 

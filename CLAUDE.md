@@ -1640,7 +1640,7 @@ kbagent change detail [--directory DIR]
 kbagent change finish [--directory DIR] [--draft] [--no-pr] [--project ALIAS] [--dry-run]
 kbagent change delete [--directory DIR] [--dry-run] [--yes]
 kbagent sync receipt prs [--directory DIR]
-kbagent sync receipt finalize [--directory DIR] [--persisted | --not-persisted] [--receipt NAME]
+kbagent sync receipt finalize [--directory DIR] [--persisted | --not-persisted] [--receipt NAME] [--dry-run]
 kbagent sync recover [--project ALIAS] [--directory DIR] [--dry-run]
 # Apply receipts and recovery (#1065 W14; services/_sync_apply_receipt.py, sync_receipt_service.py,
 #   sync/apply_receipt.py; filesystem-local, no serve route). A production `sync push` in a

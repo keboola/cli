@@ -409,7 +409,9 @@ def head_sha(root: Path) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def finalize(project_root: Path, persisted: bool, name: str | None = None) -> dict[str, Any]:
+def finalize(
+    project_root: Path, persisted: bool, name: str | None = None, dry_run: bool = False
+) -> dict[str, Any]:
     """Set ``state_persisted`` on receipt *name* (default: the newest; local file only).
 
     The apply workflow runs it right before the commit-back commit (the file
@@ -427,6 +429,13 @@ def finalize(project_root: Path, persisted: bool, name: str | None = None) -> di
         return {"status": "no_receipt", "receipt": None, "state_persisted": None}
     path, data = found
     changed = data.get("state_persisted") is not persisted
+    if dry_run:
+        return {
+            "status": "dry_run",
+            "would_change": changed,
+            "receipt": path.name,
+            "state_persisted": persisted,
+        }
     if changed:
         data["state_persisted"] = persisted
         # Written back to the file that was validated and read, never to a

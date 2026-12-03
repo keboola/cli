@@ -90,6 +90,9 @@ def receipt_finalize(
         "--receipt",
         help="The receipt file name (in .keboola/receipts/); default: the newest",
     ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Say whether the receipt would change, write nothing"
+    ),
 ) -> None:
     """Record on a receipt whether its state reached git (state_persisted).
 
@@ -100,7 +103,7 @@ def receipt_finalize(
     formatter = get_formatter(ctx)
     service = get_service(ctx, "sync_receipt_service")
     with sync_errors(formatter):
-        result = service.finalize(directory.resolve(), persisted, receipt)
+        result = service.finalize(directory.resolve(), persisted, receipt, dry_run=dry_run)
     if formatter.json_mode:
         formatter.output(result)
     elif result["receipt"] is None:
