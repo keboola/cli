@@ -8247,6 +8247,38 @@ request and revision history; the result shape is the same; `serve`'s
   (exit 5); the message says which. Without `--open-pr`, `sync drift` only
   warns and does not join open PRs.
 
+## Weekly digest, PR labels and `OWNERS.yml`: what they do and do not do
+
+*(since vNEXT)*
+
+- `sync pr-labels` owns the `risk:*` and `area:*` label namespaces: a label with one of those
+  prefixes that the plan no longer supports is removed, also one a person added by hand. It never
+  adds `kbagent-change` to a Drift PR and never adds or removes `kbagent-drift`.
+- The labels describe the PLAN, not the diff: a PR whose plan cannot be computed (no token, fork)
+  is not relabelled. A Drift PR usually gets no `risk:*` label: merging it changes nothing in
+  Keboola.
+- `sync digest-publish` finds its issue by the `kbagent-digest` LABEL plus the marker line; an
+  issue that lost the label is not found and a new one is created. Do not edit the first two
+  body lines. Run it under the workflow's concurrency group: two runs started at the same moment
+  with no digest issue yet both create one (the next run warns `DIGEST_DUPLICATE_ISSUES`).
+- Without a signed-in `gh` both commands warn `GH_UNAVAILABLE` and exit 0 with nothing changed --
+  read `applied` / `published` in the JSON before saying the labels or the issue were updated.
+- `OWNERS.yml` paths are relative to the production tree (`main/`), not to the sync directory or
+  the repository. The LAST matching rule wins. A rule that matches nothing is only a warning
+  (`OWNERS_RULE_UNMATCHED`) -- check it, a typo silently leaves configurations unowned.
+- `generate-codeowners` expands a `component` rule to today's configuration directories: run it
+  again after a pull adds configurations of that component. It appends its block to a CODEOWNERS
+  that has none, so its rules win over earlier hand-written lines for the sync tree's paths.
+- Ownership routes reviews and reports; it is not an access control (CODEOWNERS only takes
+  effect when branch protection requires code-owner review).
+- `sync digest-publish` refuses a PUBLIC repository (`CONFIG_ERROR`, nothing posted) unless
+  `--allow-public`: the digest names authors, PRs, configuration IDs, break-glass writes and failed
+  jobs. Do not add `--allow-public` to the workflow without the user's explicit decision.
+- In `OWNERS.yml` a rule whose team has no handles writes a line WITHOUT owners: it removes the
+  owners of earlier lines for those paths (nobody is asked to review). A hand-written CODEOWNERS
+  line the kbagent block overrides is a `CODEOWNERS_OVERRIDES_MANUAL` warning -- the block always
+  comes last.
+
 ## `sync preview`: a pull request run in a dev branch
 
 *(since vNEXT)*

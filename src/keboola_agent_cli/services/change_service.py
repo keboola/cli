@@ -43,6 +43,7 @@ from ..sync.code_first import (
 from ..sync.config_format import dump_config_yaml
 from ..sync.dir_lock import REFUSE, sync_dir_lock
 from ._encryption import collect_secrets, encrypt_secrets_in_config
+from ._gh_labels import CHANGE_LABEL, apply_labels, areas, label_update
 from .base import BaseService
 
 REMOTE = "origin"
@@ -333,7 +334,7 @@ class ChangeService(BaseService):
             )
             return {"status": "not_created", "url": url, "number": None}
         try:
-            return self._gh_pull_request(ctx, change, configs, draft)
+            pull_request = self._gh_pull_request(ctx, change, configs, draft)
         except (KeboolaApiError, ValueError, KeyError, IndexError, TypeError) as exc:
             message = getattr(exc, "message", None) or str(exc)
             warnings.append(
@@ -344,6 +345,44 @@ class ChangeService(BaseService):
                 }
             )
             return {"status": "not_created", "url": url, "number": None}
+        pull_request["labels"] = self._label_pull_request(ctx, pull_request, configs, warnings)
+        return pull_request
+
+    def _label_pull_request(
+        self,
+        ctx: ChangeContext,
+        pull_request: dict[str, Any],
+        configs: list[dict[str, Any]],
+        warnings: list[dict[str, str]],
+    ) -> list[str]:
+        """``kbagent-change`` and ``area:*`` (W21); a failure is a warning, the PR stays.
+
+        The risk label comes from the plan: the check workflow sets it on the
+        first push (``sync pr-labels``).
+        """
+        number = pull_request.get("number")
+        if not number:
+            return []
+        prefix = f"{ctx.sync_rel}/" if ctx.sync_rel else ""
+        # configs[].path is repo-relative: <sync dir>/<branch tree>/<type>/...
+        tree_paths = [
+            str(cfg["path"])[len(prefix) :].split("/", 1)[-1]
+            for cfg in configs
+            if str(cfg.get("path", "")).startswith(prefix)
+        ]
+        wanted = sorted({CHANGE_LABEL, *areas(tree_paths)})
+        try:
+            apply_labels(lambda args: _run_gh(ctx.repo, *args), number, label_update([], wanted))
+        except KeboolaApiError as exc:
+            warnings.append(
+                {
+                    "code": "GH_LABELS_NOT_SET",
+                    "message": f"The pull request is open, but its labels were not set "
+                    f"({exc.message}). The check workflow sets them on its next run.",
+                }
+            )
+            return []
+        return wanted
 
     def _gh_pull_request(
         self,

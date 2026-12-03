@@ -20,6 +20,7 @@ from ..services.sync_report_service import ReportOptions
 from ._helpers import finish_items, get_formatter, get_service, resolve_project_alias_or_none
 from ._project_ref import PROJECT_HELP
 from ._sync_errors import sync_errors
+from ._sync_report_owners import ownership_markdown, print_ownership_text
 
 DEFAULT_DAYS = 7
 DEFAULT_STALE_DAYS = 90
@@ -140,19 +141,22 @@ def render_markdown(report: dict[str, Any]) -> str:
         )
     if failures.get("truncated"):
         lines.append("- (more failed jobs than one listing returns; older ones not shown)")
+    lines += ["", *ownership_markdown(report, _md)]
     lines += ["", "## Unowned production", ""]
     lines.append(
-        f"Flows with no commit for {unowned['stale_days']} day(s) and no description: "
+        "Flows without an owner (no OWNERS.yml rule): "
         + (
-            ", ".join(f"{_md(f['name'])} ({_md(f['config_id'])})" for f in unowned["stale_flows"])
+            ", ".join(
+                f"{_md(f['name'])} ({_md(f['config_id'])})" for f in unowned["ownerless_flows"]
+            )
             or "none"
-            if unowned["stale_flows_checked"]
-            else "not checked"
+            if unowned.get("owners_checked")
+            else "not checked (no valid OWNERS.yml)"
         )
         + "."
     )
     lines.append(
-        "Flows with no schedule and no table trigger: "
+        "Flows without a trigger (no schedule, no table trigger): "
         + (
             ", ".join(
                 f"{_md(f['name'])} ({_md(f['config_id'])})" for f in unowned["untriggered_flows"]
@@ -162,6 +166,16 @@ def render_markdown(report: dict[str, Any]) -> str:
             else "not checked"
         )
         + " (cross-project triggers not checked)."
+    )
+    lines.append(
+        f"Stale flows (no commit for {unowned['stale_days']} day(s) and no description): "
+        + (
+            ", ".join(f"{_md(f['name'])} ({_md(f['config_id'])})" for f in unowned["stale_flows"])
+            or "none"
+            if unowned["stale_flows_checked"]
+            else "not checked"
+        )
+        + "."
     )
     return "\n".join(lines) + "\n"
 
@@ -210,14 +224,29 @@ def _print_text(formatter: Any, report: dict[str, Any]) -> None:
             f"  {escape(job['job_id'])} {escape(job['component_id'])}/"
             f"{escape(job['config_id'])}{escape(_version_suffix(job, ' v'))}: {escape(cause)}"
         )
+    print_ownership_text(console, report)
     unowned = report["unowned"]
+    ownerless = unowned.get("ownerless_flows", [])
     console.print(
-        f"\n[bold]Unowned production[/bold]  {len(unowned['stale_flows'])} stale flow(s), "
-        f"{len(unowned['untriggered_flows'])} flow(s) without schedule or trigger"
+        "\n[bold]Unowned production[/bold]  "
+        + (
+            f"{len(ownerless)} flow(s) without an owner"
+            if unowned.get("owners_checked")
+            else "owners not checked (no valid OWNERS.yml)"
+        )
+        + f", {len(unowned['untriggered_flows'])} flow(s) without a trigger"
         + ("" if unowned["triggers_checked"] else " [dim](triggers not checked)[/dim]")
+        + f", {len(unowned['stale_flows'])} stale flow(s)"
     )
-    for flow in [*unowned["stale_flows"], *unowned["untriggered_flows"]][:TOP]:
-        console.print(f"  {escape(flow['name'])} ({escape(flow['config_id'])})")
+    for title, flows in (
+        ("no owner", ownerless),
+        ("no trigger", unowned["untriggered_flows"]),
+        ("stale", unowned["stale_flows"]),
+    ):
+        for flow in flows[:TOP]:
+            console.print(
+                f"  [dim]{title}[/dim] {escape(flow['name'])} ({escape(flow['config_id'])})"
+            )
 
 
 def register(app: typer.Typer) -> None:

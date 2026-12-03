@@ -203,8 +203,10 @@ class TestFinish:
             calls.append(args)
             if args[:2] == ("pr", "list"):
                 return json.dumps(prs)
-            prs.append({"number": 7, "url": "https://github.com/o/r/pull/7"})
-            return "https://github.com/o/r/pull/7"
+            if args[:2] == ("pr", "create"):
+                prs.append({"number": 7, "url": "https://github.com/o/r/pull/7"})
+                return "https://github.com/o/r/pull/7"
+            return ""
 
         monkeypatch.setattr(change_module, "_run_gh", fake_gh)
         service.create(repo, "Rename flow")
@@ -216,6 +218,7 @@ class TestFinish:
             "status": "created",
             "url": "https://github.com/o/r/pull/7",
             "number": 7,
+            "labels": ["area:other", "kbagent-change"],
         }
         assert second["committed"] is False
         assert second["pull_request"]["status"] == "exists"
@@ -494,3 +497,82 @@ class TestGitHelpers:
 
     def test_compare_url_unknown_host(self) -> None:
         assert compare_url("https://gitlab.com/acme/data.git", "main", "x") is None
+
+
+class TestFinishLabels:
+    """W21: every PR `change finish` opens is labelled kbagent-change + area:*."""
+
+    def _gh(
+        self, monkeypatch: pytest.MonkeyPatch, fail_on: tuple[str, ...] | None = None
+    ) -> list[tuple[str, ...]]:
+        monkeypatch.setattr(change_module, "_gh_available", lambda: True)
+        calls: list[tuple[str, ...]] = []
+
+        def fake_gh(_repo: Path, *args: str) -> str:
+            calls.append(args)
+            if fail_on and args[: len(fail_on)] == fail_on:
+                raise KeboolaApiError(
+                    message="gh: HTTP 403", status_code=0, error_code=ErrorCode.GIT_COMMAND_FAILED
+                )
+            if args[:2] == ("pr", "list"):
+                return "[]"
+            if args[:2] == ("pr", "create"):
+                return "https://github.com/o/r/pull/9"
+            return ""
+
+        monkeypatch.setattr(change_module, "_run_gh", fake_gh)
+        return calls
+
+    def test_labels_are_created_then_added(
+        self, service: ChangeService, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = self._gh(monkeypatch)
+        service.create(repo, "Rename flow")
+        _edit_flow(repo)
+        result = service.finish(repo)
+
+        assert result["pull_request"]["labels"] == ["area:other", "kbagent-change"]
+        created = [c[2] for c in calls if c[:2] == ("label", "create")]
+        assert created == ["area:other", "kbagent-change"]
+        edit = next(c for c in calls if c[:2] == ("pr", "edit"))
+        assert edit == ("pr", "edit", "9", "--add-label", "area:other,kbagent-change")
+        # The edit comes after the PR exists.
+        assert calls.index(edit) > calls.index(next(c for c in calls if c[:2] == ("pr", "create")))
+
+    def test_label_created_by_a_concurrent_run_is_fine(
+        self, service: ChangeService, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(change_module, "_gh_available", lambda: True)
+        edits: list[tuple[str, ...]] = []
+
+        def fake_gh(_repo: Path, *args: str) -> str:
+            if args[:2] == ("label", "create"):
+                raise KeboolaApiError(
+                    message="'gh label create' failed",
+                    status_code=0,
+                    error_code=ErrorCode.GIT_COMMAND_FAILED,
+                    details={"stderr": 'label with name "kbagent-change" already exists'},
+                )
+            if args[:2] == ("pr", "list"):
+                return "[]"
+            if args[:2] == ("pr", "edit"):
+                edits.append(args)
+            return "https://github.com/o/r/pull/9"
+
+        monkeypatch.setattr(change_module, "_run_gh", fake_gh)
+        service.create(repo, "Rename flow")
+        _edit_flow(repo)
+        result = service.finish(repo)
+        assert result["warnings"] == []
+        assert len(edits) == 1
+
+    def test_failed_labelling_is_a_warning_and_the_pr_stays(
+        self, service: ChangeService, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._gh(monkeypatch, fail_on=("pr", "edit"))
+        service.create(repo, "Rename flow")
+        _edit_flow(repo)
+        result = service.finish(repo)
+        assert result["pull_request"]["status"] == "created"
+        assert result["pull_request"]["labels"] == []
+        assert [w["code"] for w in result["warnings"]] == ["GH_LABELS_NOT_SET"]
