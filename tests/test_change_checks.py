@@ -95,16 +95,15 @@ class TestFinishChecks:
         assert plan["checks"]["validate"]["failed"] == 1
         assert last_checks(repo, "my-change") is None  # a dry run records nothing
 
-    def test_clean_change_records_checks_and_warns_without_plan(
-        self, repo: Path, tmp_path: Path
-    ) -> None:
+    def test_clean_change_records_checks_without_a_plan(self, repo: Path, tmp_path: Path) -> None:
         _edit_flow(repo, "My flow", "Renamed")
         result = _run(tmp_path, "change", "finish", "--no-pr")
         assert result.exit_code == 0, result.output
         data = json.loads(result.stdout)["data"]
         assert data["checks"]["validate"]["failed"] == 0
         assert data["checks"]["validate"]["offline"] is True
-        assert "PLAN_NOT_AVAILABLE" in {w["code"] for w in data["warnings"]}
+        # --no-pr: no pull request body, so no plan is built (it is built after the commit).
+        assert data["checks"]["plan"] is None
         assert data["returned_to_base"] is False
         assert git(repo, "branch", "--show-current") == "my-change"
         recorded = last_checks(repo, "my-change")
