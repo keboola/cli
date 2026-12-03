@@ -238,6 +238,35 @@ class TestReceipt:
         # The tree tracks what it created: the next push is not held back.
         assert recovery_need(record, load_manifest(root), None) is None
 
+    def test_adopted_config_carries_its_id_and_version(self, tmp_path: Path) -> None:
+        """#1065 E2E O3: an adopted config is in the receipt with its id, not ''/null."""
+        root = _tree(tmp_path / "kbc")
+        client = FakeClient(
+            listing=[{"id": "keboola.ex-db", "configurations": [{"id": "xyz", "version": 1}]}]
+        )
+        adopted = {
+            "status": "pushed",
+            "created": 0,
+            "adopted": 1,
+            "errors": [],
+            "pushed_details": [
+                {
+                    "change_type": "added",
+                    "component_id": "keboola.ex-db",
+                    "config_id": "xyz",
+                    "path": NEW,
+                    "adopted": True,
+                }
+            ],
+        }
+        run, _ = _push(root, result=adopted)
+        result = push_with_receipt(_svc(client), run, _request(root))
+        data = json.loads((root / result["receipt"]["path"]).read_text("utf-8"))
+        (item,) = data["configs"]
+        assert item["config_id"] == "xyz"
+        assert item["version"] == 1
+        assert item["adopted"] is True
+
     def test_no_op_apply_leaves_no_receipt_file(self, tmp_path: Path) -> None:
         """#1065 E2E O1: a push with nothing to apply adds no file, so no state commit."""
         root = _tree(tmp_path / "kbc")

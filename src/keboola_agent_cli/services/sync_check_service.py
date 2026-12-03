@@ -387,6 +387,7 @@ class SyncCheckService(BaseService):
             "skipped_checks": skipped_checks,
             "summary": {
                 "create": actions.count("create"),
+                "adopt": actions.count("adopt"),
                 "update": actions.count("update"),
                 "skipped_deletions": len(skipped_deletions),
                 "refused_creates": len(refused),

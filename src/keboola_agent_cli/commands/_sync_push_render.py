@@ -160,8 +160,8 @@ def push_total(result: dict[str, Any]) -> int:
         summary = result.get("summary", {})
         planned = sum(summary.get(key, 0) for key in ("added", "modified", "deleted"))
         return planned + invalid_file_count(result)
-    created = result.get("created", 0) + result.get("updated", 0) + result.get("deleted", 0)
-    return created + len(result.get("errors", []))
+    written = sum(result.get(key, 0) for key in ("created", "adopted", "updated", "deleted"))
+    return written + len(result.get("errors", []))
 
 
 @dataclass(frozen=True)
@@ -176,6 +176,8 @@ class DryRunCounts:
     modified: int
     deleted: int
     refused: int
+    # Of `added`: folders push adopts by a pending id (`sync recover`), not creates.
+    adopted: int = 0
 
     @property
     def planned(self) -> int:
@@ -183,7 +185,7 @@ class DryRunCounts:
 
     @property
     def creates(self) -> int:
-        return max(self.added - self.refused, 0)
+        return max(self.added - self.refused - self.adopted, 0)
 
     @property
     def executable(self) -> int:
@@ -197,6 +199,7 @@ def dry_run_counts(result: dict[str, Any]) -> DryRunCounts:
         modified=summary.get("modified", 0),
         deleted=summary.get("deleted", 0),
         refused=len(result.get("errors", [])) - invalid_file_count(result),
+        adopted=summary.get("adopt", 0),
     )
 
 
@@ -242,13 +245,16 @@ def _push_config_summary(result: dict[str, Any]) -> str:
         return "0 config(s) pushed, no changes."
     if status == "dry_run":
         n = dry_run_counts(result)
+        found = f"{n.adopted} adopted, " if n.adopted else ""
         return (
             f"{n.planned} config(s) planned, {n.refused} refused, {n.executable} would be "
-            f"pushed: {n.creates} created, {n.modified} updated, {n.deleted} deleted."
+            f"pushed: {n.creates} created, {found}{n.modified} updated, {n.deleted} deleted."
         )
     created, updated = result.get("created", 0), result.get("updated", 0)
-    deleted = result.get("deleted", 0)
+    deleted, adopted = result.get("deleted", 0), result.get("adopted", 0)
+    # An adopted config was created by an earlier, lost apply (`sync recover`).
+    found = f"{adopted} adopted, " if adopted else ""
     return (
-        f"{created + updated + deleted} config(s) pushed: {created} created, "
-        f"{updated} updated, {deleted} deleted."
+        f"{created + adopted + updated + deleted} config(s) pushed: {created} created, "
+        f"{found}{updated} updated, {deleted} deleted."
     )

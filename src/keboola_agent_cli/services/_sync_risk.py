@@ -63,7 +63,10 @@ def classify(change: dict[str, Any]) -> dict[str, Any]:
     change_type = change.get("change_type", "")
     return {
         **change,
-        "action": ACTIONS.get(change_type, change_type),
+        # A create push adopts by a pending id (`sync recover`, #926) is "adopt".
+        "action": "adopt"
+        if change_type == "added" and change.get("pending_create_id")
+        else ACTIONS.get(change_type, change_type),
         "risk": RISK_DESTRUCTIVE if change_type == "deleted" else RISK_WRITE,
         "changes_what_runs": change.get("component_id") in RUNS_COMPONENTS,
     }

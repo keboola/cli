@@ -161,7 +161,9 @@ from ._sync_push_create import (
     CreateTarget,
     checkpoint_manifest,
     is_fatal_push_error,
+    mark_pending_adoptions,
     record_created_config,
+    tally_create,
 )
 from ._sync_push_ops import detect_name_drift, plan_push, push_create, record_push_error
 from ._sync_push_rows import RowPhase, push_rows
@@ -1345,6 +1347,7 @@ class SyncService(BaseService):
             ),
             DiffExtras(never_fetched, orphaned, diff_warnings, bad.errors),
         )
+        mark_pending_adoptions(report, manifest, branch_id)
         return with_not_governed(moves.report(report), project_root, manifest)
 
     # ------------------------------------------------------------------
@@ -1539,6 +1542,7 @@ class SyncService(BaseService):
 
         client = self._client_factory(project.stack_url, project.token)
         created = 0
+        adopted = 0  # found again from a `pending_creates` record (#926, `sync recover`)
         updated = 0
         deleted = 0
         errors: list[dict[str, str]] = list(invalid_files)
@@ -1654,8 +1658,10 @@ class SyncService(BaseService):
                                 warnings=warnings,
                                 errors=errors,
                             )
-                            created += 1
-                            pushed_details.append(change)
+                            # #1065 E2E O3: a config found by its pending id is adopted.
+                            created, adopted = tally_create(
+                                pushed_details, change, result, (created, adopted)
+                            )
 
                     elif change_type == "modified":
                         parent_writes[(component_id, config_id)] = push_modified(
@@ -1804,6 +1810,7 @@ class SyncService(BaseService):
         result_data: dict[str, Any] = {
             "status": "pushed",
             "created": created,
+            "adopted": adopted,
             "updated": updated,
             "deleted": deleted,
             "errors": errors,

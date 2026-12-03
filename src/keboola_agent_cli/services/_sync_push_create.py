@@ -239,6 +239,65 @@ def differs_from_local(
     )
 
 
+def tally_create(
+    pushed_details: list[dict[str, Any]],
+    change: dict[str, Any],
+    outcome: CreateOutcome,
+    counts: tuple[int, int],
+) -> tuple[int, int]:
+    """Count one config create of a push; ``(created, adopted)`` after it.
+
+    A config found again by its pending id (#926, ``sync recover``) is
+    adopted, not created: its ``pushed_details`` entry carries the real id and
+    ``adopted: true``, so the push summary and the apply receipt never report
+    it as created with an empty id (#1065 E2E O3).
+    """
+    created, adopted = counts
+    if not outcome.recovered:
+        pushed_details.append(change)
+        return created + 1, adopted
+    config_id = str(outcome.result.get("id") or "")
+    pushed_details.append({**change, "config_id": config_id, "adopted": True})
+    return created, adopted + 1
+
+
+def mark_pending_adoptions(
+    report: dict[str, Any], manifest: Manifest, branch_id: int | None
+) -> dict[str, Any]:
+    """Name the planned creates that push adopts by a ``pending_creates`` id (#926).
+
+    After ``sync recover`` (or a create whose answer was lost) the folder is
+    still untracked, so the diff calls it ``added``. The next push reads the
+    recorded id and adopts the object instead of creating it, so ``sync diff``,
+    ``sync plan`` and ``push --dry-run`` say so (#1065 E2E O3): the change gets
+    ``pending_create_id``, and the remote config with that id is no longer
+    listed as ``remote_only`` (it is this folder, not a config to pull).
+    """
+    records = (pending_config_creates(manifest, branch_id) or {}).get(PENDING_CREATES_KEY) or {}
+    if not records:
+        return report
+    adopting: set[tuple[str, str]] = set()
+    for change in report.get("changes") or []:
+        if change.get("is_row") or change.get("change_type") != "added":
+            continue
+        recorded = records.get(f"{change.get('component_id')}/{change.get('path', '')}")
+        if recorded:
+            change["pending_create_id"] = str(recorded)
+            adopting.add((str(change.get("component_id")), str(recorded)))
+    if adopting and report.get("remote_only"):
+        kept = [
+            r
+            for r in report["remote_only"]
+            if (str(r.get("component_id")), str(r.get("config_id"))) not in adopting
+        ]
+        report["remote_only"] = kept
+        if isinstance(report.get("summary"), dict):
+            report["summary"]["remote_only"] = len(kept)
+    if adopting and isinstance(report.get("summary"), dict):
+        report["summary"]["adopt"] = len(adopting)
+    return report
+
+
 def settle_create(holder: dict[str, Any], key: str) -> None:
     """Drop the record of a create whose result the manifest now holds (#926)."""
     records = holder.get(PENDING_CREATES_KEY) or {}

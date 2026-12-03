@@ -1238,6 +1238,37 @@ def test_config_create_whose_answer_is_lost_is_not_created_again(
     assert w.diff(branch)["changes"] == []
 
 
+def test_lost_create_is_planned_and_reported_as_adopted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1065 E2E O3: after `sync recover` (a pending_creates record) diff, plan and push
+    report the folder as adopted, with its real id -- never as a create of ''."""
+    from keboola_agent_cli.commands._sync_check_render import change_label
+    from keboola_agent_cli.services._sync_risk import classify
+
+    w = _authored(tmp_path, "extractor")
+    _lose_the_answer_once(monkeypatch, w, "_create", delivered=True)
+    w.svc.push(alias="prod", project_root=w.root)
+    ((recorded_id,),) = [list(r.values()) for r in _pending_creates(w)]
+
+    diff = w.diff()
+    (change,) = diff["changes"]
+    assert change["change_type"] == "added"
+    assert change["pending_create_id"] == recorded_id
+    assert diff["summary"]["adopt"] == 1
+    # The remote config is this folder, not a config to pull.
+    assert all(r["config_id"] != recorded_id for r in diff["remote_only"])
+    assert classify(change)["action"] == "adopt"
+    assert change_label(change).endswith(recorded_id)
+
+    result = w.push()
+    assert result["created"] == 0
+    assert result["adopted"] == 1
+    (detail,) = result["pushed_details"]
+    assert detail["adopted"] is True
+    assert detail["config_id"] == recorded_id
+
+
 def test_row_create_whose_answer_is_lost_is_not_created_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
