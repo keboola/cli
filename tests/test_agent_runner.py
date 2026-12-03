@@ -38,8 +38,15 @@ from keboola_agent_cli.server.agent_runner import (
     _run_cli,
     _trigger_should_fire,
     _upstream_prompt_prefix,
+    run_task_once,
 )
-from keboola_agent_cli.server.agents_store import AgentAction, AgentRun, AgentTask
+from keboola_agent_cli.server.agents_store import (
+    AgentAction,
+    AgentRun,
+    AgentStore,
+    AgentTask,
+    Trigger,
+)
 
 
 def _make_registry(
@@ -174,6 +181,44 @@ class TestAiAgentTokenIsolation:
         env = mock_spawn.call_args.kwargs["env"]
         # cli_command keeps the manage token so scheduled admin tasks still work.
         assert env["KBC_MANAGE_API_TOKEN"] == "manage-secret"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("exit_code", "status"), [(0, "ok"), (5, "error")])
+async def test_cli_run_persists_child_outcome_and_fires_error_chain(
+    tmp_path: Path, exit_code: int, status: str
+) -> None:
+    store = AgentStore(config_dir=tmp_path)
+    downstream = store.upsert_task(
+        AgentTask(
+            name="Follow-up", action=AgentAction(type="cli_command", params={"argv": ["version"]})
+        )
+    )
+    task = store.upsert_task(
+        AgentTask(
+            name="Upstream",
+            action=AgentAction(type="cli_command", params={"argv": ["project", "info"]}),
+            trigger=Trigger(task_id=downstream.id, on="error"),
+        )
+    )
+    proc = MagicMock(returncode=exit_code)
+    proc.communicate = AsyncMock(return_value=(b"child stdout", b"child stderr"))
+    with patch(
+        "keboola_agent_cli.server.agent_runner.asyncio.create_subprocess_exec",
+        new=AsyncMock(return_value=proc),
+    ):
+        run = await run_task_once(task, _make_registry(tmp_path), store)
+
+    assert store.list_runs(task.id) == [run]
+    assert run.status == status
+    assert run.error == (f"CLI command exited with code {exit_code}." if exit_code else None)
+    assert run.output == {
+        "argv": ["kbagent", "project", "info"],
+        "exit_code": exit_code,
+        "stdout": "child stdout",
+        "stderr": "child stderr",
+    }
+    assert len(store.list_runs(downstream.id)) == int(exit_code != 0)
 
 
 class TestAiExtraArgsGate:

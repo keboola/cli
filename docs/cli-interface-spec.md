@@ -436,7 +436,7 @@ Before 1.0.0, `-p` was on 24 of the 228 `--project` options, and seven short fla
 - Checked by: `output.envelope-schema`; `output.no-warning-after-output` (deferred).
 
 <a id="O4"></a><a id="output.ok-then-exit-declares-exit-code"></a>
-**O4 · MUST · 1.0.0.** `exit_code` in the success envelope equals the process exit code. `status: "ok"` with a non-zero `exit_code` means a negative answer (`flow validate`, `auth status`, `permissions check`, `data-app validate-repo`), or a failed item or project of a command that processes several of them, reads included (E4). The error envelope has no `exit_code`; the process exit code and the exit-code table give it. Known limit: a crash after the command wrote its success envelope leaves that envelope (with `exit_code: 0`) as the only document, and the process exits 1. Until 1.0.0, the envelope has no `exit_code`, and the process exit code is the only signal.
+**O4 · MUST · 1.0.0.** `exit_code` in the success envelope equals the process exit code. `status: "ok"` with a non-zero `exit_code` means a negative answer (`flow validate`, `auth status`, `permissions check`, `data-app validate-repo`), a failed run whose record was returned (`agent run`), or a failed item or project of a command that processes several of them, reads included (E4). The error envelope has no `exit_code`; the process exit code and the exit-code table give it. Known limit: a crash after the command wrote its success envelope leaves that envelope (with `exit_code: 0`) as the only document, and the process exits 1. Until 1.0.0, the envelope has no `exit_code`, and the process exit code is the only signal.
 
 - Checked by: `output.ok-then-exit-declares-exit-code`.
 

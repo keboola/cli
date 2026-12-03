@@ -1128,8 +1128,11 @@ async def run_task_once(
                 upstream_run=upstream_run,
                 upstream_task=upstream_task,
             )
-            run.status = "ok"
-            run.output = output if isinstance(output, dict) else {"value": output}
+            run.output = output
+            exit_code = output["exit_code"]
+            run.status = "ok" if exit_code == 0 else "error"
+            if exit_code != 0:
+                run.error = f"CLI command exited with code {exit_code}."
         elif task.action.type == "ai_agent":
             # Stream events so we can persist the full timeline. The final
             # ``done`` event carries the same payload the legacy
