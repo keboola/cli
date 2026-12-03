@@ -13,6 +13,7 @@ from keboola_agent_cli.cli import app
 from keboola_agent_cli.config_store import ConfigStore
 from keboola_agent_cli.errors import KeboolaApiError
 from keboola_agent_cli.models import ProjectConfig
+from keboola_agent_cli.services.stream_service import StreamService
 
 STACK_URL = "https://connection.keboola.com"
 TOKEN = "901-55555-fakeTestTokenDoNotUseXXXXXXXX"
@@ -29,7 +30,9 @@ def _seed(config_dir: Path) -> None:
     )
 
 
-def _invoke(config_dir: Path, svc: MagicMock, args: list[str], input_text: str | None = None):
+def _invoke(
+    config_dir: Path, svc: MagicMock | StreamService, args: list[str], input_text: str | None = None
+):
     with patch("keboola_agent_cli.cli.StreamService", return_value=svc):
         return runner.invoke(app, ["--config-dir", str(config_dir), *args], input=input_text)
 
@@ -65,6 +68,75 @@ class TestList:
 
 
 class TestCreate:
+    @pytest.mark.parametrize("reveal", [False, True])
+    @pytest.mark.parametrize("json_mode", [False, True])
+    @pytest.mark.parametrize("command", ["detail", "create-source"])
+    def test_real_http_shape_secret_output(self, tmp_path, reveal, json_mode, command) -> None:
+        _seed(tmp_path)
+        secret = "http-secret-test-value"
+        client = MagicMock()
+        client.get_source.return_value = {
+            "sourceId": "http",
+            "name": "http",
+            "type": "http",
+            "http": {"url": f"https://stream-in.test/http/{secret}"},
+        }
+        client.list_sources.return_value = {"sources": [client.get_source.return_value]}
+        client.list_sinks.return_value = {"sinks": []}
+        client.wait_for_task.return_value = {"outputs": {"sourceId": "http"}}
+        service = StreamService(ConfigStore(config_dir=tmp_path), MagicMock(return_value=client))
+        args = ["stream", command, "--project", ALIAS, "--name", "http"]
+        if command == "create-source":
+            args += ["--type", "http"]
+        if reveal:
+            args += ["--reveal"]
+        if json_mode:
+            args.insert(0, "--json")
+        result = _invoke(tmp_path, service, args)
+        assert result.exit_code == 0, result.output
+        assert (secret in result.output) is reveal
+        if json_mode:
+            data = json.loads(result.output)["data"]
+            assert (secret in data["endpoint"]) is reveal
+            assert (secret in data["source"]["http"]["url"]) is reveal
+
+    def test_http_existing_sink_destination_conflict(self, tmp_path) -> None:
+        _seed(tmp_path)
+        client = MagicMock()
+        client.list_sources.return_value = {"sources": [{"sourceId": "http", "type": "http"}]}
+        client.list_sinks.return_value = {
+            "sinks": [
+                {"table": {"tableId": "in.c-existing.events"}},
+                {"table": {"tableId": "in.c-other.events"}},
+            ]
+        }
+        service = StreamService(ConfigStore(config_dir=tmp_path), MagicMock(return_value=client))
+        result = _invoke(
+            tmp_path,
+            service,
+            [
+                "--json",
+                "stream",
+                "create-source",
+                "--project",
+                ALIAS,
+                "--name",
+                "http",
+                "--type",
+                "http",
+                "--if-not-exists",
+                "--table-id",
+                "in.c-new.events",
+            ],
+        )
+        assert result.exit_code == 2, result.output
+        error = json.loads(result.output)["error"]
+        assert error["code"] == "INVALID_ARGUMENT"
+        assert "in.c-existing.events" in error["message"]
+        assert "in.c-other.events" in error["message"]
+        client.create_sink.assert_not_called()
+        client.create_source.assert_not_called()
+
     def test_create_json(self, tmp_path: Path) -> None:
         config_dir = tmp_path / "c"
         config_dir.mkdir()

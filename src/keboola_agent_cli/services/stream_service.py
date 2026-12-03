@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..config_store import ConfigStore
 from ..constants import (
@@ -42,6 +43,11 @@ from .base import (
 logger = logging.getLogger(__name__)
 
 StreamClientFactory = Callable[[str, str], StreamClient]
+
+
+def _http_secret(http: dict[str, Any]) -> str:
+    return urlsplit(http.get("url") or "").path.rstrip("/").rsplit("/", 1)[-1]
+
 
 # Map an OTLP signal sub-path (v1/logs) to the short signal name (logs) used as
 # the key in the assembled per-signal endpoint map.
@@ -162,6 +168,17 @@ class StreamService:
         sinks = client.list_sinks(branch, source_id).get("sinks", [])
         if any((sink.get("table") or {}).get("tableId") == destination for sink in sinks):
             return
+        if sinks:
+            existing_tables = ", ".join(
+                (sink.get("table") or {}).get("tableId") or "(unknown table)" for sink in sinks
+            )
+            raise KeboolaApiError(
+                error_code=ErrorCode.INVALID_ARGUMENT,
+                message=(
+                    f"--table-id '{destination}' conflicts with existing HTTP sink table(s): "
+                    f"{existing_tables}. Use the existing destination or create a new source."
+                ),
+            )
         task = client.create_sink(
             branch,
             source_id,
@@ -290,7 +307,8 @@ class StreamService:
                     "type": source.get("type", ""),
                     "description": source.get("description", ""),
                     # baseUrl is documented as the endpoint *without* the secret.
-                    "base_endpoint": otlp.get("baseUrl", "") or http.get("url", ""),
+                    "base_endpoint": otlp.get("baseUrl", "")
+                    or StreamService._mask(http.get("url", ""), _http_secret(http), False),
                 }
             )
         return out
@@ -314,7 +332,7 @@ class StreamService:
         source_type = source.get("type", "")
         otlp = source.get("otlp") or {}
         http = source.get("http") or {}
-        secret = otlp.get("secret") or http.get("secret") or ""
+        secret = otlp.get("secret") or _http_secret(http)
         base_endpoint = otlp.get("baseUrl", "")
         full_endpoint = otlp.get("url", "") or http.get("url", "")
 

@@ -5423,6 +5423,18 @@ and the raw `source` object echoed in `--json`). Pass `--reveal` to print the
 real secret — e.g. to wire `OTEL_EXPORTER_OTLP_ENDPOINT` for a daemon:
 `kbagent --json stream detail --name SRC --project P --reveal`.
 
+HTTP sources (since vNEXT) return only `http.url`, with the secret in its last
+path segment, not a separate `secret` field. Default JSON (`endpoint` and
+`source.http.url`) and human output mask it; `--reveal` exposes it deliberately.
+HTTP creation now includes one sink by default (since vNEXT), targeting
+`in.c-data-stream-<source_id>.events` with id (uuid), datetime, ip, body, headers.
+HTTP-only options `--table-id`, `--columns` and `--columns-file` (since vNEXT)
+override destination and mapping; omitted or empty column arrays use defaults.
+`--no-sinks` preserves bare-source creation and conflicts with those options.
+`--if-not-exists` creates a missing sink or skips a matching table; if existing
+sinks target different tables, it exits 2 / INVALID_ARGUMENT naming those tables
+before any sink creation. Use the existing table or a new source.
+
 Creating an OTLP source **via the raw Stream API** creates only the bare source
 — no sinks, no tables. So `kbagent stream create-source --project P --type otlp` (matching
 the Keboola UI) **auto-provisions the three sinks** logs/metrics/traces into

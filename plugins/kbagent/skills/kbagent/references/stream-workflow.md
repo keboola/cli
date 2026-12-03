@@ -60,6 +60,17 @@ Per-signal endpoints are the base URL + `/v1/logs`, `/v1/traces`, `/v1/metrics`
 
 ## Destination tables
 
+HTTP sources create one table sink by default (since vNEXT):
+`in.c-data-stream-<source_id>.events`, with id (uuid), datetime, ip, body and headers.
+HTTP-only `--table-id`, `--columns JSON` and `--columns-file PATH` (since vNEXT)
+override that destination and column mapping; `[]` uses the default columns.
+`--if-not-exists` fills a missing sink or skips a matching destination. If existing
+sinks target other tables, it exits 2 / INVALID_ARGUMENT and names those tables;
+use their destination or a new source. `--no-sinks` keeps bare-source creation.
+The HTTP ingest secret is the last path segment of `source.http.url` (there is no
+separate secret field); default output masks it, including the raw JSON source.
+Only `--reveal` prints the full URL.
+
 The raw Stream API `POST /sources` creates only the bare source — no sinks. So
 `kbagent stream create-source --project P --type otlp` (matching the UI) **auto-provisions
 three table sinks** — logs / metrics / traces — into bucket

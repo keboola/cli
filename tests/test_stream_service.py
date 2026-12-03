@@ -67,6 +67,21 @@ def _svc(store: ConfigStore, factory: MagicMock) -> StreamService:
 
 
 class TestListSources:
+    def test_http_list_masks_url_secret(self, store, client_factory) -> None:
+        factory, mock = client_factory
+        mock.list_sources.return_value = {
+            "sources": [
+                {
+                    "sourceId": "http",
+                    "type": "http",
+                    "http": {"url": f"https://stream-in/http/{SECRET}"},
+                }
+            ]
+        }
+        result = _svc(store, factory).list_sources(alias=ALIAS)
+        assert SECRET not in str(result)
+        assert result["sources"][0]["base_endpoint"].endswith("/***")
+
     def test_list(self, store, client_factory) -> None:
         factory, mock = client_factory
         mock.list_sources.return_value = {"sources": [SOURCE]}
@@ -116,16 +131,19 @@ class TestDetail:
         assert result["signal_endpoints"]["logs"] == f"{FULL_URL}/v1/logs"
         assert result["source"]["otlp"]["secret"] == SECRET
 
-    def test_http_detail_masks_secret(self, store, client_factory) -> None:
+    @pytest.mark.parametrize("reveal", [False, True])
+    def test_http_detail_masks_secret(self, store, client_factory, reveal) -> None:
         factory, mock = client_factory
         mock.get_source.return_value = {
             "sourceId": "http",
             "type": "http",
-            "http": {"url": f"https://stream-in/http/{SECRET}", "secret": SECRET},
+            "http": {"url": f"https://stream-in/http/{SECRET}"},
         }
-        result = _svc(store, factory).get_source_detail(alias=ALIAS, source_id="http")
-        assert SECRET not in str(result)
-        assert result["source"]["http"]["secret"] == "***"
+        result = _svc(store, factory).get_source_detail(
+            alias=ALIAS, source_id="http", reveal=reveal
+        )
+        assert (SECRET in result["endpoint"]) is reveal
+        assert (SECRET in result["source"]["http"]["url"]) is reveal
 
     def test_detail_destination_from_sinks(self, store, client_factory) -> None:
         factory, mock = client_factory
@@ -217,6 +235,7 @@ class TestCreate:
     @pytest.mark.parametrize("table_id", [None, "in.c-webhooks.events"])
     def test_http_source_provisions_sink(self, store, client_factory, columns, table_id) -> None:
         factory, mock = client_factory
+        mock.list_sinks.return_value = {"sinks": []}
         mock.create_source.return_value = {"taskId": "t1", "isFinished": False}
         mock.wait_for_task.return_value = {"isFinished": True, "outputs": {"sourceId": "my-http"}}
         mock.get_source.return_value = {"sourceId": "my-http", "type": "http", "http": {}}
@@ -255,6 +274,7 @@ class TestCreate:
 
     def test_http_sink_failure_propagates_and_closes(self, store, client_factory) -> None:
         factory, mock = client_factory
+        mock.list_sinks.return_value = {"sinks": []}
         mock.wait_for_task.return_value = {"outputs": {"sourceId": "s"}}
         mock.get_source.return_value = {"sourceId": "s", "type": "http"}
         mock.create_sink.side_effect = KeboolaApiError(message="Sink failed")
