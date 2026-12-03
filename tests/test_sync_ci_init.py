@@ -159,7 +159,8 @@ class TestCheckWorkflow:
         wf = _render("check")
         # Read-only by default; only the publish job (comment, labels) may write.
         assert wf["permissions"] == {"contents": "read"}
-        assert "permissions" not in wf["jobs"]["check"]
+        # Read-only: W15 only adds pull-requests: read (the open Drift PRs).
+        assert wf["jobs"]["check"]["permissions"] == {"contents": "read", "pull-requests": "read"}
         assert wf["jobs"]["publish"]["permissions"] == {
             "contents": "read",
             "issues": "write",
