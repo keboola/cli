@@ -2040,6 +2040,7 @@ class SyncService(BaseService):
         """
         from ..effective_branch import record_branch, resolve_branch
         from ..sync.branch_mapping import load_branch_mapping
+        from ..sync.code_first import is_change_branch
         from ..sync.git_utils import get_current_branch
 
         # CLI override beats every persisted source so a user can target a
@@ -2052,7 +2053,11 @@ class SyncService(BaseService):
             git_branch = get_current_branch(project_root)
             if git_branch:
                 default_branch = manifest.git_branching.default_branch
-                is_default = git_branch == default_branch
+                # A `kbagent change` branch of a code-first tree without a
+                # dev-branch link works on production, like the governed writes.
+                is_default = git_branch == default_branch or is_change_branch(
+                    manifest, project_root, git_branch
+                )
                 try:
                     mapping = load_branch_mapping(project_root)
                 except FileNotFoundError:

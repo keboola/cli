@@ -118,6 +118,20 @@ def cached_code_first_tree(start: Path) -> CodeFirstTree | None:
     return cache[key]
 
 
+def is_change_branch(manifest: Manifest, root: Path, git_branch: str) -> bool:
+    """True when *git_branch* is a ``kbagent change`` branch of a code-first tree.
+
+    Such a branch without a dev-branch link targets production: the governed
+    commands write the production tree there, and ``sync`` reads it the same
+    way. Any other unlinked branch stays an error for the sync commands.
+    """
+    if not manifest.gitops:
+        return False
+    from .git_change import CHANGE_TITLE_KEY, branch_config
+
+    return branch_config(root, git_branch, CHANGE_TITLE_KEY) is not None
+
+
 def _host(url: str) -> str:
     return url.replace("https://", "").replace("http://", "").rstrip("/").lower()
 
