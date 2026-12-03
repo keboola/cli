@@ -25,7 +25,7 @@ from ..constants import CONFIG_FILENAME
 from ..errors import KeboolaApiError
 from ..models import ProjectConfig
 from ..sync.branch_mapping import load_branch_mapping
-from ..sync.branch_scope import pending_removal_paths
+from ..sync.branch_scope import entry_tree, pending_removal_paths
 from ..sync.dir_lock import REFUSE, locks_tree
 from ..sync.git_utils import get_current_branch
 from ..sync.manifest import Manifest, load_manifest
@@ -35,6 +35,7 @@ from . import _sync_validate as checks
 from . import _sync_workspace as sql_workspaces
 from ._component_schema import SchemaLookup, fetch_component_schema
 from ._sync_local_files import LocalFileCheck, check_local_files, load_config_yaml
+from ._sync_owners import plan_ownership
 from ._sync_project_guard import load_project_manifest
 from ._sync_risk import RunConfig, classify, run_impact, run_targets
 from ._sync_schedules import (
@@ -337,6 +338,23 @@ class SyncCheckService(BaseService):
         if new:
             project = self.resolve_projects([alias])[alias]
             warnings += self.duplicate_schedules(project, branch_id, new)
+        # Owners per change and cross-team impact from OWNERS.yml (W25).
+        # Held-back deletions too: removing a config another team's flow runs is impact.
+        ownership = plan_ownership(
+            project_root,
+            changes + skipped_deletions,
+            impact.to_dict(),
+            warnings,
+            {
+                # The manifest knows deleted configs (no folder); the tree, new ones.
+                **{
+                    (c.component_id, c.id): c.path
+                    for c in manifest.configurations
+                    if c.path and entry_tree(manifest, c) == branch_path
+                },
+                **{(c.component_id, c.config_id): c.path for c in tree.configs if c.config_id},
+            },
+        )
         report = planned.report()
         actions = [c["action"] for c in changes]
         skipped_checks: list[dict[str, str]] = []
@@ -363,6 +381,7 @@ class SyncCheckService(BaseService):
             "remote_only": diff.get("remote_only") or [],
             "remote_only_rows": diff.get("remote_only_rows") or [],
             "impact": impact.to_dict(),
+            "ownership": ownership,
             "errors": errors,
             "warnings": warnings,
             "skipped_checks": skipped_checks,

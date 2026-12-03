@@ -1436,6 +1436,10 @@ Sync project configurations with local filesystem
       [--branch N]
     Show detailed diff between local and remote configurations.
 
+  kbagent sync digest-publish --file PATH [--directory PATH] [--allow-public]
+      [--dry-run]
+    Create or update the pinned 'kbagent weekly digest' issue from a report.
+
   kbagent sync drift [--project PROJECT] [--directory PATH] [--gap-minutes N]
       [--open-pr] [--dry-run]
     Find changes made in Keboola outside git and group them into Drift PRs.
@@ -1452,9 +1456,17 @@ Sync project configurations with local filesystem
       [--with-snapshots/--no-with-snapshots] [--gitops/--no-gitops]
     Initialize a sync working directory for a Keboola project.
 
+  kbagent sync owners generate-codeowners [--directory PATH] [--dry-run]
+      [--check]
+    Write the GitHub CODEOWNERS block of this sync tree from its OWNERS.yml.
+
   kbagent sync plan [--project PROJECT] [--directory PATH] [--branch N]
       [--format text|markdown]
     Show what 'sync push' would do, with the risk of each change.
+
+  kbagent sync pr-labels --pr N [--project PROJECT] [--directory PATH]
+      [--file PATH] [--dry-run]
+    Label a pull request from its plan: kbagent-change, risk:*, area:*.
 
   kbagent sync preview --pr N [--project PROJECT] [--directory PATH]
       [--repo REPO] [--run-flows] [--timeout N] [--dry-run]

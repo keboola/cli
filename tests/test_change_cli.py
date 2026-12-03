@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from code_first_repo import FLOW_DIR, PROJECT_ID, git, make_repo, register_project, start_change
@@ -388,3 +389,24 @@ class TestSyncInitGitops:
         self._service(config_dir).init_sync("demo", root, adopt_existing=True)
         raw = json.loads((root / ".keboola" / "manifest.json").read_text("utf-8"))
         assert "gitops" not in raw
+        # No OWNERS.yml example without code-first mode (W25).
+        assert not (root / "OWNERS.yml").exists()
+
+    def test_init_gitops_writes_the_owners_example(self, tmp_path: Path, config_dir: Path) -> None:
+        root = tmp_path / "fresh"
+        root.mkdir()
+        git(root, "init", "-q", "-b", "main")
+        result = self._service(config_dir).init_sync("demo", root, gitops=True)
+        owners = root / "OWNERS.yml"
+        assert str(owners) in result["files_created"]
+        # All comments: a valid, empty owners file until someone fills it in.
+        assert yaml.safe_load(owners.read_text("utf-8")) is None
+
+    def test_adopt_gitops_keeps_an_existing_owners_file(
+        self, tmp_path: Path, config_dir: Path
+    ) -> None:
+        root = make_repo(tmp_path, gitops=False)
+        (root / "OWNERS.yml").write_text("version: 1\nrules: []\n", encoding="utf-8")
+        result = self._service(config_dir).init_sync("demo", root, adopt_existing=True, gitops=True)
+        assert result["files_created"] == []
+        assert (root / "OWNERS.yml").read_text("utf-8") == "version: 1\nrules: []\n"

@@ -47,6 +47,7 @@ from ..sync.ci_templates import (
     WORKFLOWS_DIR,
     CiTemplateParams,
 )
+from ..sync.ci_templates_digest import SLACK_SECRET
 from ..sync.ci_templates_preview import (
     PREVIEW_ENVIRONMENT,
     PREVIEW_LABEL,
@@ -299,6 +300,7 @@ def ci_init(
             "environment": environment,
             "deletions_workflow": DELETIONS_WORKFLOW_NAME,
             "actions_pr_setting": ACTIONS_PR_SETTING,
+            "optional_slack_secret": SLACK_SECRET,
             # Opt-in PR preview (#1065 W24): off until the variable is "1"; REQUIRED then:
             # the environment with required reviewers and the token as its secret only.
             "preview_variable": PREVIEW_VARIABLE,

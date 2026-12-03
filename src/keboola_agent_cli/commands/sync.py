@@ -1270,6 +1270,13 @@ _register_drift_commands(sync_app)
 _register_receipt_commands(sync_app)
 
 
+# `sync pr-labels` / `digest-publish` / `owners` (#1065, W21 + W25) live in their
+# own module (this file is near the commands hard ceiling).
+from ._sync_github_cmd import register as _register_github_commands  # noqa: E402
+
+_register_github_commands(sync_app)
+
+
 # `sync preview` / `preview-delete` (#1065 W24) live in their own module (this file
 # is near the commands hard ceiling).
 from ._sync_preview_cmd import register as _register_preview_commands  # noqa: E402

@@ -159,6 +159,9 @@ def register(app: typer.Typer) -> None:
         project_root = _project_root(directory, project)
         with sync_errors(formatter):
             result = service.plan(project, project_root, branch_override=branch)
+        if formatter.json_mode and output_format == PlanFormat.MARKDOWN:
+            # One plan run gives CI both the comment and the data (sync pr-labels --file).
+            result["markdown"] = plan_markdown(result)
 
         def render() -> None:
             if output_format == PlanFormat.MARKDOWN:

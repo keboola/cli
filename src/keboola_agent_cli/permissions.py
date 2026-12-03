@@ -455,6 +455,12 @@ OPERATION_REGISTRY: dict[str, str] = {
     "sync.receipt.prs": "read",
     "sync.receipt.finalize": "write",
     "sync.recover": "write",
+    # Leadership visibility and ownership (#1065, W21/W25): GitHub labels, the
+    # digest issue and the CODEOWNERS file only -- never Keboola, so `read`.
+    "sync.pr-labels": "read",
+    "sync.digest-publish": "read",
+    "sync.owners": "read",
+    "sync.owners.generate-codeowners": "read",
     # PR preview (#1065 W24): writes a dev branch (configs, jobs), never production.
     # `preview` also deletes the PR's earlier preview branch before recreating it,
     # so it implies branch.delete (IMPLIED_OPERATIONS); `preview-delete` deletes it.

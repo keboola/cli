@@ -2540,7 +2540,10 @@ remain branch-aware because modifying a dev branch is the expected intent.
     deletions listed in the job summary), then commits back what the push rewrote.
     kbagent-apply-deletions.yml (run by hand, approved by the environment reviewers): sync
     push --force. kbagent-drift.yml (hourly): sync drift --open-pr with the read-only
-    token. kbagent-drift-reject.yml: only a Drift PR closed without merging AND labelled
+    token. kbagent-digest.yml (Monday 06:00 UTC): sync report + sync digest-publish, optional
+    Slack via secret SLACK_WEBHOOK_URL (a PUBLIC repo is refused by digest-publish). The check
+    has a read-only check job (validate, CODEOWNERS --check, one plan run) and a publish job
+    (comment + sync pr-labels --file; the only job that writes, no Keboola token). kbagent-drift-reject.yml: only a Drift PR closed without merging AND labelled
     kbagent-reject is rejected (a plain close changes nothing): a preview comment (reconcile
     --dry-run), then after the environment approval sync reconcile --from-pr N --yes with the
     write token. kbagent-preview.yml / kbagent-preview-cleanup.yml: sync preview /
@@ -2747,6 +2750,37 @@ remain branch-aware because modifying a dev branch is the expected intent.
     only the git sections run (warning NO_PROJECT). A failed Keboola read is an errors[] entry,
     exit 1 after the report. Run it on the base branch: it reads the history of HEAD.
     --format markdown prints a weekly digest to commit or post.
+    (since vNEXT, W25) With OWNERS.yml in the sync dir: `ownership` (config_commits and failed
+    jobs per team and service; an empty team = no rule owns it) and unowned.ownerless_flows.
+    Unowned production is split: flows without an owner (no OWNERS.yml rule) vs flows without a
+    trigger (no schedule, no table trigger) vs stale flows.
+
+  Ownership and visibility (since vNEXT, #1065 W21/W25; GitHub or local files only, never
+  Keboola; read-class)
+    OWNERS.yml at the sync dir root: version 1, teams {name: {github: [@org/team]}}, rules
+    [{path GLOB | component ID-GLOB, team, service, github?}]. Paths are relative to the
+    production tree (main/), match a config dir or a parent; `*` stops at `/`, `**` does not;
+    the LAST matching rule wins (CODEOWNERS order). `sync init --gitops` writes a commented
+    example (never over an existing file). An invalid file is an OWNERS_FILE_INVALID warning in
+    plan/report, SYNC_LOCAL_FILE_INVALID in generate-codeowners. `sync plan` adds owner per
+    change and ownership.cross_team (a flow of team A runs a changed config of team B).
+    meta_owners (team or handles) own OWNERS.yml, CODEOWNERS and kbagent-*.yml workflows; a rule
+    without handles is a bare line (clears earlier owners). `sync owners generate-codeowners
+    [--dry-run] [--check]` (--check: exit 1 when out of date) writes one block, always after every
+    hand-written line (CODEOWNERS_OVERRIDES_MANUAL names a hand line it overrides),
+    `# BEGIN kbagent owners: DIR` .. `# END kbagent owners: DIR` into the CODEOWNERS GitHub reads
+    (.github/, root, docs/; else .github/CODEOWNERS); lines outside the block are kept;
+    unbalanced markers are refused; a rule matching nothing warns OWNERS_RULE_UNMATCHED.
+    `sync pr-labels --pr N [--file FILE]` (CI, check workflow; --file = the check job's
+    `--json sync plan`, no Keboola call): plan -> labels kbagent-change (never on a
+    Drift PR), risk:write | risk:destructive, area:<component type>; stale risk:*/area:* are
+    removed, missing labels created. `sync digest-publish --file FILE [--allow-public]` (refuses a PUBLIC
+    repository, CONFIG_ERROR, nothing posted, unless --allow-public; CI, weekly
+    kbagent-digest.yml): FILE = `kbagent --json sync report --project ALIAS --days 7 --format markdown`;
+    updates ONE pinned issue "kbagent weekly digest" (label kbagent-digest, first body line
+    `<!-- kbagent-digest -->`), the previous week's body kept as one comment; returns a Slack
+    `summary`. Both: no signed-in gh = GH_UNAVAILABLE warning, exit 0, nothing changed.
+    `change finish` labels its PR kbagent-change + area:* (failure = GH_LABELS_NOT_SET warning).
 
   sync gitops-status
     (since vNEXT, #1065) Whether the project is code first: its marker (repo, sync dir, who,
