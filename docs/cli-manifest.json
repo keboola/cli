@@ -4256,7 +4256,7 @@
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Project root directory (must contain .keboola/)"},
         {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Dev branch ID: check that branch's tree. Overrides the manifest / 'branch use' active branch for this invocation"},
         {"kind": "option", "name": "changed", "opts": ["--changed"], "type": "boolean", "is_flag": true, "default": false, "help": "Check only configs whose local files differ from the manifest baseline (and configs not in the manifest yet). Offline comparison"},
-        {"kind": "option", "name": "strict", "opts": ["--strict"], "type": "boolean", "is_flag": true, "default": false, "help": "Treat a component schema that cannot be read as an error, not a warning"},
+        {"kind": "option", "name": "strict", "opts": ["--strict"], "type": "boolean", "is_flag": true, "default": false, "help": "Make component schema findings errors: a body or row that does not match its schema (CONFIG_SCHEMA_INVALID) and a schema that cannot be read (SCHEMA_UNAVAILABLE). Other warnings stay warnings; a component that publishes no schema is only noted"},
         {"kind": "option", "name": "offline", "opts": ["--offline"], "type": "boolean", "is_flag": true, "default": false, "help": "Skip every check that needs the network (component schemas, the live flow schema, schedule targets in the project); the result lists them"}
       ]
     },

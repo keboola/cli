@@ -25,12 +25,16 @@ Runs on the tree the commands would push from (the active / `--branch` branch, e
 |---|---|---|
 | `_config.yml` is valid YAML, a mapping, with known top-level keys, a mapping `_configuration_extra` | `SYNC_LOCAL_FILE_INVALID` | error; the config's other checks are skipped |
 | keboola.flow definition (ids, phase refs, gotos, the live flow schema when online) | `INVALID_FLOW_DEFINITION` | error |
-| body against the component's JSON schema; rows against its row schema when it publishes one | `CONFIG_SCHEMA_INVALID` | error (names the keyword and constraint, never a value) |
+| body against the component's JSON schema; rows against its row schema when it publishes one; `enum: []` skipped | `CONFIG_SCHEMA_INVALID` | warning; error with `--strict` (names the keyword and constraint, never a value) |
 | component schema could not be read or is malformed; no keboola.flow schema | `SCHEMA_UNAVAILABLE` | warning; error with `--strict` |
+| component publishes no schema (keboola.scheduler, keboola.variables, ...) | `skipped_checks` note | never an error |
 | keboola.scheduler rules of the Scheduler service (5-field cron or an `@daily`-style macro, timezone, `state`, target keys, no unknown keys); target in the tree or the project | `INVALID_SCHEDULE` | error |
 | a `#` key whose non-empty value is not `KBC::` ciphertext (configs and rows) | `SYNC_PLAINTEXT_SECRET` | error |
 | a SQL statement starting with SELECT (the runtime skips it) | `SQL_SELECT_SKIPPED_BY_RUNTIME` | warning |
 
+- **CI runs `sync validate --changed` without `--strict`.** Secrets, flow semantics,
+  schedule rules and invalid files fail it; schema findings are warnings (Storage does
+  not enforce component schemas, and many running configs do not match theirs).
 - **Use `--changed` in CI.** It checks only configs whose files differ from the
   manifest baseline, plus new config directories. A config pulled from Keboola and
   never edited can fail its own component schema (the UI does not enforce it), and
@@ -45,8 +49,9 @@ Runs on the tree the commands would push from (the active / `--branch` branch, e
   would encrypt it, but by then it is in git history. Encrypt it with
   `kbagent encrypt values` (see `encrypt-workflow.md`) and commit the `KBC::` value. The output
   names the key paths, never the values.
-- A timezone cannot be judged on a system without a tz database (Windows without the
-  `tzdata` package); there it is not reported.
+- Timezones are checked against the IANA list kbagent ships (the `tzdata` package),
+  case-insensitive like the Scheduler, legacy names such as `US/Pacific` included -- the
+  same answer on every host.
 
 ### `sync plan`
 

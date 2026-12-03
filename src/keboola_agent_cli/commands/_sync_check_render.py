@@ -38,10 +38,21 @@ def risk_text(change: dict[str, Any]) -> str:
 
 
 def print_validate(formatter: Any, result: dict[str, Any]) -> None:
-    """One ``Error:`` line per error on stdout; warnings and skipped checks on stderr."""
-    for skipped in result.get("skipped_checks", []):
+    """One ``Error:`` line per error on stdout; the tree, warnings and skipped checks on stderr."""
+    tree = result.get("tree") or {}
+    if tree:
         formatter.err_console.print(
-            f"Not checked ({skipped['reason']}): {skipped['check']}", style="dim", markup=False
+            f"Checked tree: {tree['branch_path']}/ (chosen by {tree['chosen_by']})",
+            style="dim",
+            markup=False,
+        )
+    for skipped in result.get("skipped_checks", []):
+        subject = skipped.get("path") or skipped.get("component_id") or ""
+        where = f" {subject}" if subject else ""
+        formatter.err_console.print(
+            f"Not checked ({skipped['reason']}): {skipped['check']}{where}",
+            style="dim",
+            markup=False,
         )
     for warning in result.get("warnings", []):
         formatter.warning(escape(warning["message"]), code=warning.get("code", "WARNING"))
@@ -56,6 +67,10 @@ def validate_summary(result: dict[str, Any]) -> str:
     text = f"{summary['configs']} config(s) validated"
     if summary["warnings"]:
         text += f", {summary['warnings']} warning(s)"
+    skipped = len(result.get("skipped_checks", []))
+    if skipped:
+        # A pass with checks that did not run must not read as a full pass.
+        text += f", {skipped} check(s) not run (see skipped_checks)"
     return text + "."
 
 
@@ -78,6 +93,8 @@ def plan_summary(result: dict[str, Any]) -> str:
         text += f", {s['conflicts']} conflict(s)"
     if s["remote_changes"]:
         text += f", {s['remote_changes']} remote change(s) to pull"
+    if s.get("remote_only"):
+        text += f", {s['remote_only']} new in Keboola"
     if s["changes_what_runs"]:
         text += f"; {s['changes_what_runs']} change(s) what runs"
     return text + "."
@@ -87,15 +104,29 @@ def _impact_lines(impact: dict[str, Any]) -> list[str]:
     lines = []
     for flow in impact.get("flows", []):
         runs = ", ".join(flow["runs_changed"])
-        lines.append(
-            f"Flow '{flow['name']}' ({flow['component_id']}/{flow['config_id']}) runs changed {runs}"
-        )
+        lines.append(f"Flow '{flow['name']}' ({flow['label']}) runs changed {runs}")
     for schedule in impact.get("schedules", []):
         lines.append(
-            f"Schedule '{schedule['name']}' ({schedule['component_id']}/{schedule['config_id']}) "
+            f"Schedule '{schedule['name']}' ({schedule['label']}) "
             f"starts {schedule['target']} ({schedule['target_is']})"
         )
     return lines
+
+
+def _remote_only(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """Configs and rows that exist only in Keboola, as change-like entries."""
+    entries = [{**c, "change_type": "remote_only"} for c in result.get("remote_only", [])]
+    for row in result.get("remote_only_rows", []):
+        entries.append(
+            {
+                "change_type": "remote_only",
+                "component_id": row.get("component_id", ""),
+                "config_name": row.get("row_name") or row.get("row_id", ""),
+                "is_row": True,
+                "parent_config_id": row.get("parent_config_id", ""),
+            }
+        )
+    return entries
 
 
 def print_plan(formatter: Any, result: dict[str, Any]) -> None:
@@ -118,6 +149,7 @@ def print_plan(formatter: Any, result: dict[str, Any]) -> None:
         ("Deletions held back (need 'sync push --force')", result["skipped_deletions"]),
         ("Conflicts (both sides changed; run 'sync pull')", result["conflicts"]),
         ("Remote changes (run 'sync pull')", result["remote_changes"]),
+        ("New in Keboola, not in the tree (run 'sync pull')", _remote_only(result)),
     )
     for title, entries in sections:
         if entries:
@@ -152,8 +184,14 @@ def _cell(text: Any) -> str:
 
 
 def _code(text: Any) -> str:
-    """Inline code; a backtick inside would end it, so it is dropped."""
-    return f"`{str(text).replace('`', '')}`"
+    """Inline code, also inside a table cell.
+
+    Nothing in a code span renders as markup, HTML or a mention. A backtick
+    would end the span (dropped), a line break the line, and a pipe the table
+    cell (GitHub reads ``\\|`` inside a code span as a literal pipe).
+    """
+    flat = str(text).replace("`", "").replace("\r", " ").replace("\n", " ")
+    return "`" + flat.replace("|", "\\|") + "`"
 
 
 def plan_markdown(result: dict[str, Any]) -> str:
@@ -164,9 +202,9 @@ def plan_markdown(result: dict[str, Any]) -> str:
         lines += ["| Config | Change | Risk |", "|---|---|---|"]
         for change in changes:
             name = change.get("config_name") or ""
-            # Each part is escaped once: escaping the joined label again would
-            # turn `\|` into `\\|`, a literal backslash and a cell break.
-            label = _cell(_code(change_label(change))) + (f" {_cell(name)}" if name else "")
+            # The code span is already table-safe; escaping it again would show
+            # literal backticks instead of inline code.
+            label = _code(change_label(change)) + (f" {_cell(name)}" if name else "")
             lines.append(f"| {label} | {change['action']} | {_cell(risk_text(change))} |")
         lines.append("")
     else:
@@ -180,6 +218,7 @@ def plan_markdown(result: dict[str, Any]) -> str:
         ("Deletions held back (need `sync push --force`)", result["skipped_deletions"]),
         ("Conflicts (both sides changed; run `sync pull`)", result["conflicts"]),
         ("Remote changes (run `sync pull`)", result["remote_changes"]),
+        ("New in Keboola, not in the tree (run `sync pull`)", _remote_only(result)),
     )
     for title, entries in sections:
         if entries:

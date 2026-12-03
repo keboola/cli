@@ -16,7 +16,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..permissions import FLAG_ESCALATIONS, OPERATION_REGISTRY
-from ._sync_bindings import task_config_ref
 from ._sync_models import FLOW_COMPONENT_ID, SCHEDULER_COMPONENT_ID
 
 RISK_WRITE = OPERATION_REGISTRY["sync.push"]
@@ -80,8 +79,25 @@ def run_targets(component_id: str, configuration: dict[str, Any]) -> tuple[tuple
     if component_id != FLOW_COMPONENT_ID:
         return ()
     tasks = configuration.get("tasks")
-    refs = [task_config_ref(component_id, t) for t in tasks] if isinstance(tasks, list) else []
+    refs = [flow_task_target(t) for t in tasks] if isinstance(tasks, list) else []
     return tuple(dict.fromkeys(ref for ref in refs if ref is not None))
+
+
+def flow_task_target(task_entry: Any) -> tuple[str, str] | None:
+    """The ``(componentId, configId)`` a keboola.flow task runs, or None.
+
+    A flow task runs a config when its ``task`` has a ``componentId`` and a
+    ``configId`` and its ``type`` is ``job`` -- or missing: flows the UI
+    saves leave ``type`` out of job tasks (a live project had 90 of its 102
+    job tasks without it). ``notification`` and ``variable`` tasks run nothing.
+    """
+    task = task_entry.get("task") if isinstance(task_entry, dict) else None
+    if not isinstance(task, dict) or task.get("type") not in (None, "", "job"):
+        return None
+    component, config_id = task.get("componentId"), task.get("configId")
+    if not isinstance(component, str) or not component or config_id in (None, ""):
+        return None
+    return component, str(config_id)
 
 
 def changed_ids(changes: list[dict[str, Any]]) -> set[tuple[str, str]]:
@@ -99,7 +115,9 @@ def changed_ids(changes: list[dict[str, Any]]) -> set[tuple[str, str]]:
 
 
 def _ref(config: RunConfig) -> dict[str, str]:
+    """A flow or schedule of the impact; ``label`` names a new one (no id yet) by its path."""
     return {
+        "label": f"{config.component_id}/{config.config_id or config.path}",
         "component_id": config.component_id,
         "config_id": config.config_id,
         "name": config.name,

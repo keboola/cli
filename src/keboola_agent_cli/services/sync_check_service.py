@@ -12,6 +12,7 @@ like ``sync diff``, so a concurrent push cannot change the tree under them.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +49,17 @@ from .sync_service import SyncService
 AiClientFactory = Callable[[str, str], AiServiceClient]
 NO_PROJECT_REASON = "no project is registered or chosen (pass --project ALIAS)"
 OFFLINE_REASON = "--offline"
+# A warnings[] code: checks did not run because no project is known.
+CHECKS_SKIPPED_CODE = "CHECKS_SKIPPED"
 REMOTE_CHANGE_TYPES = ("remote_modified", "remote_deleted")
+
+
+@dataclass(frozen=True)
+class TreeChoice:
+    """The branch whose tree validate reads, and what chose it (for the result)."""
+
+    branch_id: int | None
+    chosen_by: str
 
 
 class SyncCheckService(BaseService):
@@ -106,8 +117,10 @@ class SyncCheckService(BaseService):
         else:
             project = self.resolve_projects([alias])[alias]
             manifest = load_project_manifest(self._sync, alias, project, project_root)
-        branch_id = self._branch_id(alias, manifest, project_root, branch_override)
-        branch_path = self._sync._resolve_source_branch_path(manifest, project_root, branch_id)
+        choice = self._branch_id(alias, manifest, project_root, branch_override)
+        branch_path = self._sync._resolve_source_branch_path(
+            manifest, project_root, choice.branch_id
+        )
         tree = read_local_tree(self._sync, manifest, project_root, branch_path)
         local = check_local_files(
             project_root,
@@ -127,35 +140,32 @@ class SyncCheckService(BaseService):
                 if target is not None:
                     pending.append(target)
         if pending and project is not None:
-            run.check_remote_targets(pending, branch_id)
-        skipped = (
-            [{"check": name, "reason": skip_reason} for name in checks.NETWORK_CHECKS]
-            if skip_reason
-            else []
+            run.check_remote_targets(pending, choice.branch_id)
+        skipped = _skipped_checks(
+            run, targets, local, skip_reason, pending if project is None else []
         )
-        skipped += [
-            {
-                "check": checks.CHECK_ROW_SCHEMA,
-                "component_id": component_id,
-                "reason": f"{component_id} publishes no row schema; its rows were not checked",
-            }
-            for component_id in sorted(run.rows_without_schema)
-        ]
-        # A directory no manifest entry or _keboola footer names: only the
-        # component-free checks ran (file, secrets), so say so.
-        skipped += [
-            {
-                "check": checks.CHECK_SCHEMA,
-                "path": config.path,
-                "reason": (
-                    "the component is unknown (no manifest entry and no "
-                    "_keboola.component_id); only the file and secret checks ran"
-                ),
-            }
-            for config in targets
-            if config.component_id == UNKNOWN_COMPONENT and config.path not in local.held_paths
-        ]
-        return _validate_result(targets, findings, skipped, branch_path, changed_only, strict)
+        if alias is None and not offline:
+            # No project is not "all checked": a CI job whose secret or alias is
+            # missing must not read as a clean pass.
+            findings.warnings.append(
+                {
+                    "check": "project",
+                    "code": CHECKS_SKIPPED_CODE,
+                    "message": (
+                        f"No project is registered or chosen, so {len(skipped)} check(s) did "
+                        f"not run (see skipped_checks); the tree {branch_path}/ was read "
+                        f"({choice.chosen_by}). Pass --project ALIAS, or --offline to skip "
+                        "the network checks on purpose."
+                    ),
+                }
+            )
+        result = _validate_result(targets, findings, skipped, branch_path, changed_only, strict)
+        result["tree"] = {
+            "branch_path": branch_path,
+            "branch_id": choice.branch_id,
+            "chosen_by": choice.chosen_by,
+        }
+        return result
 
     def _branch_id(
         self,
@@ -163,7 +173,7 @@ class SyncCheckService(BaseService):
         manifest: Manifest,
         project_root: Path,
         branch_override: int | None,
-    ) -> int | None:
+    ) -> TreeChoice:
         """The branch whose tree is read, chosen as ``sync diff`` / ``push`` choose it.
 
         With a project: ``--branch``, the git-branch mapping, the active branch,
@@ -172,9 +182,12 @@ class SyncCheckService(BaseService):
         All of it is local; nothing here calls the API.
         """
         if alias is not None:
-            return self._sync._resolve_branch_id(alias, manifest, project_root, branch_override)
+            branch_id = self._sync._resolve_branch_id(
+                alias, manifest, project_root, branch_override
+            )
+            return TreeChoice(branch_id, f"project '{alias}'")
         if branch_override is not None:
-            return branch_override
+            return TreeChoice(branch_override, "--branch")
         if manifest.git_branching.enabled:
             git_branch = get_current_branch(project_root)
             try:
@@ -182,8 +195,9 @@ class SyncCheckService(BaseService):
             except FileNotFoundError:
                 entry = None
             if entry is not None:
-                return entry.keboola_id
-        return manifest.branches[0].id if manifest.branches else None
+                return TreeChoice(entry.keboola_id, f"git branch '{git_branch}' mapping")
+        default = manifest.branches[0].id if manifest.branches else None
+        return TreeChoice(default, "the default tree, no project")
 
     def schema_lookup(self, project: ProjectConfig, component_id: str) -> SchemaLookup:
         """The component's schema; any failure is "unavailable", never a crash."""
@@ -242,6 +256,9 @@ class SyncCheckService(BaseService):
             "refused_creates": refused,
             "conflicts": conflicts,
             "remote_changes": remote,
+            # New in Keboola, not in the tree: what `sync diff` lists as remote only.
+            "remote_only": diff.get("remote_only") or [],
+            "remote_only_rows": diff.get("remote_only_rows") or [],
             "impact": impact.to_dict(),
             "errors": errors,
             "warnings": warnings,
@@ -252,10 +269,64 @@ class SyncCheckService(BaseService):
                 "refused_creates": len(refused),
                 "conflicts": len(conflicts),
                 "remote_changes": len(remote),
+                "remote_only": len(diff.get("remote_only") or [])
+                + len(diff.get("remote_only_rows") or []),
                 "changes_what_runs": sum(1 for c in changes if c["changes_what_runs"]),
                 "errors": len(errors),
             },
         }
+
+
+def _skipped_checks(
+    run: _Run,
+    targets: list[TreeConfig],
+    local: LocalFileCheck,
+    skip_reason: str,
+    unchecked_targets: list[checks.ScheduleTarget],
+) -> list[dict[str, str]]:
+    """Every check that did not run, and why: ``skipped_checks`` of the result."""
+    skipped = [{"check": name, "reason": skip_reason} for name in checks.NETWORK_CHECKS]
+    skipped = skipped if skip_reason else []
+    skipped += [
+        {
+            "check": checks.CHECK_SCHEDULE_TARGET_REMOTE,
+            "path": target.schedule.path,
+            "target": f"{target.component_id}/{target.config_id}",
+            "reason": f"the target is not in the tree and {skip_reason}",
+        }
+        for target in unchecked_targets
+    ]
+    skipped += [
+        {
+            "check": checks.CHECK_SCHEMA,
+            "component_id": component_id,
+            "reason": f"{component_id} publishes no configuration schema",
+        }
+        for component_id in sorted(run.unpublished)
+    ]
+    skipped += [
+        {
+            "check": checks.CHECK_ROW_SCHEMA,
+            "component_id": component_id,
+            "reason": f"{component_id} publishes no row schema; its rows were not checked",
+        }
+        for component_id in sorted(run.rows_without_schema - run.unpublished)
+    ]
+    # A directory no manifest entry or _keboola footer names: only the
+    # component-free checks ran (file, secrets), so say so.
+    skipped += [
+        {
+            "check": checks.CHECK_SCHEMA,
+            "path": config.path,
+            "reason": (
+                "the component is unknown (no manifest entry and no "
+                "_keboola.component_id); only the file and secret checks ran"
+            ),
+        }
+        for config in targets
+        if config.component_id == UNKNOWN_COMPONENT and config.path not in local.held_paths
+    ]
+    return skipped
 
 
 def _change_key(entry: dict[str, Any]) -> tuple[str, ...]:
@@ -303,6 +374,8 @@ class _Run:
         self.findings = findings
         self.schemas: dict[str, SchemaLookup] = {}
         self.rows_without_schema: set[str] = set()
+        # Components the AI Service has no detail for: a note, never an error.
+        self.unpublished: set[str] = set()
         self.tree_ids = tree.ids()
         # A tracked config moved by hand keeps its id at its new path: the old
         # entry is not a delete when the same id is in the tree.
@@ -313,7 +386,10 @@ class _Run:
         if self.project is None:
             return None
         if component_id not in self.schemas:
-            self.schemas[component_id] = self.service.schema_lookup(self.project, component_id)
+            lookup = self.service.schema_lookup(self.project, component_id)
+            if not lookup.published:
+                self.unpublished.add(component_id)
+            self.schemas[component_id] = lookup
         return self.schemas[component_id]
 
     def check_config(self, config: TreeConfig) -> checks.ScheduleTarget | None:
@@ -389,7 +465,7 @@ class _Run:
         """
         lookup = self.schema(config.component_id)
         schema = lookup.schema if lookup is not None else None
-        if lookup is not None and schema is None:
+        if lookup is not None and schema is None and lookup.published:
             reason = lookup.unavailable_reason or "the AI Service returned no schema for it"
             checks.schema_unavailable(self.findings, config, reason, strict=self.strict)
         try:
@@ -409,7 +485,7 @@ class _Run:
         if config.component_id == UNKNOWN_COMPONENT:
             return
         lookup = self.schema(config.component_id)
-        if lookup is None or lookup.unavailable_reason:
+        if lookup is None or lookup.unavailable_reason or not lookup.published:
             return
         if lookup.row_schema is None:
             self.rows_without_schema.add(config.component_id)

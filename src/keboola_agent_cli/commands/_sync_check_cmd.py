@@ -75,7 +75,12 @@ def register(app: typer.Typer) -> None:
         strict: bool = typer.Option(
             False,
             "--strict",
-            help="Treat a component schema that cannot be read as an error, not a warning",
+            help=(
+                "Make component schema findings errors: a body or row that does not match "
+                "its schema (CONFIG_SCHEMA_INVALID) and a schema that cannot be read "
+                "(SCHEMA_UNAVAILABLE). Other warnings stay warnings; a component that "
+                "publishes no schema is only noted"
+            ),
         ),
         offline: bool = typer.Option(
             False,
@@ -169,8 +174,10 @@ def register(app: typer.Typer) -> None:
             formatter,
             result,
             failed=errors,
+            # Items: the planned changes and the configs held back by an error
+            # (an invalid file is not a change).
             total=len(result["changes"]) + errors,
-            noun="changes",
+            noun="items",
             summary=plan_summary(result),
             render=render,
             # CI pipes stdout into the PR comment: only the document goes there.

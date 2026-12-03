@@ -202,12 +202,16 @@ def check_schema(
         if lookup.unavailable_reason:
             schema_unavailable(findings, config, lookup.unavailable_reason, strict=strict)
         return
-    check = validate_body_against_schema(config.component_id, lookup.schema, configuration)
+    check = validate_body_against_schema(
+        config.component_id, lookup.schema, configuration, skip_empty_enum=True
+    )
     if check.status == STATUS_SKIPPED:
         schema_unavailable(findings, config, "the schema itself is malformed", strict=strict)
     elif check.status == STATUS_FAILED:
+        # A warning unless --strict: Storage does not enforce the schema, and
+        # the platform runs many configs that do not match their UI schema.
         findings.add(
-            error=True,
+            error=strict,
             config=config,
             check=CHECK_SCHEMA,
             code=ErrorCode.CONFIG_SCHEMA_INVALID.value,
@@ -258,7 +262,9 @@ def check_row_schema(
     The body is the one push sends for a row (``local_row_to_api``).
     """
     _name, _description, body = local_row_to_api(row, config.component_id)
-    check = validate_body_against_schema(config.component_id, row_schema, body)
+    check = validate_body_against_schema(
+        config.component_id, row_schema, body, skip_empty_enum=True
+    )
     if check.status == STATUS_SKIPPED:
         schema_unavailable(
             findings,
@@ -269,7 +275,7 @@ def check_row_schema(
         )
     elif check.status == STATUS_FAILED:
         findings.add(
-            error=True,
+            error=strict,
             config=config,
             check=CHECK_ROW_SCHEMA,
             code=ErrorCode.CONFIG_SCHEMA_INVALID.value,

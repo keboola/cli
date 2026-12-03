@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..constants import ROOT_LEVEL_CONFIG_COMPONENTS
-from ..errors import KeboolaApiError
+from ..errors import ErrorCode, KeboolaApiError
 from ..models import ComponentDetail, ProjectConfig
 
 logger = logging.getLogger(__name__)
@@ -36,11 +36,14 @@ class SchemaLookup:
             opposed to a component that has no schema.
         row_schema: The component's ``configurationRowSchema``; ``None`` when
             it publishes none.
+        published: False when the AI Service has no detail for the component
+            at all (it answered 404): the component publishes no schema.
     """
 
     schema: dict[str, Any] | None
     unavailable_reason: str = ""
     row_schema: dict[str, Any] | None = None
+    published: bool = True
 
 
 @dataclass(frozen=True)
@@ -131,6 +134,19 @@ def redact_secrets(message: str, body: Any) -> str:
     return message
 
 
+def without_empty_enums(schema: Any) -> Any:
+    """A copy of *schema* with every ``enum: []`` removed, at any depth."""
+    if isinstance(schema, dict):
+        return {
+            key: without_empty_enums(value)
+            for key, value in schema.items()
+            if not (key == "enum" and value == [])
+        }
+    if isinstance(schema, list):
+        return [without_empty_enums(item) for item in schema]
+    return schema
+
+
 def fetch_component_schema(
     ai_client_factory: Callable[[str, str], Any], project: ProjectConfig, component_id: str
 ) -> SchemaLookup:
@@ -140,6 +156,10 @@ def fetch_component_schema(
         try:
             raw = ai_client.get_component_detail(component_id)
         except KeboolaApiError as exc:
+            if exc.status_code == 404 or exc.error_code == ErrorCode.NOT_FOUND:
+                # The AI Service has no detail for it: no published schema
+                # (keboola.scheduler, keboola.variables, ...), not a failure.
+                return SchemaLookup(None, published=False)
             return SchemaLookup(None, unavailable_reason=exc.message or str(exc))
     finally:
         ai_client.close()
@@ -156,7 +176,12 @@ def fetch_component_schema(
 
 
 def validate_body_against_schema(
-    component_id: str, schema: dict[str, Any], body: dict[str, Any], *, skip_hint: str = ""
+    component_id: str,
+    schema: dict[str, Any],
+    body: dict[str, Any],
+    *,
+    skip_hint: str = "",
+    skip_empty_enum: bool = False,
 ) -> SchemaCheck:
     """Validate a configuration body against the component's JSON schema.
 
@@ -171,6 +196,8 @@ def validate_body_against_schema(
     prefixed with ``parameters.`` so they point at the section the caller
     must fix. Unwrapping affects validation only -- the body is never altered.
     *skip_hint* says how the caller skips the check (``pass --no-validate ...``).
+    *skip_empty_enum* drops every ``enum: []``: a UI schema fills such a
+    dropdown from a sync action, so the empty list says nothing about the value.
     """
     # Local import keeps ``jsonschema`` out of the cold-start path.
     import jsonschema
@@ -188,6 +215,8 @@ def validate_body_against_schema(
     # A body with no ``parameters`` key has an EMPTY parameters section -- not
     # a licence to validate the body whole (issue #605).
     target = body.get("parameters", {}) if unwrapped else body
+    if skip_empty_enum:
+        schema = without_empty_enums(schema)
 
     try:
         validator = jsonschema.Draft7Validator(schema)
@@ -204,7 +233,8 @@ def validate_body_against_schema(
         # iter_errors() can also raise late (e.g. ``UnknownType`` for an
         # unknown ``type`` keyword) when the schema is invalid in a way the
         # constructor accepted. A broken component schema must not block.
-        logger.warning(
+        # Debug, not warning: a large tree would print a traceback per config.
+        logger.debug(
             "Schema validation for component %s raised during iter_errors; treating as skipped",
             component_id,
             exc_info=True,

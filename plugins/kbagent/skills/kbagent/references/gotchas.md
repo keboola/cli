@@ -8053,12 +8053,14 @@ request and revision history; the result shape is the same; `serve`'s
 - **`sync plan` is read-class, `sync push --dry-run` is write-class.** Under
   `--deny-writes` (or a CI token policy without writes) use `sync plan`; it computes
   the same changes from the same diff and push planning and writes nothing.
-- **Run `sync validate --changed` in CI, not a full validate.** A config pulled from
-  Keboola and never edited can fail its own component schema (`CONFIG_SCHEMA_INVALID`);
-  without `--changed` every such config fails the pull request.
+- **Schema findings are warnings unless `--strict`.** Storage does not enforce
+  component schemas: many running configs do not match theirs (`enum: []` dropdowns are
+  skipped). CI runs `sync validate --changed` without `--strict`.
 - **No project = offline.** Without a registered project (or with `--offline`) the
   component schemas, the live flow schema and remote schedule targets are not
-  checked; read `skipped_checks[]` before calling a tree valid.
+  checked; read `skipped_checks[]` before calling a tree valid. Without a project and
+  without `--offline` a `CHECKS_SKIPPED` warning says so (a CI job with a missing
+  secret would otherwise pass).
 - **A plaintext `#` value is an error** (`SYNC_PLAINTEXT_SECRET`) even though
   `sync push` would encrypt it: in a code-first repo it is already in git history.
   An empty value is not reported.

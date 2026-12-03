@@ -15,9 +15,10 @@ the service runs when a schedule is activated):
 
 from __future__ import annotations
 
+import functools
 import re
+from importlib import resources
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 from croniter import croniter
 
@@ -57,16 +58,24 @@ def cron_problem(cron: str) -> str:
     return ""
 
 
-def timezone_known(name: str) -> bool | None:
-    """True / False for a timezone; None when this system has no tz database."""
+@functools.cache
+def _known_zones() -> frozenset[str]:
+    """Every zone name of the bundled ``tzdata`` package, lowercased.
+
+    The package (a runtime dependency) carries the full IANA list, the
+    ``backward`` links (``US/Pacific``, ``Asia/Calcutta``) included, so the
+    answer is the same on every host -- the host's own tz database (missing on
+    Windows, without ``tzdata-legacy`` on Ubuntu 24.04) is never read.
+    """
+    text = resources.files("tzdata").joinpath("zones").read_text(encoding="utf-8")
+    return frozenset(name.lower() for name in text.split())
+
+
+def timezone_known(name: str) -> bool:
+    """True for a timezone PHP ``DateTimeZone`` accepts: an IANA name (any case), UTC, an offset."""
     if name.upper() == "UTC" or _OFFSET.match(name):
         return True
-    try:
-        ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError):
-        # Windows without the tzdata package knows no zone at all: no verdict.
-        return False if available_timezones() else None
-    return True
+    return name.strip().lower() in _known_zones()
 
 
 def _unknown(block: dict[str, Any], allowed: frozenset[str], where: str) -> list[str]:
@@ -103,7 +112,7 @@ def schedule_problems(configuration: dict[str, Any]) -> list[str]:
     timezone = schedule.get("timezone")
     if not isinstance(timezone, str) or not timezone.strip():
         problems.append("schedule.timezone is required")
-    elif timezone_known(timezone) is False:
+    elif not timezone_known(timezone):
         problems.append(f"schedule.timezone '{timezone}' is not a known timezone")
     state = schedule.get("state", "enabled")
     if state not in STATES:
