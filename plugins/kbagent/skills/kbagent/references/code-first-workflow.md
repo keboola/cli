@@ -604,10 +604,10 @@ commit them in a pull request like any other change.
 
 ```bash
 # Preview: which files, which version, which branch.
-kbagent sync ci-init --directory ./my-project --dry-run
+kbagent sync ci-init --project prod --directory ./my-project --dry-run
 
 # Write them (pins the running kbagent version unless --kbagent-version is given).
-kbagent sync ci-init --directory ./my-project [--kbagent-version 1.5.0] \
+kbagent sync ci-init --project prod --directory ./my-project [--kbagent-version 1.5.0] \
   [--environment keboola-production] [--no-plan-comment]
 ```
 

@@ -739,7 +739,9 @@ def _leaves_with_yes() -> set[str]:
                 found.add(" ".join(path))
             return
         for name, child in children.items():
-            if not getattr(child, "hidden", False):
+            # A hidden alias group is skipped; a hidden (CI-only) leaf still confirms.
+            is_group = getattr(child, "commands", None) is not None
+            if not (is_group and getattr(child, "hidden", False)):
                 walk(child, [*path, name])
 
     walk(typer.main.get_command(app), [])

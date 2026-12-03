@@ -165,6 +165,7 @@ class TestDefaultProject:
         self, repo: Path, tmp_path: Path
     ) -> None:
         config_dir = _store(tmp_path, ("demo2", PROJECT_ID, STACK))
+        _activate(config_dir, "")  # the first registered project became the active one
         result = _doctor(config_dir)
         assert result.exit_code == 5
         error = json.loads(result.stdout)["error"]

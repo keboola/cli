@@ -74,16 +74,14 @@ def _walk(
 ) -> tuple[list[CommandPath], list[CommandPath]]:
     """Walk the Click command tree; return (leaf_paths, group_paths).
 
-    Hidden groups (e.g. the `sl` alias) are skipped together with their entire
-    subtree -- they are not part of the documented surface. A hidden leaf
-    command (a CI-only step such as `sync reconcile`) is kept: it still has a
-    permission key and is documented in CLAUDE.md, context.py and the reference.
+    Hidden commands and groups (e.g. the `sl` alias) are skipped together with
+    their entire subtree -- they are not part of the documented surface.
     """
     leaves: list[CommandPath] = []
     groups: list[CommandPath] = []
     for name in group.list_commands(ctx):
         cmd = group.get_command(ctx, name)
-        if cmd is None or (getattr(cmd, "hidden", False) and _is_group(cmd)):
+        if cmd is None or getattr(cmd, "hidden", False):
             continue
         path = (*prefix, name)
         if _is_group(cmd):
@@ -95,6 +93,34 @@ def _walk(
         else:
             leaves.append(path)
     return leaves, groups
+
+
+def hidden_leaf_keys() -> set[str]:
+    """Permission keys of hidden leaf commands (CI-only steps such as `sync reconcile`).
+
+    They are not part of the documented surface, but they still run and keep
+    their OPERATION_REGISTRY entry, so that entry is not a dead key.
+    """
+    click_app = typer.main.get_command(app)
+    found: set[str] = set()
+
+    def walk(group: click.Group, ctx: click.Context, prefix: CommandPath) -> None:
+        for name in group.list_commands(ctx):
+            cmd = group.get_command(ctx, name)
+            if cmd is None:
+                continue
+            path = (*prefix, name)
+            if _is_group(cmd):
+                if not getattr(cmd, "hidden", False):
+                    with click.Context(cmd, parent=ctx) as sub_ctx:
+                        walk(cmd, sub_ctx, path)
+            elif getattr(cmd, "hidden", False):
+                found.add(".".join(path))
+
+    assert _is_group(click_app)
+    with click.Context(click_app) as ctx:
+        walk(click_app, ctx, ())
+    return found
 
 
 def collect_commands() -> tuple[list[CommandPath], list[CommandPath]]:
@@ -187,7 +213,8 @@ def main() -> int:
         # enforced on `kbagent serve` routes), so they are not dead keys. They
         # stay in `registry_keys` so a future CLI leaf command with the same
         # name still counts as categorised.
-        serve_only_keys=SERVE_ONLY_OPERATIONS,
+        # Hidden (CI-only) leaf commands are not documented here but keep their key.
+        serve_only_keys=SERVE_ONLY_OPERATIONS | frozenset(hidden_leaf_keys()),
         claude_text=CLAUDE_MD.read_text(encoding="utf-8"),
         context_text=AGENT_CONTEXT,
         reference_text=COMMANDS_REFERENCE_MD.read_text(encoding="utf-8"),

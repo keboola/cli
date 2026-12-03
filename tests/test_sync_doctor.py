@@ -539,6 +539,8 @@ class TestCli:
                 "--json",
                 "sync",
                 "init",
+                "--project",
+                "demo",
                 "--ci",
                 "-d",
                 str(tmp_path),
