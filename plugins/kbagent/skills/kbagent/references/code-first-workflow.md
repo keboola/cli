@@ -335,8 +335,18 @@ kbagent change finish                                  # encrypt secrets, commit
 The `gitops: true` switch lives in the tree; a colleague on another machine, a script
 in another folder or a `kbagent serve` never sees it. So `sync init --gitops` also
 marks the PROJECT: Storage branch metadata `KBC.kbagent.codeFirst` on the default
-branch, JSON `{"repo", "sync_dir", "enabled_at", "enabled_by"}` (the `origin` URL
-without credentials, the sync directory in the repository, when, the git identity).
+branch, JSON `{"repo", "sync_dir", "enabled_at", "enabled_by"}`: `repo` is the `origin`
+remote normalized to `host/owner/repo` (lower case; no user, password, port, query, fragment or
+`.git`, so the HTTPS and SSH remotes of one repository give one value; a local path gives `""`),
+`sync_dir` the sync directory in the repository, `enabled_at` the UTC time, `enabled_by` always
+`kbagent` (nothing personal is stored).
+
+**The value is untrusted** (any write token can set the key). kbagent accepts it only in exactly
+that shape: a JSON object with those four string keys, `repo` matching `host/owner/repo`,
+`sync_dir` a relative path without `..`, `enabled_at` `YYYY-MM-DDTHH:MM:SSZ`, at most 2000
+characters. Anything else is an INVALID marker: the project still counts as code first, but no
+field of it is kept, shown or compared (messages say "a marker whose value is not valid";
+`gitops-status` shows `valid: false`).
 
 ```bash
 kbagent sync init --project ALIAS --adopt-existing --gitops      # writes it (write-class)
@@ -353,14 +363,24 @@ request:
 | Governed command (`flow schedule`, `flow update`, `config update`, `config row-*`, `transformation edit`) to production | Refused: `CODE_FIRST_PROJECT`, exit 1, `details.marker` | HTTP 409 |
 | The same with `--direct --reason` | Writes; `BREAK_GLASS_WRITE` (no log file outside the tree; the version comes back as a Drift PR) | no break-glass form |
 | The same to a dev branch, or `--dry-run` | Writes / previews; a dev branch adds `NOT_GOVERNED` | writes |
-| Any other write or destructive command | Writes; `NOT_GOVERNED` with `repo`, `sync_dir` | `Kbagent-Warnings` header |
+| Any other write or destructive command | Writes; `NOT_GOVERNED` with `project`, `repo`, `sync_dir` | `Kbagent-Warnings` header |
 | Reads | Never read the marker | same |
 
+Which project a write is checked for: the CLI checks `--project` (filled from the active
+project when omitted, as every single-project command does) and `config clone
+--target-project`; a command without a single project (none today among the writes) is not
+checked. A REST route is checked for its `{project}` path parameter, every `project` query
+parameter, the top-level `project` / `target_project` of its JSON body or the `project` form
+field (`POST /storage/files/upload`, `POST /components/{id}/actions/{action}`, `POST
+/configs/.../clone`), else the active project (`KBAGENT_PROJECT`, `project use`, the only
+project). A project ID in a body is matched to its alias.
+
 - **Read once per process.** One GET of the branch metadata, no retry, a 5 s read
-  timeout; the answer is kept for the process (`kbagent serve`: 5 minutes, so turning
-  it off is seen without a restart).
-- **A failed read never blocks.** The write goes through (fail open); a governed CLI
-  write adds `CODE_FIRST_MARKER_UNKNOWN`. `sync gitops-status` reports the failure as an
+  timeout, one read in flight per project (concurrent `kbagent serve` requests wait for
+  it); the answer is kept for the process (`kbagent serve`: 5 minutes, so turning it off is
+  seen without a restart). A FAILED read is kept only 30 seconds.
+- **A failed read never blocks.** The write goes through (fail open); a governed write
+  adds `CODE_FIRST_MARKER_UNKNOWN` (CLI `warnings[]`, REST `Kbagent-Warnings` header). `sync gitops-status` reports the failure as an
   error.
 - `sync init --gitops` keeps an existing marker of the same repository and directory
   (`marker.status: unchanged`), replaces one of another tree with the
@@ -506,7 +526,8 @@ folder; started elsewhere, they work on another folder or none.
    ALIAS` shows it). Then `sync pull --project ALIAS --directory DIR` and commit the tree to the
    base branch (`gitBranching.defaultBranch`, default `main`).
 2. `sync ci-init --directory DIR` -- writes the five workflows (see "CI" below); commit them.
-3. In the GitHub repository set: secrets `KBC_TOKEN` (Storage token) and `KBC_TOKEN_READONLY`
+3. In the GitHub repository set: secret `KBC_TOKEN` (the production write token, as an
+   ENVIRONMENT secret of `keboola-production`, see "CI" below) and `KBC_TOKEN_READONLY`
    (read-only Storage token), variable `KBC_STORAGE_API_URL` (the stack URL), the GitHub
    Environment `keboola-production` with **required reviewers**, and either the setting
    "Allow GitHub Actions to create and approve pull requests" or the secret `KBAGENT_PUSH_TOKEN`
@@ -592,7 +613,7 @@ What it writes (into `<git root>/.github/workflows/`):
 | `kbagent-check.yml` | `pull_request` touching the sync directory | `sync validate --changed` (without `--strict`: a schema violation is a warning; a plaintext secret, a broken flow, a schedule rule or an invalid file fails the check), then `sync plan --format markdown`. Both steps get the READ-ONLY token `KBC_TOKEN_READONLY`; no other step and no job-level setting has a token. The plan becomes ONE PR comment whose first line is `<!-- kbagent-sync-plan -->`, updated on every push to the PR (via `gh api`, no third-party action), or with `--no-plan-comment` the job summary. A plan over 60 kB is cut on a UTF-8 character boundary and the full plan is uploaded as the `kbagent-plan` artifact, linked from the cut. A PR from a fork gets no token: `sync validate --changed --offline` only, no plan, no comment. |
 | `kbagent-apply.yml` | `push` to the base branch (`gitBranching.defaultBranch` from the manifest, default `main`) touching the sync directory | Runs in the GitHub Environment `--environment` (default `keboola-production`), one at a time per project (`concurrency: kbagent-apply-<project id>`, never cancelled in progress). Finds the merged PR of the commit and runs `sync push --activate-schedules --change-description "PR #N <sha> by <login>: <title>"`. It NEVER passes `--force`: the deletions push holds back are listed in the job summary. |
 | `kbagent-drift.yml` | `schedule` (hourly) + `workflow_dispatch` | One run at a time per project (`concurrency: kbagent-drift-<project id>`). Checks out the base branch and runs `sync drift --open-pr` with the READ-ONLY token: changes made outside git (Keboola UI) become Drift PRs (label `kbagent-drift`, branches `kbagent-drift/...`). |
-| `kbagent-drift-reject.yml` | `pull_request` `closed` / `labeled` | Only for an explicit rejection: a Drift PR closed WITHOUT merging that carries both `kbagent-drift` and `kbagent-reject` (head branch `kbagent-drift/...`, not from a fork; on `labeled` only when the label added is `kbagent-reject`). Job `preview` (read-only token, no environment) posts `sync reconcile --from-pr N --dry-run` as a PR comment; job `apply` (needs `preview`, in the production environment and the apply concurrency group) runs `sync reconcile --from-pr N --yes` with the write token: Keboola goes back to what git holds. The PR number reaches the scripts through `env:`. |
+| `kbagent-drift-reject.yml` | `pull_request` `closed` / `labeled` | Only for an explicit rejection: a Drift PR closed WITHOUT merging that carries both `kbagent-drift` and `kbagent-reject` (head branch `kbagent-drift/...`, not from a fork; on `labeled` only when the label added is `kbagent-reject`). Job `preview` (read-only token, no environment, job permissions `contents: read` + `pull-requests: write`, checkout without persisted credentials) posts `sync reconcile --from-pr N --dry-run` as a PR comment; job `apply` (needs `preview`, in the production environment) runs `sync reconcile --from-pr N --yes` with the write token: Keboola goes back to what git holds. The PR number reaches the scripts through `env:`. No workflow-level concurrency: GitHub admits a run into a concurrency group before job `if:` filters, so a group shared with the apply would let any PR event replace a waiting apply run. The `apply` job has a job-level group per Drift PR (`kbagent-reject-<project id>-<PR>`); it may run beside an apply, and a config both write is refused by `If-Match` / the version guard, never overwritten. |
 | `kbagent-apply-deletions.yml` | `workflow_dispatch` (run by hand) | Same environment and concurrency group. Runs `sync push --force --activate-schedules --change-description "deletions approved by <actor> in run <url>"` on the base branch tip, so each deletion run waits for the environment's required reviewers. |
 
 The two apply workflows and the drift reject then ALWAYS -- also after a failed or cancelled push -- commit
@@ -602,11 +623,17 @@ the rest of the repository. The commit carries `[skip ci]`.
 
 Set up in the GitHub repository before the first run (the command prints these):
 
-- secret `KBC_TOKEN`: a Storage API token of the project, used only by the two apply workflows;
+- secret `KBC_TOKEN`: the production WRITE token (a Storage API token of the project), used only by
+  the apply, deletions and reject jobs. Store it as an **environment secret of the production
+  environment** (Settings > Environments > `keboola-production` > Environment secrets), not as a
+  repository secret: then only a job that the environment admits (its reviewers approved, from an
+  allowed branch) can read it, and a workflow added in a pull request cannot;
 - secret `KBC_TOKEN_READONLY`: a READ-ONLY Storage token of the same project, used by the PR check and the drift run;
 - variable `KBC_STORAGE_API_URL`: the stack URL (the manifest's `apiHost`);
 - environment `keboola-production` (or your `--environment`): add **required reviewers** so every
-  apply, and every deletion run, waits for an approval;
+  apply, deletion run and rejection waits for an approval, and a **deployment branch policy** that
+  allows only the base branch (`main`), so no other branch's run can use the environment or its
+  secret;
 - branch protection: the apply jobs push their state commit to the base branch. Allow
   `github-actions[bot]` to push, or set the optional secret `KBAGENT_PUSH_TOKEN` to a GitHub App
   or fine-grained token that may push (the checkout then uses it). The drift run also opens

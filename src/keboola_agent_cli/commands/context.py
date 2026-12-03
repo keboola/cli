@@ -2445,7 +2445,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
   tell the user it skipped review. A dev-branch target (--branch, branch use) is not governed.
   The config row-* commands are governed too. Governance is a guard rail, not a lock.
   Project marker (since vNEXT): `sync init --gitops` also writes Storage branch metadata
-  KBC.kbagent.codeFirst (repo, sync dir); `sync gitops-status` shows it, `sync init
+  KBC.kbagent.codeFirst (host/owner/repo, sync dir); `sync gitops-status` shows it, `sync init
   --adopt-existing --no-gitops` removes it. OUTSIDE the marked tree (another folder or machine)
   and over `kbagent serve`, a governed write to production of that project is CODE_FIRST_PROJECT
   (exit 1, HTTP 409): clone the named repository and make a change there; do not reach for

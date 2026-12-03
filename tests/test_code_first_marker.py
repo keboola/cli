@@ -22,7 +22,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from code_first_repo import FLOW_DIR, PROJECT_ID, STACK, make_repo, register_project
+from code_first_repo import FLOW_DIR, PROJECT_ID, STACK, git, make_repo, register_project
 from keboola_agent_cli.cli import app
 from keboola_agent_cli.client import KeboolaClient
 from keboola_agent_cli.constants import CODE_FIRST_MARKER_KEY
@@ -36,9 +36,9 @@ from keboola_agent_cli.services.code_first_marker import (
     ProjectMarker,
     apply_marker,
     lookup_marker,
+    normalize_repo,
     read_marker,
     remove_marker,
-    safe_remote_url,
     set_marker,
 )
 from keboola_agent_cli.services.config_service import ConfigService
@@ -51,10 +51,10 @@ REAL_FETCH = cfm._fetch
 
 runner = CliRunner()
 MARKER = ProjectMarker(
-    repo="https://github.com/acme/kbc.git",
+    repo="github.com/acme/kbc",
     sync_dir="keboola",
     enabled_at="2026-12-01T10:00:00Z",
-    enabled_by="Ann <ann@example.com>",
+    enabled_by="kbagent",
 )
 
 
@@ -132,7 +132,39 @@ class TestMarkerValue:
 
     def test_unreadable_value_is_still_a_marker(self) -> None:
         marker = ProjectMarker.parse("not json")
-        assert marker.repo == "(unreadable marker value)"
+        assert marker.valid is False and marker.repo == ""
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            '{"repo": "<img src=x onerror=1> @everyone", "sync_dir": "."}',
+            '{"repo": "https://github.com/acme/kbc.git", "sync_dir": "."}',
+            '{"repo": "github.com/acme/kbc", "sync_dir": "../../etc"}',
+            '{"repo": "github.com/acme/kbc", "sync_dir": ".", "extra": "x"}',
+            '{"repo": "github.com/acme/kbc", "sync_dir": ".", "enabled_by": "Ann <a@b.c>"}',
+            '{"repo": "github.com/acme/kbc", "sync_dir": ".", "enabled_at": "yesterday"}',
+            '{"repo": 7, "sync_dir": "."}',
+            '["github.com/acme/kbc"]',
+            '{"repo": "github.com/acme/kbc", "sync_dir": "' + "a" * 3000 + '"}',
+        ],
+    )
+    def test_untrusted_values_are_never_kept(self, value: str) -> None:
+        marker = ProjectMarker.parse(value)
+        assert marker.valid is False
+        assert marker.to_dict()["repo"] == "" and marker.to_dict()["sync_dir"] == ""
+        assert marker.where() == "a marker whose value is not valid"
+
+    def test_invalid_marker_text_never_reaches_a_message(
+        self, config_dir: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evil = ProjectMarker.parse('{"repo": "[red]@everyone<script>", "sync_dir": "."}')
+        monkeypatch.setattr(cfm, "_fetch", FakeFetch(MarkerLookup(marker=evil)))
+        service = MagicMock()
+        service.set_config_metadata.return_value = {"key": "a", "value": "b"}
+        with patch("keboola_agent_cli.cli.ConfigService", return_value=service):
+            result = _run(config_dir, "--json", *SET_METADATA)
+        assert "@everyone" not in result.stdout and "script" not in result.stdout
+        assert "NOT_GOVERNED" in result.stdout
 
     def test_lookup_finds_the_key_and_its_id(self) -> None:
         client = MagicMock()
@@ -178,12 +210,28 @@ class TestMarkerValue:
 
         assert REAL_FETCH(_project(), broken).error == "session expired"
 
-    def test_https_credentials_never_reach_the_marker(self) -> None:
-        assert (
-            safe_remote_url("https://x-access-token:ghs_secret@github.com/acme/kbc.git\n")
-            == "https://github.com/acme/kbc.git"
-        )
-        assert safe_remote_url("git@github.com:acme/kbc.git") == "git@github.com:acme/kbc.git"
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://x-access-token:ghs_secret@github.com/Acme/KBC.git\n",
+            "https://github.com/acme/kbc",
+            "https://github.com/acme/kbc.git?x=1#frag",
+            "git@github.com:acme/kbc.git",
+            "ssh://git@github.com:22/acme/kbc.git",
+            "git+ssh://git@GitHub.com/acme/kbc/",
+        ],
+    )
+    def test_remotes_of_one_repository_normalize_to_one_value(self, url: str) -> None:
+        assert normalize_repo(url) == "github.com/acme/kbc"
+
+    @pytest.mark.parametrize(
+        "url", ["/tmp/origin.git", "C:/repos/kbc", "C:\\repos\\kbc", "file:///tmp/x", "", "kbc"]
+    )
+    def test_a_local_path_is_no_repository(self, url: str) -> None:
+        assert normalize_repo(url) == ""
+
+    def test_subgroups_are_kept(self) -> None:
+        assert normalize_repo("https://gitlab.com/g/sub/kbc.git") == "gitlab.com/g/sub/kbc"
 
 
 class TestBoundedClientRead:
@@ -211,6 +259,57 @@ class TestCache:
         read_marker(_project(), MagicMock())
         read_marker(_project(), MagicMock())
         assert unknown.calls == 1
+
+    def test_a_failed_read_is_kept_only_30_seconds(
+        self, unknown: FakeFetch, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = [1000.0]
+        monkeypatch.setattr(cfm.time, "monotonic", lambda: now[0])
+        read_marker(_project(), MagicMock())
+        now[0] += cfm.CODE_FIRST_MARKER_FAILURE_CACHE_SECONDS + 1
+        read_marker(_project(), MagicMock())
+        assert unknown.calls == 2
+
+    def test_a_good_read_outlives_the_failure_period(
+        self, marked: FakeFetch, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = [1000.0]
+        monkeypatch.setattr(cfm.time, "monotonic", lambda: now[0])
+        read_marker(_project(), MagicMock())
+        now[0] += cfm.CODE_FIRST_MARKER_FAILURE_CACHE_SECONDS + 1
+        read_marker(_project(), MagicMock())
+        assert marked.calls == 1
+
+    def test_single_flight_one_read_for_concurrent_callers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import threading
+
+        release = threading.Event()
+        calls: list[int] = []
+
+        def slow(project: Any, factory: Any) -> MarkerLookup:
+            calls.append(1)
+            release.wait(5)
+            return MarkerLookup(marker=MARKER)
+
+        monkeypatch.setattr(cfm, "_fetch", slow)
+        results: list[MarkerLookup] = []
+        threads = [
+            threading.Thread(target=lambda: results.append(read_marker(_project(), MagicMock())))
+            for _ in range(8)
+        ]
+        for thread in threads:
+            thread.start()
+        for _ in range(100):  # wait until the first read is in flight
+            if calls:
+                break
+            threading.Event().wait(0.01)
+        release.set()
+        for thread in threads:
+            thread.join(5)
+        assert len(calls) == 1
+        assert len(results) == 8 and all(r.marker == MARKER for r in results)
 
     def test_reread_after_the_cache_period(
         self, marked: FakeFetch, monkeypatch: pytest.MonkeyPatch
@@ -250,7 +349,7 @@ class TestSetAndRemove:
 
     def test_another_tree_is_replaced_and_reported(self) -> None:
         client = self._client(_metadata(MARKER.to_json()))
-        other = ProjectMarker(repo="https://github.com/acme/other.git", sync_dir=".")
+        other = ProjectMarker(repo="github.com/acme/other", sync_dir=".")
         result = set_marker(client, other)
         assert result["status"] == "replaced"
         assert result["previous"]["repo"] == MARKER.repo
@@ -284,15 +383,19 @@ class TestSetAndRemove:
 
     def test_apply_marker_describes_the_git_tree(self, tmp_path: Path) -> None:
         repo = make_repo(tmp_path)
+        git(repo, "remote", "set-url", "origin", "https://tok:secret@GitHub.com/Acme/KBC.git")
         client = self._client([])
         client.__enter__ = MagicMock(return_value=client)
         client.__exit__ = MagicMock(return_value=False)
         result = apply_marker(lambda url, token: client, _project(), repo, True)
         assert result["status"] == "written"
         value = result["value"]
-        assert value["repo"] == str(tmp_path / "origin.git")
+        # Normalized host/owner/repo, no credentials; nothing personal recorded.
+        assert value["repo"] == "github.com/acme/kbc"
         assert value["sync_dir"] == "."
-        assert value["enabled_by"] == "Tester <tester@example.com>"
+        assert value["enabled_by"] == "kbagent"
+        written = client.set_branch_metadata.call_args.args[0][0][1]
+        assert "secret" not in written and "Tester" not in written
 
     def test_apply_marker_outside_git_fails_softly(self, tmp_path: Path) -> None:
         result = apply_marker(lambda url, token: MagicMock(), _project(), tmp_path, True)
@@ -489,6 +592,43 @@ class TestCli:
             assert governed[0]["repo"] == MARKER.repo
         assert marked.calls == 1
 
+    def test_write_without_project_uses_the_active_project(
+        self, config_dir: Path, outside: Path, marked: FakeFetch
+    ) -> None:
+        service = MagicMock()
+        service.set_config_metadata.return_value = {"key": "a", "value": "b"}
+        args = [a for a in SET_METADATA if a not in ("--project", "demo")]
+        with patch("keboola_agent_cli.cli.ConfigService", return_value=service):
+            result = _run(config_dir, "--json", *args)
+        warnings = json.loads(result.stdout).get("warnings") or []
+        governed = [w for w in warnings if w["code"] == "NOT_GOVERNED"]
+        assert [w["project"] for w in governed] == ["demo"]
+
+    def test_clone_into_a_marked_target_project_warns_for_it(
+        self, config_dir: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        register_project(config_dir, alias="other", project_id=999)
+
+        def by_project(project: Any, factory: Any) -> MarkerLookup:
+            marked = project.project_id == 999
+            return MarkerLookup(marker=MARKER if marked else None)
+
+        monkeypatch.setattr(cfm, "_fetch", by_project)
+        service = MagicMock()
+        service.clone_config.return_value = {"status": "created"}
+        with patch("keboola_agent_cli.cli.ConfigService", return_value=service):
+            result = _run(
+                config_dir, "--json", "config", "clone", "--project", "demo",
+                "--component-id", "keboola.flow", "--config-id", "555", "--name", "Copy",
+                "--target-project", "other",
+            )  # fmt: skip
+        warnings = [
+            w
+            for w in json.loads(result.stdout).get("warnings") or []
+            if w["code"] == "NOT_GOVERNED"
+        ]
+        assert [w["project"] for w in warnings] == ["other"]
+
     def test_failed_marker_read_never_blocks_a_write(
         self, config_dir: Path, outside: Path, unknown: FakeFetch
     ) -> None:
@@ -641,7 +781,9 @@ class TestSyncInit:
 class TestGitopsStatus:
     def test_marked_project_and_matching_tree(self, tmp_path: Path, config_dir: Path) -> None:
         repo = make_repo(tmp_path)
-        here = ProjectMarker(repo=str(tmp_path / "origin.git"), sync_dir=".")
+        git(repo, "remote", "set-url", "origin", "git@github.com:acme/kbc.git")
+        # Stored from the HTTPS form; the SSH remote of this clone still matches.
+        here = ProjectMarker(repo="github.com/acme/kbc", sync_dir=".")
         client = _sync_client(_metadata(here.to_json()))
         with _sync_service(client):
             result = _run(
@@ -760,6 +902,51 @@ class TestServe:
         assert res.status_code == 200, res.text
         warnings = json.loads(res.headers.get(WARNINGS_HEADER, "[]"))
         assert [w["code"] for w in warnings].count("NOT_GOVERNED") == 1
+
+    def test_unknown_marker_on_a_governed_route_says_so(
+        self, config_dir: Path, outside: Path, unknown: FakeFetch
+    ) -> None:
+        client = _write_client()
+        res = _send(
+            _serve(config_dir, client), "PATCH", "/configs/demo/keboola.flow/555",
+            json={"name": "X"},
+        )  # fmt: skip
+        assert res.status_code == 200, res.text
+        codes = [w["code"] for w in json.loads(res.headers.get(WARNINGS_HEADER, "[]"))]
+        assert codes.count("CODE_FIRST_MARKER_UNKNOWN") == 1
+
+    def test_project_in_the_json_body_is_checked(
+        self, config_dir: Path, outside: Path, marked: FakeFetch
+    ) -> None:
+        res = _send(
+            _serve(config_dir, MagicMock()), "POST", "/components/keboola.ex-http/actions/test",
+            json={"project": "demo", "config_data": {}},
+        )  # fmt: skip
+        warnings = json.loads(res.headers.get(WARNINGS_HEADER, "[]"))
+        assert [w["project"] for w in warnings if w["code"] == "NOT_GOVERNED"] == ["demo"]
+
+    def test_clone_target_project_in_the_body_is_checked(
+        self, config_dir: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        register_project(config_dir, alias="other", project_id=999)
+
+        def by_project(project: Any, factory: Any) -> MarkerLookup:
+            return MarkerLookup(marker=MARKER if project.project_id == 999 else None)
+
+        monkeypatch.setattr(cfm, "_fetch", by_project)
+        res = _send(
+            _serve(config_dir, MagicMock()), "POST", "/configs/demo/keboola.flow/555/clone",
+            json={"name": "Copy", "target_project": "other"},
+        )  # fmt: skip
+        warnings = json.loads(res.headers.get(WARNINGS_HEADER, "[]"))
+        assert [w["project"] for w in warnings if w["code"] == "NOT_GOVERNED"] == ["other"]
+
+    def test_route_without_a_project_uses_the_active_project(
+        self, config_dir: Path, outside: Path, marked: FakeFetch
+    ) -> None:
+        res = _send(_serve(config_dir, MagicMock()), "POST", "/workspaces/gc")
+        warnings = json.loads(res.headers.get(WARNINGS_HEADER, "[]"))
+        assert [w["project"] for w in warnings if w["code"] == "NOT_GOVERNED"] == ["demo"]
 
     def test_read_route_never_reads_the_marker(
         self, config_dir: Path, outside: Path, marked: FakeFetch

@@ -1221,3 +1221,6 @@ CODE_FIRST_MARKER_TIMEOUT: httpx.Timeout = httpx.Timeout(connect=3.0, read=5.0, 
 # How long a process keeps a marker read (a CLI command reads it at most once;
 # `kbagent serve` re-reads it after this many seconds, so turning it off is seen).
 CODE_FIRST_MARKER_CACHE_SECONDS: float = 300.0
+# A FAILED read is kept only this long: a Storage blip must not switch the
+# guard off for five minutes.
+CODE_FIRST_MARKER_FAILURE_CACHE_SECONDS: float = 30.0

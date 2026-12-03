@@ -1364,8 +1364,14 @@ kbagent sync ci-init [--directory DIR] [--kbagent-version VERSION] [--environmen
 #   label added is kbagent-reject). A plain close changes nothing. Job `preview` (read-only token, no
 #   environment) posts `sync reconcile --from-pr N --dry-run` as a PR comment (first line
 #   <!-- kbagent-reject-preview -->: config, version now, version the PR was built from, action); job
-#   `apply` (needs preview, in the environment + apply concurrency group) runs sync reconcile
-#   --from-pr N --yes with KBC_TOKEN, then commits back. A failed preview (a refused config) stops it.
+#   `apply` (needs preview, in the environment) runs sync reconcile --from-pr N --yes with KBC_TOKEN,
+#   then commits back. A failed preview (a refused config) stops it. preview: job permissions
+#   contents read + pull-requests write, checkout persist-credentials false, only the status in the
+#   log. No workflow-level concurrency (GitHub admits a run into a group before job if: filters, so
+#   a group shared with apply let any PR event replace a waiting apply); the apply job has a
+#   job-level group per PR, kbagent-reject-<project>-<PR>, and relies on If-Match / the version guard
+#   beside a running apply. KBC_TOKEN belongs in the environment's secrets (required reviewers,
+#   deployment branch policy = base branch only); sync ci-init says so.
 #   Templates: sync/ci_templates.py (WORKFLOWS tuple);
 #   third-party actions pinned by commit SHA. Local files only, permission class read like sync init, no
 #   serve route. Version pinned (default: running; a dev build must pass --kbagent-version, else
@@ -1604,8 +1610,9 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   Inside the tree only CLI invocations are governed (D1): `kbagent serve` routes never write the
 #   tree's files, whatever the server's working directory (sync/code_first.cli_invocation).
 #   Project marker (#1065 W17, D5 = B): `sync init --gitops` writes Storage branch metadata
-#   KBC.kbagent.codeFirst on the default branch (JSON repo, sync_dir, enabled_at, enabled_by; the repo
-#   URL without credentials), `--no-gitops` turns gitops off in the manifest and deletes it (marker step
+#   KBC.kbagent.codeFirst on the default branch (JSON repo = origin normalized to host/owner/repo,
+#   sync_dir, enabled_at, enabled_by = "kbagent"; parsed strictly as untrusted, else an invalid marker
+#   that still counts but whose text is never shown), `--no-gitops` turns gitops off in the manifest and deletes it (marker step
 #   result `marker.status` written|unchanged|replaced|failed|removed|absent; failed = warning
 #   CODE_FIRST_MARKER_NOT_WRITTEN, replaced = CODE_FIRST_MARKER_REPLACED, exit 0). FLAG_ESCALATIONS:
 #   `sync.init --gitops` write, `sync.init --no-gitops` destructive. Outside the project's code-first
@@ -1616,9 +1623,10 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   NOT_GOVERNED (CLI only); a dry run never reads the marker. Every other write/destructive command
 #   or route of a marked project adds NOT_GOVERNED (REST: Kbagent-Warnings header,
 #   server/code_first_guard.py). The marker is read once per process (services/code_first_marker.py:
-#   one GET, no retry, 5 s read timeout, cached CODE_FIRST_MARKER_CACHE_SECONDS = 300 s so serve sees
-#   a change); a failed read fails OPEN (governed CLI write: CODE_FIRST_MARKER_UNKNOWN warning; other
-#   writes and serve: nothing). Reads never read it; SDK / direct service calls are not checked.
+#   one GET, no retry, 5 s read timeout, single flight per project, cached 300 s, a failed read 30 s);
+#   a failed read fails OPEN (governed write: CODE_FIRST_MARKER_UNKNOWN, CLI warnings[] / REST header).
+#   Checked projects: CLI --project (active project when omitted) + config clone --target-project;
+#   REST {project}, every ?project=, body project / target_project, form project, else the active one. Reads never read it; SDK / direct service calls are not checked.
 #   `gitops: true` changes no `sync push` default (spec S8): --activate-schedules stays explicit.
 #   In a gitops tree the sync commands resolve a `change create` branch with no dev-branch link to
 #   production (sync/code_first.is_change_branch); other unlinked git branches stay refused.

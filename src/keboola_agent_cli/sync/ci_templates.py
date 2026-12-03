@@ -44,8 +44,18 @@ creates configurations twice.
   The ``preview`` job posts ``sync reconcile --from-pr N --dry-run`` (configs
   and versions) as a PR comment with the read-only token; the ``apply`` job then
   waits for the production environment's approval and runs ``sync reconcile
-  --from-pr N --yes`` with the write token, in the apply concurrency group, and
-  commits back like the apply. kbagent's own closes (drift rebuild / replace /
+  --from-pr N --yes`` with the write token, and commits back like the apply.
+  The reject workflow has NO workflow-level concurrency: GitHub admits a run
+  into a group before any job ``if:`` is evaluated, so a group shared with
+  the apply would let every PR ``labeled`` / ``closed`` event replace a
+  waiting apply run (one pending run per group) and leave a merge unapplied.
+  Only the ``apply`` job has a group, job-level (evaluated after its ``if:``
+  and ``needs``), and one per Drift PR (``kbagent-reject-<project>-<PR>``), so
+  a rejection never replaces a pending apply nor another PR's rejection. A
+  rejection may then run beside an apply: both write through ``If-Match`` /
+  the reconcile's version guard, so a config both touch is refused
+  (``SYNC_CONFLICT``), never silently overwritten, and the commit-back
+  rebases and retries. kbagent's own closes (drift rebuild / replace /
   close_empty, ``drift-merge``) remove the drift label first and never add the
   reject label, so they never trigger it.
 
@@ -405,9 +415,31 @@ def _apply_header(
     pre_jobs: str = "",
     needs: str = "",
     pr_permission: str = "read",
+    job_concurrency: str = "",
 ) -> str:
     job_condition = f"    if: {job_if}\n" if job_if else ""
     job_needs = f"    needs: {needs}\n" if needs else ""
+    if job_concurrency:
+        workflow_group = ""
+        job_group = (
+            "    # Job-level: GitHub evaluates it after the job's if/needs, so only a\n"
+            "    # real rejection enters it, and one group per Drift PR never replaces\n"
+            "    # a pending apply run or another PR's rejection.\n"
+            "    concurrency:\n"
+            f"      group: {job_concurrency}\n"
+            "      cancel-in-progress: false\n"
+        )
+    else:
+        workflow_group = (
+            "# One apply at a time per project (both apply workflows share the group),\n"
+            "# never cancelled half-way. GitHub keeps only the newest waiting run and\n"
+            "# cancels an older waiting one; the newest checks out the branch tip, so it\n"
+            "# applies every merge of the replaced run too.\n"
+            "concurrency:\n"
+            f"  group: kbagent-apply-{params.project_id}\n"
+            "  cancel-in-progress: false\n"
+        )
+        job_group = ""
     return (
         f"{comment}"
         f"name: {name}\n"
@@ -416,17 +448,13 @@ def _apply_header(
         "permissions:\n"
         "  contents: write\n"
         f"  pull-requests: {pr_permission}\n"
-        "# One apply at a time per project (both apply workflows share the group),\n"
-        "# never cancelled half-way. GitHub keeps only the newest waiting run; it\n"
-        "# checks out the branch tip, so it applies every merge before it too.\n"
-        "concurrency:\n"
-        f"  group: kbagent-apply-{params.project_id}\n"
-        "  cancel-in-progress: false\n"
+        f"{workflow_group}"
         "jobs:\n"
         f"{pre_jobs}"
         "  apply:\n"
         f"{job_needs}"
         f"{job_condition}"
+        f"{job_group}"
         "    runs-on: ubuntu-latest\n"
         "    # Require reviewers on this environment to gate every apply.\n"
         f"    environment: '{params.environment}'\n"
@@ -690,7 +718,8 @@ def _reject_preview_job(params: CiTemplateParams) -> str:
         '--directory "$SYNC_DIR" > "$RUNNER_TEMP/preview.json"\n'
         "status=$?\n"
         "set -e\n"
-        'cat "$RUNNER_TEMP/preview.json"\n'
+        "# Only the outcome in the log, not the whole plan.\n"
+        'jq -r \'.status // "error"\' "$RUNNER_TEMP/preview.json" 2>/dev/null || true\n'
         "{\n"
         f'  echo "{REJECT_PREVIEW_MARKER}"\n'
         '  echo "### Rejecting Drift PR #${PR_NUMBER}"\n'
@@ -721,6 +750,10 @@ def _reject_preview_job(params: CiTemplateParams) -> str:
         "  preview:\n"
         f"    if: ${{{{ {_REJECTED} }}}}\n"
         "    runs-on: ubuntu-latest\n"
+        "    # Reads the repository, comments on the PR; nothing else.\n"
+        "    permissions:\n"
+        "      contents: read\n"
+        "      pull-requests: write\n"
         "    env:\n"
         f"{_base_env(params)}"
         f"      BASE_BRANCH: '{params.base_branch}'\n"
@@ -728,6 +761,7 @@ def _reject_preview_job(params: CiTemplateParams) -> str:
         f"      - uses: {_CHECKOUT}\n"
         "        with:\n"
         f"          ref: '{params.base_branch}'\n"
+        "          persist-credentials: false\n"
         f"{_install_steps(params)}"
         "      - name: Preview the rejection\n"
         "        env:\n"
@@ -763,6 +797,9 @@ def _render_drift_reject(params: CiTemplateParams) -> str:
             pre_jobs=_reject_preview_job(params),
             needs="preview",
             pr_permission="write",
+            job_concurrency=(
+                f"kbagent-reject-{params.project_id}-${{{{ github.event.pull_request.number }}}}"
+            ),
         )
         + "      - name: Reconcile Keboola with git\n"
         "        env:\n"

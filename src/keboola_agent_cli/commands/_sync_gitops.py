@@ -52,6 +52,12 @@ def sync_gitops_status(
         )
     else:
         formatter.success(f"Project '{escape(result['project_alias'])}' is code first.")
+        if not marker.get("valid", True):
+            formatter.warning(
+                "Its marker value is not valid, so nothing of it is shown. Set it again with "
+                "'kbagent sync init --adopt-existing --gitops' in the code-first tree."
+            )
+            return
         formatter.console.print(f"  Repository: {escape(marker['repo'] or '(none recorded)')}")
         formatter.console.print(f"  Sync directory: {escape(marker['sync_dir'])}")
         formatter.console.print(

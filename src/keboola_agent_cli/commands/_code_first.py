@@ -221,9 +221,17 @@ def warn_not_governed(
             project = config_store.load().projects.get(alias)
         except ConfigError:
             return
+    # A write into a second project (`config clone --target-project`) is checked
+    # against that project's marker too, from any folder (#1065 W17).
+    target_alias = params.get("target_project")
+    if isinstance(target_alias, str) and target_alias and target_alias != alias:
+        target_project = _registered(config_store, target_alias)
+        _warn_marked_project(
+            formatter, config_store, operation, params, target_alias, target_project
+        )
     if tree is None or (project is not None and tree_matches_project(tree, project) is False):
         # Outside the project's code-first tree: the project marker (#1065 W17).
-        _warn_marked_project(formatter, config_store, operation, params, project)
+        _warn_marked_project(formatter, config_store, operation, params, alias, project)
         return
     command = operation.replace(".", " ")
     target = _object_label(params)
@@ -238,13 +246,28 @@ def warn_not_governed(
     )
 
 
+def _registered(config_store: Any, alias: str) -> Any:
+    try:
+        return config_store.load().projects.get(alias) if config_store is not None else None
+    except ConfigError:
+        return None
+
+
 def _warn_marked_project(
-    formatter: Any, config_store: Any, operation: str, params: dict[str, Any], project: Any
+    formatter: Any,
+    config_store: Any,
+    operation: str,
+    params: dict[str, Any],
+    alias: Any,
+    project: Any,
 ) -> None:
     """``NOT_GOVERNED`` for a write to a project whose code-first marker is set.
 
     One marker read per process (cached); a failed read adds nothing, so it
-    never blocks the write or slows it beyond one bounded attempt.
+    never blocks the write or slows it beyond one bounded attempt. A command
+    without a resolved project (no ``--project`` option, or a fan-out) is not
+    checked: ``LeafCommand`` fills ``--project`` from the active project before
+    this runs, so every single-project command has one.
     """
     if project is None or config_store is None:
         return
@@ -258,12 +281,13 @@ def _warn_marked_project(
     target = _object_label(params)
     formatter.warning(
         f"'kbagent {escape(command)}'{' on ' + escape(target) if target else ''} writes "
-        f"to Keboola directly: project '{escape(str(params.get('project')))}' is code "
+        f"to Keboola directly: project '{escape(str(alias))}' is code "
         f"first ({escape(marker.where())}), and this write is not reviewed in a pull request.",
         code=NOT_GOVERNED_CODE,
         operation=operation,
         object=target or None,
         directory=None,
+        project=alias,
         repo=marker.repo,
         sync_dir=marker.sync_dir,
     )

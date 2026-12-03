@@ -517,17 +517,42 @@ class TestDriftWorkflows:
         assert "--dry-run" in args and "--yes" not in args
         assert 'gh pr comment "$PR_NUMBER" --body-file' in step["run"]
         assert "<!-- kbagent-reject-preview -->" in step["run"]
+        # Least privilege: the preview reads the repo and comments, no persisted token.
+        assert preview["permissions"] == {"contents": "read", "pull-requests": "write"}
+        checkout = preview["steps"][0]
+        assert checkout["uses"].startswith("actions/checkout@")
+        assert checkout["with"]["persist-credentials"] is False
+        # The full plan never goes to the log, only to the comment.
+        assert 'cat "$RUNNER_TEMP/preview.json"' not in step["run"]
         # ... the reconcile waits for the preview AND the environment approval.
         assert apply["needs"] == "preview"
         assert apply["environment"] == "keboola-production"
         assert wf["permissions"] == {"contents": "write", "pull-requests": "write"}
 
+    def test_reject_never_enters_the_apply_concurrency_group(self) -> None:
+        """GitHub admits a run into a workflow-level group before job if: filters.
+
+        A group shared with the apply would let any PR closed/labeled event
+        replace a waiting apply run (one pending run per group) and drop a merge.
+        """
+        wf = _render("drift-reject")
+        apply = _render("apply")
+        assert "concurrency" not in wf
+        assert "concurrency" not in wf["jobs"]["preview"]
+        group = wf["jobs"]["apply"]["concurrency"]
+        assert group == {
+            "group": "kbagent-reject-4321-${{ github.event.pull_request.number }}",
+            "cancel-in-progress": False,
+        }
+        assert group["group"] != apply["concurrency"]["group"]
+        # The apply workflows keep their shared workflow-level group.
+        assert apply["concurrency"] == _render("apply-deletions")["concurrency"]
+
     def test_reject_reconciles_like_an_apply(self) -> None:
         wf = _render("drift-reject")
         apply = _render("apply")
         job = wf["jobs"]["apply"]
-        # Same environment and the same concurrency group as the apply.
-        assert wf["concurrency"] == apply["concurrency"]
+        # Same environment as the apply (its own job-level concurrency group).
         assert job["environment"] == "keboola-production"
         assert job["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN }}"
         assert job["steps"][0]["with"]["ref"] == "develop"

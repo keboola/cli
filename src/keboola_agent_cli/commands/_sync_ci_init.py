@@ -101,13 +101,19 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         f"sync directory '{result['directory']}'."
     )
     formatter.console.print("Set up in the GitHub repository before the first run:")
-    formatter.console.print(f"  - secret {s['secret']}: a Storage API token of the project (apply)")
+    formatter.console.print(
+        f"  - secret {s['secret']}: a Storage API token of the project, as an ENVIRONMENT "
+        f"secret of {s['environment']} (not a repository secret), so only the jobs that "
+        "environment admits (apply, deletions, reject) can read it"
+    )
     formatter.console.print(
         f"  - secret {s['readonly_secret']}: a READ-ONLY Storage token (pull request checks)"
     )
     formatter.console.print(f"  - variable {s['variable']}: {s['variable_value']}")
     formatter.console.print(
-        f"  - environment {s['environment']} (add required reviewers to gate every apply)"
+        f"  - environment {s['environment']}: required reviewers (gate every apply, deletion "
+        f"and rejection) and a deployment branch policy that allows only "
+        f"'{result['base_branch']}'"
     )
     formatter.console.print(
         f"  - deletions: the apply never deletes; run the '{s['deletions_workflow']}' "
