@@ -8188,8 +8188,9 @@ request and revision history; the result shape is the same; `serve`'s
   `origin/<base>`.
 - A config changed in Keboola AND in the tree (or in one of its rows) is a `DRIFT_CONFLICT` warning,
   never a Drift PR. Apply the base branch first.
-- Versions written by the code-first workflows (change description `PR #N ` or
-  `deletions approved by `) and versions older than the config directory's last commit are not
+- Versions written by the code-first workflows (change description `PR #N `,
+  `deletions approved by `, or `sync reconcile`'s own `Drift rejected: PR #N (kbagent sync reconcile)` /
+  `kbagent sync reconcile`) and versions older than the config directory's last commit are not
   drift. When the version history cannot be read, the run puts all drift into ONE Drift PR
   (`DRIFT_HISTORY_UNAVAILABLE`).
 - A plaintext value under a `#` key pulled from production is masked in the Drift PR

@@ -60,7 +60,13 @@ from ._drift_reconcile import (
     repo_context,
     scratch_dir,
 )
-from ._drift_scan import DriftedConfig, drifted_configs, make_change, pick_versions
+from ._drift_scan import (
+    DriftedConfig,
+    deleted_version,
+    drifted_configs,
+    make_change,
+    pick_versions,
+)
 from ._drift_tree import copy_tree, remote_versions
 from .base import BaseService, ClientFactory
 
@@ -326,6 +332,7 @@ class SyncDriftService(BaseService):
         tree = root / branch_tree_path(manifest, None)
         gh = git.repo.gh if git.repo else None
         reading = DriftReading()
+        trash: dict[str, list[dict[str, Any]]] = {}
         for key, info in drifted.items():
             ref = split_key(key)
             block = owner[key].block if key in owner else None
@@ -333,7 +340,8 @@ class SyncDriftService(BaseService):
             if info.kind == "remote_deleted":
                 reading.versions[key] = None
                 if block is None or recorded is not None:
-                    reading.changes.append(make_change(key, info, {}))
+                    version = deleted_version(client, ref.component_id, ref.config_id, prod, trash)
+                    reading.changes.append(make_change(key, info, version))
                 continue
             try:
                 history = client.list_config_versions(

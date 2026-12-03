@@ -400,7 +400,10 @@ Accept or reject:
   in Keboola, is refused (re-creating a row would give it a new id that flows do not know): use
   `config delete` / `config restore` or restore the row first. `reconcile` asks for confirmation
   unless `--yes` or `--json`. Name one config with `--component-id` and `--config-id`, or all of a
-  PR with `--from-pr N`. The result `status` is `reconciled` when it wrote, `unchanged` when it wrote
+  PR with `--from-pr N`. Its writes carry the change description
+  `Drift rejected: PR #N (kbagent sync reconcile)` (or `kbagent sync reconcile` for one config),
+  which `sync drift` never counts as drift. A config deleted in Keboola gets its author and time from
+  the trash (the version that deleted it). The result `status` is `reconciled` when it wrote, `unchanged` when it wrote
   nothing (a repeat, or every config refused); each `configs[]` item has `action` `overwritten`,
   `unchanged` or `refused`, and each `errors[]` item `retryable`.
 - **Combine** related Drift PRs with `sync drift-merge --pr N --pr M`: the configs of the others are

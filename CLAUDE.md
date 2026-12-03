@@ -1620,7 +1620,8 @@ kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]
 #   drift. A config that also differs locally (config or any row) is DRIFT_CONFLICT, never in a PR.
 #   History (list_config_versions, shared with #1068): versions newer than the open PR's recorded
 #   version, else than the last commit of the config dir; "PR #N " / "deletions approved by " versions
-#   (#1069 / #1067 workflows) are not drift, and a config whose newer versions all are is skipped
+#   (#1069 / #1067 workflows) and reconcile's own "Drift rejected: PR #N (kbagent sync reconcile)" /
+#   "kbagent sync reconcile" are not drift (a deleted config's author/time come from the trash), and a config whose newer versions all are is skipped
 #   (summary.git_originated); a failed history read = one cascade (DRIFT_HISTORY_UNAVAILABLE).
 #   Cascades: gap >= --gap-minutes starts one; a config in an open Drift PR joins it; the first new
 #   cascade joins the NEWEST Drift PR within the gap only if it has no submitted review.
