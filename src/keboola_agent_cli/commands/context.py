@@ -2699,7 +2699,9 @@ remain branch-aware because modifying a dev branch is the expected intent.
     or @daily-style macro, timezone, state, target keys; the target in the tree or
     the project: INVALID_SCHEDULE), a '#' key whose value is not KBC:: ciphertext
     (SYNC_PLAINTEXT_SECRET; key paths only, never values), and SELECT statements
-    the runtime skips (warning). Use --changed in CI: an unchanged config pulled
+    the runtime skips (warning), and a new keboola.scheduler config for a flow the
+    project already schedules (DUPLICATE_SCHEDULE: a warning, an error with
+    --strict; `sync plan` warns too). Use --changed in CI: an unchanged config pulled
     from Keboola can fail its own schema. The active project / branch / git
     mapping pick the tree in every mode; --offline (or no registered project)
     only skips schemas and remote schedule targets, listed under skipped_checks

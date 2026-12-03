@@ -35,6 +35,12 @@ from ._component_schema import SchemaLookup, fetch_component_schema
 from ._sync_local_files import LocalFileCheck, check_local_files, load_config_yaml
 from ._sync_project_guard import load_project_manifest
 from ._sync_risk import RunConfig, classify, run_impact, run_targets
+from ._sync_schedules import (
+    DUPLICATE_SCHEDULE_CODE,
+    NewSchedule,
+    schedules_by_target,
+    second_schedules,
+)
 from ._sync_tree import (
     UNKNOWN_COMPONENT,
     LocalTree,
@@ -141,6 +147,14 @@ class SyncCheckService(BaseService):
                     pending.append(target)
         if pending and project is not None:
             run.check_remote_targets(pending, choice.branch_id)
+        if project is not None:
+            new = _new_schedules(
+                _run_configs(self._sync, tree), {c.path for c in targets if c.entry is None}
+            )
+            for finding in self.duplicate_schedules(project, choice.branch_id, new):
+                is_duplicate = finding["code"] == DUPLICATE_SCHEDULE_CODE
+                bucket = findings.errors if strict and is_duplicate else findings.warnings
+                bucket.append({"check": checks.CHECK_DUPLICATE_SCHEDULE, **finding})
         skipped = _skipped_checks(
             run, targets, local, skip_reason, pending if project is None else []
         )
@@ -199,6 +213,33 @@ class SyncCheckService(BaseService):
         default = manifest.branches[0].id if manifest.branches else None
         return TreeChoice(default, "the default tree, no project")
 
+    def duplicate_schedules(
+        self, project: ProjectConfig, branch_id: int | None, new: list[NewSchedule]
+    ) -> list[dict[str, Any]]:
+        """``DUPLICATE_SCHEDULE`` findings for *new*, from one listing of the project's schedules.
+
+        A listing that fails is one entry with its own code: the check did not
+        run, which must not read as "no second schedule".
+        """
+        if not new:
+            return []
+        client = self._client_factory(project.stack_url, project.token)
+        try:
+            with client:
+                existing = schedules_by_target(client, branch_id)
+        except KeboolaApiError as exc:
+            return [
+                {
+                    "code": str(exc.error_code),
+                    "component_id": checks.SCHEDULER_COMPONENT_ID,
+                    "message": (
+                        "The project's schedules could not be listed "
+                        f"({exc.message}); a second schedule for a flow was not checked."
+                    ),
+                }
+            ]
+        return second_schedules(new, existing)
+
     def schema_lookup(self, project: ProjectConfig, component_id: str) -> SchemaLookup:
         """The component's schema; any failure is "unavailable", never a crash."""
         try:
@@ -243,8 +284,21 @@ class SyncCheckService(BaseService):
         skipped_deletions = [classify(c) for c in planned.skipped_deletions]
         conflicts = [c for c in planned.skipped if c["change_type"] == "conflict"]
         remote = [c for c in planned.skipped if c["change_type"] in REMOTE_CHANGE_TYPES]
-        impact = run_impact(changes + skipped_deletions, _run_configs(self._sync, tree))
+        run_configs = _run_configs(self._sync, tree)
+        impact = run_impact(changes + skipped_deletions, run_configs)
         warnings = (diff.get("companion_warnings") or []) + (shown.get("companion_warnings") or [])
+        # A planned create of a schedule whose flow is already scheduled.
+        created = {
+            c.get("path", "")
+            for c in changes
+            if c["action"] == "create"
+            and not c.get("is_row")
+            and c.get("component_id") == checks.SCHEDULER_COMPONENT_ID
+        }
+        new = _new_schedules(run_configs, created)
+        if new:
+            project = self.resolve_projects([alias])[alias]
+            warnings += self.duplicate_schedules(project, branch_id, new)
         report = planned.report()
         actions = [c["action"] for c in changes]
         return {
@@ -565,6 +619,15 @@ def _local_file_findings(
                 "message": error["message"],
             }
         )
+
+
+def _new_schedules(run_configs: list[RunConfig], paths: set[str]) -> list[NewSchedule]:
+    """The schedules at *paths* (new configs) with the config each one starts."""
+    return [
+        NewSchedule(rc.config_id, rc.path, rc.name, rc.runs[0])
+        for rc in run_configs
+        if rc.component_id == checks.SCHEDULER_COMPONENT_ID and rc.runs and rc.path in paths
+    ]
 
 
 def _run_configs(service: SyncService, tree: LocalTree) -> list[RunConfig]:

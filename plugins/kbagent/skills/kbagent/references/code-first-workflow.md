@@ -102,6 +102,7 @@ Runs on the tree the commands would push from (the active / `--branch` branch, e
 | keboola.scheduler rules of the Scheduler service (5-field cron or an `@daily`-style macro, timezone, `state`, target keys, no unknown keys); target in the tree or the project | `INVALID_SCHEDULE` | error |
 | a `#` key whose non-empty value is not `KBC::` ciphertext (configs and rows) | `SYNC_PLAINTEXT_SECRET` | error |
 | a SQL statement starting with SELECT (the runtime skips it) | `SQL_SELECT_SKIPPED_BY_RUNTIME` | warning |
+| a new keboola.scheduler config for a flow the project already schedules (one listing of the project's schedules) | `DUPLICATE_SCHEDULE` | warning; error with `--strict` (`sync plan` warns too) |
 
 - **CI runs `sync validate --changed` without `--strict`.** Secrets, flow semantics,
   schedule rules and invalid files fail it; schema findings are warnings (Storage does

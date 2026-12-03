@@ -143,6 +143,8 @@ class ErrorCode(StrEnum):
     # `sync drift` / `reconcile` / `drift-merge` (#1065): the GitHub CLI is missing or
     # not signed in (a failed git / gh command is GIT_COMMAND_FAILED above).
     GH_UNAVAILABLE = "GH_UNAVAILABLE"
+    # A new keboola.scheduler config for a flow the project already schedules.
+    DUPLICATE_SCHEDULE = "DUPLICATE_SCHEDULE"
 
     # Encryption
     ENCRYPTION_FAILED = "ENCRYPTION_FAILED"
@@ -546,6 +548,7 @@ ERROR_CODE_TABLE: dict[str, ErrorClass] = {
     ErrorCode.CHANGE_REFUSED: ErrorClass("conflict", 1),
     ErrorCode.GIT_COMMAND_FAILED: ErrorClass("api", 1),
     ErrorCode.GH_UNAVAILABLE: ErrorClass("configuration", 5),
+    ErrorCode.DUPLICATE_SCHEDULE: ErrorClass("validation", 1),
     # Encryption
     ErrorCode.ENCRYPTION_FAILED: ErrorClass("api", 1),
     # Job / queue: local --timeout elapsed and the remote job was cancelled.
