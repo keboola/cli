@@ -21,6 +21,8 @@ from ..sync.manifest import load_manifest
 from ._drift_github import GitHub
 from ._drift_model import (
     DRIFT_BRANCH_PREFIX,
+    DRIFT_COMMIT_PREFIX,
+    DRIFT_LABEL,
     Cascade,
     DriftBlock,
     DriftScope,
@@ -48,20 +50,44 @@ class OrphanBranch:
     block: DriftBlock
 
 
+# How a stale Drift PR (its branch is behind origin/<base>, e.g. a manifest
+# conflict after another PR merged) is brought up to date.
+REBUILD_FORCE = "rebuild"  # bot-only branch: rebuilt from origin/<base>, force-pushed
+REBUILD_REPLACE = "replace"  # a human commit is on it: a replacement PR, the old one closed
+
+
 @dataclass
 class PublishPlan:
-    """Where one cascade goes: its branch, and the orphan branch it reuses (if any)."""
+    """Where one cascade goes.
+
+    Attributes:
+        cascade: The changes (none for a pure rebuild of a stale PR).
+        branch: The branch written.
+        reuse: An orphan branch (pushed earlier, PR never opened) it reuses.
+        rebuild: ``REBUILD_FORCE`` / ``REBUILD_REPLACE`` for a stale open PR, else ''.
+        replaces: The stale PR a replacement PR supersedes.
+    """
 
     cascade: Cascade
     branch: str
     reuse: OrphanBranch | None = None
+    rebuild: str = ""
+    replaces: OpenDriftPr | None = None
 
     @property
     def previous(self) -> DriftBlock | None:
-        """The block the branch already holds."""
+        """The block the branch already holds (or the replaced PR's)."""
         if self.reuse is not None:
             return self.reuse.block
+        if self.replaces is not None:
+            return self.replaces.block
         return self.cascade.pr.block if self.cascade.pr else None
+
+    @property
+    def keys(self) -> list[str]:
+        """Configs written: the new changes, plus every config of a PR being rebuilt."""
+        old = self.previous.configs if self.rebuild and self.previous else []
+        return list(dict.fromkeys([*old, *self.cascade.configs]))
 
 
 @dataclass
@@ -130,14 +156,35 @@ def orphan_branches(
     return found
 
 
+def stale_mode(gh: GitHub, pr: OpenDriftPr, base: str) -> str:
+    """'' when the PR's branch contains origin/<base>, else how to rebuild it.
+
+    A branch whose commits since the base all start with ``drift:`` is owned by
+    kbagent and is rebuilt in place; any other commit is a human's, so a
+    replacement PR is opened instead of rewriting it.
+    """
+    base_ref = f"refs/remotes/origin/{base}"
+    head_ref = fetch_branch(gh, pr.branch)
+    if gh.ok(["git", "merge-base", "--is-ancestor", base_ref, head_ref]):
+        return ""
+    subjects = gh.run(["git", "log", "--format=%s", f"{base_ref}..{head_ref}"]).splitlines()
+    human = [s for s in subjects if s.strip() and not s.startswith(DRIFT_COMMIT_PREFIX)]
+    return REBUILD_REPLACE if human else REBUILD_FORCE
+
+
 def plan_publish(
     gh: GitHub,
     cascades: list[Cascade],
     open_prs: list[OpenDriftPr],
     scope: DriftScope,
     today: str,
+    base: str = "main",
 ) -> list[PublishPlan]:
-    """Pick each cascade's branch: the joined PR's, a reusable orphan, or the next new one."""
+    """Pick each cascade's branch: the joined PR's, a reusable orphan, or the next new one.
+
+    Every usable open Drift PR whose branch is behind origin/<base> is rebuilt
+    too, with or without new changes (a stale PR conflicts on the manifest).
+    """
     taken = set(gh.local_branches(f"{DRIFT_BRANCH_PREFIX}{today}-*"))
     taken |= set(gh.remote_branches(f"{DRIFT_BRANCH_PREFIX}{today}-*"))
     orphans = orphan_branches(
@@ -156,6 +203,21 @@ def plan_publish(
         branch = next_branch(today, taken)
         taken.add(branch)
         plans.append(PublishPlan(cascade, branch))
+    by_pr = {p.cascade.pr.number: p for p in plans if p.cascade.pr is not None}
+    for pr in open_prs:
+        mode = stale_mode(gh, pr, base)
+        if not mode:
+            continue
+        plan = by_pr.get(pr.number)
+        if plan is None:
+            plan = PublishPlan(Cascade(pr=pr), pr.branch)
+            plans.append(plan)
+        plan.rebuild = mode
+        if mode == REBUILD_REPLACE:
+            plan.cascade = Cascade(changes=plan.cascade.changes)
+            plan.replaces = pr
+            plan.branch = next_branch(today, taken)
+            taken.add(plan.branch)
     return plans
 
 
@@ -180,8 +242,16 @@ def preview(
     items = []
     for plan in plans:
         block = block_for(plan.cascade, ctx_versions, scope, plan.previous)
-        action = "would_update" if plan.cascade.pr else "would_create"
-        items.append(pr_item(plan, block, action))
+        if plan.rebuild == REBUILD_FORCE:
+            action = "would_rebuild"
+        elif plan.rebuild == REBUILD_REPLACE:
+            action = "would_replace"
+        else:
+            action = "would_update" if plan.cascade.pr else "would_create"
+        item = pr_item(plan, block, action)
+        if plan.replaces is not None:
+            item["replaces"] = plan.replaces.number
+        items.append(item)
     return items
 
 
@@ -232,30 +302,75 @@ def publish_one(ctx: PublishContext, plan: PublishPlan, outcome: PublishOutcome)
     """Write, commit and push one cascade, then open or update its PR."""
     gh, cascade = ctx.gh, plan.cascade
     worktree = ctx.scratch / f"wt-{plan.branch.replace('/', '-')}"
-    if cascade.pr is not None or plan.reuse is not None:
+    lease = ""
+    if plan.rebuild == REBUILD_FORCE:
+        head = fetch_branch(gh, plan.branch)
+        lease = gh.run(["git", "rev-parse", head]).strip()
+        start = f"refs/remotes/origin/{ctx.base}"
+    elif (cascade.pr is not None or plan.reuse is not None) and not plan.rebuild:
         start = fetch_branch(gh, plan.branch)
     else:
         start = f"refs/remotes/origin/{ctx.base}"
     gh.run(["git", "worktree", "add", "--detach", str(worktree), start])
     try:
         tree_root = worktree / ctx.relative
-        applied = apply_configs(ctx.pulled, tree_root, cascade.configs)
+        applied = apply_configs(ctx.pulled, tree_root, plan.keys)
         written = [*applied.written, *applied.removed]
         outcome.warnings += _skipped(applied) + _mask(ctx, tree_root, applied.written)
         block = block_for(cascade, ctx.versions, ctx.scope, plan.previous, written)
+        if plan.rebuild:
+            # Re-applied from production: the versions the branch now holds.
+            for key in written:
+                if key in ctx.versions:
+                    block.base_versions[key] = ctx.versions[key]
         new_changes = [c for c in cascade.changes if c.key in written]
-        committed = False
-        if new_changes:
-            message = f"{commit_message(new_changes)}\n\n{block.render()}"
-            committed = commit(gh, worktree, ctx.relative, message)
-        if committed:
+        message = f"{commit_message(new_changes)}\n\n{block.render()}" if new_changes else ""
+        if plan.rebuild:
+            subject = f"{DRIFT_COMMIT_PREFIX} rebuild on {ctx.base}"
+            message = message or f"{subject}\n\n{block.render()}"
+        committed = bool(message) and commit(gh, worktree, ctx.relative, message)
+        if committed and lease:
+            # Only a branch holding nothing but kbagent's drift commits is rewritten.
+            gh.run(
+                [
+                    "git",
+                    "push",
+                    f"--force-with-lease=refs/heads/{plan.branch}:{lease}",
+                    "origin",
+                    f"HEAD:refs/heads/{plan.branch}",
+                ],
+                cwd=worktree,
+            )
+        elif committed:
             gh.run(["git", "push", "origin", f"HEAD:refs/heads/{plan.branch}"], cwd=worktree)
     finally:
         gh.ok(["git", "worktree", "remove", "--force", str(worktree)])
     item = _open_or_update(ctx, plan, block, [c.to_dict() for c in new_changes], committed)
+    if plan.replaces is not None and item.get("url"):
+        _retire(ctx, plan.replaces, item["url"], outcome)
+        item["replaces"] = plan.replaces.number
+    if plan.rebuild == REBUILD_FORCE:
+        item["action"] = "rebuilt"
     item["committed"] = committed
     item.update(written=applied.written, removed=applied.removed, skipped=applied.skipped)
     outcome.prs.append(item)
+
+
+def _retire(ctx: PublishContext, old: OpenDriftPr, url: str, outcome: PublishOutcome) -> None:
+    """Close a superseded Drift PR; the label goes first, so the reject workflow does not fire."""
+    try:
+        ctx.gh.run(["gh", "pr", "edit", str(old.number), "--remove-label", DRIFT_LABEL])
+        ctx.gh.close_pr(
+            old.number, f"Replaced by {url}: rebuilt on {ctx.base} by `kbagent sync drift`."
+        )
+    except KeboolaApiError as exc:
+        outcome.warnings.append(
+            {
+                "code": "DRIFT_PR_NOT_CLOSED",
+                "message": f"PR #{old.number} was replaced by {url} but could not be closed: "
+                f"{exc.message} Remove its {DRIFT_LABEL} label, then close it by hand.",
+            }
+        )
 
 
 def _open_or_update(

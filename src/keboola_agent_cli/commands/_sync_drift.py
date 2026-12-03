@@ -43,7 +43,11 @@ def _emit_warnings(formatter: Any, result: dict[str, Any]) -> None:
 def _print_drift(formatter: Any, result: dict[str, Any]) -> None:
     console = formatter.console
     summary = result["summary"]
-    if not result["cascades"]:
+    held = summary.get("in_open_prs") or {}
+    if not result["cascades"] and held:
+        for number, keys in held.items():
+            console.print(f"{len(keys)} config(s) already in open Drift PR #{number}.")
+    elif not result["cascades"]:
         console.print("[green]No drift.[/green] Production matches the base branch tree.")
     else:
         console.print(

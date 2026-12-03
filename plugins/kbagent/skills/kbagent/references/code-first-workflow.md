@@ -69,6 +69,14 @@ What `--open-pr` does:
   the other cascades still run. Run the command again: it finds the open PRs and continues. A
   branch that was pushed but whose PR could not be opened is reused (its last commit carries the
   same block), so no second branch is created for those configs.
+- An open Drift PR whose branch is behind `origin/<base>` (another PR merged since, so the
+  manifest conflicts) is rebuilt: a branch holding only kbagent's `drift:` commits is rebuilt from
+  `origin/<base>` with its configs re-applied from production and force-pushed (`--force-with-lease`,
+  action `rebuilt`); a branch with any other commit is left alone and a replacement PR is opened
+  (`replaces: N`), the old one loses its label (so the reject workflow does not fire) and is closed
+  with a link.
+- Without `--open-pr`, configs whose current state an open Drift PR already holds are reported as
+  `summary.in_open_prs` ("N config(s) already in open Drift PR #X"), not as "No drift".
 
 Accept or reject:
 

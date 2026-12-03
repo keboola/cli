@@ -1481,7 +1481,10 @@ kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]
 #   open (label kbagent-drift) or update. An unreviewed PR gets its generated section replaced (text
 #   outside the markers kept); a reviewed one only its block, plus a comment listing the new
 #   changes. A branch pushed whose PR could not be opened is reused next run (found by the block in
-#   its last commit; never a branch with a merged or closed PR). git/gh failures: errors[]
+#   its last commit; never a branch with a merged or closed PR). An open Drift PR whose branch is
+#   behind origin/<base> is rebuilt from origin/<base> (only `drift:` commits on it: force-with-lease,
+#   action rebuilt; else a replacement PR, the old one unlabelled and closed). Report mode lists
+#   configs already held by an open PR as summary.in_open_prs. git/gh failures: errors[]
 #   GIT_COMMAND_FAILED (stderr URL credentials redacted, ssh BatchMode), exit 1.
 #   reconcile (destructive): reads the configs from a fresh origin/<base> in a temporary worktree,
 #   never the working tree (ConfigError when it cannot). --from-pr N: only a CLOSED, not merged Drift
