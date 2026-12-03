@@ -712,6 +712,9 @@ class TestIncludedPrs:
         assert len(_no_sleep) == 2
 
     def test_signed_out_gh_is_not_retried(self, repo: Path, _no_sleep: list[float]) -> None:
+        _ok_receipt(repo / "kbc", _git(repo, "rev-parse", "HEAD"))
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "state")
         _git(repo, "commit", "-q", "--allow-empty", "-m", "Merge pull request #41 from a/x")
         _git(repo, "commit", "-q", "--allow-empty", "-m", "Fix orders (#42)")
         gh = FakeGh(fail=True)
