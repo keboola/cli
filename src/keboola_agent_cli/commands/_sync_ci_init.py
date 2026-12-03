@@ -126,6 +126,13 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         "Drift PR waits (action_required) until someone approves it in the Actions tab; "
         f"{s['optional_push_secret']} runs it without approval"
     )
+    formatter.console.print(
+        f"  - optional PR preview (off until variable {s['preview_variable']}=1; a reviewer "
+        f"adds the label {s['preview_label']} to preview a PR). It runs the PR's code with a "
+        "WRITE token, so before you turn it on, REQUIRED: environment "
+        f"{s['preview_environment']} with required reviewers, and {s['preview_secret']} as a "
+        "secret of that environment ONLY (never a repository secret)"
+    )
     if result["dry_run"]:
         if result["conflicts"]:
             formatter.warning(

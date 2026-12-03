@@ -683,6 +683,10 @@ def _render_drift_reject(params: CiTemplateParams) -> str:
     )
 
 
+# The preview workflows live in their own module, which reads the helpers above
+# through this module object (so either module can be imported first).
+from . import ci_templates_preview as _preview  # noqa: E402
+
 # Every workflow `ci-init` writes, in the order it writes them.
 WORKFLOWS: tuple[WorkflowTemplate, ...] = (
     WorkflowTemplate(name="check", filename=CHECK_FILENAME, render=_render_check),
@@ -691,5 +695,14 @@ WORKFLOWS: tuple[WorkflowTemplate, ...] = (
     WorkflowTemplate(name="drift", filename=DRIFT_FILENAME, render=_render_drift),
     WorkflowTemplate(
         name="drift-reject", filename=DRIFT_REJECT_FILENAME, render=_render_drift_reject
+    ),
+    # Pull-request preview in a dev branch (#1065 W24), opt-in by repository variable.
+    WorkflowTemplate(
+        name="preview", filename=_preview.PREVIEW_FILENAME, render=_preview.render_preview
+    ),
+    WorkflowTemplate(
+        name="preview-cleanup",
+        filename=_preview.PREVIEW_CLEANUP_FILENAME,
+        render=_preview.render_preview_cleanup,
     ),
 )

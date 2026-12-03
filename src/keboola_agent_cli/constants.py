@@ -1206,3 +1206,25 @@ DRIFT_VERSION_PAGE_SIZE: int = 100
 # Replaces a plaintext `#` value pulled from production in a Drift PR. `sync diff` and
 # `sync push` treat a file that still holds it as invalid (SYNC_LOCAL_FILE_INVALID).
 DRIFT_MASK_PLACEHOLDER: str = "***PLAINTEXT-SECRET-MASKED-BY-KBAGENT-DRIFT***"
+
+# `sync preview` (#1065 W24): a pull request's tree run in a Keboola dev branch.
+# The dev branch of PR N is named PREVIEW_BRANCH_PREFIX + N.
+PREVIEW_BRANCH_PREFIX: str = "kbagent-pr-"
+# Seconds all preview jobs together may take. A job still running then keeps
+# running (it is never killed) and the jobs after it are not started.
+PREVIEW_DEFAULT_TIMEOUT_SECONDS: int = 1800
+# With fewer seconds left than this, the next preview job is not started.
+PREVIEW_MIN_JOB_SECONDS: int = 10
+# Page size (the Queue API maximum) and page cap of the running-job check of a
+# preview branch. The search has no branch filter, so every active job is read;
+# more pages than the cap = the check is incomplete and the branch counts as busy.
+PREVIEW_JOB_PAGE_SIZE: int = 500
+PREVIEW_JOB_MAX_PAGES: int = 40
+# Job statuses that mean "still running" for the busy check (terminating too).
+PREVIEW_ACTIVE_JOB_STATUSES: tuple[str, ...] = ("created", "waiting", "processing", "terminating")
+# At most this many jobs per preview; the rest are listed as skipped with a warning.
+PREVIEW_MAX_JOBS: int = 20
+# First word of the description kbagent stamps on a preview branch it creates:
+# `kbagent-preview {"repo": ..., "pr": N}`. Only a branch with this repository's
+# stamp for that PR is ever deleted.
+PREVIEW_BRANCH_STAMP: str = "kbagent-preview"

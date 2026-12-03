@@ -2522,7 +2522,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     copy configs between projects, use sync clone.
 
   sync ci-init
-    (code-first, #1065) Writes five GitHub Actions workflows into the git repo holding the
+    (code-first, #1065) Writes the GitHub Actions workflows into the git repo holding the
     sync dir. kbagent-check.yml (PR): sync validate --changed + sync plan --format
     markdown with the READ-ONLY secret KBC_TOKEN_READONLY on those two steps only; the plan
     is ONE PR comment marked <!-- kbagent-sync-plan --> (or the job summary with
@@ -2534,7 +2534,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
     kbagent-apply-deletions.yml (run by hand, approved by the environment reviewers): sync
     push --force. kbagent-drift.yml (hourly): sync drift --open-pr with the read-only
     token. kbagent-drift-reject.yml: a Drift PR closed without merging runs sync reconcile
-    --from-pr N --yes with the write token. Local files only. Existing files with other content: ALREADY_EXISTS (exit
+    --from-pr N --yes with the write token. kbagent-preview.yml / kbagent-preview-cleanup.yml:
+    sync preview / preview-delete, opt-in (variable KBAGENT_PREVIEW=1). Local files only. Existing files with other content: ALREADY_EXISTS (exit
     1) unless --force; no git repo or a symlinked .github: CONFIG_ERROR (exit 5). Tell the
     user to set secrets KBC_TOKEN + KBC_TOKEN_READONLY, variable KBC_STORAGE_API_URL, the
     environment's required reviewers, and to let github-actions[bot] push to the base
@@ -2753,6 +2754,26 @@ remain branch-aware because modifying a dev branch is the expected intent.
     production still has the PR's base version (else errors[] SYNC_CONFLICT); configs added or
     deleted in Keboola, or with a row deleted there, are refused; rows added there are deleted. Dry-run first and confirm with the user. `sync drift-merge --pr N --pr M` folds
     Drift PRs into the first one (refused when a config has two base versions).
+
+  sync preview / sync preview-delete
+    (since vNEXT, #1065 W24, code-first mode) Run a pull request before the merge.
+    `sync preview --pr N` deletes the dev branch kbagent-pr-<N> an earlier preview of this
+    repository and PR made (only a branch whose description carries kbagent's stamp; an
+    unstamped one is PREVIEW_BRANCH_FOREIGN, never deleted), creates it again, pushes a COPY of
+    the tree into it (sync push --branch, never --force; the working tree and manifest are
+    untouched) and runs the changed transformations there one after another (by component ID,
+    never the folder; flows with --run-flows; extractors and writers never; at most 20). A config
+    the push did not write to the branch is not_pushed: an error, never run. A job still running
+    at --timeout (1800 s for all jobs; the first job always starts) keeps running, is `timeout`,
+    the rest `not_started`: never killed. It runs the PR's code with a write token and costs job
+    time: ask the user first. A branch with running jobs is refused (PREVIEW_BRANCH_BUSY,
+    retryable). `--repo OWNER/NAME` (default: the origin remote). `--format markdown` is the PR
+    comment (<!-- kbagent-preview -->; it never quotes job errors). `sync preview-delete --pr N`
+    (destructive, --yes) deletes the stamped branch; none is status not_found, exit 0.
+    CI: kbagent-preview.yml / kbagent-preview-cleanup.yml from `sync ci-init`: variable
+    KBAGENT_PREVIEW=1, a reviewer adds label kbagent-preview; Environment kbagent-preview with
+    REQUIRED reviewers and secret KBC_TOKEN_PREVIEW as its secret only (never a repo secret).
+    Without branched storage a dev-branch job reads production tables, so row counts can differ.
 """,
     "token": """\
 #### Scoped Storage Tokens

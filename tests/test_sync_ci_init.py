@@ -110,6 +110,8 @@ class TestWorkflowRegistry:
             "kbagent-apply-deletions.yml",
             "kbagent-drift.yml",
             "kbagent-drift-reject.yml",
+            "kbagent-preview.yml",
+            "kbagent-preview-cleanup.yml",
         }
 
     @pytest.mark.parametrize("plan_comment", [True, False])
@@ -123,7 +125,9 @@ class TestWorkflowRegistry:
         install = next(s for s in job["steps"] if s.get("name") == "Install kbagent")
         assert install["env"]["KBAGENT_VERSION"] == "1.4.0"
         uses = [s["uses"] for s in job["steps"] if "uses" in s]
-        assert "actions/checkout@v5" in uses
+        # The cleanup of a closed PR needs no tree (its merge ref may be gone).
+        if template.name != "preview-cleanup":
+            assert "actions/checkout@v5" in uses
         assert any(u.startswith("astral-sh/setup-uv@") for u in uses)
         # No lock file to key a cache on: a cache would only warn on every run.
         setup_uv = next(s for s in job["steps"] if s.get("name") == "Install uv")
