@@ -1639,8 +1639,10 @@ kbagent change finish [--directory DIR] [--draft] [--no-pr] [--project ALIAS] [-
 #   use_active_project): inside a code-first tree (from --directory, else the cwd) a command with one
 #   target --project uses the tree's registered project (project_source code_first_tree; after
 #   KBAGENT_PROJECT, before the active project). A --project or KBAGENT_PROJECT naming another
-#   project is PROJECT_MISMATCH (exit 5) before the command runs; so is an omitted one when no
-#   registered project is the tree's (unless one has no project_id, or --offline). Not for project/
+#   project: a write/destructive/admin command is PROJECT_MISMATCH (exit 5) before it runs; a read
+#   runs with a PROJECT_OUTSIDE_TREE warning (warnings[]; one stderr line in human mode). Same split
+#   for an omitted one when no registered project is the tree's (unless one has no project_id, or
+#   --offline). Not for project/
 #   auth/org/permissions/agent/dev-portal commands, not for serve. Version gate in gotchas.md.
 kbagent change delete [--directory DIR] [--dry-run] [--yes]
 kbagent sync drift [--project ALIAS] [--directory DIR] [--gap-minutes 60] [--open-pr] [--dry-run]

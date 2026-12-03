@@ -82,6 +82,36 @@ def _doctor(config_dir: Path, *args: str) -> Any:
         )
 
 
+def _write(config_dir: Path, *args: str) -> tuple[Any, MagicMock]:
+    """`flow delete` (destructive) with a mock FlowService: refused or reaches the service."""
+    service = MagicMock()
+    service.delete_flow.return_value = {"status": "deleted"}
+
+    def build(config_store: Any) -> MagicMock:
+        return service
+
+    with patch("keboola_agent_cli.cli.FlowService", side_effect=build):
+        result = runner.invoke(
+            app,
+            [
+                "--config-dir",
+                str(config_dir),
+                "--json",
+                "flow",
+                "delete",
+                "--flow-id",
+                "1",
+                "--yes",
+                *args,
+            ],
+        )
+    return result, service
+
+
+def _codes(result: Any) -> set[str]:
+    return {w.get("code") for w in json.loads(result.stdout).get("warnings") or []}
+
+
 class TestDefaultProject:
     def test_tree_project_wins_over_the_active_project(self, repo: Path, tmp_path: Path) -> None:
         config_dir = _store(tmp_path, ("other", 999, STACK))
@@ -92,18 +122,47 @@ class TestDefaultProject:
         targets = json.loads(result.stdout).get("targets") or []
         assert {t.get("project_source") for t in targets} <= {"code_first_tree"}
 
-    def test_explicit_other_project_is_refused(self, repo: Path, tmp_path: Path) -> None:
+    def test_write_naming_another_project_is_refused(self, repo: Path, tmp_path: Path) -> None:
         config_dir = _store(tmp_path, ("other", 999, STACK))
-        result = _doctor(config_dir, "--project", "other")
+        result, service = _write(config_dir, "--project", "other")
         assert result.exit_code == 5
         error = json.loads(result.stdout)["error"]
         assert error["code"] == ErrorCode.PROJECT_MISMATCH
         assert "other" in error["message"]
-        assert _Recorder.aliases == []  # refused before the command ran
+        assert service.mock_calls == []  # refused before the command ran
 
-    def test_project_id_naming_another_project_is_refused(self, repo: Path, tmp_path: Path) -> None:
+    def test_write_naming_another_project_id_is_refused(self, repo: Path, tmp_path: Path) -> None:
         config_dir = _store(tmp_path, ("other", 999, STACK))
-        assert _doctor(config_dir, "--project", "999").exit_code == 5
+        assert _write(config_dir, "--project", "999")[0].exit_code == 5
+
+    def test_read_naming_another_project_runs_with_a_warning(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        config_dir = _store(tmp_path, ("other", 999, STACK))
+        result = _doctor(config_dir, "--project", "other")
+        assert result.exit_code == 0, result.output
+        assert _Recorder.aliases == ["other"]
+        assert "PROJECT_OUTSIDE_TREE" in _codes(result)
+
+    def test_read_warning_is_one_stderr_line_in_human_mode(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        config_dir = _store(tmp_path, ("other", 999, STACK))
+        _Recorder.aliases = []
+        with patch("keboola_agent_cli.cli.SyncDoctorService", _Recorder):
+            result = runner.invoke(
+                app, ["--config-dir", str(config_dir), "sync", "doctor", "--project", "other"]
+            )
+        assert result.exit_code == 0, result.output
+        assert "another project than the code-first tree" in result.stderr
+        assert "another project than the code-first tree" not in result.stdout
+
+    def test_write_for_the_tree_project_runs(self, repo: Path, tmp_path: Path) -> None:
+        config_dir = _store(tmp_path, ("other", 999, STACK))
+        _activate(config_dir, "other")
+        result, service = _write(config_dir)
+        assert result.exit_code == 0, result.output
+        assert "demo" in str(service.mock_calls[0])
 
     def test_explicit_tree_project_is_fine(self, repo: Path, tmp_path: Path) -> None:
         config_dir = _store(tmp_path, ("other", 999, STACK))
@@ -111,14 +170,17 @@ class TestDefaultProject:
         assert result.exit_code == 0, result.output
         assert _Recorder.aliases == ["demo"]
 
-    def test_env_naming_another_project_is_refused(
+    def test_env_naming_another_project_refuses_a_write_warns_a_read(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         config_dir = _store(tmp_path, ("other", 999, STACK))
         monkeypatch.setenv("KBAGENT_PROJECT", "other")
-        result = _doctor(config_dir)
+        result, _ = _write(config_dir)
         assert result.exit_code == 5
         assert json.loads(result.stdout)["error"]["code"] == ErrorCode.PROJECT_MISMATCH
+        read = _doctor(config_dir)
+        assert read.exit_code == 0, read.output
+        assert "PROJECT_OUTSIDE_TREE" in _codes(read)
 
     def test_env_naming_the_tree_project_keeps_env_source(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -133,7 +195,7 @@ class TestDefaultProject:
         config_dir = _store(
             tmp_path, ("eu", PROJECT_ID, "https://connection.eu-central-1.keboola.com")
         )
-        assert _doctor(config_dir, "--project", "eu").exit_code == 5
+        assert _write(config_dir, "--project", "eu")[0].exit_code == 5
 
     def test_project_without_id_is_never_refused(self, repo: Path, tmp_path: Path) -> None:
         config_dir = tmp_path / "cfg"
@@ -144,14 +206,20 @@ class TestDefaultProject:
         assert result.exit_code == 0, result.output
         assert _Recorder.aliases == ["headless"]
 
-    def test_no_registered_tree_project_is_refused(self, repo: Path, tmp_path: Path) -> None:
+    def test_no_registered_tree_project_refuses_a_write_warns_a_read(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
         config_dir = tmp_path / "cfg"
         ConfigStore(config_dir=config_dir).add_project(
             "other", ProjectConfig(stack_url=STACK, token="901-x-token", project_id=999)
         )
-        result = _doctor(config_dir)
+        result, service = _write(config_dir)
         assert result.exit_code == 5
         assert "no registered project" in json.loads(result.stdout)["error"]["message"]
+        assert service.mock_calls == []
+        read = _doctor(config_dir)
+        assert read.exit_code == 0, read.output
+        assert "PROJECT_OUTSIDE_TREE" in _codes(read)
 
     def test_two_aliases_of_the_tree_project_use_the_active_one(
         self, repo: Path, tmp_path: Path

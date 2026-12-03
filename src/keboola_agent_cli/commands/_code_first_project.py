@@ -8,8 +8,10 @@ target ``--project``:
   ``code_first_tree``). It wins over the saved choice (``project use``) and
   the sole project; ``KBAGENT_PROJECT`` keeps its place but must name the
   tree's project;
-- with ``--project`` (or ``KBAGENT_PROJECT``) naming another project is
-  refused with ``PROJECT_MISMATCH`` (exit 5) before the command runs.
+- with ``--project`` (or ``KBAGENT_PROJECT``) naming another project: a
+  write, destructive or admin command is refused with ``PROJECT_MISMATCH``
+  (exit 5) before it runs; a read runs, with a ``PROJECT_OUTSIDE_TREE``
+  warning (one stderr line in human mode, ``warnings[]`` under ``--json``).
 
 The tree is found from ``--directory`` when the command has one, else from the
 working directory. Commands that manage kbagent's own setup (``project``,
@@ -38,6 +40,8 @@ from ..sync.code_first import (
 )
 from ._project_ref import target_project_param
 
+# The warning a read gets when it names a project other than the tree's.
+PROJECT_OUTSIDE_TREE_CODE = "PROJECT_OUTSIDE_TREE"
 # kbagent's own setup: their --project names a registration, not a target.
 _EXEMPT_PREFIXES = ("project.", "auth.", "org.", "permissions.", "agent.", "dev-portal.")
 
@@ -92,9 +96,13 @@ def _default_alias(tree: CodeFirstTree, config: AppConfig, ctx: Any) -> str | No
 def apply_tree_project(ctx: Any, command: Any, formatter: Any, config_store: Any) -> None:
     """Check ``--project`` against the code-first tree and set the tree's default project.
 
+    A read that names another project gets a ``PROJECT_OUTSIDE_TREE``
+    warning instead of the refusal (the command category is set on the
+    formatter before this runs).
+
     Raises:
-        typer.Exit: 5 with ``PROJECT_MISMATCH`` (or ``CONFIG_ERROR`` for an
-            ambiguous registration).
+        typer.Exit: 5 with ``PROJECT_MISMATCH`` for a write, destructive or
+            admin command (or ``CONFIG_ERROR`` for an ambiguous registration).
     """
     if config_store is None or command.operation.startswith(_EXEMPT_PREFIXES):
         return
@@ -122,6 +130,16 @@ def apply_tree_project(ctx: Any, command: Any, formatter: Any, config_store: Any
             _check_named(tree, config, [alias], ENV_KBAGENT_PROJECT)
         else:
             set_tree_alias(_default_alias(tree, config, ctx))
+    except ProjectMismatchError as exc:
+        if getattr(formatter, "command_category", "write") != "read":
+            formatter.error(message=exc.message, error_code=ErrorCode.PROJECT_MISMATCH)
+            raise typer.Exit(code=5) from None
+        # A read of another project changes nothing: it runs, and says so.
+        formatter.warning(
+            f"Reading another project than the code-first tree's: {exc.message}",
+            code=PROJECT_OUTSIDE_TREE_CODE,
+            directory=str(tree.root),
+        )
     except ConfigError as exc:
         formatter.error(
             message=exc.message, error_code=getattr(exc, "error_code", ErrorCode.CONFIG_ERROR)

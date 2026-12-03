@@ -2454,8 +2454,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
   `change detail` shows last_checks, pull_request (state, checks), overlapping_drift_prs (merge
   them first), the apply receipt after the merge and next_step: read next_step to say what to do.
   Inside a code-first tree its project is the default --project of every command; a --project or
-  KBAGENT_PROJECT naming another project is PROJECT_MISMATCH (exit 5): run that command outside
-  the tree.
+  KBAGENT_PROJECT naming another project refuses a WRITE with PROJECT_MISMATCH (exit 5): run that
+  write outside the tree. A read of another project runs, with a PROJECT_OUTSIDE_TREE warning.
   Coverage (state it, never say "enforced"): governed = configurations changed through a
   reviewed change; detected after the fact = configurations changed outside git (Drift PR
   within an hour); not covered = table data, jobs, tokens, triggers and notifications

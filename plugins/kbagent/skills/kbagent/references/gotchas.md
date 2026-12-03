@@ -8235,10 +8235,11 @@ request and revision history; the result shape is the same; `serve`'s
 
 - **Inside a code-first tree the tree's project is the default `--project`** of every command
   (`project_source` `code_first_tree`), ahead of `project use`. A `--project` or
-  `KBAGENT_PROJECT` naming another project is `PROJECT_MISMATCH` (exit 5) BEFORE the command
-  runs, also for reads: run a command for another project from outside the tree. With no
-  registered project that is the tree's project, an omitted `--project` is `PROJECT_MISMATCH`
-  too (register it with `project add`). A project registered without a project ID (the headless
+  `KBAGENT_PROJECT` naming another project refuses a write, destructive or admin command with
+  `PROJECT_MISMATCH` (exit 5) BEFORE it runs: run such a write from outside the tree. A READ of
+  another project runs and adds a `PROJECT_OUTSIDE_TREE` warning (`warnings[]`; one stderr line in
+  human mode). With no registered project that is the tree's project, an omitted `--project`
+  follows the same split (register it with `project add`). A project registered without a project ID (the headless
   `__env__` project in CI) is never refused.
 - `sync doctor` reads secret NAMES only (`gh secret list`, organization secrets, the Environment's
   secrets for `KBC_TOKEN`); it never sees a value. Listing secrets, Environments and branch

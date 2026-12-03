@@ -545,8 +545,9 @@ rule working, not an error to work around.
 ### 4. Rules from the live run
 
 - **Inside the tree `--project` may be left out** *(since vNEXT)*: the tree's project is the
-  default of every command. Passing it is still fine; a `--project` (or `KBAGENT_PROJECT`) naming
-  ANOTHER project is `PROJECT_MISMATCH` (exit 5) -- run that command outside the tree.
+  default of every command. Passing it is still fine. A `--project` (or `KBAGENT_PROJECT`) naming
+  ANOTHER project: a write, destructive or admin command is `PROJECT_MISMATCH` (exit 5) -- run it
+  outside the tree; a read runs and adds a `PROJECT_OUTSIDE_TREE` warning.
 - **`sync status` is local only**: it never contacts Keboola; use `sync plan` / `sync diff` for
   the remote.
 - **Run a "UI-like" WRITE (one meant to change Keboola directly, like a colleague in the UI)
