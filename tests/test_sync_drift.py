@@ -48,8 +48,7 @@ from keboola_agent_cli.services._drift_tree import (
     mask_plaintext_secrets,
     reconcile_tree,
 )
-from keboola_agent_cli.services._sync_masked_secrets import hold_masked_secrets
-from keboola_agent_cli.services._sync_push_ops import PushPlan
+from keboola_agent_cli.services._sync_local_files import check_local_files
 from keboola_agent_cli.services.sync_drift_service import (
     DriftOptions,
     GuardedClient,
@@ -1493,7 +1492,16 @@ class TestCli:
             "42",
         )
         assert result.exit_code == 1
-        assert json.loads(result.stdout)["data"]["errors"][0]["error_code"] == "SYNC_CONFLICT"
+        data = json.loads(result.stdout)["data"]
+        assert data["errors"][0]["error_code"] == "SYNC_CONFLICT"
+        # A real run that wrote nothing is `unchanged`, never `dry_run`.
+        assert data["status"] == "unchanged"
+
+    def test_reconcile_needs_both_component_and_config_id(self, repo: Path, tmp_path: Path) -> None:
+        result = self._invoke(
+            _store(tmp_path), "sync", "reconcile", "-d", str(repo / "kbc"), "--component-id", "x"
+        )
+        assert result.exit_code == 2
 
     def test_drift_merge_needs_two_prs(self, repo: Path, tmp_path: Path) -> None:
         result = self._invoke(
@@ -1503,67 +1511,119 @@ class TestCli:
         assert json.loads(result.stdout)["error"]["code"] == "INVALID_ARGUMENT"
 
 
-def test_cascade_dicts_are_json_ready() -> None:
-    cascade = Cascade(changes=[_change(EX, _t(10)), _change(TR, _t(10) + timedelta(minutes=5))])
-    data = json.loads(json.dumps(cascade.to_dict()))
-    assert data["start"] == "2026-12-03T10:00:00Z"
-    assert data["time_range"] == "10:00-10:05 UTC"
+class TestMaskedSecretIsAnInvalidFile:
+    """`sync diff` and `sync push` refuse a config still holding the Drift PR mask (#1065)."""
 
-
-class TestPushRefusesMaskedSecrets:
-    """`sync push` never writes a secret still masked by a Drift PR (#1065)."""
-
-    class _Service:
-        def _resolve_source_branch_path(self, manifest: Any, root: Path, branch_id: Any) -> str:
-            return "main"
-
-    def test_config_with_the_mask_is_held_back_with_its_rows(self, tmp_path: Path) -> None:
+    def test_config_with_the_mask_is_held(self, tmp_path: Path) -> None:
         root = _tree(tmp_path / "tree")
         _write(
             root / "main" / ORDERS / "_config.yml",
             {"version": 2, "name": "orders", "parameters": {"db": {"#password": MASK_PLACEHOLDER}}},
         )
-        orders = {
-            "change_type": "modified",
-            "component_id": "keboola.ex-db",
-            "config_id": "201",
-            "path": ORDERS,
-        }
-        orders_row = {
-            "change_type": "deleted",
-            "component_id": "keboola.ex-db",
-            "config_id": "x1",
-            "is_row": True,
-            "parent_config_id": "201",
-            "path": "rows/x1",
-        }
-        tr_row = {
-            "change_type": "modified",
-            "component_id": "keboola.snowflake-transformation",
-            "config_id": "r1",
-            "is_row": True,
-            "parent_config_id": "301",
-            "path": "rows/r1",
-        }
-        plan = PushPlan(changes=[orders, orders_row, tr_row], skipped=[], skipped_deletions=[])
-        service: Any = self._Service()
-        errors = hold_masked_secrets(service, load_manifest(root), root, 1, plan)
-        assert plan.changes == [tr_row]
-        assert len(errors) == 1
-        assert errors[0]["error_code"] == "SYNC_LOCAL_FILE_INVALID"
-        assert errors[0]["config_id"] == "201"
-        assert "parameters.db.#password" in errors[0]["message"]
-        assert "encrypted value" in errors[0]["message"]
+        check = check_local_files(root, "main", load_manifest(root).configurations)
+        assert check.held_keys == {EX}
+        (error,) = check.errors
+        assert error["error_code"] == "SYNC_LOCAL_FILE_INVALID"
+        assert error["config_id"] == "201"
+        assert "parameters.db.#password" in error["message"]
+        assert "encrypted value" in error["message"]
 
-    def test_clean_configs_are_untouched(self, tmp_path: Path) -> None:
+    def test_mask_in_a_nested_config_holds_only_that_config(self, tmp_path: Path) -> None:
         root = _tree(tmp_path / "tree")
-        change = {
-            "change_type": "modified",
-            "component_id": "keboola.ex-db",
-            "config_id": "201",
-            "path": ORDERS,
-        }
-        plan = PushPlan(changes=[change], skipped=[], skipped_deletions=[])
-        service: Any = self._Service()
-        assert hold_masked_secrets(service, load_manifest(root), root, 1, plan) == []
-        assert plan.changes == [change]
+        _write(
+            root / "main" / VARIABLES / "_config.yml",
+            {"version": 2, "name": "vars", "parameters": {"#token": MASK_PLACEHOLDER}},
+        )
+        check = check_local_files(root, "main", load_manifest(root).configurations)
+        assert check.held_keys == {VA}
+
+    def test_clean_tree_has_no_errors(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path / "tree")
+        assert check_local_files(root, "main", load_manifest(root).configurations).errors == []
+
+
+class TestReviewFixes:
+    def test_json_values_stay_raw_and_the_block_hides_mentions(self) -> None:
+        change = DriftChange(
+            "keboola.ex-db", "201", "remote_modified", version=3,
+            author="ana@example.com", time=_t(10), change_description="fixes #4 @team",
+        )  # fmt: skip
+        row = change.to_dict()
+        assert row["author"] == "ana@example.com"
+        assert row["change_description"] == "fixes #4 @team"
+        block = block_for(Cascade(changes=[change]), {EX: 3}, SCOPE)
+        rendered = block.render()
+        assert "@" not in rendered and "#4" not in rendered
+        parsed = DriftBlock.parse(rendered)
+        assert parsed is not None and parsed.changes[0]["author"] == "ana@example.com"
+
+    def test_origin_that_is_not_github_is_named(self, tmp_path: Path) -> None:
+        err = (
+            "none of the git remotes configured for this repository point to a known GitHub "
+            "host. To tell gh about a new GitHub host, please use `gh auth login`"
+        )
+        gh = GitHub(tmp_path, lambda args, **_: _completed(args, 1, err=err))
+        with pytest.raises(KeboolaApiError) as exc:
+            gh.open_drift_prs()
+        assert exc.value.error_code == ErrorCode.GH_UNAVAILABLE
+        assert "not a GitHub repository" in exc.value.message
+        assert "not signed in" not in exc.value.message
+
+    def test_a_config_that_exists_nowhere(self, repo: Path, tmp_path: Path) -> None:
+        service = _service(tmp_path, _client(), FakeSync(), FakeGh())
+        plan = service.plan_reconcile(
+            ReconcileOptions(
+                project_root=repo / "kbc", alias="prod", configs=("keboola.ex-db/404",)
+            )
+        )
+        assert plan.errors[0]["error_code"] == "NOT_FOUND"
+        assert "neither in origin/main nor in Keboola" in plan.errors[0]["message"]
+        assert plan.errors[0]["retryable"] is False
+
+    def test_all_refused_real_run_is_unchanged(self, repo: Path, tmp_path: Path) -> None:
+        service = _service(tmp_path, _client(), FakeSync(), FakeGh())
+        plan = service.plan_reconcile(
+            ReconcileOptions(
+                project_root=repo / "kbc", alias="prod", configs=("keboola.ex-db/404",)
+            )
+        )
+        assert plan.to_dict(dry_run=False)["status"] == "unchanged"
+        assert plan.to_dict()["status"] == "dry_run"
+
+    def test_repeat_that_pushes_nothing_is_unchanged(self, repo: Path, tmp_path: Path) -> None:
+        sync = FakeSync()
+        sync.push_result = {"status": "no_changes", "errors": []}
+        gh = FakeGh(views={42: _pr_view(42, _block({TR: 8}))})
+        service = _service(tmp_path, _client(), sync, gh)
+        plan = service.plan_reconcile(
+            ReconcileOptions(project_root=repo / "kbc", alias="prod", from_pr=42)
+        )
+        result = service.apply_reconcile(plan)
+        assert result["status"] == "unchanged"
+        assert result["summary"]["reconciled"] == 0
+        assert [c["action"] for c in result["configs"]] == ["unchanged"]
+
+    def test_a_write_is_reconciled_and_overwritten(self, repo: Path, tmp_path: Path) -> None:
+        gh = FakeGh(views={42: _pr_view(42, _block({TR: 8}))})
+        service = _service(tmp_path, _client(), FakeSync(), gh)
+        plan = service.plan_reconcile(
+            ReconcileOptions(project_root=repo / "kbc", alias="prod", from_pr=42)
+        )
+        result = service.apply_reconcile(plan)
+        assert result["status"] == "reconciled"
+        assert [c["action"] for c in result["configs"]] == ["overwritten"]
+
+    def test_drift_commands_are_read_class(self) -> None:
+        from keboola_agent_cli.permissions import FLAG_ESCALATIONS, OPERATION_REGISTRY
+
+        assert OPERATION_REGISTRY["sync.drift"] == "read"
+        assert OPERATION_REGISTRY["sync.drift-merge"] == "read"
+        assert OPERATION_REGISTRY["sync.reconcile"] == "destructive"
+        assert not any(k.startswith("sync.drift ") for k in FLAG_ESCALATIONS)
+
+
+def test_cascade_dicts_are_json_ready() -> None:
+    cascade = Cascade(changes=[_change(EX, _t(10)), _change(TR, _t(10) + timedelta(minutes=5))])
+    data = json.loads(json.dumps(cascade.to_dict()))
+    assert data["start"] == "2026-12-03T10:00:00Z"
+    assert data["time_range"] == "10:00-10:05 UTC"

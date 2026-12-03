@@ -310,6 +310,7 @@ def publish(ctx: PublishContext, plans: list[PublishPlan]) -> PublishOutcome:
                     "configs": plan.cascade.configs,
                     "error_code": str(getattr(exc.error_code, "value", exc.error_code)),
                     "message": exc.message,
+                    "retryable": exc.retryable,
                 }
             )
     return outcome

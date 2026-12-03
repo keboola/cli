@@ -83,7 +83,10 @@ Accept or reject:
   added in Keboola are deleted. A config created or deleted in Keboola, or one with a row deleted
   in Keboola, is refused (re-creating a row would give it a new id that flows do not know): use
   `config delete` / `config restore` or restore the row first. `reconcile` asks for confirmation
-  unless `--yes` or `--json`.
+  unless `--yes` or `--json`. Name one config with `--component-id` and `--config-id`, or all of a
+  PR with `--from-pr N`. The result `status` is `reconciled` when it wrote, `unchanged` when it wrote
+  nothing (a repeat, or every config refused); each `configs[]` item has `action` `overwritten`,
+  `unchanged` or `refused`, and each `errors[]` item `retryable`.
 - **Combine** related Drift PRs with `sync drift-merge --pr N --pr M`: the configs of the others are
   copied into the first PR's branch, the blocks are united, the others are closed with a link.
   Refused (`SYNC_CONFLICT`) when one config carries two base versions or the PRs belong to two

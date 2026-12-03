@@ -4187,7 +4187,7 @@
       "path": "sync drift-merge",
       "kind": "command",
       "hidden": false,
-      "category": "write",
+      "category": "read",
       "help": "Combine Drift PRs into the first one and close the others.\n\nWrites the other PRs' configs into the first PR's branch, unites the\nkbagent-drift blocks and closes the others with a link to the first.\nRefused (SYNC_CONFLICT) when one config carries two different base\nversions. Never writes Keboola.",
       "params": [
         {"kind": "option", "name": "pr", "opts": ["--pr"], "type": "integer", "required": true, "multiple": true, "default": null, "help": "Drift PR number; repeat. The first one receives the others"},
@@ -4257,7 +4257,8 @@
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/); a checkout of the base branch"},
-        {"kind": "option", "name": "config", "opts": ["--config"], "type": "text", "multiple": true, "default": null, "help": "COMPONENT_ID/CONFIG_ID to write back (repeat for more); default: all of --from-pr"},
+        {"kind": "option", "name": "component_id", "opts": ["--component-id"], "type": "text", "default": null, "help": "Component of the one config to write back (with --config-id); default: every config of --from-pr"},
+        {"kind": "option", "name": "config_id", "opts": ["--config-id"], "type": "text", "default": null, "help": "ID of the one config to write back (with --component-id)"},
         {"kind": "option", "name": "from_pr", "opts": ["--from-pr"], "type": "integer", "default": null, "help": "Drift PR whose block names the configs and the versions they must still have"},
         {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Check the versions and print the plan, write nothing"},
         {"kind": "option", "name": "yes", "opts": ["--yes", "-y"], "type": "boolean", "is_flag": true, "default": false, "help": "Skip the confirmation prompt"}

@@ -160,12 +160,14 @@ class DriftChange:
             "config": self.key,
             "component_id": self.component_id,
             "config_id": self.config_id,
-            "config_name": clean_text(self.config_name),
+            "config_name": self.config_name,
             "kind": self.kind,
             "version": self.version,
-            "author": clean_text(self.author),
+            "author": self.author,
             "time": _iso(self.time),
-            "change_description": clean_text(self.change_description)[:MAX_DESCRIPTION_CHARS],
+            # Raw text: --json carries what Keboola holds. Only the GitHub text
+            # (titles, commit messages, the body table) is sanitised.
+            "change_description": self.change_description[:MAX_DESCRIPTION_CHARS],
         }
 
 
@@ -196,7 +198,7 @@ class DriftBlock:
         return DriftScope(self.project_id, self.directory)
 
     def render(self) -> str:
-        """The HTML comment; ``--`` and ``>`` are escaped so a value cannot end it."""
+        """The HTML comment with the block's JSON (values raw, see the escapes)."""
         payload = json.dumps(
             {
                 "configs": self.configs,
@@ -210,7 +212,15 @@ class DriftBlock:
             separators=(",", ":"),
             ensure_ascii=True,
         )
-        payload = payload.replace("--", "-\\u002d").replace(">", "\\u003e")
+        # Escapes that keep the JSON values raw: `--`/`>` cannot end the comment,
+        # `@`/`#` cannot mention a user or link an issue in a commit message.
+        for char, escape in (
+            ("--", "-\\u002d"),
+            (">", "\\u003e"),
+            ("@", "\\u0040"),
+            ("#", "\\u0023"),
+        ):
+            payload = payload.replace(char, escape)
         return f"<!-- kbagent-drift {payload} -->"
 
     @classmethod

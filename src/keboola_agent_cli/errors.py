@@ -529,7 +529,7 @@ ERROR_CODE_TABLE: dict[str, ErrorClass] = {
     ErrorCode.SYNC_LOCAL_FILE_CHANGED: ErrorClass("conflict", 1),
     ErrorCode.SYNC_DIRECTORY_BUSY: ErrorClass("conflict", 1),
     ErrorCode.GH_UNAVAILABLE: ErrorClass("configuration", 5),
-    ErrorCode.GIT_COMMAND_FAILED: ErrorClass("api", 1),
+    ErrorCode.GIT_COMMAND_FAILED: ErrorClass("conflict", 1),
     # Encryption
     ErrorCode.ENCRYPTION_FAILED: ErrorClass("api", 1),
     # Job / queue: local --timeout elapsed and the remote job was cancelled.

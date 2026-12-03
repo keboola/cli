@@ -155,12 +155,20 @@ class ReconcilePlan:
 
     def refuse(self, key: str, code: ErrorCode, message: str, **extra: Any) -> None:
         """Record a refused config."""
-        self.errors.append({"config": key, "error_code": code.value, "message": message, **extra})
+        self.errors.append(
+            {
+                "config": key,
+                "error_code": code.value,
+                "message": message,
+                "retryable": False,
+                **extra,
+            }
+        )
 
-    def to_dict(self) -> dict[str, Any]:
-        """The plan as the ``--json`` payload of a dry run."""
+    def to_dict(self, dry_run: bool = True) -> dict[str, Any]:
+        """The plan as the ``--json`` payload: a dry run, or a real run that wrote nothing."""
         return {
-            "status": "dry_run",
+            "status": "dry_run" if dry_run else "unchanged",
             "from_pr": self.options.from_pr,
             "source": f"origin/{self.repo.base}@{self.source_sha[:12]}",
             "configs": self.items,
@@ -356,7 +364,12 @@ def _check(
         plan.refuse(
             key,
             ErrorCode.NOT_FOUND,
-            f"{key} is not in origin/{plan.repo.base} (added in Keboola). Reconcile does not delete it; use `kbagent config delete` if it is unwanted.",
+            (
+                f"{key} is not in origin/{plan.repo.base} (added in Keboola). Reconcile does "
+                "not delete it; use `kbagent config delete` if it is unwanted."
+            )
+            if key in current
+            else f"{key} exists neither in origin/{plan.repo.base} nor in Keboola.",
         )
     elif key not in current:
         plan.refuse(
@@ -438,6 +451,7 @@ def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str,
                         "config": key,
                         "error_code": ErrorCode.VALIDATION_ERROR.value,
                         "message": f"{key}: {reason}",
+                        "retryable": False,
                     }
                 )
             pushed = service.sync_service(guarded).push(
@@ -445,14 +459,22 @@ def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str,
             )
         errors += [_push_error(e) for e in pushed.get("errors") or []]
     failed = {e.get("config") for e in errors}
+    # R6: a run whose push changed nothing (a repeat) is `unchanged`, never `reconciled`.
+    written = pushed.get("status") not in (None, "no_changes")
+    done = [k for k in plan.ready if k not in failed] if written else []
+
+    def action(item: dict[str, Any]) -> str:
+        if item["config"] in failed:
+            return "refused"
+        if item["config"] in plan.ready:
+            return "overwritten" if written else "unchanged"
+        return str(item["action"])
+
     return {
-        "status": "reconciled",
+        "status": "reconciled" if done else "unchanged",
         "from_pr": plan.options.from_pr,
         "source": f"origin/{plan.repo.base}@{plan.source_sha[:12]}",
-        "configs": [
-            {**item, "action": "refused" if item["config"] in failed else item["action"]}
-            for item in plan.items
-        ],
+        "configs": [{**item, "action": action(item)} for item in plan.items],
         "errors": errors,
         "push": {
             k: pushed.get(k)
@@ -460,7 +482,7 @@ def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str,
             if k in pushed
         },
         "summary": {
-            "reconciled": len([k for k in plan.ready if k not in failed]),
+            "reconciled": len(done),
             "refused": len(errors),
         },
     }
@@ -475,6 +497,7 @@ def _push_error(error: dict[str, Any]) -> dict[str, Any]:
             error.get("error_code") or error.get("code") or ErrorCode.API_ERROR.value
         ),
         "message": str(error.get("message") or error),
+        "retryable": bool(error.get("retryable", False)),
     }
 
 

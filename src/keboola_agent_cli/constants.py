@@ -1200,3 +1200,6 @@ DRIFT_COMMAND_TIMEOUT: int = 120
 DRIFT_MAX_ORPHAN_BRANCHES: int = 50
 # Configuration versions read per drifted config (newest first).
 DRIFT_VERSION_PAGE_SIZE: int = 100
+# Replaces a plaintext `#` value pulled from production in a Drift PR. `sync diff` and
+# `sync push` treat a file that still holds it as invalid (SYNC_LOCAL_FILE_INVALID).
+DRIFT_MASK_PLACEHOLDER: str = "***PLAINTEXT-SECRET-MASKED-BY-KBAGENT-DRIFT***"

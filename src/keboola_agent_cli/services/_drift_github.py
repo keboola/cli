@@ -110,6 +110,15 @@ class GitHub:
         result = self._run(args, cwd)
         if result.returncode != 0:
             stderr = (result.stderr or "") + (result.stdout or "")
+            # gh names `gh auth login` in this message too: check it first.
+            if args[0] == "gh" and "known GitHub host" in stderr:
+                raise _failed(
+                    args,
+                    stderr,
+                    code=ErrorCode.GH_UNAVAILABLE,
+                    message="The `origin` remote of this repository is not a GitHub repository, "
+                    "so there are no Drift PRs. Push the repository to GitHub first.",
+                )
             if args[0] == "gh" and ("gh auth login" in stderr or "GH_TOKEN" in stderr):
                 raise _failed(
                     args,

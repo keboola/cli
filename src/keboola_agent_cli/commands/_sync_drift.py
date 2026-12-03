@@ -24,7 +24,6 @@ from ._helpers import (
     get_formatter,
     get_service,
     resolve_project_alias,
-    split_multi,
 )
 from ._project_ref import PROJECT_HELP
 from ._sync_errors import sync_errors
@@ -74,7 +73,7 @@ def _print_reconcile(formatter: Any, result: dict[str, Any]) -> None:
         console = formatter.console
         if item["action"] == "refused":
             continue
-        verb = "would overwrite" if result["status"] == "dry_run" else "overwritten"
+        verb = "would overwrite" if result["status"] == "dry_run" else item["action"]
         console.print(
             f"  {escape(item['config'])}: {verb} (production version {item['remote_version']})"
         )
@@ -166,10 +165,16 @@ def register(app: typer.Typer) -> None:
         ctx: typer.Context,
         project: str | None = typer.Option(None, "--project", "-p", help=PROJECT_HELP),
         directory: Path = typer.Option(Path("."), "--directory", "-d", help=DIRECTORY_HELP),
-        config: list[str] | None = typer.Option(
+        component_id: str | None = typer.Option(
             None,
-            "--config",
-            help="COMPONENT_ID/CONFIG_ID to write back (repeat for more); default: all of --from-pr",
+            "--component-id",
+            help="Component of the one config to write back (with --config-id); "
+            "default: every config of --from-pr",
+        ),
+        config_id: str | None = typer.Option(
+            None,
+            "--config-id",
+            help="ID of the one config to write back (with --component-id)",
         ),
         from_pr: int | None = typer.Option(
             None,
@@ -191,18 +196,24 @@ def register(app: typer.Typer) -> None:
         in Keboola are not deleted or restored. Overwrites production.
         """
         formatter = get_formatter(ctx)
+        if bool(component_id) != bool(config_id):
+            formatter.error(
+                message="--component-id and --config-id name one config together; give both.",
+                error_code=ErrorCode.USAGE_ERROR,
+            )
+            raise typer.Exit(code=2)
         service = get_service(ctx, "sync_drift_service")
         alias = resolve_project_alias(ctx, formatter, project)
         options = ReconcileOptions(
             project_root=directory.resolve(),
             alias=alias,
-            configs=tuple(split_multi(config, label="--config")),
+            configs=(f"{component_id}/{config_id}",) if component_id and config_id else (),
             from_pr=from_pr,
         )
         with sync_errors(formatter):
             plan = service.plan_reconcile(options)
         if dry_run or not plan.ready:
-            result = plan.to_dict()
+            result = plan.to_dict(dry_run=dry_run)
         else:
             listed = ", ".join(plan.ready)
             rows = sum(len(r) for r in plan.removed_rows.values())
@@ -217,7 +228,7 @@ def register(app: typer.Typer) -> None:
                 result = service.apply_reconcile(plan)
         failed = len(result["errors"])
         done = result["summary"].get("reconciled", result["summary"].get("ready", 0))
-        verb = "would be overwritten" if result["status"] == "dry_run" else "overwritten"
+        verb = "would be overwritten" if dry_run else "overwritten"
         finish_items(
             formatter,
             result,

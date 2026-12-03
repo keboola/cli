@@ -1426,7 +1426,7 @@ Sync project configurations with local filesystem
     Push local configuration changes to a Keboola project.
 
   kbagent sync reconcile [--project PROJECT] [--directory PATH]
-      [--config CONFIG ...] [--from-pr N] [--dry-run] [--yes]
+      [--component-id ID] [--config-id ID] [--from-pr N] [--dry-run] [--yes]
     Write the base branch version of configs over production (rejects drift).
 
   kbagent sync status [--directory PATH]

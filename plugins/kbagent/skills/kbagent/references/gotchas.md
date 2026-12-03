@@ -8060,7 +8060,8 @@ request and revision history; the result shape is the same; `serve`'s
   drift. When the version history cannot be read, the run puts all drift into ONE Drift PR
   (`DRIFT_HISTORY_UNAVAILABLE`).
 - A plaintext value under a `#` key pulled from production is masked in the Drift PR
-  (`DRIFT_PLAINTEXT_SECRET`). `sync push` refuses a config that still holds the mask (an `errors[]`
+  (`DRIFT_PLAINTEXT_SECRET`). `sync diff` lists a config that still holds the mask as invalid and
+  `sync push` refuses it (an `errors[]`
   `SYNC_LOCAL_FILE_INVALID` item naming the key; nothing is written for that config): set the secret
   again as an encrypted value and commit it.
 - A Drift PR body ends with a `<!-- kbagent-drift {...} -->` block. Never edit it by hand. A PR with
@@ -8071,5 +8072,10 @@ request and revision history; the result shape is the same; `serve`'s
   version differs from the PR's, a config the PR does not change, a config with a row deleted in
   Keboola (restore it first), and never deletes a config created in Keboola nor restores one deleted
   there. Rows added in Keboola ARE deleted.
-- `gh` missing or signed out is `GH_UNAVAILABLE` (exit 5). Without `--open-pr`, `sync drift` only
+- `sync drift`, `drift --open-pr` and `drift-merge` are `read` for permission policies: they change
+  git and GitHub, never Keboola (spec S1). Only `reconcile` is `destructive`.
+- `--json` values (`author`, `config_name`, `change_description`) are the raw Keboola text; only
+  the GitHub text (titles, commit messages, the PR table) has `@`/`#N` neutralised.
+- `gh` missing or signed out, or an `origin` that is not a GitHub repository, is `GH_UNAVAILABLE`
+  (exit 5); the message says which. Without `--open-pr`, `sync drift` only
   warns and does not join open PRs.

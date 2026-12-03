@@ -5337,10 +5337,10 @@ class TestE2ESyncWorkflow:
         # Reconcile plan for one tracked config: production still holds the version read now.
         tracked = manifest.get("configurations") or []
         if tracked:
-            key = f"{tracked[0]['componentId']}/{tracked[0]['id']}"
+            component_id, config_id = tracked[0]["componentId"], tracked[0]["id"]
             plan = self._run_ok(
                 "sync", "reconcile", "--project", self.alias, "--directory", directory,
-                "--config", key, "--dry-run",
+                "--component-id", component_id, "--config-id", config_id, "--dry-run",
             )["data"]  # fmt: skip
             assert plan["status"] == "dry_run"
             assert plan["configs"][0]["action"] == "overwrite", plan

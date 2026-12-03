@@ -130,7 +130,6 @@ from ._sync_disabled import file_disables
 from ._sync_link_pending import link_pending_entries, planned_row_refs
 from ._sync_link_recovery import resolve_transformation_links
 from ._sync_local_files import check_local_files, drop_held, load_config_yaml
-from ._sync_masked_secrets import hold_masked_secrets
 from ._sync_models import LocalConfigHashes
 from ._sync_moves import move_fields, persist_moves, relocate, settle_moves, status_moves
 from ._sync_pending_removals import RemovalJournal, recover_pending_removals, relocate_records
@@ -1514,10 +1513,6 @@ class SyncService(BaseService):
         target_id = self._resolve_branch_id(alias, stored, project_root, branch_override)
         pending = pending_rebinds(stored, target_id) or link_pending_entries(stored, target_id)
         shown = push_ops.add_select_skips(self, stored, project_root, target_id, changes, shown)
-        # A secret still masked by a Drift PR is never pushed (#1065).
-        invalid_files = invalid_files + hold_masked_secrets(
-            self, stored, project_root, target_id, plan
-        )
         if not changes and not pending:
             # An unchanged pure move is still saved (#792 I).
             persist_moves(project_root, diff_result, dry_run=dry_run)
