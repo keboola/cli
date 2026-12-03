@@ -174,6 +174,8 @@ class TestPullRequestBody:
             calls.append(args)
             if args[:2] == ("pr", "list"):
                 return "[]"
+            if args[:2] != ("pr", "create"):
+                return ""  # labels (W21) and other calls
             # The body travels as a file (no command-line limit); read it while it exists.
             bodies.append(Path(args[args.index("--body-file") + 1]).read_text(encoding="utf-8"))
             return "https://github.com/acme/kbc/pull/7"
