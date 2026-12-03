@@ -450,7 +450,7 @@ folder; started elsewhere, they work on another folder or none.
 1. `sync init --project ALIAS --directory DIR --gitops` -- the manifest gets `"gitops": true`, the
    code-first switch. Then `sync pull --project ALIAS --directory DIR` and commit the tree to the
    base branch (`gitBranching.defaultBranch`, default `main`).
-2. `sync ci-init --directory DIR` -- writes the five workflows (see "CI" below); commit them.
+2. `sync ci-init --directory DIR` -- writes the workflows (see "CI" below); commit them.
 3. In the GitHub repository set: secrets `KBC_TOKEN` (Storage token) and `KBC_TOKEN_READONLY`
    (read-only Storage token), variable `KBC_STORAGE_API_URL` (the stack URL), the GitHub
    Environment `keboola-production` with **required reviewers**, and either the setting
@@ -536,6 +536,8 @@ What it writes (into `<git root>/.github/workflows/`):
 | `kbagent-drift.yml` | `schedule` (hourly) + `workflow_dispatch` | One run at a time per project (`concurrency: kbagent-drift-<project id>`). Checks out the base branch and runs `sync drift --open-pr` with the READ-ONLY token: changes made outside git (Keboola UI) become Drift PRs (label `kbagent-drift`, branches `kbagent-drift/...`). |
 | `kbagent-drift-reject.yml` | `pull_request` `closed` | Only for a Drift PR closed WITHOUT merging (label `kbagent-drift`, head branch `kbagent-drift/...`, not from a fork). In the production environment and the apply concurrency group, runs `sync reconcile --from-pr N --yes` with the write token: Keboola goes back to what git holds. The PR number reaches the script through `env:`. |
 | `kbagent-apply-deletions.yml` | `workflow_dispatch` (run by hand) | Same environment and concurrency group. Runs `sync push --force --activate-schedules --change-description "deletions approved by <actor> in run <url>"` on the base branch tip, so each deletion run waits for the environment's required reviewers. |
+| `kbagent-preview.yml` | `pull_request` opened / synchronize / reopened, same repository | OPT-IN: runs only when the repository variable `KBAGENT_PREVIEW` is `1`. `sync preview --pr N --format markdown` in the GitHub Environment `kbagent-preview` with a WRITE token (`KBC_TOKEN_PREVIEW`, else `KBC_TOKEN`), then ONE PR comment whose first line is `<!-- kbagent-preview -->`. See "Pull-request preview" below. |
+| `kbagent-preview-cleanup.yml` | `pull_request` `closed` + `workflow_dispatch` (input `pr`) | OPT-IN like the preview. `sync preview-delete --pr N --yes`: deletes the dev branch `kbagent-pr-<N>`. Shares one concurrency group per PR with the preview and never cancels, so it waits for a running preview. |
 
 The two apply workflows and the drift reject then ALWAYS -- also after a failed or cancelled push -- commit
 back what the push rewrote (new IDs, ciphertext, manifest): only the files that
@@ -597,3 +599,65 @@ Rules and pitfalls:
 - **Rejecting a Drift PR changes Keboola.** Closing it without merging runs
   `sync reconcile` with the production token (after the environment's approval); merge it
   to keep the change made in Keboola.
+
+## Pull-request preview (`sync preview`)
+
+*(since vNEXT, #1065 W24)* See what a pull request does before the merge: its changed
+transformations run in a Keboola dev branch and the PR gets a comment with each job's status,
+duration, output row counts and a link to the job.
+
+```bash
+# Locally, in a checkout of the PR (writes Keboola: a dev branch, configs in it, jobs).
+kbagent sync preview --pr 42 --project prod --directory ./my-project --dry-run
+kbagent sync preview --pr 42 --project prod --directory ./my-project [--run-flows] [--timeout 1800]
+
+# After the PR is closed (CI does it in kbagent-preview-cleanup.yml).
+kbagent sync preview-delete --pr 42 --project prod --yes
+```
+
+What `sync preview --pr N` does:
+
+1. Finds the changed configs: files that differ from the manifest baseline (offline, the same
+   set as `sync validate --changed`). Nothing to run = no branch and no push.
+2. Deletes every dev branch named exactly `kbagent-pr-<N>` (never the default branch), then
+   creates it again. A branch is never reused: the configs an earlier preview created there have
+   IDs that only that run knew, and pushing into it again would create them twice.
+3. Pushes a COPY of the tree into the branch (`sync push --branch`, never `--force`, so nothing
+   is deleted). Your working tree and its manifest are not changed. `#` values are encrypted
+   before the first write, as in every push; a tree from git already holds `KBC::` ciphertext
+   of this project, which the dev branch can read.
+4. Runs the changed transformations there, one after the other. Flows run only with
+   `--run-flows`. Extractors, writers and applications never run: they read or write systems
+   outside Keboola. Each one is listed under `skipped` with the reason.
+5. Reads the row count of each table a job wrote (from the job result, else the config's output
+   mapping), in the dev branch.
+
+Rules and pitfalls:
+
+- **Opt-in, and it costs.** It writes Keboola and spends job time on every push to the PR. The
+  CI workflow runs only with the repository variable `KBAGENT_PREVIEW=1`. `sync ci-init` writes
+  the two workflow files either way.
+- **A pull request can change the workflow file.** The preview job holds a write token. Give the
+  GitHub Environment `kbagent-preview` required reviewers to approve each run, and store the
+  token (`KBC_TOKEN_PREVIEW`, a token of the same project) as a secret of that environment. Forks
+  never run it.
+- **Jobs are never killed.** `--timeout` (default 1800 seconds) is the budget for all jobs
+  together. A job still running then is reported `timeout` (`QUEUE_JOB_TIMEOUT`) and keeps
+  running; the jobs after it are `not_started`. While a job runs in the branch, both
+  `sync preview` and `sync preview-delete` refuse with `PREVIEW_BRANCH_BUSY` (exit 1,
+  `retryable: true`). Wait, or stop the job with `kbagent job terminate --job-id ID`, then run the
+  cleanup workflow again by hand (`workflow_dispatch` with the PR number).
+- **A closed PR waits for its preview.** The preview and the cleanup share one concurrency group
+  per PR and never cancel each other, so the branch is not deleted under a running push.
+- **Branched storage changes the numbers.** With the project feature for branched storage the
+  dev branch has its own tables. Without it, dev-branch jobs read production tables and write to
+  branch-prefixed buckets, so a row count may be missing (`rows_count: null`) or differ.
+- **Data volumes.** A transformation runs on the data its input mapping reads; on a large table
+  the preview costs as much as a production run.
+- **Two repositories on one project** share the branch name `kbagent-pr-<N>`: their previews of
+  the same PR number replace each other.
+- Exit 1 when a job failed, timed out, was not started or a config was not pushed (one `errors[]`
+  item each); `--json` keys: `status` (`previewed`, `no_changes`, `nothing_to_run`, `dry_run`),
+  `branch` (`name`, `id`, `replaces`), `planned`, `skipped`, `push`, `jobs` (`config`, `status`,
+  `job_id`, `duration_seconds`, `url`, `tables[]` with `table_id` and `rows_count`), `errors`,
+  `notes`, `summary`.

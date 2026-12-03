@@ -4314,6 +4314,35 @@
       ]
     },
     {
+      "path": "sync preview",
+      "kind": "command",
+      "hidden": false,
+      "category": "write",
+      "help": "Run a pull request's changed transformations in a Keboola dev branch.\n\nDeletes the dev branch kbagent-pr-<N> an earlier preview left (refused\nwhile it has running jobs), creates it again, pushes a copy of the tree\ninto it ('sync push --branch', never deleting; the working tree is not\nchanged) and runs the changed transformations there one after another\n(flows too with --run-flows; extractors and writers never). Reports each\njob's status, duration and the row counts of the tables it wrote. A job\nstill running at --timeout keeps running (never killed) and the rest are\nnot started. Writes Keboola and costs job time. Exits 1 when a job failed.",
+      "params": [
+        {"kind": "option", "name": "pr", "opts": ["--pr"], "type": "integer", "required": true, "default": null, "help": "Pull request number; the dev branch is kbagent-pr-<N>"},
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/); a checkout of the pull request"},
+        {"kind": "option", "name": "run_flows", "opts": ["--run-flows"], "type": "boolean", "is_flag": true, "default": false, "help": "Also run changed flows (a flow can start extractors and writers)"},
+        {"kind": "option", "name": "timeout", "opts": ["--timeout"], "type": "integer", "default": 1800, "help": "Seconds all jobs together may take; a job still running keeps running"},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Name the branch and the configs that would run, write nothing"},
+        {"kind": "option", "name": "output_format", "opts": ["--format"], "type": "choice", "choices": ["text", "markdown"], "default": "text", "help": "text (default) or markdown: a pull-request comment that starts with the line '<!-- kbagent-preview -->'. --json returns the same data structured"}
+      ]
+    },
+    {
+      "path": "sync preview-delete",
+      "kind": "command",
+      "hidden": false,
+      "category": "destructive",
+      "help": "Delete the preview dev branch kbagent-pr-<N> of a closed pull request.\n\nDeletes only dev branches named exactly kbagent-pr-<N>, never the\ndefault branch. Refused (PREVIEW_BRANCH_BUSY) while a job runs in it:\nkbagent never kills jobs. A missing branch is not an error (status\nnot_found), so it can run on every pull request close.",
+      "params": [
+        {"kind": "option", "name": "pr", "opts": ["--pr"], "type": "integer", "required": true, "default": null, "help": "Pull request number; the dev branch is kbagent-pr-<N>"},
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Name the branch that would be deleted, delete nothing"},
+        {"kind": "option", "name": "yes", "opts": ["--yes", "-y"], "type": "boolean", "is_flag": true, "default": false, "help": "Skip the confirmation prompt"}
+      ]
+    },
+    {
       "path": "sync pull",
       "kind": "command",
       "hidden": false,

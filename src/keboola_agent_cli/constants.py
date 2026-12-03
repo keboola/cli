@@ -1206,3 +1206,14 @@ DRIFT_VERSION_PAGE_SIZE: int = 100
 # Replaces a plaintext `#` value pulled from production in a Drift PR. `sync diff` and
 # `sync push` treat a file that still holds it as invalid (SYNC_LOCAL_FILE_INVALID).
 DRIFT_MASK_PLACEHOLDER: str = "***PLAINTEXT-SECRET-MASKED-BY-KBAGENT-DRIFT***"
+
+# `sync preview` (#1065 W24): a pull request's tree run in a Keboola dev branch.
+# The dev branch of PR N is named PREVIEW_BRANCH_PREFIX + N.
+PREVIEW_BRANCH_PREFIX: str = "kbagent-pr-"
+# Seconds all preview jobs together may take. A job still running then keeps
+# running (it is never killed) and the jobs after it are not started.
+PREVIEW_DEFAULT_TIMEOUT_SECONDS: int = 1800
+# With fewer seconds left than this, the next preview job is not started.
+PREVIEW_MIN_JOB_SECONDS: int = 10
+# Jobs read per active status when kbagent checks a preview branch for running jobs.
+PREVIEW_JOB_LOOKUP_LIMIT: int = 100

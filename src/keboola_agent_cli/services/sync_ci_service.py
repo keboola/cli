@@ -47,6 +47,11 @@ from ..sync.ci_templates import (
     WORKFLOWS_DIR,
     CiTemplateParams,
 )
+from ..sync.ci_templates_preview import (
+    PREVIEW_ENVIRONMENT,
+    PREVIEW_TOKEN_SECRET,
+    PREVIEW_VARIABLE,
+)
 from ..sync.git_utils import get_git_root
 from ..sync.manifest import load_manifest
 
@@ -293,5 +298,9 @@ def ci_init(
             "environment": environment,
             "deletions_workflow": DELETIONS_WORKFLOW_NAME,
             "actions_pr_setting": ACTIONS_PR_SETTING,
+            # Opt-in PR preview (#1065 W24): off until the variable is "1".
+            "preview_variable": PREVIEW_VARIABLE,
+            "preview_secret": PREVIEW_TOKEN_SECRET,
+            "preview_environment": PREVIEW_ENVIRONMENT,
         },
     )

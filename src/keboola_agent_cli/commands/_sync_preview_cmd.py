@@ -1,0 +1,246 @@
+"""``kbagent sync preview`` and ``sync preview-delete`` (#1065 W24, code-first mode).
+
+Thin CLI layer over :class:`services.sync_preview_service.SyncPreviewService`.
+Lives in a private module because ``commands/sync.py`` is near its size
+ceiling. Mounted onto ``sync_app`` via :func:`register`, so the permission
+keys are ``sync.preview`` and ``sync.preview-delete``. Filesystem-local like
+``sync push``: no ``kbagent serve`` route.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+import typer
+from rich.markup import escape
+
+from ..constants import PREVIEW_DEFAULT_TIMEOUT_SECONDS, PREVIEW_MIN_JOB_SECONDS
+from ..services.sync_preview_service import PreviewOptions
+from ..sync.ci_templates_preview import PREVIEW_MARKER
+from ._helpers import (
+    _confirm_or_abort,
+    finish_items,
+    get_formatter,
+    get_service,
+    resolve_project_alias,
+)
+from ._project_ref import PROJECT_HELP
+from ._sync_check_render import _cell, _code
+from ._sync_errors import sync_errors
+
+DIRECTORY_HELP = "Sync directory (must contain .keboola/); a checkout of the pull request"
+PR_HELP = "Pull request number; the dev branch is kbagent-pr-<N>"
+
+
+class PreviewFormat(StrEnum):
+    """Human output of ``sync preview``."""
+
+    TEXT = "text"
+    MARKDOWN = "markdown"
+
+
+def _duration(seconds: Any) -> str:
+    if not isinstance(seconds, int | float):
+        return "-"
+    minutes, secs = divmod(int(seconds), 60)
+    return f"{minutes}m {secs}s" if minutes else f"{secs}s"
+
+
+def _tables(job: dict[str, Any], *, markdown: bool = False) -> str:
+    parts = []
+    for table in job["tables"]:
+        rows = table["rows_count"]
+        name = _code(table["table_id"]) if markdown else table["table_id"]
+        parts.append(f"{name} {rows:,}" if rows is not None else f"{name} ?")
+    return ", ".join(parts) or "-"
+
+
+def preview_markdown(result: dict[str, Any]) -> str:
+    """The pull request comment: starts with :data:`PREVIEW_MARKER`, ends with a newline."""
+    branch = result["branch"]
+    lines = [PREVIEW_MARKER, f"### kbagent preview of #{result['pr']}", ""]
+    status = result["status"]
+    if status in ("no_changes", "nothing_to_run"):
+        lines.append(
+            "No changed configuration to run: no dev branch was created."
+            if status == "nothing_to_run"
+            else "No configuration differs from the base branch: nothing to preview."
+        )
+    else:
+        where = _code(branch["name"]) + (f" (ID {branch['id']})" if branch["id"] else "")
+        summary = result["summary"]
+        lines += [
+            f"Dev branch {where}: {summary['succeeded']} of {summary['jobs']} job(s) succeeded.",
+            "",
+            "| Configuration | Status | Duration | Output tables (rows) | Job |",
+            "|---|---|---|---|---|",
+        ]
+        for job in result["jobs"]:
+            job_id = _cell(job["job_id"] or "-")
+            link = f"[{job_id}]({job['url']})" if job["url"] else job_id
+            # Names and messages come from the pull request: text, never markup.
+            name = _cell(job["name"] or job["config"])
+            lines.append(
+                f"| {name} | {_cell(job['status'])} | {_duration(job['duration_seconds'])} "
+                f"| {_tables(job, markdown=True)} | {link} |"
+            )
+        if result["errors"]:
+            lines.append("")
+        for error in result["errors"]:
+            lines.append(
+                f"- {_code(error['config'])}: {_cell(error['error_code'])}: "
+                f"{_cell(error['message'])}"
+            )
+    if result["skipped"]:
+        lines += ["", "Not run:"]
+        lines += [f"- {_code(s['config'])}: {_cell(s['reason'])}" for s in result["skipped"]]
+    lines += ["", *(f"_{note}_" for note in result["notes"])]
+    return "\n".join(lines) + "\n"
+
+
+def _print_preview(formatter: Any, result: dict[str, Any]) -> None:
+    console = formatter.console
+    branch = result["branch"]
+    if result["status"] == "dry_run":
+        replaces = ", ".join(map(str, branch["replaces"])) or "none"
+        console.print(f"Would create dev branch {branch['name']} (replacing: {replaces}) and run:")
+        for label in result["planned"]:
+            console.print(f"  {escape(label)}")
+    for job in result["jobs"]:
+        console.print(
+            f"  {escape(job['name'] or job['config'])}: {job['status']} "
+            f"{_duration(job['duration_seconds'])} {escape(_tables(job))} {escape(job['url'])}"
+        )
+    for skipped in result["skipped"]:
+        console.print(f"  [dim]not run: {escape(skipped['config'])} ({skipped['reason']})[/dim]")
+    for error in result["errors"]:
+        formatter.item_error(error["config"], f"{error['error_code']}: {error['message']}")
+
+
+def _preview_summary(result: dict[str, Any]) -> str:
+    status = result["status"]
+    if status == "dry_run":
+        return f"{len(result['planned'])} config(s) would run in {result['branch']['name']}."
+    if status in ("no_changes", "nothing_to_run"):
+        return "0 config(s) run: nothing to preview."
+    summary = result["summary"]
+    return f"{summary['jobs']} job(s) run in {result['branch']['name']}: {summary['succeeded']} succeeded."
+
+
+def register(app: typer.Typer) -> None:
+    """Mount ``preview`` and ``preview-delete`` onto ``app`` (the ``sync`` group)."""
+
+    @app.command("preview")
+    def sync_preview(
+        ctx: typer.Context,
+        pr: int = typer.Option(..., "--pr", min=1, help=PR_HELP),
+        project: str | None = typer.Option(None, "--project", "-p", help=PROJECT_HELP),
+        directory: Path = typer.Option(Path("."), "--directory", "-d", help=DIRECTORY_HELP),
+        run_flows: bool = typer.Option(
+            False,
+            "--run-flows",
+            help="Also run changed flows (a flow can start extractors and writers)",
+        ),
+        timeout: int = typer.Option(
+            PREVIEW_DEFAULT_TIMEOUT_SECONDS,
+            "--timeout",
+            min=PREVIEW_MIN_JOB_SECONDS,
+            help="Seconds all jobs together may take; a job still running keeps running",
+        ),
+        dry_run: bool = typer.Option(
+            False, "--dry-run", help="Name the branch and the configs that would run, write nothing"
+        ),
+        output_format: PreviewFormat = typer.Option(
+            PreviewFormat.TEXT,
+            "--format",
+            help=(
+                "text (default) or markdown: a pull-request comment that starts with the "
+                f"line '{PREVIEW_MARKER}'. --json returns the same data structured"
+            ),
+        ),
+    ) -> None:
+        """Run a pull request's changed transformations in a Keboola dev branch.
+
+        Deletes the dev branch kbagent-pr-<N> an earlier preview left (refused
+        while it has running jobs), creates it again, pushes a copy of the tree
+        into it ('sync push --branch', never deleting; the working tree is not
+        changed) and runs the changed transformations there one after another
+        (flows too with --run-flows; extractors and writers never). Reports each
+        job's status, duration and the row counts of the tables it wrote. A job
+        still running at --timeout keeps running (never killed) and the rest are
+        not started. Writes Keboola and costs job time. Exits 1 when a job failed.
+        """
+        formatter = get_formatter(ctx)
+        service = get_service(ctx, "sync_preview_service")
+        alias = resolve_project_alias(ctx, formatter, project)
+        options = PreviewOptions(
+            project_root=directory.resolve(),
+            alias=alias,
+            pr=pr,
+            run_flows=run_flows,
+            timeout=float(timeout),
+            dry_run=dry_run,
+        )
+        with sync_errors(formatter):
+            result = service.preview(options)
+
+        def render() -> None:
+            if output_format == PreviewFormat.MARKDOWN:
+                formatter.console.print(
+                    preview_markdown(result), markup=False, highlight=False, soft_wrap=True, end=""
+                )
+            else:
+                _print_preview(formatter, result)
+
+        failed = len(result["errors"])
+        finish_items(
+            formatter,
+            result,
+            failed=failed,
+            total=max(len(result["jobs"]), failed),
+            noun="jobs",
+            summary=_preview_summary(result),
+            render=render,
+            headline_to_stderr=output_format == PreviewFormat.MARKDOWN,
+        )
+
+    @app.command("preview-delete")
+    def sync_preview_delete(
+        ctx: typer.Context,
+        pr: int = typer.Option(..., "--pr", min=1, help=PR_HELP),
+        project: str | None = typer.Option(None, "--project", "-p", help=PROJECT_HELP),
+        dry_run: bool = typer.Option(
+            False, "--dry-run", help="Name the branch that would be deleted, delete nothing"
+        ),
+        yes: bool = typer.Option(False, "--yes", "-y", help="Skip the confirmation prompt"),
+    ) -> None:
+        """Delete the preview dev branch kbagent-pr-<N> of a closed pull request.
+
+        Deletes only dev branches named exactly kbagent-pr-<N>, never the
+        default branch. Refused (PREVIEW_BRANCH_BUSY) while a job runs in it:
+        kbagent never kills jobs. A missing branch is not an error (status
+        not_found), so it can run on every pull request close.
+        """
+        formatter = get_formatter(ctx)
+        service = get_service(ctx, "sync_preview_service")
+        alias = resolve_project_alias(ctx, formatter, project)
+        if not dry_run:
+            _confirm_or_abort(
+                formatter,
+                yes,
+                f"Delete the preview dev branch kbagent-pr-{pr} of project '{alias}'?",
+            )
+        with sync_errors(formatter):
+            result = service.delete_preview(alias, pr, dry_run=dry_run)
+        if formatter.json_mode:
+            formatter.output(result)
+            return
+        ids = ", ".join(map(str, result["branch_ids"]))
+        if result["status"] == "not_found":
+            formatter.success(f"No preview branch {result['branch_name']}: nothing to delete.")
+        elif result["status"] == "dry_run":
+            formatter.console.print(f"Would delete {result['branch_name']} (ID {ids}).")
+        else:
+            formatter.success(f"Deleted the preview branch {result['branch_name']} (ID {ids}).")

@@ -126,6 +126,11 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         "Drift PR waits (action_required) until someone approves it in the Actions tab; "
         f"{s['optional_push_secret']} runs it without approval"
     )
+    formatter.console.print(
+        f"  - optional PR preview: set variable {s['preview_variable']}=1 to run changed "
+        f"transformations in a dev branch per PR (writes Keboola, costs job time); write token "
+        f"{s['preview_secret']} (else {s['secret']}), environment {s['preview_environment']}"
+    )
     if result["dry_run"]:
         if result["conflicts"]:
             formatter.warning(

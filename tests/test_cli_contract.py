@@ -693,6 +693,7 @@ CONFIRMING_COMMANDS: dict[str, str] = {
     ),
     "storage truncate-table": "storage truncate-table --project p --table-id in.c-a.b",
     "stream delete": "stream delete --source-id s1 --project p",
+    "sync preview-delete": "sync preview-delete --project p --pr 1",
     "token delete": "token delete --project p --token-id 1",
     "token refresh": "token refresh --project p --token-id 1",
     "workspace delete": "workspace delete --project p --workspace-id 1",

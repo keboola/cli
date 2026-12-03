@@ -1,0 +1,749 @@
+"""`sync preview` / `sync preview-delete` (#1065 W24): a pull request run in a dev branch.
+
+Every service test pulls a real tree with ``SyncService`` and a mocked Storage
+client, edits files the way a pull request does, then runs the preview with a
+recorded ``sync push`` (the push into a dev branch is the existing, separately
+tested promote path) and a mocked ``JobService.run_job``. No live API.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from helpers import setup_single_project
+from keboola_agent_cli.cli import app
+from keboola_agent_cli.commands._sync_preview_cmd import preview_markdown
+from keboola_agent_cli.config_store import ConfigStore
+from keboola_agent_cli.constants import CONFIG_FILENAME, KEBOOLA_DIR_NAME, MANIFEST_FILENAME
+from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
+from keboola_agent_cli.models import TokenVerifyResponse
+from keboola_agent_cli.permissions import IMPLIED_OPERATIONS, OPERATION_REGISTRY
+from keboola_agent_cli.services.job_service import QueueJobFailedError
+from keboola_agent_cli.services.project_service import ProjectService
+from keboola_agent_cli.services.sync_preview_service import PreviewOptions, SyncPreviewService
+from keboola_agent_cli.services.sync_service import SyncService
+from keboola_agent_cli.sync.ci_templates import TRUNCATE_PLAN_PY, WORKFLOWS, CiTemplateParams
+from keboola_agent_cli.sync.ci_templates_preview import PREVIEW_MARKER
+from keboola_agent_cli.sync.manifest import ManifestConfiguration, load_manifest, save_manifest
+
+runner = CliRunner()
+VERIFY = TokenVerifyResponse(
+    token_id="tok-001",
+    token_description="kbagent-cli",
+    project_id=258,
+    project_name="Production",
+    owner_name="My Org",
+)
+TR = "keboola.snowflake-transformation"
+EXTRACTOR = "keboola.ex-db-snowflake"
+FLOW = "keboola.flow"
+DEFAULT_BRANCH = {"id": 12345, "name": "Main", "isDefault": True}
+OLD_PREVIEW = {"id": 900, "name": "kbagent-pr-7", "isDefault": False}
+NEW_BRANCH_ID = 901
+SECRET = "KBC::ProjectSecure::cipher"
+
+
+def _config(config_id: str, name: str, body: dict[str, Any]) -> dict[str, Any]:
+    return {"id": config_id, "name": name, "description": "", "configuration": body, "rows": []}
+
+
+def _components() -> list[dict[str, Any]]:
+    def tr_body(table: str) -> dict[str, Any]:
+        return {
+            "parameters": {"blocks": [], "#token": SECRET},
+            "storage": {"output": {"tables": [{"source": "o", "destination": table}]}},
+        }
+
+    return [
+        {
+            "id": TR,
+            "type": "transformation",
+            "configurations": [
+                _config("tr-1", "Orders", tr_body("out.c-main.orders")),
+                _config("tr-2", "Customers", tr_body("out.c-main.customers")),
+            ],
+        },
+        {
+            "id": EXTRACTOR,
+            "type": "extractor",
+            "configurations": [_config("ex-1", "Source", {"parameters": {"db": "x"}})],
+        },
+        {
+            "id": FLOW,
+            "type": "other",
+            "configurations": [_config("flow-1", "Daily", {"phases": [], "tasks": []})],
+        },
+    ]
+
+
+def _client() -> MagicMock:
+    client = MagicMock()
+    client.__enter__ = MagicMock(return_value=client)
+    client.__exit__ = MagicMock(return_value=False)
+    client.verify_token.return_value = VERIFY
+    client.list_dev_branches.return_value = [DEFAULT_BRANCH]
+    client.list_components_with_configs.return_value = _components()
+    for name in (
+        "list_buckets_with_metadata",
+        "list_tables_with_metadata",
+        "list_jobs_grouped",
+        "list_config_metadata",
+        "list_component_configs",
+        "list_jobs",
+    ):
+        getattr(client, name).return_value = []
+    client.create_dev_branch.return_value = {"id": NEW_BRANCH_ID, "name": "kbagent-pr-7"}
+    client.get_table_detail.return_value = {"rowsCount": 120}
+    return client
+
+
+class Clock:
+    """A monotonic clock the test moves by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class Tree:
+    """A pulled sync tree, a recorded push and mocked jobs."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.root = tmp_path / "project"
+        self.root.mkdir()
+        (tmp_path / "cfg").mkdir()
+        self.store: ConfigStore = setup_single_project(tmp_path / "cfg")
+        self.client = _client()
+        self.sync = SyncService(config_store=self.store, client_factory=lambda u, t: self.client)
+        self.sync.init_sync(alias="prod", project_root=self.root)
+        self.sync.pull(alias="prod", project_root=self.root)
+        self.client.reset_mock()
+        self.client.list_dev_branches.return_value = [DEFAULT_BRANCH]
+        self.client.list_jobs.return_value = []
+        self.pushes: list[dict[str, Any]] = []
+        self.push_result: dict[str, Any] = {"status": "pushed", "created": 0, "updated": 1}
+        self.created: dict[str, str] = {}  # path -> id the fake push creates in the branch
+        self.push_mock = MagicMock(side_effect=self._push)
+        self.sync.push = self.push_mock  # type: ignore[method-assign]
+        self.jobs = MagicMock()
+        self.jobs.run_job.side_effect = self._job
+        self.job_results: dict[str, Any] = {}
+        self.clock = Clock()
+
+    def _push(self, alias: str, project_root: Path, **kwargs: Any) -> dict[str, Any]:
+        self.pushes.append({"alias": alias, "root": project_root, **kwargs})
+        # What the real push writes into the copy: an entry per created config.
+        manifest = load_manifest(project_root)
+        for path, new_id in self.created.items():
+            manifest.configurations.append(
+                ManifestConfiguration(
+                    branchId=kwargs["branch_override"], componentId=TR, id=new_id, path=path
+                )
+            )
+        save_manifest(project_root, manifest)
+        return dict(self.push_result)
+
+    def _job(self, **kwargs: Any) -> dict[str, Any]:
+        outcome = self.job_results.get(kwargs["config_id"])
+        if isinstance(outcome, Exception):
+            raise outcome
+        if callable(outcome):
+            return outcome(**kwargs)
+        return outcome or {
+            "id": f"job-{kwargs['config_id']}",
+            "status": "success",
+            "durationSeconds": 65,
+            "result": {"output": {"tables": [{"id": f"out.c-main.{kwargs['config_id']}"}]}},
+        }
+
+    def service(self) -> SyncPreviewService:
+        return SyncPreviewService(
+            config_store=self.store,
+            client_factory=lambda u, t: self.client,
+            sync_service=self.sync,
+            job_service=self.jobs,
+            clock=self.clock,
+        )
+
+    def options(self, **kwargs: Any) -> PreviewOptions:
+        return PreviewOptions(project_root=self.root, alias="prod", pr=7, **kwargs)
+
+    def config_dir(self, config_id: str) -> Path:
+        entry = next(c for c in load_manifest(self.root).configurations if c.id == config_id)
+        return self.root / "main" / entry.path
+
+    def edit(self, config_id: str, key: str = "description", value: Any = "changed") -> None:
+        path = self.config_dir(config_id) / CONFIG_FILENAME
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data[key] = value
+        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+    def add_new_transformation(self, name: str = "fresh") -> str:
+        path = f"transformation/{TR}/{name}"
+        target = self.root / "main" / path
+        target.mkdir(parents=True)
+        body = {
+            "version": 2,
+            "name": name.title(),
+            "parameters": {"blocks": []},
+            "output": {"tables": [{"source": "o", "destination": f"out.c-main.{name}"}]},
+            "_keboola": {"component_id": TR},
+        }
+        (target / CONFIG_FILENAME).write_text(yaml.safe_dump(body), encoding="utf-8")
+        return path
+
+
+@pytest.fixture
+def tree(tmp_path: Path) -> Tree:
+    return Tree(tmp_path)
+
+
+def _manifest_bytes(root: Path) -> bytes:
+    return (root / KEBOOLA_DIR_NAME / MANIFEST_FILENAME).read_bytes()
+
+
+# ---------------------------------------------------------------------------
+# What runs
+# ---------------------------------------------------------------------------
+
+
+class TestSelection:
+    def test_no_change_creates_no_branch_and_pushes_nothing(self, tree: Tree) -> None:
+        result = tree.service().preview(tree.options())
+
+        assert result["status"] == "no_changes"
+        tree.client.create_dev_branch.assert_not_called()
+        tree.client.delete_dev_branch.assert_not_called()
+        tree.push_mock.assert_not_called()
+        tree.jobs.run_job.assert_not_called()
+
+    def test_only_an_extractor_changed_runs_nothing(self, tree: Tree) -> None:
+        tree.edit("ex-1")
+
+        result = tree.service().preview(tree.options())
+
+        assert result["status"] == "nothing_to_run"
+        (skipped,) = result["skipped"]
+        assert skipped["config"] == f"{EXTRACTOR}/ex-1"
+        assert skipped["kind"] == "extractor"
+        assert "never runs" in skipped["reason"]
+        tree.client.create_dev_branch.assert_not_called()
+        tree.push_mock.assert_not_called()
+
+    def test_flow_runs_only_with_run_flows(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        tree.edit("flow-1")
+
+        plain = tree.service().preview(tree.options())
+        assert [j["config_id"] for j in plain["jobs"]] == ["tr-1"]
+        assert [s["config"] for s in plain["skipped"]] == [f"{FLOW}/flow-1"]
+
+        with_flows = tree.service().preview(tree.options(run_flows=True))
+        assert sorted(j["config_id"] for j in with_flows["jobs"]) == ["flow-1", "tr-1"]
+        assert with_flows["skipped"] == []
+
+
+# ---------------------------------------------------------------------------
+# Branch, push, jobs
+# ---------------------------------------------------------------------------
+
+
+class TestPreview:
+    def test_recreates_branch_pushes_a_copy_and_runs_the_changed_transformation(
+        self, tree: Tree
+    ) -> None:
+        tree.client.list_dev_branches.return_value = [DEFAULT_BRANCH, OLD_PREVIEW]
+        tree.edit("tr-1")
+        before = _manifest_bytes(tree.root)
+        file_before = (tree.config_dir("tr-1") / CONFIG_FILENAME).read_bytes()
+
+        result = tree.service().preview(tree.options())
+
+        assert result["status"] == "previewed"
+        # The branch an earlier run left is deleted, never reused; the default never.
+        tree.client.delete_dev_branch.assert_called_once_with(900)
+        tree.client.create_dev_branch.assert_called_once()
+        assert tree.client.create_dev_branch.call_args.kwargs["name"] == "kbagent-pr-7"
+        assert result["branch"] == {"name": "kbagent-pr-7", "id": NEW_BRANCH_ID, "replaces": [900]}
+        # The push went to a COPY, into the new branch, never --force.
+        (push,) = tree.pushes
+        assert push["root"] != tree.root
+        assert push["branch_override"] == NEW_BRANCH_ID
+        assert "force" not in push
+        assert "allow_plaintext_fallback" not in push
+        assert "#7" in push["change_description"]
+        # The working tree is untouched.
+        assert _manifest_bytes(tree.root) == before
+        assert (tree.config_dir("tr-1") / CONFIG_FILENAME).read_bytes() == file_before
+        # The job ran in the branch and is never killed on timeout.
+        kwargs = tree.jobs.run_job.call_args.kwargs
+        assert kwargs["branch_id"] == NEW_BRANCH_ID
+        assert kwargs["config_id"] == "tr-1"
+        assert kwargs["kill_on_timeout"] is False
+        assert kwargs["wait"] is True
+        (job,) = result["jobs"]
+        assert job["status"] == "success"
+        assert job["duration_seconds"] == 65.0
+        assert job["url"].endswith(f"/admin/projects/258/branch/{NEW_BRANCH_ID}/queue/job-tr-1")
+        assert job["tables"] == [{"table_id": "out.c-main.tr-1", "rows_count": 120}]
+        tree.client.get_table_detail.assert_called_once_with(
+            "out.c-main.tr-1", branch_id=NEW_BRANCH_ID
+        )
+        assert result["errors"] == []
+        assert result["summary"] == {"jobs": 1, "succeeded": 1, "failed": 0, "skipped": 0}
+
+    def test_the_copy_keeps_ciphertext_and_leaves_out_git_and_the_lock(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        (tree.root / ".git").mkdir()
+        (tree.root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        seen: dict[str, Any] = {}
+
+        def record(alias: str, project_root: Path, **kwargs: Any) -> dict[str, Any]:
+            cfg = project_root / "main" / f"transformation/{TR}/orders" / CONFIG_FILENAME
+            seen["secret"] = yaml.safe_load(cfg.read_text(encoding="utf-8"))["parameters"]["#token"]
+            seen["git"] = (project_root / ".git").exists()
+            seen["lock"] = (project_root / KEBOOLA_DIR_NAME / "lock").exists()
+            return {"status": "pushed", "created": 0, "updated": 1}
+
+        tree.push_mock.side_effect = record
+
+        tree.service().preview(tree.options())
+
+        assert seen == {"secret": SECRET, "git": False, "lock": False}
+
+    def test_the_default_branch_is_never_deleted_even_with_the_preview_name(
+        self, tree: Tree
+    ) -> None:
+        tree.client.list_dev_branches.return_value = [
+            {"id": 12345, "name": "kbagent-pr-7", "isDefault": True},
+            {"id": 77, "name": "kbagent-pr-70", "isDefault": False},
+        ]
+        tree.edit("tr-1")
+
+        result = tree.service().preview(tree.options())
+
+        tree.client.delete_dev_branch.assert_not_called()
+        assert result["branch"]["replaces"] == []
+
+    def test_running_job_in_the_old_branch_refuses_without_writing(self, tree: Tree) -> None:
+        tree.client.list_dev_branches.return_value = [DEFAULT_BRANCH, OLD_PREVIEW]
+
+        def jobs(status: str, limit: int) -> list[dict[str, Any]]:
+            if status == "processing":
+                return [
+                    {"id": "j-prod", "branchId": "12345"},
+                    {"id": "j-old", "branchId": "900"},
+                ]
+            return []
+
+        tree.client.list_jobs.side_effect = jobs
+        tree.edit("tr-1")
+
+        with pytest.raises(KeboolaApiError) as exc_info:
+            tree.service().preview(tree.options())
+
+        exc = exc_info.value
+        assert exc.error_code == ErrorCode.PREVIEW_BRANCH_BUSY
+        assert exc.retryable is True
+        assert exc.details == {"branch_id": 900, "job_ids": ["j-old"]}
+        tree.client.kill_job.assert_not_called()
+        tree.client.delete_dev_branch.assert_not_called()
+        tree.client.create_dev_branch.assert_not_called()
+        tree.push_mock.assert_not_called()
+
+    def test_timeout_never_kills_and_later_jobs_do_not_start(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        tree.edit("tr-2")
+
+        def slow(**kwargs: Any) -> dict[str, Any]:
+            tree.clock.now += kwargs["timeout"]  # the whole budget is spent waiting
+            raise KeboolaApiError(
+                message="timed out",
+                status_code=0,
+                error_code=ErrorCode.QUEUE_JOB_TIMEOUT,
+                retryable=False,
+                details={"job_id": "job-slow"},
+            )
+
+        tree.job_results["tr-1"] = slow
+        tree.job_results["tr-2"] = slow
+
+        result = tree.service().preview(tree.options(timeout=600))
+
+        statuses = sorted(j["status"] for j in result["jobs"])
+        assert statuses == ["not_started", "timeout"]
+        timed_out = next(j for j in result["jobs"] if j["status"] == "timeout")
+        assert timed_out["job_id"] == "job-slow"
+        assert "never kills" in timed_out["message"]
+        assert tree.jobs.run_job.call_count == 1
+        assert tree.jobs.run_job.call_args.kwargs["kill_on_timeout"] is False
+        assert tree.jobs.run_job.call_args.kwargs["timeout"] == 600
+        tree.client.kill_job.assert_not_called()
+        assert {e["config"] for e in result["errors"]} == {f"{TR}/tr-1", f"{TR}/tr-2"}
+        # A job that did not finish has no row counts to read.
+        tree.client.get_table_detail.assert_not_called()
+
+    def test_failed_job_is_an_error_item_with_its_job(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        tree.job_results["tr-1"] = QueueJobFailedError(
+            message="SQL error",
+            status_code=0,
+            error_code=ErrorCode.QUEUE_JOB_FAILED,
+            details={"job_id": "job-bad"},
+            failed_job={"id": "job-bad", "status": "error", "durationSeconds": 3},
+        )
+
+        result = tree.service().preview(tree.options())
+
+        (job,) = result["jobs"]
+        assert job["status"] == "error"
+        assert job["job_id"] == "job-bad"
+        assert job["error_code"] == "QUEUE_JOB_FAILED"
+        (error,) = result["errors"]
+        assert error["config"] == f"{TR}/tr-1"
+        assert result["summary"]["failed"] == 1
+
+    def test_warning_and_terminated_jobs(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        tree.edit("tr-2")
+        tree.job_results["tr-1"] = {"id": "a", "status": "warning", "durationSeconds": 1}
+        tree.job_results["tr-2"] = {"id": "b", "status": "terminated", "durationSeconds": 1}
+
+        result = tree.service().preview(tree.options())
+
+        by_id = {j["config_id"]: j for j in result["jobs"]}
+        assert by_id["tr-1"]["status"] == "warning"
+        assert by_id["tr-2"]["status"] == "terminated"
+        assert [e["config"] for e in result["errors"]] == [f"{TR}/tr-2"]
+
+    def test_a_new_config_runs_under_the_id_push_created_in_the_branch(self, tree: Tree) -> None:
+        path = tree.add_new_transformation()
+        tree.created[path] = "new-77"
+
+        result = tree.service().preview(tree.options())
+
+        (job,) = result["jobs"]
+        assert job["config_id"] == "new-77"
+        assert tree.jobs.run_job.call_args.kwargs["config_id"] == "new-77"
+        # No job result tables: the output mapping of the file names the table.
+        tree.job_results["new-77"] = {"id": "j", "status": "success"}
+        result = tree.service().preview(tree.options())
+        assert result["jobs"][0]["tables"] == [{"table_id": "out.c-main.fresh", "rows_count": 120}]
+
+    def test_a_new_config_the_push_did_not_create_is_not_run(self, tree: Tree) -> None:
+        tree.add_new_transformation()
+
+        result = tree.service().preview(tree.options())
+
+        (job,) = result["jobs"]
+        assert job["status"] == "not_pushed"
+        tree.jobs.run_job.assert_not_called()
+        assert len(result["errors"]) == 1
+
+    def test_a_push_error_skips_that_config(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        tree.push_result = {
+            "status": "pushed",
+            "created": 0,
+            "updated": 0,
+            "errors": [
+                {
+                    "change_type": "modified",
+                    "component_id": TR,
+                    "config_id": "tr-1",
+                    "message": "boom",
+                    "error_code": "SYNC_CONFLICT",
+                }
+            ],
+        }
+
+        result = tree.service().preview(tree.options())
+
+        (job,) = result["jobs"]
+        assert job["status"] == "not_pushed"
+        assert job["error_code"] == "SYNC_CONFLICT"
+        tree.jobs.run_job.assert_not_called()
+        assert len(result["errors"]) == 1
+
+    def test_unreadable_table_has_no_row_count(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        tree.client.get_table_detail.side_effect = KeboolaApiError(
+            message="nope", status_code=404, error_code=ErrorCode.NOT_FOUND
+        )
+
+        result = tree.service().preview(tree.options())
+
+        assert result["jobs"][0]["tables"] == [
+            {"table_id": "out.c-main.tr-1", "rows_count": None, "error_code": "NOT_FOUND"}
+        ]
+        assert result["errors"] == []
+
+    def test_dry_run_writes_nothing(self, tree: Tree) -> None:
+        tree.client.list_dev_branches.return_value = [DEFAULT_BRANCH, OLD_PREVIEW]
+        tree.edit("tr-1")
+
+        result = tree.service().preview(tree.options(dry_run=True))
+
+        assert result["status"] == "dry_run"
+        assert result["planned"] == [f"{TR}/tr-1"]
+        assert result["branch"]["replaces"] == [900]
+        tree.client.delete_dev_branch.assert_not_called()
+        tree.client.create_dev_branch.assert_not_called()
+        tree.push_mock.assert_not_called()
+        tree.jobs.run_job.assert_not_called()
+
+    def test_a_tree_of_another_project_is_refused(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        manifest = load_manifest(tree.root)
+        manifest.project.id = 999
+        save_manifest(tree.root, manifest)
+
+        with pytest.raises(Exception, match="999"):
+            tree.service().preview(tree.options())
+        tree.client.create_dev_branch.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# preview-delete
+# ---------------------------------------------------------------------------
+
+
+class TestDelete:
+    def test_missing_branch_is_not_found_and_idempotent(self, tree: Tree) -> None:
+        service = tree.service()
+        assert service.delete_preview("prod", 7)["status"] == "not_found"
+        assert service.delete_preview("prod", 7)["status"] == "not_found"
+        tree.client.delete_dev_branch.assert_not_called()
+
+    def test_deletes_only_the_exact_preview_branch(self, tree: Tree) -> None:
+        tree.client.list_dev_branches.return_value = [
+            DEFAULT_BRANCH,
+            OLD_PREVIEW,
+            {"id": 77, "name": "kbagent-pr-70", "isDefault": False},
+        ]
+
+        result = tree.service().delete_preview("prod", 7)
+
+        assert result == {
+            "pr": 7,
+            "branch_name": "kbagent-pr-7",
+            "branch_ids": [900],
+            "status": "deleted",
+        }
+        tree.client.delete_dev_branch.assert_called_once_with(900)
+
+    def test_dry_run_and_busy(self, tree: Tree) -> None:
+        tree.client.list_dev_branches.return_value = [DEFAULT_BRANCH, OLD_PREVIEW]
+        assert tree.service().delete_preview("prod", 7, dry_run=True)["status"] == "dry_run"
+        tree.client.list_jobs.side_effect = lambda status, limit: (
+            [{"id": "j1", "branchId": 900}] if status == "waiting" else []
+        )
+        with pytest.raises(KeboolaApiError) as exc_info:
+            tree.service().delete_preview("prod", 7)
+        assert exc_info.value.error_code == ErrorCode.PREVIEW_BRANCH_BUSY
+        tree.client.delete_dev_branch.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Markdown, CLI, permissions
+# ---------------------------------------------------------------------------
+
+
+def _invoke(tree: Tree, args: list[str]) -> Any:
+    service = tree.service()
+    with (
+        patch("keboola_agent_cli.cli.ConfigStore") as store_cls,
+        patch("keboola_agent_cli.cli.ProjectService") as project_cls,
+        patch("keboola_agent_cli.cli.SyncPreviewService") as preview_cls,
+    ):
+        store_cls.return_value = tree.store
+        project_cls.return_value = ProjectService(config_store=tree.store)
+        preview_cls.return_value = service
+        return runner.invoke(app, args)
+
+
+class TestOutput:
+    def test_markdown_starts_with_the_marker_and_lists_jobs(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        tree.edit("ex-1")
+        result = tree.service().preview(tree.options())
+
+        text = preview_markdown(result)
+
+        assert text.splitlines()[0] == PREVIEW_MARKER
+        assert "| Orders | success | 1m 5s | `out.c-main.tr-1` 120 |" in text
+        assert f"`{EXTRACTOR}/ex-1`" in text
+
+    def test_markdown_shows_pull_request_text_as_text(self, tree: Tree) -> None:
+        tree.edit("tr-1", "name", "x | @team <!-- kbagent-preview --> [l](http://e)")
+        result = tree.service().preview(tree.options())
+
+        text = preview_markdown(result)
+
+        # One marker only (the first line), no mention, the table row stays one row.
+        assert text.count(PREVIEW_MARKER) == 1
+        assert "@team" not in text
+        row = next(line for line in text.splitlines() if line.startswith("| x"))
+        assert row.count(" | ") == 4
+        assert text.endswith("\n")
+
+    def test_cli_json_and_exit_code_on_a_failed_job(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        tree.job_results["tr-1"] = {"id": "j", "status": "terminated"}
+
+        result = _invoke(
+            tree,
+            ["--json", "sync", "preview", "--pr", "7", "--project", "prod", "-d", str(tree.root)],
+        )
+
+        assert result.exit_code == 1, result.output
+        data = json.loads(result.stdout)
+        assert data["exit_code"] == 1
+        assert data["data"]["jobs"][0]["status"] == "terminated"
+
+    def test_cli_markdown_keeps_stdout_for_the_comment(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+
+        result = _invoke(
+            tree,
+            [
+                "sync",
+                "preview",
+                "--pr",
+                "7",
+                "--project",
+                "prod",
+                "-d",
+                str(tree.root),
+                "--format",
+                "markdown",
+            ],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert result.stdout.splitlines()[0] == PREVIEW_MARKER
+        assert "Success:" not in result.stdout
+
+    def test_cli_busy_is_a_structured_error(self, tree: Tree) -> None:
+        tree.client.list_dev_branches.return_value = [DEFAULT_BRANCH, OLD_PREVIEW]
+        tree.client.list_jobs.return_value = [{"id": "j1", "branchId": 900}]
+
+        result = _invoke(
+            tree, ["--json", "sync", "preview-delete", "--pr", "7", "--project", "prod", "--yes"]
+        )
+
+        assert result.exit_code == 1, result.output
+        error = json.loads(result.stdout)["error"]
+        assert error["code"] == "PREVIEW_BRANCH_BUSY"
+        assert error["retryable"] is True
+
+    def test_cli_rejects_a_bad_pr_number(self, tree: Tree) -> None:
+        result = _invoke(tree, ["sync", "preview", "--pr", "0", "--project", "prod"])
+        assert result.exit_code == 2
+
+    def test_permissions(self) -> None:
+        assert OPERATION_REGISTRY["sync.preview"] == "write"
+        assert OPERATION_REGISTRY["sync.preview-delete"] == "destructive"
+        # The preview deletes the PR's earlier preview branch: a destructive deny blocks it.
+        assert "branch.delete" in IMPLIED_OPERATIONS["sync.preview"]
+        assert "job.run" in IMPLIED_OPERATIONS["sync.preview"]
+
+    def test_deny_destructive_blocks_the_preview(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        result = _invoke(
+            tree,
+            [
+                "--deny-destructive",
+                "sync",
+                "preview",
+                "--pr",
+                "7",
+                "--project",
+                "prod",
+                "-d",
+                str(tree.root),
+            ],
+        )
+        assert result.exit_code == 6, result.output
+        tree.client.create_dev_branch.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Workflows
+# ---------------------------------------------------------------------------
+
+PARAMS = CiTemplateParams(
+    directory="keboola/prod",
+    base_branch="main",
+    kbagent_version="1.4.0",
+    environment="keboola-production",
+    project_id="4321",
+)
+
+
+def _workflow(name: str) -> dict[str, Any]:
+    template = next(t for t in WORKFLOWS if t.name == name)
+    return yaml.safe_load(template.render(PARAMS))
+
+
+def _job(workflow: dict[str, Any]) -> dict[str, Any]:
+    return next(iter(workflow["jobs"].values()))
+
+
+class TestWorkflows:
+    def test_preview_is_opt_in_same_repo_and_uses_the_write_token(self) -> None:
+        wf = _workflow("preview")
+        job = _job(wf)
+        assert wf["on"]["pull_request"]["types"] == ["opened", "synchronize", "reopened"]
+        assert "vars.KBAGENT_PREVIEW == '1'" in job["if"]
+        assert "head.repo.full_name == github.repository" in job["if"]
+        assert job["environment"] == "kbagent-preview"
+        assert job["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN_PREVIEW || secrets.KBC_TOKEN }}"
+        run = next(s for s in job["steps"] if s.get("name") == "Preview in a Keboola dev branch")
+        args = run["run"].split()
+        assert args[:3] == ["kbagent", "sync", "preview"]
+        assert "--format" in args and "markdown" in args
+        # The PR number reaches the script through env, never interpolated.
+        assert "${{" not in run["run"]
+
+    def test_preview_and_cleanup_share_a_group_that_never_cancels(self) -> None:
+        preview, cleanup = _workflow("preview"), _workflow("preview-cleanup")
+        assert preview["concurrency"] == cleanup["concurrency"]
+        assert preview["concurrency"]["cancel-in-progress"] is False
+        assert "4321" in preview["concurrency"]["group"]
+
+    def test_cleanup_runs_on_close_and_by_hand(self) -> None:
+        wf = _workflow("preview-cleanup")
+        assert wf["on"]["pull_request"]["types"] == ["closed"]
+        assert wf["on"]["workflow_dispatch"]["inputs"]["pr"]["required"] is True
+        job = _job(wf)
+        assert "vars.KBAGENT_PREVIEW == '1'" in job["if"]
+        step = job["steps"][-1]
+        assert step["run"].split()[:5] == [
+            "kbagent",
+            "sync",
+            "preview-delete",
+            "--pr",
+            '"$PR_NUMBER"',
+        ]
+        assert "--yes" in step["run"]
+        assert "inputs.pr" in step["env"]["PR_NUMBER"]
+
+    def test_comment_step_cuts_on_a_character_boundary(self) -> None:
+        job = _job(_workflow("preview"))
+        post = next(s for s in job["steps"] if s.get("name") == "Post the preview comment")
+        lines = post["run"].splitlines()
+        # After YAML strips the block indent, the heredoc body and terminator start the line.
+        assert "PY" in lines
+        assert lines[lines.index("PY") - 1] == TRUNCATE_PLAN_PY.splitlines()[-1]
+        assert "import sys" in lines
+        assert post["env"]["MARKER"] == PREVIEW_MARKER

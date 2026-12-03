@@ -8228,3 +8228,20 @@ request and revision history; the result shape is the same; `serve`'s
 - `gh` missing or signed out, or an `origin` that is not a GitHub repository, is `GH_UNAVAILABLE`
   (exit 5); the message says which. Without `--open-pr`, `sync drift` only
   warns and does not join open PRs.
+
+## `sync preview`: a pull request run in a dev branch
+
+*(since vNEXT)*
+
+- `sync preview` WRITES Keboola: a dev branch `kbagent-pr-<N>`, the PR's configs in it, and jobs
+  that cost credits. Ask the user before running it; `--dry-run` reads only.
+- It recreates the branch every run (an earlier `kbagent-pr-<N>` is deleted first) and pushes a
+  temporary COPY of the tree: the working tree and `.keboola/manifest.json` are never written.
+- Only transformations run by default; flows need `--run-flows` and can then start extractors and
+  writers. Extractors and writers never run on their own.
+- A job is never killed: past `--timeout` it is reported `timeout` and keeps running in the dev
+  branch, and the rest are `not_started`. Until it ends, `sync preview` and `sync preview-delete`
+  refuse with `PREVIEW_BRANCH_BUSY` (`retryable: true`).
+- `preview-delete` on a PR with no branch is `status: not_found`, exit 0 (safe on every close).
+- Without branched storage, a dev-branch job reads production tables: row counts can be missing
+  (`rows_count: null`) or differ from production.

@@ -556,6 +556,8 @@
       "sync init": "terminal-only: works on a local directory tree of the caller",
       "sync plan": "terminal-only: works on a local directory tree of the caller",
       "sync pull": "terminal-only: works on a local directory tree of the caller",
+      "sync preview": "terminal-only: works on a local directory tree of the caller",
+      "sync preview-delete": "terminal-only: CI cleanup of the dev branch sync preview made",
       "sync push": "terminal-only: works on a local directory tree of the caller",
       "sync report": "terminal-only: works on a local directory tree of the caller",
       "sync reconcile": "terminal-only: works on a local directory tree of the caller",
