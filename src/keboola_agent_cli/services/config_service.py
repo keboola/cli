@@ -1853,6 +1853,8 @@ class ConfigService(BaseService):
         dry_run: bool = False,
         validate: bool = True,
         allow_plaintext_fallback: bool = False,
+        *,
+        on_schema_warning: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         """Create a new configuration via the Storage API (one-shot remote).
 
@@ -1880,6 +1882,7 @@ class ConfigService(BaseService):
             allow_plaintext_fallback: If True, write ``#``-secrets as plaintext
                 when the Encryption API fails instead of raising. DANGEROUS --
                 see :meth:`_encrypt_secrets_before_write`.
+            on_schema_warning: Reports a network-induced validation skip before the Storage write.
 
         Returns:
             The created configuration dict from the API (includes the new
@@ -1910,7 +1913,7 @@ class ConfigService(BaseService):
         # ``--no-validate`` or omit ``--configuration`` to skip.
         if validate and body_was_explicit:
             validation_status, validation_errors = self._validate_config_body(
-                project, component_id, effective_config
+                project, component_id, effective_config, on_schema_warning=on_schema_warning
             )
             # A keboola.flow body gets the `flow new` checks (dry run too). An
             # omitted body is the empty flow, like `flow new` without a definition.
@@ -1984,6 +1987,8 @@ class ConfigService(BaseService):
         project: ProjectConfig,
         component_id: str,
         body: dict[str, Any],
+        *,
+        on_schema_warning: Callable[[str], None] | None = None,
     ) -> tuple[str, list[str]]:
         """Validate a configuration body against the component's JSON schema.
 
@@ -2015,7 +2020,8 @@ class ConfigService(BaseService):
             raw = ai_client.get_component_detail(component_id)
         except KeboolaApiError as exc:
             if exc.error_code in {ErrorCode.CONNECTION_ERROR, ErrorCode.TIMEOUT}:
-                logger.warning("Schema validation skipped for %s: %s", component_id, exc.message)
+                warn = on_schema_warning or logger.warning
+                warn(f"Schema validation skipped for {component_id}: {exc.message}")
             return ("skipped", [])
         finally:
             ai_client.close()

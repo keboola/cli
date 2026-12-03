@@ -339,8 +339,17 @@ class BaseHttpClient:
                     )
                     time.sleep(delay)
                     continue
+                reason = ""
+                if isinstance(exc, httpx.ProxyError):
+                    reason = str(exc)
+                    if self._token:
+                        reason = reason.replace(self._token, self._masked_token)
+                    reason = re.sub(r"[\x00-\x1f\x7f-\x9f\[\]]", " ", reason).strip()
+                    if len(reason) > MAX_API_ERROR_LENGTH:
+                        reason = reason[:MAX_API_ERROR_LENGTH] + "..."
+                reason_suffix = f": {reason}" if reason else ""
                 raise KeboolaApiError(
-                    message=f"Cannot connect to {url_label} (token: {self._masked_token})",
+                    message=f"Cannot connect to {url_label}{reason_suffix} (token: {self._masked_token})",
                     status_code=0,
                     error_code=ErrorCode.CONNECTION_ERROR,
                     retryable=True,
