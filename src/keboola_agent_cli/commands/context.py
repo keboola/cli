@@ -2571,17 +2571,25 @@ remain branch-aware because modifying a dev branch is the expected intent.
     Read-only readiness check of a code-first repository; each check pass|warn|fail|skip with
     `fix` (the exact command): code_first, git_repository, github (gh), secrets KBC_TOKEN +
     KBC_TOKEN_READONLY (names only), push_token KBAGENT_PUSH_TOKEN (recommended default: a GitHub
-    App or fine-grained token), variable KBC_STORAGE_API_URL, environment (required reviewers),
-    actions_pull_requests, branch_protection (can github-actions[bot] push), workflows (equal to
-    sync ci-init output), kbagent_version, project (token = manifest project), project_marker
-    (KBC.kbagent.codeFirst). Exit 1 when a check fails. Run it after setup and when a workflow
+    App or fine-grained token; an Environment-only one serves the apply jobs, not the drift job
+    -- set it as a repository secret), variable KBC_STORAGE_API_URL, environment (required
+    reviewers), actions_pull_requests, branch_protection (can github-actions[bot] push),
+    workflows (every file sync ci-init writes, equal to its output), kbagent_version, preview
+    (KBC_TOKEN_PREVIEW only in the kbagent-preview Environment with required reviewers; a
+    repository copy fails), project (token = manifest project), project_marker
+    (KBC.kbagent.codeFirst), last_apply (the record of the last apply: started / unknown outcome /
+    creates the tree lacks = the next apply refuses with APPLY_RECOVERY_REQUIRED). Unknown answers
+    (no admin, old gh) are warn, never fail; ok is false when GitHub was not checked.
+    Exit 1 when a check fails. Run it after setup and when a workflow
     fails; relay each fix to the user (secrets and settings are theirs to set).
     `sync ci-init --verify` runs it after writing; `sync init --gitops --ci` = init + pull +
     ci-init + doctor.
 
   CI-only (hidden from `kbagent sync --help`, still runnable): `sync reconcile` (the
-  kbagent-drift-reject.yml workflow) and `sync drift-merge`. See "sync drift / sync reconcile /
-  sync drift-merge" below.
+  kbagent-drift-reject.yml workflow), `sync drift-merge`, `sync receipt prs`, `sync receipt
+  finalize` (steps of kbagent-apply.yml) and `sync recover` (after APPLY_RECOVERY_REQUIRED). See
+  "sync drift / sync reconcile / sync drift-merge" and "sync receipt prs / sync receipt finalize
+  / sync recover" below.
 
   sync status
     Show local changes since last pull (SHA256-based). LOCAL check only --
@@ -2830,6 +2838,23 @@ remain branch-aware because modifying a dev branch is the expected intent.
     production still has the PR's base version (else errors[] SYNC_CONFLICT); configs added or
     deleted in Keboola, or with a row deleted there, are refused; rows added there are deleted. Dry-run first and confirm with the user. `sync drift-merge --pr N --pr M` folds
     Drift PRs into the first one (refused when a config has two base versions).
+    A Drift PR whose versions a drift run changed loses its approvals (a comment says so).
+
+  sync receipt prs / sync receipt finalize / sync recover
+    (since vNEXT, #1065) Apply receipts. A production `sync push` in a code-first tree first
+    reads the last apply's record (branch metadata KBC.kbagent.applyReceipt) and refuses with
+    APPLY_RECOVERY_REQUIRED (exit 1, nothing written) when that apply did not finish or created
+    configs the tree does not track (its commit-back never reached git). With
+    --change-description it writes .keboola/receipts/<UTC>-<sha>.json (PRs, per config change
+    type + version + schedule + error, created, state_persisted). `receipt prs` lists the PRs
+    merged since the last ok receipt and the change description ("PRs #41, #42 <sha> by ...");
+    `receipt finalize` sets state_persisted (CI helpers of kbagent-apply.yml). `sync recover`
+    (write) lets the next push adopt the created ids instead of creating them twice: run it
+    on the base branch inside `change create`, then `change finish` and merge. Never re-run an
+    apply by hand to "fix" APPLY_RECOVERY_REQUIRED.
+    sync plan / sync validate in a code-first tree also fail with OVERLAPS_OPEN_DRIFT (a
+    touched config is in an open Drift PR: merge that first) and REMOTE_CHANGED_SINCE_BASE
+    (changed in Keboola since the baseline); without gh or with --offline: skipped_checks.
 
   sync preview / sync preview-delete
     (since vNEXT, #1065 W24, code-first mode) Run a pull request before the merge.

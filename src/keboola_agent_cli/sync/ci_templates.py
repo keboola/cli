@@ -269,6 +269,8 @@ def _install_steps(params: CiTemplateParams) -> str:
 # --------------------------------------------------------------------------- #
 
 _RUN_URL = "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+# validate / plan read the open Drift PRs with gh (OVERLAPS_OPEN_DRIFT, W15).
+_GH_READ = "          GH_TOKEN: ${{ github.token }}\n"
 _PUBLISH_IF = f"${{{{ !cancelled() && {_SAME_REPO} }}}}"
 
 
@@ -387,6 +389,7 @@ def _plan_step() -> str:
         f"        if: {_PUBLISH_IF}\n"
         "        env:\n"
         f"{_headless_env(READONLY_TOKEN_SECRET, '          ')}"
+        f"{_GH_READ}"
         "        run: |\n"
         "          set +e\n"
         '          kbagent --json sync plan --project __env__ --directory "$SYNC_DIR" '
@@ -418,6 +421,10 @@ def _render_check(params: CiTemplateParams) -> str:
         "jobs:\n"
         "  check:\n"
         "    runs-on: ubuntu-latest\n"
+        "    # pull-requests: read -- validate and plan list the open Drift PRs (W15).\n"
+        "    permissions:\n"
+        "      contents: read\n"
+        "      pull-requests: read\n"
         "    outputs:\n"
         "      truncated: ${{ steps.body.outputs.truncated }}\n"
         "      artifact_url: ${{ steps.full_plan.outputs.artifact-url }}\n"
@@ -433,6 +440,7 @@ def _render_check(params: CiTemplateParams) -> str:
         f"        if: ${{{{ {_SAME_REPO} }}}}\n"
         "        env:\n"
         f"{_headless_env(READONLY_TOKEN_SECRET, '          ')}"
+        f"{_GH_READ}"
         '        run: kbagent sync validate --changed --project __env__ --directory "$SYNC_DIR"\n'
         "      # A fork gets no secrets: local checks only, no plan, no comment.\n"
         "      - name: Validate offline (fork)\n"
@@ -545,6 +553,8 @@ def _apply_header(
         "          # The branch tip, not the triggering commit: it holds the state\n"
         "          # the previous apply committed back.\n"
         f"          ref: '{params.base_branch}'\n"
+        "          # Full history: the receipt names every PR since the last apply.\n"
+        "          fetch-depth: 0\n"
         f"          # Optional {PUSH_TOKEN_SECRET}: a token branch protection lets push.\n"
         f"          token: ${{{{ secrets.{PUSH_TOKEN_SECRET} || github.token }}}}\n"
         f"{_install_steps(params)}"
@@ -564,10 +574,12 @@ def _push_step(force: bool) -> str:
         "        id: push\n"
         "        env:\n"
         "          CHANGE_DESCRIPTION: ${{ steps.pr.outputs.description }}\n"
+        "          # --included-pr N per PR (digits only, from `sync receipt prs`).\n"
+        "          INCLUDED_PRS: ${{ steps.pr.outputs.included }}\n"
         "        run: |\n"
         "          set +e\n"
         f'          kbagent --json sync push --project __env__ --directory "$SYNC_DIR"{flag} '
-        '--activate-schedules --change-description "$CHANGE_DESCRIPTION" '
+        '--activate-schedules --change-description "$CHANGE_DESCRIPTION" $INCLUDED_PRS '
         '> "$RUNNER_TEMP/push.json"\n'
         "          status=$?\n"
         "          set -e\n"
@@ -592,6 +604,13 @@ def _commit_back_steps() -> str:
         "fi\n"
         'git config user.name "github-actions[bot]"\n'
         'git config user.email "41898282+github-actions[bot]@users.noreply.github.com"\n'
+        "# This run's receipt (none when the push refused first). It reaches git only\n"
+        "# with this state, so state_persisted is true there.\n"
+        'receipt=$(find "$SYNC_DIR/.keboola/receipts" -maxdepth 1 -name "*.json" -newer "$before" '
+        "2>/dev/null | sort | tail -n 1)\n"
+        'finalize() { [ -z "$receipt" ] || kbagent sync receipt finalize "$1" --receipt '
+        '"$(basename "$receipt")" --directory "$SYNC_DIR" > /dev/null || true; }\n'
+        "finalize --persisted\n"
         'xargs -0 git add -A -- < "$rewritten"\n'
         'git add -A -- "$SYNC_DIR/.keboola"\n'
         "if git diff --cached --quiet; then\n"
@@ -604,6 +623,7 @@ def _commit_back_steps() -> str:
         '  git pull --rebase origin "$BASE_BRANCH" || { git rebase --abort 2>/dev/null || true; break; }\n'
         "done\n"
         'git format-patch -1 HEAD -o "$RUNNER_TEMP/kbagent-state"\n'
+        "finalize --not-persisted\n"
         'echo "::error::Could not push the sync state (new IDs, ciphertext, manifest) back to '
         "${BASE_BRANCH}. Most likely branch protection blocks this workflow: allow "
         f"github-actions[bot] to push to ${{BASE_BRANCH}}, or set the {PUSH_TOKEN_SECRET} "
@@ -627,6 +647,47 @@ def _commit_back_steps() -> str:
         "          name: kbagent-state\n"
         "          path: ${{ runner.temp }}/kbagent-state/\n"
         "          if-no-files-found: ignore\n"
+        f"{_receipt_steps()}"
+    )
+
+
+RECEIPT_SUMMARY_JQ = (
+    '"### Apply receipt \\(.receipt)\\n\\nStatus: **\\(.status)**, commit '
+    '\\(.source_sha[0:12]), PRs: \\(.included_prs | map("#\\(.)") | join(", ")), state '
+    'persisted: \\(.state_persisted)\\n", (.configs[] | "- `\\(.component_id)/\\(.config_id)` '
+    '\\(.change_type) version \\(.version // "?")" + (if .error != "" then " -- error" else "" '
+    "end))"
+)
+
+
+def _receipt_steps() -> str:
+    """The receipt this run wrote: job summary, then the ``kbagent-receipt`` artifact (W14).
+
+    Found as the newest receipt file changed after the push started (the
+    marker file of "Record the tree before the push"), so an older receipt is
+    never shown for a run whose push refused before writing one.
+    """
+    script = (
+        'marker="$RUNNER_TEMP/kbagent-dirty-before"\n'
+        'dir="$SYNC_DIR/.keboola/receipts"\n'
+        '[ -d "$dir" ] && [ -f "$marker" ] || exit 0\n'
+        'f=$(find "$dir" -maxdepth 1 -name "*.json" -newer "$marker" | sort | tail -n 1)\n'
+        '[ -n "$f" ] || exit 0\n'
+        'echo "path=$f" >> "$GITHUB_OUTPUT"\n'
+        f'jq -r \'{RECEIPT_SUMMARY_JQ}\' "$f" >> "$GITHUB_STEP_SUMMARY" || true\n'
+    )
+    return (
+        "      - name: Show the apply receipt\n"
+        "        id: receipt\n"
+        "        if: ${{ always() }}\n"
+        "        run: |\n"
+        f"{_indent(script, 10)}"
+        "      - name: Keep the apply receipt\n"
+        "        if: ${{ always() && steps.receipt.outputs.path != '' }}\n"
+        f"        uses: {_UPLOAD_ARTIFACT}\n"
+        "        with:\n"
+        "          name: kbagent-receipt\n"
+        "          path: ${{ steps.receipt.outputs.path }}\n"
     )
 
 
@@ -634,17 +695,13 @@ def _render_apply(params: CiTemplateParams) -> str:
     trigger = (
         f"  push:\n    branches:\n      - '{params.base_branch}'\n{_paths_block(params, '    ')}"
     )
+    # Every PR merged since the last applied receipt (a run that waited covers
+    # several merges): the change description names them all (W14).
     find_pr = (
-        '          short="${GITHUB_SHA::7}"\n'
-        '          pr=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" \\\n'
-        "            --jq '[.[] | select(.merged_at != null)][0] // empty')\n"
-        '          if [ -n "$pr" ]; then\n'
-        '            description=$(jq -r --arg short "$short" '
-        '\'"PR #\\(.number) \\($short) by \\(.user.login): \\(.title[0:200])"\' <<< "$pr")\n'
-        "          else\n"
-        '            subject=$(git log -1 --format=%s "$GITHUB_SHA" 2>/dev/null | cut -c1-200)\n'
-        '            description="Commit ${short} by ${GITHUB_ACTOR}: ${subject}"\n'
-        "          fi\n"
+        '          kbagent --json sync receipt prs --directory "$SYNC_DIR" > "$RUNNER_TEMP/prs.json"\n'
+        "          description=$(jq -r '.data.change_description' \"$RUNNER_TEMP/prs.json\")\n"
+        '          included=$(jq -r \'[.data.prs[].number | "--included-pr \\(.)"] | join(" ")\' '
+        '"$RUNNER_TEMP/prs.json")\n'
     )
     skipped = (
         'f="$RUNNER_TEMP/push.json"\n'
@@ -670,7 +727,7 @@ def _render_apply(params: CiTemplateParams) -> str:
             "# Keboola with `sync push` (never deletes), then commits back what the\n"
             f"# push rewrote. Deletions: {DELETIONS_FILENAME}.\n",
         )
-        + "      - name: Find the merged pull request\n"
+        + "      - name: Find the merged pull requests\n"
         "        id: pr\n"
         "        env:\n"
         "          GH_TOKEN: ${{ github.token }}\n"
@@ -680,6 +737,7 @@ def _render_apply(params: CiTemplateParams) -> str:
         '            echo "description<<KBAGENT_EOF"\n'
         '            echo "$description"\n'
         '            echo "KBAGENT_EOF"\n'
+        '            echo "included=$included"\n'
         '          } >> "$GITHUB_OUTPUT"\n'
         f"{_push_step(force=False)}"
         "      - name: List the deletions not applied\n"

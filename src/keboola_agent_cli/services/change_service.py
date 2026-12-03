@@ -263,8 +263,30 @@ class ChangeService(BaseService):
                     }
                 ],
             )
+        pr = result.get("pull_request") or {}
+        result["apply_record"] = None
+        if pr.get("state") == "MERGED":
+            self._apply_record(ctx, result)
         result["next_step"] = change_status.next_step(result)
         return result
+
+    def _apply_record(self, ctx: ChangeContext, result: dict[str, Any]) -> None:
+        """After the merge: the record Keboola keeps of the last apply (W14); a failure warns."""
+        projects = self._config_store.load().projects
+        matching = [p for p in projects.values() if tree_matches_project(ctx.tree, p)]
+        if len(matching) != 1:
+            return  # no (or no single) registered project of the tree: git receipt only
+        try:
+            result["apply_record"] = change_status.read_apply_record(
+                matching[0], self._client_factory, ctx.tree.manifest.project.id, ctx.sync_rel
+            )
+        except KeboolaApiError as exc:
+            result.setdefault("warnings", []).append(
+                {
+                    "code": change_status.APPLY_RECORD_UNAVAILABLE_CODE,
+                    "message": f"The record of the last apply could not be read: {exc.message}",
+                }
+            )
 
     # ---- finish ----------------------------------------------------------
 
@@ -304,14 +326,15 @@ class ChangeService(BaseService):
             plan = self._finish_plan(ctx, change, no_pr)
             plan["checks"] = checks
             if failed:
-                plan["refusals"].append(_checks_refusal(failed))
+                plan["refusals"].append(_checks_refusal(failed, checks))
             return plan
         if checks is not None:
             change_status.record_checks(repo, change.branch, checks)
         if failed:
             raise git_change.refused(
-                _checks_refusal(failed),
+                _checks_refusal(failed, checks),
                 errors=((checks or {}).get("validate") or {}).get("errors", [])[:20],
+                codes=((checks or {}).get("validate") or {}).get("codes", []),
             )
         with sync_dir_lock(ctx.tree.root, outside=REFUSE):
             files = git_change.changed_since(repo, change.base_commit, ctx.pathspecs)
@@ -880,10 +903,24 @@ def secret_paths(data: Any, prefix: str = "") -> list[str]:
     return sorted(found)
 
 
-def _checks_refusal(failed: int) -> str:
+# What to do about the W15 overlap findings, named in the refusal.
+_OVERLAP_HINTS = {
+    "OVERLAPS_OPEN_DRIFT": "a changed config is also in an open Drift PR "
+    "(OVERLAPS_OPEN_DRIFT): merge or resolve that Drift PR first, then pull it into the change",
+    "REMOTE_CHANGED_SINCE_BASE": "a changed config was changed in Keboola after this change "
+    "started (REMOTE_CHANGED_SINCE_BASE): merge its Drift PR, or 'sync pull' on the base "
+    "branch, then redo the edit",
+}
+
+
+def _checks_refusal(failed: int, checks: dict[str, Any] | None = None) -> str:
+    codes = ((checks or {}).get("validate") or {}).get("codes") or []
+    hints = [hint for code, hint in _OVERLAP_HINTS.items() if code in codes]
     return (
-        f"sync validate --changed found errors in {failed} config(s); fix them (run "
-        "'kbagent sync validate --changed' to see them), or pass --skip-checks."
+        f"sync validate --changed found errors in {failed} config(s); "
+        + ("; ".join(hints) + ". Also f" if hints else "f")
+        + "ix the files (run 'kbagent sync validate --changed' to see them), or pass "
+        "--skip-checks."
     )
 
 

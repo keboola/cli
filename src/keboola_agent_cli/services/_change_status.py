@@ -23,13 +23,14 @@ import json
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from ..constants import KEBOOLA_DIR_NAME
 from ..errors import KeboolaApiError
+from ..sync import apply_receipt as receipts
 from ..sync import git_change
 from ._drift_github import GitHub
 from ._drift_model import config_key
 
 CHECKS_KEY = "kbagentChangeChecks"
-RECEIPTS_DIR = ".keboola/receipts"
 # How many receipts `change detail` reads, newest first, to find the PR's one.
 RECEIPT_SCAN_LIMIT = 20
 # GitHub caps a PR body at 65536 characters. The body goes to `gh` as a file
@@ -151,47 +152,68 @@ def overlapping_drift_prs(repo: Path, configs: list[dict[str, Any]]) -> list[dic
     return found
 
 
-def _pr_numbers(receipt: dict[str, Any]) -> set[int]:
+def _included(receipt: dict[str, Any]) -> set[int]:
+    """``included_prs`` of a receipt or record (a list of PR numbers, W14)."""
     numbers: set[int] = set()
-    for item in receipt.get("prs") or receipt.get("pull_requests") or []:
-        value = item.get("number") if isinstance(item, dict) else item
-        try:
-            numbers.add(int(value))
-        except (TypeError, ValueError):
-            continue
+    for value in receipt.get("included_prs") or []:
+        if isinstance(value, int) and not isinstance(value, bool):
+            numbers.add(value)
     return numbers
 
 
 def find_receipt(repo: Path, sync_rel: str, base: str, number: int) -> dict[str, Any] | None:
-    """The newest apply receipt on ``origin/<base>`` (no fetch) that names PR *number*."""
-    folder = str(PurePosixPath(sync_rel or ".") / RECEIPTS_DIR).removeprefix("./")
+    """The newest apply receipt on ``origin/<base>`` (no fetch) whose ``included_prs`` has *number*.
+
+    Receipts are ``<sync dir>/.keboola/receipts/<UTC time>-<sha>.json``
+    (:mod:`..sync.apply_receipt`); only names in that format are read.
+    """
+    folder = str(PurePosixPath(sync_rel or ".") / KEBOOLA_DIR_NAME / receipts.RECEIPTS_DIR_NAME)
+    folder = folder.removeprefix("./")
     ref = f"origin/{base}"
     listed = git_change.run(repo, "ls-tree", "--name-only", f"{ref}:{folder}", check=False)
     if listed.returncode != 0:
         return None
-    names = sorted((n for n in listed.stdout.splitlines() if n.endswith(".json")), reverse=True)
+    names = sorted(
+        (n for n in listed.stdout.splitlines() if receipts.is_receipt_name(n)), reverse=True
+    )
     for name in names[:RECEIPT_SCAN_LIMIT]:
         shown = git_change.run(repo, "show", f"{ref}:{folder}/{name}", check=False)
         try:
             receipt = json.loads(shown.stdout) if shown.returncode == 0 else None
         except ValueError:
             receipt = None
-        if isinstance(receipt, dict) and number in _pr_numbers(receipt):
-            return _receipt_summary(f"{folder}/{name}", receipt)
+        if isinstance(receipt, dict) and number in _included(receipt):
+            return receipt_summary(f"{folder}/{name}", receipt)
     return None
 
 
-def _receipt_summary(path: str, receipt: dict[str, Any]) -> dict[str, Any]:
-    configs = receipt.get("configs")
-    errors = receipt.get("errors")
+def receipt_summary(path: str | None, receipt: dict[str, Any]) -> dict[str, Any]:
+    """The fields of a receipt (or the Keboola record of one) that say how the apply ended."""
+
+    def count(key: str) -> int:
+        value = receipt.get(key)
+        return len(value) if isinstance(value, list) else 0
+
     return {
         "path": path,
-        "source_commit": receipt.get("source_commit") or receipt.get("sha"),
+        "receipt": receipt.get("receipt"),
+        "source_sha": receipt.get("source_sha"),
+        "included_prs": sorted(_included(receipt)),
         "status": receipt.get("status"),
+        "unknown_outcome": bool(receipt.get("unknown_outcome")),
         "state_persisted": receipt.get("state_persisted"),
-        "configs": len(configs) if isinstance(configs, list) else 0,
-        "errors": len(errors) if isinstance(errors, list) else 0,
+        "configs": count("configs"),
+        "created": count("created"),
+        "errors": count("errors"),
+        "finished_at": receipt.get("finished_at"),
     }
+
+
+def apply_needs_recovery(summary: dict[str, Any] | None) -> bool:
+    """True for an apply the next push refuses to follow (``APPLY_RECOVERY_REQUIRED``)."""
+    if not summary:
+        return False
+    return summary.get("status") == receipts.STATUS_STARTED or bool(summary.get("unknown_outcome"))
 
 
 def github_status(
@@ -233,9 +255,20 @@ def next_step(result: dict[str, Any]) -> str:
         return "Run 'kbagent change finish' to check, commit, push and open the pull request."
     state = pr.get("state")
     if state == "MERGED":
-        receipt = result.get("receipt")
-        if receipt and receipt.get("errors"):
-            return "The apply reported errors: read the receipt and the apply run, then fix in a new change."
+        receipt = result.get("receipt") or result.get("apply_record")
+        if apply_needs_recovery(result.get("apply_record")) or apply_needs_recovery(receipt):
+            return (
+                "The last apply did not finish cleanly (status started or an unknown outcome): "
+                "the next apply refuses (APPLY_RECOVERY_REQUIRED) until 'kbagent sync recover' "
+                "runs. Tell the repository's maintainers."
+            )
+        if receipt and receipt.get("status") in (receipts.STATUS_PARTIAL, receipts.STATUS_FAILED):
+            return (
+                f"The apply ended '{receipt['status']}': read the receipt and the apply run; the "
+                "next apply retries what was not applied."
+            )
+        if receipt and receipt.get("state_persisted") is False:
+            return "The apply's state commit did not reach git: the next apply recovers it first."
         return f"Merged. Return to the base branch: git checkout {base} && git pull"
     if state == "CLOSED":
         return "The pull request was closed without a merge. Delete the change ('kbagent change delete') or reopen it."
@@ -246,3 +279,27 @@ def next_step(result: dict[str, Any]) -> str:
     if pr.get("checks") == "pending":
         return "Wait for the pull request checks, then for a review."
     return "Wait for a review and the merge; the apply workflow then pushes to Keboola."
+
+
+APPLY_RECORD_UNAVAILABLE_CODE = "APPLY_RECORD_UNAVAILABLE"
+
+
+def read_apply_record(
+    project: Any, client_factory: Any, project_id: int, directory: str
+) -> dict[str, Any] | None:
+    """The summary of the record Keboola keeps of the last apply of *directory* (W14), or None.
+
+    Branch metadata ``KBC.kbagent.applyReceipt[.<hash>]`` on the default
+    branch, for this sync directory and project only.
+
+    Raises:
+        KeboolaApiError: the metadata could not be read.
+    """
+    from ._sync_apply_record import read_record
+
+    client = client_factory(project.stack_url, project.token)
+    try:
+        record = read_record(client, directory or ".", project_id)
+    finally:
+        client.close()
+    return receipt_summary(None, record) if record else None

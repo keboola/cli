@@ -121,6 +121,8 @@ def run_change_checks(
             "offline": alias is None,
             "summary": validate_summary(validated),
             "errors": [_compact(e) for e in blocking[:MAX_ERRORS_KEPT]],
+            # OVERLAPS_OPEN_DRIFT / REMOTE_CHANGED_SINCE_BASE (W15) are named in the refusal.
+            "codes": sorted({str(e.get("code")) for e in blocking if e.get("code")}),
             # Plaintext `#` values: change finish encrypts them before it commits.
             "will_encrypt": sorted({str(e.get("path")) for e in errors if e not in blocking}),
         },

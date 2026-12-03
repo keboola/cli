@@ -253,6 +253,7 @@ class SyncDoctorService(BaseService):
         try:
             if self._check_token_project(report, client, manifest, alias or "", project.stack_url):
                 self._check_marker(report, client, root, alias or "")
+                _check_last_apply(report, client, manifest, root, alias or "")
             else:
                 report.add(
                     "project_marker", SKIP, "The project was not verified: the marker was not read."
@@ -413,6 +414,44 @@ class SyncDoctorService(BaseService):
         else:
             report.add("workflows", PASS, f"All {len(WORKFLOWS)} workflows match 'sync ci-init'.")
         _check_pinned(report, pinned, directory)
+
+
+def _check_last_apply(
+    report: DoctorReport, client: Any, manifest: Manifest, root: Path, alias: str
+) -> None:
+    """The record Keboola keeps of this tree's last apply (W14): will the next apply run?"""
+    from . import _sync_apply_record as record_ops
+
+    try:
+        record = record_ops.read_record(
+            client, record_ops.sync_directory(root), manifest.project.id
+        )
+    except KeboolaApiError as exc:
+        report.add("last_apply", WARN, f"Cannot read the record of the last apply: {exc.message}")
+        return
+    if record is None:
+        report.add("last_apply", PASS, "No apply of this tree is recorded yet.")
+        return
+    need = record_ops.recovery_need(record, manifest, None)
+    status = record.get("status")
+    if need is not None:
+        fix = record_ops.RECOVER_COMMAND.replace("ALIAS", alias or "ALIAS").replace(
+            "DIR", str(root)
+        )
+        report.add(
+            "last_apply",
+            FAIL,
+            f"The next apply will refuse (APPLY_RECOVERY_REQUIRED): {need.reason}.",
+            f"{fix}  (on the base branch, up to date; then merge what it writes)",
+        )
+    elif status in ("partial", "failed"):
+        report.add(
+            "last_apply",
+            WARN,
+            f"The last apply ended '{status}': the next apply retries what was not applied.",
+        )
+    else:
+        report.add("last_apply", PASS, f"The last apply ended '{status}'.")
 
 
 def _supported(pin: str) -> bool:

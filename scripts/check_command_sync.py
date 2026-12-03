@@ -104,22 +104,27 @@ def hidden_leaf_keys() -> set[str]:
     click_app = typer.main.get_command(app)
     found: set[str] = set()
 
-    def walk(group: click.Group, ctx: click.Context, prefix: CommandPath) -> None:
+    def walk(group: click.Group, ctx: click.Context, prefix: CommandPath, hidden: bool) -> None:
         for name in group.list_commands(ctx):
             cmd = group.get_command(ctx, name)
             if cmd is None:
                 continue
             path = (*prefix, name)
+            is_hidden = hidden or getattr(cmd, "hidden", False)
             if _is_group(cmd):
-                if not getattr(cmd, "hidden", False):
+                # A hidden top-level group is an alias (`sl`); a hidden nested
+                # group (`sync receipt`) holds CI-only commands.
+                if not (getattr(cmd, "hidden", False) and not prefix):
+                    if is_hidden:
+                        found.add(".".join(path))  # its permission callback key
                     with click.Context(cmd, parent=ctx) as sub_ctx:
-                        walk(cmd, sub_ctx, path)
-            elif getattr(cmd, "hidden", False):
+                        walk(cmd, sub_ctx, path, is_hidden)
+            elif is_hidden:
                 found.add(".".join(path))
 
     assert _is_group(click_app)
     with click.Context(click_app) as ctx:
-        walk(click_app, ctx, ())
+        walk(click_app, ctx, (), False)
     return found
 
 

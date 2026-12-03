@@ -891,3 +891,49 @@ class TestEveryWorkflow:
         check = _checks(_service(store, FakeGh()).run(repo))["workflows"]
         assert check["status"] == "fail"
         assert template.filename in check["message"]
+
+
+class TestLastApply:
+    """The record Keboola keeps of the last apply (W14, #1079)."""
+
+    @staticmethod
+    def _record(status: str, **extra: Any) -> list[dict[str, Any]]:
+        value = {"directory": ".", "project_id": PROJECT_ID, "status": status, "created": []}
+        value.update(extra)
+        return [{"key": "KBC.kbagent.applyReceipt", "value": json.dumps(value)}]
+
+    def _check(self, repo: Path, store: ConfigStore, entries: list[dict[str, Any]]) -> Any:
+        client = _client()
+        client.list_branch_metadata.return_value = entries
+        return _checks(_service(store, FakeGh(), client).run(repo, alias="demo"))["last_apply"]
+
+    def test_no_record_passes(self, repo: Path, store: ConfigStore) -> None:
+        assert self._check(repo, store, [])["status"] == "pass"
+
+    def test_started_apply_fails_with_the_recover_command(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        check = self._check(repo, store, self._record("started"))
+        assert check["status"] == "fail"
+        assert "APPLY_RECOVERY_REQUIRED" in check["message"]
+        assert "kbagent sync recover --project demo" in check["fix"]
+
+    def test_unknown_outcome_fails(self, repo: Path, store: ConfigStore) -> None:
+        check = self._check(repo, store, self._record("failed", unknown_outcome=True))
+        assert check["status"] == "fail"
+
+    def test_created_config_the_tree_does_not_know_fails(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        entries = self._record(
+            "ok", created=[{"component_id": "keboola.ex-http", "config_id": "999"}]
+        )
+        assert self._check(repo, store, entries)["status"] == "fail"
+
+    def test_partial_warns_ok_passes(self, repo: Path, store: ConfigStore) -> None:
+        assert self._check(repo, store, self._record("partial"))["status"] == "warn"
+        assert self._check(repo, store, self._record("ok"))["status"] == "pass"
+
+    def test_record_of_another_project_is_ignored(self, repo: Path, store: ConfigStore) -> None:
+        entries = self._record("started", project_id=999)
+        assert self._check(repo, store, entries)["status"] == "pass"

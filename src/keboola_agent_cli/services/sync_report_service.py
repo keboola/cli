@@ -60,8 +60,11 @@ ROOT_FOLDER = "(root)"
 # hundreds of failed jobs of different configurations must not turn one report
 # into hundreds of API calls; past the budget a job gets a pr_reason instead.
 VERSION_CALL_BUDGET = 50
+# `PR #N <sha> by <login>: <title>`, or for an apply of several merged PRs (W14)
+# `PRs #41, #42 <sha> by alice, bob: <title>; <title>`.
 _PR_IN_DESCRIPTION = re.compile(
-    r"\bPR #(?P<number>\d+)(?:\s+(?P<sha>[0-9a-f]{7,40}))?(?:\s+by\s+(?P<login>[^\s:]+))?"
+    r"\bPRs? #(?P<number>\d+)(?P<more>(?:,\s*#\d+)*)(?:\s+(?P<sha>[0-9a-f]{7,40}))?"
+    r"(?:\s+by\s+(?P<login>[^\s:,]+(?:,\s*[^\s:,]+)*))?"
 )
 
 
@@ -466,6 +469,9 @@ class _VersionLookup:
         match = _PR_IN_DESCRIPTION.search(description)
         if match:
             entry["pr"] = int(match.group("number"))
+            more = [int(n) for n in re.findall(r"#(\d+)", match.group("more") or "")]
+            if more:
+                entry["prs"] = [entry["pr"], *more]
             entry["pr_commit"] = match.group("sha")
             entry["pr_author"] = match.group("login")
         else:

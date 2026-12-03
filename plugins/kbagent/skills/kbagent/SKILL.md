@@ -300,11 +300,14 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Find changes made in Keboola outside git and group them into Drift PRs | `kbagent sync drift --project PROJECT` |
 | Write the base branch version of configs over production (rejects drift) | `kbagent sync reconcile --project PROJECT` |
 | Combine Drift PRs into the first one and close the others | `kbagent sync drift-merge --pr PR` |
+| Let the next apply adopt what an unfinished apply created (APPLY_RECOVERY_REQUIRED) | `kbagent sync recover --project PROJECT` |
 | Check that a code-first repository is ready: GitHub settings, workflows, project | `kbagent sync doctor --project PROJECT` |
 | Label a pull request from its plan: kbagent-change, risk:*, area:* | `kbagent sync pr-labels --pr PR --project PROJECT` |
 | Create or update the pinned 'kbagent weekly digest' issue from a report | `kbagent sync digest-publish --file FILE` |
 | Run a pull request's changed transformations in a Keboola dev branch | `kbagent sync preview --pr PR --project PROJECT` |
 | Delete the preview dev branch kbagent-pr-<N> of a closed pull request | `kbagent sync preview-delete --pr PR --project PROJECT` |
+| List the pull requests the next apply includes, and its change description | `kbagent sync receipt prs` |
+| Record on a receipt whether its state reached git (state_persisted) | `kbagent sync receipt finalize` |
 | Write the GitHub CODEOWNERS block of this sync tree from its OWNERS.yml | `kbagent sync owners generate-codeowners` |
 | Create a change: a git branch from the base branch, checked out | `kbagent change create <TITLE> --project PROJECT` |
 | Show the open change: its files, last checks, pull request, Drift PRs and next step | `kbagent change detail` |

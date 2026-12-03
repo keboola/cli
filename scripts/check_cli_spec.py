@@ -141,6 +141,9 @@ COMMAND_ALIASES: dict[str, str] = {}
 CI_ONLY_COMMANDS: dict[str, str] = {
     "sync reconcile": "run by the kbagent-drift-reject.yml workflow after an approval",
     "sync drift-merge": "folds Drift PRs; a maintenance step of the drift workflow",
+    "sync receipt prs": "lists the PRs an apply includes; a step of the apply workflow",
+    "sync receipt finalize": "records the commit-back; a step of the apply workflow",
+    "sync recover": "the recovery step after APPLY_RECOVERY_REQUIRED, run by the apply workflow",
 }
 
 # V9: REST routes that change only the fields in the request (#791 comment),

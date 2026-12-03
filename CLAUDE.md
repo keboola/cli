@@ -1359,7 +1359,12 @@ kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME]
 #   environment, plan comment on or off), kbagent_version (WARN, never FAIL, below
 #   CODE_FIRST_MIN_VERSION -- a guessed 1.5.0 the release PR sets; a pre-release of it counts), project (token project == manifest project), project_marker (branch
 #   metadata KBC.kbagent.codeFirst names this repo + sync dir; missing = WARN), preview (KBC_TOKEN_PREVIEW
-#   only in the kbagent-preview Environment, which has required reviewers, when KBAGENT_PREVIEW=1). Without gh / a project the
+#   only in the kbagent-preview Environment, which has required reviewers, when KBAGENT_PREVIEW=1),
+#   last_apply (the KBC.kbagent.applyReceipt record of this sync dir: recovery_need -> FAIL naming
+#   sync recover; partial/failed -> WARN). change detail reads the receipt (included_prs) on
+#   origin/<base> and, after the merge, that record (apply_record); change finish names
+#   OVERLAPS_OPEN_DRIFT / REMOTE_CHANGED_SINCE_BASE in its refusal. sync receipt prs|finalize and
+#   sync recover are hidden CI-only commands (CI_ONLY_COMMANDS). Without gh / a project the
 #   checks are SKIP. Exit 1 when a check fails (finish_items). `sync ci-init --verify` runs it after
 #   writing (result key `verify`). services/sync_doctor_service.py. Version gate in gotchas.md.
 # sync ci-init (#1065, code-first): writes the workflows below into the git repo holding the sync dir.
@@ -1409,7 +1414,7 @@ kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME]
 #   (details.files, nothing written) unless --force; no git repo, or .github / .github/workflows / a
 #   target that is a symlink = CONFIG_ERROR exit 5. Version gate in gotchas.md.
 kbagent sync diff [--project ALIAS] [--all-projects] [--directory DIR] [--branch ID]
-kbagent sync push [--project ALIAS] [--all-projects] [--dry-run] [--force] [--allow-plaintext-on-encrypt-failure] [--branch ID] [--no-name-drift-warnings] [--change-description TEXT | --change-description-file PATH] [--activate-schedules]
+kbagent sync push [--project ALIAS] [--all-projects] [--dry-run] [--force] [--allow-plaintext-on-encrypt-failure] [--branch ID] [--no-name-drift-warnings] [--change-description TEXT | --change-description-file PATH] [--activate-schedules] [--included-pr N ...]
 # sync push --change-description / --activate-schedules (#1065, code-first mode): --change-description
 #   (or -file, - = stdin) is the Storage changeDescription of every config/row create and update of that
 #   push (services/_sync_change_note.py, a ContextVar scoped to SyncService.push; cut to 65535 bytes,
@@ -1691,6 +1696,40 @@ kbagent change finish [--directory DIR] [--draft] [--no-pr] [--project ALIAS] [-
 #   --offline). Not for project/
 #   auth/org/permissions/agent/dev-portal commands, not for serve. Version gate in gotchas.md.
 kbagent change delete [--directory DIR] [--dry-run] [--yes]
+kbagent sync receipt prs [--directory DIR]
+kbagent sync receipt finalize [--directory DIR] [--persisted | --not-persisted] [--receipt NAME] [--dry-run]
+kbagent sync recover [--project ALIAS] [--directory DIR] [--dry-run]
+# Apply receipts and recovery (#1065 W14; services/_sync_apply_receipt.py, sync_receipt_service.py,
+#   sync/apply_receipt.py; filesystem-local, no serve route). A production `sync push` in a
+#   code-first tree (gitops: true; not --dry-run, not a dev branch) first reads the apply record
+#   (branch metadata KBC.kbagent.applyReceipt on the default branch). When the last apply did not
+#   finish (status started: killed) or created configs/rows the tree does not track by id or by a
+#   pending_creates record, it refuses with APPLY_RECOVERY_REQUIRED (exit 1, details.missing) before
+#   any write. With --change-description it also writes .keboola/receipts/<UTC>-<sha>.json and the
+#   record: `started` before the first write, then ok/partial/failed (also on an exception or
+#   Ctrl-C) with configs (change type, version, schedule, error), created, included_prs
+#   (--included-pr) and state_persisted. `sync receipt prs` = the PRs merged (first-parent merge and
+#   squash subjects) since the newest ok receipt's source_sha (else HEAD only; RECEIPT_RANGE_UNKNOWN
+#   when that commit is missing) and the change description: `PR #N <sha> by <login>: <title>`,
+#   `PRs #41, #42 <sha> by a, b: <t1>; <t2>`, or `Commit <sha> by <author>: <subject>`. `receipt
+#   finalize` sets state_persisted on a local receipt (read-class like ci-init). `sync recover`
+#   (write) writes pending_creates for each listed create the tree lacks (killed run or unknown
+#   outcome: matched by name among objects created since it started minus
+#   APPLY_RECOVER_CLOCK_MARGIN_SECONDS; two matches or no creation time = error; data apps = manual)
+#   and sets the record to `recovered`; push then adopts each id (#926). One record per sync
+#   directory (key suffix = hash of the directory), with project_id, cut to APPLY_RECORD_MAX_CHARS.
+#   Creates gone from Keboola need no recovery. Reconcile pushes skip the guard (guard_apply=False).
+#   sync drift trusts only the version ranges receipts record (description rule only without
+#   receipts); a 412 in code-first push says the config changed in Keboola after review.
+#   Version gate in gotchas.md.
+# Overlap blocking (#1065 W15, services/_sync_overlap.py, code-first trees only): sync plan and
+#   sync validate (online) add errors OVERLAPS_OPEN_DRIFT (a touched config is in an open Drift PR
+#   of this project + sync dir, all pages via gh api --paginate; the PR of GITHUB_REF / the event
+#   file is skipped by number, cross-repository PRs ignored; gh missing = skipped_checks note,
+#   but an error when GITHUB_ACTIONS=true) and REMOTE_CHANGED_SINCE_BASE (a touched config is a
+#   conflict / remote change / deleted in Keboola / has a row added there); --offline notes both. sync drift dismisses the approvals
+#   of a Drift PR whose versions it changed (gh api; failure = DRIFT_APPROVAL_NOT_DISMISSED warning)
+#   and says so in a comment.
 kbagent sync owners generate-codeowners [--directory DIR] [--dry-run] [--check]
 kbagent sync pr-labels --pr N [--file FILE | --project ALIAS] [--directory DIR] [--dry-run]
 kbagent sync digest-publish --file FILE [--directory DIR] [--allow-public] [--dry-run]

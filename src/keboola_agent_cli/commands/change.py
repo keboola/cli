@@ -377,7 +377,15 @@ def _print_status(formatter: Any, result: dict[str, Any]) -> None:
     receipt = result.get("receipt")
     if receipt:
         console.print(
-            f"  Apply receipt {escape(receipt['path'])}: {receipt['configs']} config(s), "
-            f"{receipt['errors']} error(s), state persisted: {receipt.get('state_persisted')}"
+            f"  Apply receipt {escape(str(receipt['path']))}: {escape(str(receipt['status']))}, "
+            f"{receipt['configs']} config(s), {receipt['errors']} error(s), state persisted: "
+            f"{receipt.get('state_persisted')}"
+        )
+    record = result.get("apply_record")
+    if record:
+        console.print(
+            f"  Last apply in Keboola: {escape(str(record['status']))}"
+            f"{' (unknown outcome)' if record.get('unknown_outcome') else ''}, "
+            f"PRs {escape(', '.join(f'#{n}' for n in record['included_prs']) or '-')}"
         )
     console.print(f"  Next: {escape(result.get('next_step', ''))}")

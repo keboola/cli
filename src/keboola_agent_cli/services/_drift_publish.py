@@ -361,12 +361,70 @@ def publish_one(ctx: PublishContext, plan: PublishPlan, outcome: PublishOutcome)
         item["replaces"] = plan.replaces.number
     if plan.rebuild == REBUILD_FORCE:
         item["action"] = "rebuilt"
+    if cascade.pr is not None and plan.replaces is None and committed:
+        changed = bool(new_changes) or (
+            plan.previous is None or plan.previous.base_versions != block.base_versions
+        )
+        if changed:
+            item["approvals_dismissed"] = _dismiss_approvals(ctx, cascade.pr.number, outcome)
     item["committed"] = committed
     item.update(written=applied.written, removed=applied.removed, skipped=applied.skipped)
     outcome.prs.append(item)
 
 
 EMPTY_COMMENT = "Nothing left to apply: main already matches production for these configs."
+DISMISS_MESSAGE = (
+    "kbagent sync drift changed what this Drift PR holds (new production versions); "
+    "the approval does not cover them. Review it again."
+)
+
+
+def _dismiss_approvals(ctx: PublishContext, number: int, outcome: PublishOutcome) -> int:
+    """Dismiss the approvals of a Drift PR whose content changed, and say so in a comment (W15).
+
+    An approval was given for the versions the PR held then; merging after a
+    rebuild would accept versions nobody reviewed. A failure is the warning
+    ``DRIFT_APPROVAL_NOT_DISMISSED``: the comment still tells the reviewers.
+    """
+    try:
+        ids = ctx.gh.approvals(number)
+    except KeboolaApiError as exc:
+        outcome.warnings.append(_not_dismissed(number, exc))
+        return 0
+    if not ids:
+        return 0
+    dismissed = 0
+    for review_id in ids:
+        try:
+            ctx.gh.dismiss_review(number, review_id, DISMISS_MESSAGE)
+            dismissed += 1
+        except KeboolaApiError as exc:
+            outcome.warnings.append(_not_dismissed(number, exc))
+            break
+    done = (
+        f"{dismissed} approval(s) dismissed"
+        if dismissed
+        else "the approvals could not be dismissed"
+    )
+    comment = ctx.scratch / f"dismissed-{number}.md"
+    comment.write_text(
+        f"**kbagent sync drift updated this Drift PR**: its configs now hold newer "
+        f"production versions. {done}; review the changes again before merging.\n",
+        encoding="utf-8",
+    )
+    try:
+        ctx.gh.comment_pr(number, comment)
+    except KeboolaApiError as exc:
+        outcome.warnings.append(_not_dismissed(number, exc))
+    return dismissed
+
+
+def _not_dismissed(number: int, exc: KeboolaApiError) -> dict[str, str]:
+    return {
+        "code": "DRIFT_APPROVAL_NOT_DISMISSED",
+        "message": f"Drift PR #{number} changed, but its approvals were not dismissed "
+        f"({exc.message}). Dismiss them by hand, or allow the token to dismiss reviews.",
+    }
 
 
 def _retire(ctx: PublishContext, old: OpenDriftPr, comment: str, outcome: PublishOutcome) -> bool:

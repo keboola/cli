@@ -68,6 +68,7 @@ from ._drift_scan import (
     pick_versions,
 )
 from ._drift_tree import copy_tree, remote_versions
+from ._sync_apply_record import applied_versions
 from .base import BaseService, ClientFactory
 
 __all__ = ["DriftOptions", "GuardedClient", "ReconcileOptions", "ReconcilePlan", "SyncDriftService"]
@@ -335,6 +336,7 @@ class SyncDriftService(BaseService):
         tree = root / branch_tree_path(manifest, None)
         gh = git.repo.gh if git.repo else None
         reading = DriftReading()
+        applied = applied_versions(client, root)
         trash: dict[str, list[dict[str, Any]]] = {}
         for key, info in drifted.items():
             ref = split_key(key)
@@ -362,7 +364,7 @@ class SyncDriftService(BaseService):
             since = None
             if block is None and gh is not None and path:
                 since = parse_time(gh.last_commit_time(tree / path))
-            pick = pick_versions(history, recorded, since)
+            pick = pick_versions(history, recorded, since, applied, key)
             reading.versions[key] = pick.newest
             if pick.git_only:
                 reading.git_only.append(key)

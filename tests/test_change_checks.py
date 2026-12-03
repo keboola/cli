@@ -290,42 +290,58 @@ class TestDetail:
         assert "Next:" in result.output
 
 
+def _receipt(included: list[int], status: str = "ok", **extra: object) -> str:
+    """A receipt in the shape `sync push --change-description` writes (W14)."""
+    data = {
+        "version": 1,
+        "receipt": "x",
+        "project_id": 123,
+        "directory": ".",
+        "source_sha": "abcdef0",
+        "included_prs": included,
+        "status": status,
+        "state_persisted": True,
+        "configs": [{}],
+        "created": [],
+        "errors": [],
+    }
+    data.update(extra)
+    return json.dumps(data)
+
+
 class TestReceipt:
     def test_receipt_on_origin_base_names_the_pr(self, tmp_path: Path) -> None:
         repo = make_repo(tmp_path)
         receipts = repo / ".keboola" / "receipts"
         receipts.mkdir()
-        (receipts / "20261201T100000Z-aaa.json").write_text(
-            json.dumps({"prs": [41], "state_persisted": True, "configs": [{}], "errors": []})
-        )
-        (receipts / "20261202T100000Z-bbb.json").write_text(
-            json.dumps(
-                {
-                    "prs": [{"number": 42}],
-                    "state_persisted": False,
-                    "configs": [{}, {}],
-                    "errors": [{"code": "X"}],
-                    "source_commit": "bbb",
-                }
+        (receipts / "20261201T100000Z-aaaaaaa.json").write_text(_receipt([41]))
+        (receipts / "20261202T100000Z-bbbbbbb.json").write_text(
+            _receipt(
+                [40, 42],
+                "partial",
+                state_persisted=False,
+                configs=[{}, {}],
+                errors=[{"error_code": "X"}],
+                unknown_outcome=True,
             )
         )
-        (receipts / "20261203T100000Z-ccc.json").write_text("not json")
+        (receipts / "20261203T100000Z-ccccccc.json").write_text("not json")
+        # A name outside the receipt format is never read.
+        (receipts / "evil.json").write_text(_receipt([42], "ok"))
         git(repo, "add", "-A")
         git(repo, "commit", "-q", "-m", "receipts")
         git(repo, "push", "-q", "origin", "main")
         git(repo, "fetch", "-q", "origin")
         found = find_receipt(repo, "", "main", 42)
-        assert found == {
-            "path": ".keboola/receipts/20261202T100000Z-bbb.json",
-            "source_commit": "bbb",
-            "status": None,
-            "state_persisted": False,
-            "configs": 2,
-            "errors": 1,
-        }
+        assert found is not None
+        assert found["path"] == ".keboola/receipts/20261202T100000Z-bbbbbbb.json"
+        assert found["status"] == "partial"
+        assert found["included_prs"] == [40, 42]
+        assert found["unknown_outcome"] is True
+        assert found["state_persisted"] is False
+        assert (found["configs"], found["errors"]) == (2, 1)
         older = find_receipt(repo, "", "main", 41)
-        assert older is not None
-        assert older["configs"] == 1
+        assert older is not None and older["status"] == "ok"
         assert find_receipt(repo, "", "main", 99) is None
 
     def test_no_receipts_folder(self, tmp_path: Path) -> None:
@@ -333,6 +349,54 @@ class TestReceipt:
         git(repo, "push", "-q", "origin", "main")
         git(repo, "fetch", "-q", "origin")
         assert find_receipt(repo, "kbc", "main", 1) is None
+
+    def test_merged_change_reads_the_keboola_record(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        from code_first_repo import register_project
+
+        repo = make_repo(tmp_path)
+        start_change(repo)
+        store = register_project(tmp_path / "cfg")
+        client = MagicMock()
+        client.list_branch_metadata.return_value = [
+            {"key": "KBC.kbagent.applyReceipt", "value": _receipt([7], "started")}
+        ]
+        merged = [{"number": 7, "url": "u", "state": "MERGED", "statusCheckRollup": []}]
+        monkeypatch.setattr(change_module, "_gh_available", lambda: True)
+        monkeypatch.setattr(change_module, "_run_gh", lambda _repo, *a: json.dumps(merged))
+        monkeypatch.setattr(status_module, "GitHub", _FakeGitHub)
+        service = ChangeService(store, client_factory=lambda url, token: client)
+        result = service.detail(repo)
+        assert result["apply_record"]["status"] == "started"
+        assert result["apply_record"]["included_prs"] == [7]
+        assert "APPLY_RECOVERY_REQUIRED" in result["next_step"]
+
+    def test_record_of_another_directory_is_not_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        from code_first_repo import register_project
+
+        repo = make_repo(tmp_path)
+        start_change(repo)
+        client = MagicMock()
+        other = json.loads(_receipt([7], "started"))
+        other["directory"] = "elsewhere"
+        client.list_branch_metadata.return_value = [
+            {"key": "KBC.kbagent.applyReceipt", "value": json.dumps(other)}
+        ]
+        merged = [{"number": 7, "url": "u", "state": "MERGED", "statusCheckRollup": []}]
+        monkeypatch.setattr(change_module, "_gh_available", lambda: True)
+        monkeypatch.setattr(change_module, "_run_gh", lambda _repo, *a: json.dumps(merged))
+        monkeypatch.setattr(status_module, "GitHub", _FakeGitHub)
+        service = ChangeService(
+            register_project(tmp_path / "cfg"), client_factory=lambda url, token: client
+        )
+        assert service.detail(repo)["apply_record"] is None
 
 
 class TestHelpers:
@@ -356,8 +420,12 @@ class TestHelpers:
         assert "change finish" in next_step({**base, "pull_request": None})
         merged = {**base, "pull_request": {"state": "MERGED"}, "receipt": None}
         assert "git checkout main" in next_step(merged)
-        failed_apply = {**merged, "receipt": {"errors": 2}}
-        assert "apply reported errors" in next_step(failed_apply)
+        partial = {**merged, "receipt": {"status": "partial", "errors": 2}}
+        assert "ended 'partial'" in next_step(partial)
+        unknown = {**merged, "apply_record": {"status": "ok", "unknown_outcome": True}}
+        assert "APPLY_RECOVERY_REQUIRED" in next_step(unknown)
+        lost = {**merged, "receipt": {"status": "ok", "state_persisted": False}}
+        assert "did not reach git" in next_step(lost)
         assert "closed" in next_step({**base, "pull_request": {"state": "CLOSED"}})
         pending = {**base, "pull_request": {"state": "OPEN", "checks": "pending"}}
         assert "Wait for the pull request checks" in next_step(pending)
@@ -492,3 +560,35 @@ class TestSecretMasking:
         assert values == {"hunter2-long", "abcd-1", "raw-token-9"}
         text = "x hunter2-long y raw-token-9 visible-name"
         assert mask_secret_values(text, values) == "x *** y *** visible-name"
+
+
+class TestOverlapFindingsAreNamed:
+    @pytest.mark.parametrize(
+        ("code", "hint"),
+        [
+            ("OVERLAPS_OPEN_DRIFT", "open Drift PR"),
+            ("REMOTE_CHANGED_SINCE_BASE", "changed in Keboola after this change started"),
+        ],
+    )
+    def test_finish_names_the_overlap(
+        self, repo: Path, tmp_path: Path, code: str, hint: str
+    ) -> None:
+        from unittest.mock import MagicMock, patch
+
+        checker = MagicMock()
+        checker.validate.return_value = {
+            "errors": [{"code": code, "path": "other/keboola.flow/my-flow", "message": "m"}],
+            "warnings": [],
+            "skipped_checks": [],
+            "summary": {"configs": 1, "failed": 1, "warnings": 0, "errors": 1},
+        }
+        _edit_flow(repo, "My flow", "Renamed")
+        base = git(repo, "rev-parse", "HEAD")
+        with patch("keboola_agent_cli.cli.SyncCheckService", return_value=checker):
+            result = _run(tmp_path, "change", "finish", "--no-pr")
+        assert result.exit_code == 1, result.output
+        error = json.loads(result.stdout)["error"]
+        assert error["code"] == "CHANGE_REFUSED"
+        assert code in error["message"] and hint in error["message"]
+        assert error["details"]["codes"] == [code]
+        assert git(repo, "rev-parse", "HEAD") == base

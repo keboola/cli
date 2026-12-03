@@ -1490,7 +1490,7 @@ Sync project configurations with local filesystem
       [--dry-run] [--force] [--allow-plaintext-on-encrypt-failure]
       [--branch N] [--no-name-drift-warnings]
       [--change-description DESCRIPTION] [--change-description-file PATH]
-      [--activate-schedules]
+      [--activate-schedules] [--included-pr N ...]
     Push local configuration changes to a Keboola project.
 
   kbagent sync report [--directory PATH] [--project PROJECT] [--days N]
