@@ -226,9 +226,23 @@ ENV_VARS: tuple[EnvVar, ...] = (
         added_in="0.80.0",
     ),
     EnvVar(
-        "GITHUB_HEAD_REF",
-        "Set by GitHub Actions on a pull request: 'sync plan' / 'sync validate' do not "
-        "compare that pull request with itself in the open Drift PR check.",
+        "GITHUB_ACTIONS",
+        "'true' in GitHub Actions: an open Drift PR check of 'sync plan' / 'sync validate' "
+        "that cannot run (gh or the API failed) fails instead of becoming a skipped_checks note.",
+        secret=False,
+        added_in="vNEXT",
+    ),
+    EnvVar(
+        "GITHUB_REF",
+        "Set by GitHub Actions; 'refs/pull/<N>/merge' names the pull request that "
+        "'sync plan' / 'sync validate' never compare with itself.",
+        secret=False,
+        added_in="vNEXT",
+    ),
+    EnvVar(
+        "GITHUB_EVENT_PATH",
+        "Set by GitHub Actions: the event file whose pull_request.number is read when "
+        "GITHUB_REF names no pull request.",
         secret=False,
         added_in="vNEXT",
     ),

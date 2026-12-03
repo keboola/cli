@@ -19,17 +19,19 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from ..config_store import ConfigStore
-from ..constants import CONFIG_FILENAME
-from ..errors import ConfigError
+from ..constants import APPLY_RECOVER_CLOCK_MARGIN_SECONDS, CONFIG_FILENAME
+from ..errors import ConfigError, ErrorCode
 from ..sync.branch_scope import branch_tree_path, find_branch_entry, is_production
 from ..sync.dir_lock import REFUSE, sync_dir_lock
 from ..sync.manifest import Manifest, load_manifest, save_manifest
 from . import _sync_apply_receipt as apply_ops
+from . import _sync_apply_record as record_ops
+from ._data_app_bodies import DATA_APP_COMPONENT_ID
 from ._drift_github import GitHub
 from ._drift_model import parse_time
 from ._sync_models import PENDING_CREATES_KEY
@@ -43,6 +45,16 @@ ADOPT = "adopt"  # a pending_creates record is written: the next push tracks it
 TRACKED = "already_tracked"
 NOT_CREATED = "not_created"  # killed run: no config of that name was created
 AMBIGUOUS = "ambiguous"  # several candidates: nothing written for it (an error)
+# A data app: the Data Science API chooses its id, so a push cannot adopt one
+# by a pending id and would create a second app. Fixed by hand (an error).
+MANUAL = "manual"
+BLOCKING = (AMBIGUOUS, MANUAL)
+DATA_APP_MANUAL = (
+    "A data app: its id is chosen by the Data Science API, so the next push cannot adopt it "
+    "and would create a second app. Nothing written for it. Run `kbagent sync pull` on the "
+    "base branch (it tracks the existing app in its own folder), move this folder's changes "
+    "there and delete this folder, then run `sync recover` again."
+)
 MISSING_FOLDER = "missing_folder"  # created, but its folder is gone from the tree
 PULL_REQUIRED = "pull_required"  # a row of a config that is itself recovered
 
@@ -96,18 +108,28 @@ class SyncReceiptService(BaseService):
                 "(and `branch reset`), then run it again."
             )
         project = self.resolve_projects([alias])[alias]
+        directory = record_ops.sync_directory(project_root)
         with self._client_factory(project.stack_url, project.token) as client:
-            record = apply_ops.read_record(client)
-            need = apply_ops.recovery_need(record, manifest, branch_id)
+            record = record_ops.read_record(client, directory)
+            need = record_ops.recovery_need(record, manifest, branch_id)
             if record is None or need is None:
                 return _result("nothing_to_recover", record, [], dry_run)
-            if record.get("status") == "started" or record.get("truncated"):
+            items = _listed(manifest, project_root, need.missing, branch_id)
+            if need.by_name:
+                # The creates are not all listed (killed run, unknown outcome,
+                # truncated record): new folders are matched by name too.
+                listed = {(i["component_id"], i.get("path") or "") for i in items}
                 diff = sync.diff(alias, project_root)
                 listing = client.list_components_with_configs(branch_id=branch_id)
-                items = _match_by_name(manifest, record, diff, listing, branch_id)
-            else:
-                items = _listed(manifest, project_root, need.missing, branch_id)
-            blocked = any(i["action"] == AMBIGUOUS for i in items)
+                items += [
+                    i
+                    for i in _match_by_name(manifest, record, diff, listing, branch_id)
+                    if i.get("row_path") or (i["component_id"], i.get("path") or "") not in listed
+                ]
+            for item in items:
+                if item["component_id"] == DATA_APP_COMPONENT_ID and item["action"] == ADOPT:
+                    item.update(action=MANUAL, message=DATA_APP_MANUAL)
+            blocked = any(i["action"] in BLOCKING for i in items)
             if dry_run:
                 return _result("dry_run", record, items, dry_run)
             with sync_dir_lock(project_root, outside=REFUSE):
@@ -116,13 +138,18 @@ class SyncReceiptService(BaseService):
                     save_manifest(project_root, fresh)
             if not blocked:
                 kept = [i for i in items if i["action"] in (ADOPT, TRACKED)]
-                apply_ops.write_record(
+                settled = {
+                    k: v
+                    for k, v in record.items()
+                    if k not in ("truncated", "unknown_outcome", "unknown_creates")
+                }
+                record_ops.write_record(
                     client,
                     {
-                        **record,
+                        **settled,
+                        "directory": directory,
                         "status": "recovered",
                         "created": [_record_item(i) for i in kept],
-                        "truncated": False,
                         "recovered_at": datetime.now().astimezone().isoformat(),
                     },
                 )
@@ -134,13 +161,13 @@ def _result(
 ) -> dict[str, Any]:
     errors = [
         {
-            "error_code": "SYNC_CONFLICT",
+            "error_code": ErrorCode.SYNC_CONFLICT.value,
             "component_id": i["component_id"],
             "path": i.get("path", ""),
             "message": i["message"],
         }
         for i in items
-        if i["action"] == AMBIGUOUS
+        if i["action"] in BLOCKING
     ]
     counts: dict[str, int] = {}
     for item in items:
@@ -204,8 +231,8 @@ def _match_by_name(
     branch_id: int | None,
 ) -> list[dict[str, Any]]:
     """Recovery of a killed apply: new local folders matched to configs created since it started."""
-    known = apply_ops.TreeIds.of(manifest, branch_id)
-    started = parse_time(record.get("started_at"))
+    known = record_ops.TreeIds.of(manifest, branch_id)
+    since = _window_start(record)
     remote: dict[str, list[dict[str, Any]]] = {}
     for component in listing or []:
         if isinstance(component, dict):
@@ -217,7 +244,7 @@ def _match_by_name(
             continue
         component_id = str(change.get("component_id") or "")
         if change.get("is_row"):
-            items.append(_match_row(manifest, change, remote, known, branch_id))
+            items.append(_match_row(manifest, change, remote, known, branch_id, since))
             continue
         name = str(change.get("config_name") or "")
         candidates = [
@@ -225,9 +252,8 @@ def _match_by_name(
             for c in remote.get(component_id, [])
             if str(c.get("name") or "") == name
             and (component_id, str(c.get("id"))) not in known.configs
-            and _created_since(c, started)
         ]
-        item = _decide(component_id, str(change.get("path") or ""), name, candidates)
+        item = _decide(component_id, str(change.get("path") or ""), name, candidates, since)
         if "found_id" in item:
             item["config_id"] = item.pop("found_id")
         items.append(item)
@@ -238,8 +264,9 @@ def _match_row(
     manifest: Manifest,
     change: dict[str, Any],
     remote: dict[str, list[dict[str, Any]]],
-    known: apply_ops.TreeIds,
+    known: record_ops.TreeIds,
     branch_id: int | None,
+    since: datetime | None,
 ) -> dict[str, Any]:
     component_id = str(change.get("component_id") or "")
     parent_id = str(change.get("parent_config_id") or "")
@@ -261,37 +288,78 @@ def _match_row(
         and str(r.get("name") or "") == name
         and (component_id, parent_id, str(r.get("id"))) not in known.rows
     ]
-    item = _decide(component_id, parent.path, name, rows)
+    item = _decide(component_id, parent.path, name, rows, since)
     item.update(config_id=parent_id, row_path=change.get("path"))
     if "found_id" in item:
         item["row_id"] = item.pop("found_id")
     return item
 
 
-def _created_since(config: dict[str, Any], started: datetime | None) -> bool:
-    created = parse_time(config.get("created"))
-    return started is None or created is None or created >= started
+def _window_start(record: dict[str, Any]) -> datetime | None:
+    """Objects created from here on may be the apply's: its start minus the clock margin (B-1).
+
+    Keboola's ``created`` has second precision and comes from the server's
+    clock, the start time from the runner's; the margin keeps a config created
+    in the same second, or under clock skew, inside the window. Over-matching
+    is caught by the ambiguity check (two candidates are never guessed).
+    """
+    started = parse_time(record.get("started_at"))
+    if started is None:
+        return None
+    return started - timedelta(seconds=APPLY_RECOVER_CLOCK_MARGIN_SECONDS)
 
 
 def _decide(
-    component_id: str, path: str, name: str, candidates: list[dict[str, Any]]
+    component_id: str,
+    path: str,
+    name: str,
+    candidates: list[dict[str, Any]],
+    since: datetime | None,
 ) -> dict[str, Any]:
+    """Adopt the one object of that name created in the window; never guess (B-1, NB-2).
+
+    An object created before the window is never the apply's. One whose
+    creation time is unknown (no ``created`` in the listing, or no start time
+    in the record) cannot be told apart, so it blocks the folder like a second
+    candidate would. Name matching is a heuristic: the output says so.
+    """
     item: dict[str, Any] = {"component_id": component_id, "path": path, "name": name}
-    if not candidates:
-        item.update(
-            action=NOT_CREATED, message="Not created by the apply; the next push creates it."
-        )
-    elif len(candidates) == 1:
-        item.update(
-            action=ADOPT,
-            found_id=str(candidates[0].get("id")),
-            message="The next push tracks it instead of creating it again.",
-        )
-    else:
-        ids = ", ".join(str(c.get("id")) for c in candidates)
+    inside: list[dict[str, Any]] = []
+    undated: list[dict[str, Any]] = []
+    for candidate in candidates:
+        created = parse_time(candidate.get("created"))
+        if created is None or since is None:
+            undated.append(candidate)
+        elif created >= since:
+            inside.append(candidate)
+    if undated:
+        ids = ", ".join(str(c.get("id")) for c in undated)
         item.update(
             action=AMBIGUOUS,
-            message=f"{len(candidates)} objects named {name!r} were created since the apply "
+            message=f"An object named {name!r} ({ids}) has no creation time to compare with the "
+            "apply's start, so it cannot be told whether the apply created it; nothing written "
+            "for it. Set the right id in the manifest by hand, or delete the object if it is a "
+            "duplicate, then run `sync recover` again.",
+        )
+    elif not inside:
+        item.update(
+            action=NOT_CREATED,
+            message="No object of this name was created since the apply started (matched by "
+            "name); the next push creates it.",
+        )
+    elif len(inside) == 1:
+        item.update(
+            action=ADOPT,
+            found_id=str(inside[0].get("id")),
+            message="Matched by name among the objects created since the apply started (a "
+            "heuristic: check it is the apply's); the next push tracks it instead of creating "
+            "it again.",
+        )
+    else:
+        ids = ", ".join(str(c.get("id")) for c in inside)
+        item.update(
+            action=AMBIGUOUS,
+            message=f"{len(inside)} objects named {name!r} were created since the apply "
             f"started ({ids}); nothing written for it. Delete the extra ones in Keboola, or "
             "set the right id in the manifest by hand, then run `sync recover` again.",
         )

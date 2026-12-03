@@ -1203,6 +1203,18 @@ DRIFT_COMMAND_TIMEOUT: int = 120
 DRIFT_MAX_ORPHAN_BRANCHES: int = 50
 # Configuration versions read per drifted config (newest first).
 DRIFT_VERSION_PAGE_SIZE: int = 100
+# Apply receipts (#1065, W14). The record Keboola keeps of the last apply is one
+# branch metadata value; Storage refuses a value over 65535 characters
+# (keboola/connection MetadataConstraint::METADATA_VALUE_MAX_LENGTH). The record
+# is serialized ASCII-only and cut to fit well below it.
+APPLY_RECORD_KEY: str = "KBC.kbagent.applyReceipt"
+APPLY_RECORD_MAX_CHARS: int = 60000
+APPLY_RECORD_MAX_ITEMS: int = 200
+APPLY_DESCRIPTION_MAX_CHARS: int = 1000
+# `sync recover` adopts by name only objects created after the apply started,
+# minus this margin: Keboola's `created` has second precision and comes from the
+# server clock, the start time from the runner's (clock skew).
+APPLY_RECOVER_CLOCK_MARGIN_SECONDS: int = 600
 # Replaces a plaintext `#` value pulled from production in a Drift PR. `sync diff` and
 # `sync push` treat a file that still holds it as invalid (SYNC_LOCAL_FILE_INVALID).
 DRIFT_MASK_PLACEHOLDER: str = "***PLAINTEXT-SECRET-MASKED-BY-KBAGENT-DRIFT***"

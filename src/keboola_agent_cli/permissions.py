@@ -447,11 +447,12 @@ OPERATION_REGISTRY: dict[str, str] = {
     "sync.reconcile": "destructive",
     "sync.drift-merge": "read",
     # Apply receipts (#1065, W14): `receipt prs` reads git and gh; `receipt
-    # finalize` writes a local file only (like ci-init); `recover` writes the
-    # local manifest and the apply record (branch metadata) in Keboola.
+    # finalize` writes a local receipt file only, but is write-class so
+    # --deny-writes stops it; `recover` writes the local manifest and the
+    # apply record (branch metadata) in Keboola.
     "sync.receipt": "read",
     "sync.receipt.prs": "read",
-    "sync.receipt.finalize": "read",
+    "sync.receipt.finalize": "write",
     "sync.recover": "write",
     # Flow operations
     "flow.list": "read",

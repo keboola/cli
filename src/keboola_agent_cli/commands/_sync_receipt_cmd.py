@@ -93,7 +93,9 @@ def receipt_finalize(
 ) -> None:
     """Record on a receipt whether its state reached git (state_persisted).
 
-    Writes the local receipt file only.
+    Writes the local receipt file only (write class: --deny-writes stops it). It
+    writes back to the file it read and validated under .keboola/receipts/,
+    never through a symbolic link.
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "sync_receipt_service")
@@ -124,7 +126,7 @@ def _print_recover(formatter: Any, result: dict[str, Any]) -> None:
         label = f"{item['component_id']}/{item.get('config_id') or item.get('path') or ''}"
         if item.get("row_id") or item.get("row_path"):
             label += f" row {item.get('row_id') or item.get('row_path')}"
-        if item["action"] == "ambiguous":
+        if item["action"] in ("ambiguous", "manual"):
             formatter.item_error(label, item["message"])
         else:
             console.print(f"  {item['action']}: {label} -- {item['message']}", markup=False)

@@ -171,8 +171,17 @@ class SyncCheckService(BaseService):
             if project is None or alias is None:
                 skipped += overlap_ops.offline_notes(skip_reason)
             else:
-                diff = self._sync.diff(alias, project_root, branch_override=branch_override)
-                found = self.overlaps(project_root, manifest, touched, diff["changes"])
+                found = overlap_ops.drift_overlaps(project_root, manifest, touched, self._runner)
+                try:
+                    diff = self._sync.diff(alias, project_root, branch_override=branch_override)
+                except KeboolaApiError as exc:  # never a crash of the PR check (NB-6)
+                    overlap_ops.not_checked(
+                        overlap_ops.CHECK_REMOTE_CHANGED,
+                        f"the remote configurations could not be read: {exc.message}",
+                        found,
+                    )
+                else:
+                    found.errors += overlap_ops.remote_changed(diff, touched)
                 findings.errors += found.errors
                 skipped += found.skipped
         if alias is None and not offline:
@@ -262,11 +271,11 @@ class SyncCheckService(BaseService):
         project_root: Path,
         manifest: Manifest,
         touched: dict[str, str],
-        diff_changes: list[dict[str, Any]],
+        diff: dict[str, Any],
     ) -> overlap_ops.OverlapFindings:
         """W15 (code-first only): touched configs in an open Drift PR, or changed in Keboola."""
         found = overlap_ops.drift_overlaps(project_root, manifest, touched, self._runner)
-        found.errors += overlap_ops.remote_changed(diff_changes, touched)
+        found.errors += overlap_ops.remote_changed(diff, touched)
         return found
 
     def schema_lookup(self, project: ProjectConfig, component_id: str) -> SchemaLookup:
@@ -333,7 +342,12 @@ class SyncCheckService(BaseService):
         skipped_checks: list[dict[str, str]] = []
         if manifest.gitops:
             touched = _touched(planned.changes + planned.skipped_deletions + conflicts)
-            found = self.overlaps(project_root, manifest, touched, diff["changes"])
+            # A local edit of a config the diff calls remote_deleted is no
+            # planned change: take every changed config of the tree too.
+            for config in tree.configs:
+                if config.config_id and is_changed(self._sync, config):
+                    touched.setdefault(f"{config.component_id}/{config.config_id}", config.path)
+            found = self.overlaps(project_root, manifest, touched, diff)
             errors += found.errors
             skipped_checks = found.skipped
         return {

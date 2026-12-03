@@ -476,8 +476,14 @@ def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str,
                         "retryable": False,
                     }
                 )
+            # A scratch copy of origin/<base> that creates nothing: no apply
+            # recovery guard (it would read the scratch manifest, #1065 W14).
             pushed = service.sync_service(guarded).push(
-                plan.options.alias, tree, force=True, branch_override=plan.branch_id
+                plan.options.alias,
+                tree,
+                force=True,
+                branch_override=plan.branch_id,
+                guard_apply=False,
             )
         errors += [_push_error(e) for e in pushed.get("errors") or []]
     failed = {e.get("config") for e in errors}

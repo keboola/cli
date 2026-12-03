@@ -29,7 +29,6 @@ from typing import Any
 from ..config_store import ConfigStore
 from ..constants import DRIFT_GH_PR_LIMIT, DRIFT_VERSION_PAGE_SIZE
 from ..errors import ConfigError, KeboolaApiError
-from ..sync import apply_receipt as receipts
 from ..sync.branch_scope import branch_tree_path, find_branch_entry
 from ..sync.dir_lock import REFUSE, sync_dir_lock
 from ..sync.manifest import Manifest, load_manifest
@@ -69,7 +68,7 @@ from ._drift_scan import (
     pick_versions,
 )
 from ._drift_tree import copy_tree, remote_versions
-from ._sync_apply_receipt import read_record
+from ._sync_apply_record import applied_versions
 from .base import BaseService, ClientFactory
 
 __all__ = ["DriftOptions", "GuardedClient", "ReconcileOptions", "ReconcilePlan", "SyncDriftService"]
@@ -122,22 +121,6 @@ class DriftReading:
     versions: dict[str, int | None] = field(default_factory=dict)
     history_ok: bool = True
     git_only: list[str] = field(default_factory=list)
-
-
-def applied_descriptions(client: Any, root: Path) -> frozenset[str]:
-    """Change descriptions of the applies with a receipt: local files plus Keboola's record (W14).
-
-    The record covers an apply whose commit-back never reached git. Reading
-    it is best effort: a failure leaves only the local receipts.
-    """
-    found = receipts.known_descriptions(root)
-    try:
-        record = read_record(client)
-    except KeboolaApiError:
-        record = None
-    if record and record.get("change_description"):
-        found.add(str(record["change_description"]))
-    return frozenset(found)
 
 
 def _now() -> datetime:
@@ -353,7 +336,7 @@ class SyncDriftService(BaseService):
         tree = root / branch_tree_path(manifest, None)
         gh = git.repo.gh if git.repo else None
         reading = DriftReading()
-        applied = applied_descriptions(client, root)
+        applied = applied_versions(client, root)
         trash: dict[str, list[dict[str, Any]]] = {}
         for key, info in drifted.items():
             ref = split_key(key)
@@ -381,7 +364,7 @@ class SyncDriftService(BaseService):
             since = None
             if block is None and gh is not None and path:
                 since = parse_time(gh.last_commit_time(tree / path))
-            pick = pick_versions(history, recorded, since, applied)
+            pick = pick_versions(history, recorded, since, applied, key)
             reading.versions[key] = pick.newest
             if pick.git_only:
                 reading.git_only.append(key)

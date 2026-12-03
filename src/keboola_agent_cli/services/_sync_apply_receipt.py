@@ -30,236 +30,35 @@ import json
 import logging
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..constants import APPLY_DESCRIPTION_MAX_CHARS
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..sync import apply_receipt as receipts
-from ..sync.branch_scope import is_production, same_branch
+from ..sync.branch_scope import is_production
 from ..sync.manifest import Manifest, load_manifest
+from . import _sync_apply_record as record_ops
 from ._drift_github import GitHub
-from ._sync_models import PENDING_CREATES_KEY
-from ._sync_push_create import pending_config_creates
+from ._sync_project_guard import load_project_manifest
 
 if TYPE_CHECKING:
     from .sync_service import SyncService
 
 logger = logging.getLogger(__name__)
 
-# Branch metadata key on the default branch that holds the last apply's record.
-RECORD_KEY = "KBC.kbagent.applyReceipt"
-# A record listing more created objects than this is cut and marked
-# ``truncated``; `sync recover` then matches by name, like a killed run.
-MAX_RECORD_ITEMS = 200
-RECOVER_COMMAND = "kbagent sync recover --project ALIAS --directory DIR"
-_MAX_DESCRIPTION = 1000
-
-
-# --------------------------------------------------------------------------- #
-# What the tree tracks
-# --------------------------------------------------------------------------- #
-
-
-@dataclass(frozen=True)
-class TreeIds:
-    """The configs and rows one branch of the manifest knows by id (tracked or pending)."""
-
-    configs: frozenset[tuple[str, str]] = frozenset()
-    rows: frozenset[tuple[str, str, str]] = frozenset()
-
-    @classmethod
-    def of(cls, manifest: Manifest, branch_id: int | None) -> TreeIds:
-        configs: set[tuple[str, str]] = set()
-        rows: set[tuple[str, str, str]] = set()
-        for entry in manifest.configurations:
-            if not same_branch(manifest, entry.branch_id, branch_id):
-                continue
-            configs.add((entry.component_id, entry.id))
-            rows.update((entry.component_id, entry.id, row.id) for row in entry.rows)
-            for row_id in (entry.metadata.get(PENDING_CREATES_KEY) or {}).values():
-                rows.add((entry.component_id, entry.id, str(row_id)))
-        holder = pending_config_creates(manifest, branch_id) or {}
-        for key, config_id in (holder.get(PENDING_CREATES_KEY) or {}).items():
-            configs.add((str(key).split("/", 1)[0], str(config_id)))
-        return cls(frozenset(configs), frozenset(rows))
-
-    def holds(self, item: dict[str, Any]) -> bool:
-        """True when the tree knows the created config or row of a record item."""
-        component_id = str(item.get("component_id") or "")
-        config_id = str(item.get("config_id") or "")
-        row_id = str(item.get("row_id") or "")
-        if row_id:
-            return (component_id, config_id, row_id) in self.rows
-        return (component_id, config_id) in self.configs
-
-
-def created_objects(
-    before: Manifest, after: Manifest, branch_id: int | None
-) -> list[dict[str, Any]]:
-    """The configs and rows *after* tracks (or has pending) that *before* did not."""
-    known = TreeIds.of(before, branch_id)
-    items: list[dict[str, Any]] = []
-    for entry in after.configurations:
-        if not same_branch(after, entry.branch_id, branch_id):
-            continue
-        if (entry.component_id, entry.id) not in known.configs:
-            items.append(
-                {"component_id": entry.component_id, "config_id": entry.id, "path": entry.path}
-            )
-        for row in entry.rows:
-            if (entry.component_id, entry.id, row.id) not in known.rows:
-                items.append(_row_item(entry.component_id, entry.id, entry.path, row.id, row.path))
-        for row_path, row_id in (entry.metadata.get(PENDING_CREATES_KEY) or {}).items():
-            if (entry.component_id, entry.id, str(row_id)) not in known.rows:
-                item = _row_item(entry.component_id, entry.id, entry.path, str(row_id), row_path)
-                items.append({**item, "pending": True})
-    holder = pending_config_creates(after, branch_id) or {}
-    for key, config_id in (holder.get(PENDING_CREATES_KEY) or {}).items():
-        component_id, _, path = str(key).partition("/")
-        if (component_id, str(config_id)) not in known.configs:
-            items.append(
-                {
-                    "component_id": component_id,
-                    "config_id": str(config_id),
-                    "path": path,
-                    "pending": True,
-                }
-            )
-    return items
-
-
-def _row_item(
-    component_id: str, config_id: str, config_path: str, row_id: str, row_path: str
-) -> dict[str, Any]:
-    return {
-        "component_id": component_id,
-        "config_id": config_id,
-        "path": config_path,
-        "row_id": row_id,
-        "row_path": row_path,
-    }
-
-
-# --------------------------------------------------------------------------- #
-# The record Keboola keeps
-# --------------------------------------------------------------------------- #
-
-
-def read_record(client: Any) -> dict[str, Any] | None:
-    """The last apply's record from the default branch metadata; None when there is none.
-
-    A value that is not a JSON object is treated as no record (nothing to
-    recover from it) and logged.
-    """
-    for entry in client.list_branch_metadata(branch_id="default"):
-        if isinstance(entry, dict) and entry.get("key") == RECORD_KEY:
-            try:
-                value = json.loads(str(entry.get("value") or ""))
-            except ValueError:
-                logger.warning("The %s metadata is not JSON; ignored.", RECORD_KEY)
-                return None
-            return value if isinstance(value, dict) else None
-    return None
-
-
-def write_record(client: Any, record: dict[str, Any]) -> None:
-    """Replace the record (one metadata POST; the key is overwritten)."""
-    value = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    client.set_branch_metadata([(RECORD_KEY, value)], branch_id="default")
-
-
-def compact_record(receipt: dict[str, Any]) -> dict[str, Any]:
-    """What Keboola keeps of a receipt: enough to name it and to recover its creates."""
-    created = list(receipt.get("created") or [])
-    record = {
-        key: receipt.get(key)
-        for key in (
-            "receipt",
-            "project_id",
-            "source_sha",
-            "included_prs",
-            "change_description",
-            "status",
-            "started_at",
-            "finished_at",
-        )
-    }
-    record["created"] = created[:MAX_RECORD_ITEMS]
-    if len(created) > MAX_RECORD_ITEMS:
-        record["truncated"] = True
-    return record
-
-
-@dataclass
-class RecoveryNeed:
-    """Why the last apply still needs ``sync recover`` (none: the tree is safe to push)."""
-
-    reason: str
-    missing: list[dict[str, Any]] = field(default_factory=list)
-
-
-def recovery_need(
-    record: dict[str, Any] | None, manifest: Manifest, branch_id: int | None
-) -> RecoveryNeed | None:
-    """The recovery the record asks for before the next push, or None.
-
-    - ``started``: the apply was killed or crashed before it recorded what it
-      created, so nobody knows; ``sync recover`` matches by name.
-    - ``truncated``: too many creates to list; recovered the same way.
-    - otherwise: every config and row it created must be known to the tree by
-      id (the commit-back reached git, or ``sync recover`` was merged).
-    """
-    if not record:
-        return None
-    status = record.get("status")
-    if status == receipts.STATUS_STARTED:
-        return RecoveryNeed(
-            "the apply did not finish (the run was cancelled or crashed), so what it "
-            "created is not known"
-        )
-    if record.get("truncated"):
-        return RecoveryNeed("the apply created more objects than its record lists")
-    tree = TreeIds.of(manifest, branch_id)
-    missing = [item for item in record.get("created") or [] if not tree.holds(item)]
-    if missing:
-        return RecoveryNeed(
-            f"the apply created {len(missing)} object(s) this tree does not track: its state "
-            "did not reach git (the commit-back failed or was cancelled)",
-            missing,
-        )
-    return None
-
-
-def recovery_error(record: dict[str, Any], need: RecoveryNeed) -> KeboolaApiError:
-    """``APPLY_RECOVERY_REQUIRED``: nothing was written."""
-    shown = ", ".join(_label(item) for item in need.missing[:10])
-    more = f" (+{len(need.missing) - 10} more)" if len(need.missing) > 10 else ""
-    listed = f" Not tracked: {shown}{more}." if shown else ""
-    return KeboolaApiError(
-        message=(
-            f"The last apply (receipt {record.get('receipt') or '?'}, commit "
-            f"{str(record.get('source_sha') or '?')[:12]}) needs recovery: {need.reason}.{listed} "
-            "Nothing was pushed, so nothing is created twice. On a checkout of the base branch run "
-            f"`{RECOVER_COMMAND}` in a change (`kbagent change create`), then finish and merge "
-            "it; the next apply adopts those objects instead of creating them again."
-        ),
-        status_code=0,
-        error_code=ErrorCode.APPLY_RECOVERY_REQUIRED,
-        retryable=False,
-        details={
-            "receipt": record.get("receipt"),
-            "source_sha": record.get("source_sha"),
-            "status": record.get("status"),
-            "missing": need.missing,
-            "recovery_command": RECOVER_COMMAND,
-        },
-    )
-
-
-def _label(item: dict[str, Any]) -> str:
-    base = f"{item.get('component_id')}/{item.get('config_id')}"
-    return f"{base} row {item['row_id']}" if item.get("row_id") else base
+RECOVER_COMMAND = record_ops.RECOVER_COMMAND
+# Re-exported for callers of this module (the record lives in ._sync_apply_record).
+RECORD_KEY = record_ops.RECORD_KEY
+TreeIds = record_ops.TreeIds
+RecoveryNeed = record_ops.RecoveryNeed
+created_objects = record_ops.created_objects
+compact_record = record_ops.compact_record
+read_record = record_ops.read_record
+write_record = record_ops.write_record
+recovery_need = record_ops.recovery_need
+recovery_error = record_ops.recovery_error
 
 
 # --------------------------------------------------------------------------- #
@@ -276,6 +75,9 @@ class ReceiptRequest:
     branch_override: int | None
     change_description: str | None
     included_prs: Sequence[int] = ()
+    # False for `sync reconcile`: it pushes a scratch copy of the base branch,
+    # creates nothing and must run while an apply waits for recovery.
+    guard: bool = True
 
 
 CONFLICT_HINT = (
@@ -289,11 +91,12 @@ def push_with_receipt(
 ) -> dict[str, Any]:
     """Run *run* (the real push) behind the recovery guard, recording a receipt.
 
-    Outside a code-first tree, or for a dev-branch target, *run* runs as before.
+    Outside a code-first tree, for a dev-branch target, or with ``guard`` off,
+    *run* runs as before.
     """
     root = request.project_root
     manifest = load_manifest(root)
-    if not manifest.gitops:
+    if not manifest.gitops or not request.guard:
         return run()
     branch_id = service._resolve_branch_id(
         request.alias, manifest, root, branch_override=request.branch_override
@@ -301,15 +104,25 @@ def push_with_receipt(
     if not is_production(manifest, branch_id):
         return run()
     project = service.resolve_projects([request.alias])[request.alias]
+    # A tree of another project is refused before any record is read or
+    # written: it must never overwrite that project's record.
+    manifest = load_project_manifest(service, request.alias, project, root)
+    directory = record_ops.sync_directory(root)
     with service._client_factory(project.stack_url, project.token) as client:
-        record = read_record(client)
+        # Only this sync directory's record (NB-8): another directory of the
+        # same project keeps its own.
+        record = read_record(client, directory, manifest.project.id)
         need = recovery_need(record, manifest, branch_id)
+        if need is not None and not need.by_name:
+            # A created object that is gone from Keboola (deleted since, e.g.
+            # by an accepted Drift PR) needs no recovery.
+            need = record_ops.drop_absent(client, branch_id, need)
         if need is not None and record is not None:
             raise recovery_error(record, need)
         if request.change_description is None:
             result = run()
         else:
-            result = _run_recorded(client, run, request, manifest, branch_id)
+            result = _run_recorded(client, run, request, manifest, branch_id, directory)
     _annotate_conflicts(result)
     return result
 
@@ -320,6 +133,7 @@ def _run_recorded(
     request: ReceiptRequest,
     before: Manifest,
     branch_id: int | None,
+    directory: str,
 ) -> dict[str, Any]:
     root = request.project_root
     started = receipts.utc_now()
@@ -328,9 +142,10 @@ def _run_recorded(
         "version": receipts.RECEIPT_FORMAT_VERSION,
         "receipt": receipts.receipt_name(started, sha),
         "project_id": before.project.id,
+        "directory": directory,
         "source_sha": sha,
         "included_prs": sorted(set(request.included_prs)),
-        "change_description": request.change_description,
+        "change_description": (request.change_description or "")[:APPLY_DESCRIPTION_MAX_CHARS],
         "started_at": started.isoformat(),
         "finished_at": None,
         "status": receipts.STATUS_STARTED,
@@ -339,22 +154,39 @@ def _run_recorded(
         "created": [],
         "errors": [],
     }
-    receipts.write_receipt(root, receipt)
+    try:
+        receipts.write_receipt(root, receipt)
+    except ValueError as exc:  # a symbolic link in .keboola/receipts: nothing pushed
+        raise ConfigError(f"The apply receipt cannot be written: {exc}.") from None
     # Before the first config write: a run killed from here on leaves `started`.
     write_record(client, compact_record(receipt))
+    # Versions before the writes: every version up to the one after them is the apply's (NB-7).
+    before_versions = _versions(client, branch_id, receipt)
     try:
         result = run()
     except BaseException as exc:  # also KeyboardInterrupt: a cancelled CI run
         receipt["status"] = receipts.STATUS_FAILED
         receipt["errors"] = [_exception_item(exc)]
+        # A push that raised part-way may have created something it never
+        # recorded: recover by name, like a killed run (NB-1).
+        receipt["unknown_outcome"] = (
+            receipt["errors"][0]["error_code"] not in record_ops.NOTHING_WRITTEN_CODES
+        )
         _close(client, receipt, root, before, branch_id)
         raise
     errors = list(result.get("errors") or [])
-    receipt["status"] = receipts.STATUS_PARTIAL if errors else receipts.STATUS_OK
+    # A local edit push held back (a conflict with Keboola, another branch's
+    # tree) is not applied either: `partial`, so the next apply names the PR again.
+    unapplied = errors or result.get("skipped_conflicts") or result.get("orphaned")
+    receipt["status"] = receipts.STATUS_PARTIAL if unapplied else receipts.STATUS_OK
+    if result.get("skipped_conflicts"):
+        receipt["skipped_conflicts"] = result["skipped_conflicts"]
     receipt["errors"] = errors
-    receipt["configs"] = config_items(result, _versions(client, branch_id, receipt))
+    after_versions = _versions(client, branch_id, receipt)
     receipt["skipped_deletions"] = len(result.get("skipped_deletions") or [])
-    path = _close(client, receipt, root, before, branch_id)
+    path = _close(
+        client, receipt, root, before, branch_id, result, (before_versions, after_versions)
+    )
     result["receipt"] = {
         "path": str(path.relative_to(root).as_posix()) if path else None,
         "status": receipt["status"],
@@ -371,6 +203,8 @@ def _close(
     root: Path,
     before: Manifest,
     branch_id: int | None,
+    result: dict[str, Any] | None = None,
+    versions: tuple[dict[str, int], dict[str, int]] | None = None,
 ) -> Path | None:
     """Record the outcome in the file and in Keboola; a failure here never hides the push's."""
     receipt["finished_at"] = receipts.utc_now().isoformat()
@@ -382,10 +216,17 @@ def _close(
         after = None
     if after is not None:
         receipt["created"] = created_objects(before, after, branch_id)
+    if result is not None and versions is not None:
+        receipt["configs"] = config_items(result, versions, receipt["created"])
+        receipt["versions"] = written_versions(receipt["configs"], receipt["created"], versions)
+        lost = unknown_creates(result, receipt["created"])
+        if lost:
+            receipt["unknown_creates"] = lost
+            receipt["unknown_outcome"] = True
     path: Path | None = None
     try:
         path = receipts.write_receipt(root, receipt)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         logger.warning("The apply receipt could not be written: %s", exc)
     try:
         write_record(client, compact_record(receipt))
@@ -398,7 +239,7 @@ def _close(
 
 def _exception_item(exc: BaseException) -> dict[str, Any]:
     if isinstance(exc, KeyboardInterrupt):
-        return {"error_code": "INTERRUPTED", "message": "The push was interrupted."}
+        return {"error_code": ErrorCode.INTERRUPTED.value, "message": "The push was interrupted."}
     code = getattr(exc, "error_code", None)
     return {
         "error_code": str(getattr(code, "value", code) or type(exc).__name__),
@@ -410,9 +251,10 @@ def _versions(client: Any, branch_id: int | None, receipt: dict[str, Any]) -> di
     """Current version of every config (one listing); empty, with a receipt warning, on failure."""
     try:
         listing = client.list_components_with_configs(branch_id=branch_id)
-    except KeboolaApiError as exc:
+    except Exception as exc:  # best effort: a missing version only weakens drift's view
+        message = getattr(exc, "message", None) or str(exc)
         receipt.setdefault("warnings", []).append(
-            {"code": "VERSIONS_UNREADABLE", "message": f"Versions not recorded: {exc.message}"}
+            {"code": "VERSIONS_UNREADABLE", "message": f"Versions not recorded: {message}"}
         )
         return {}
     versions: dict[str, int] = {}
@@ -424,34 +266,57 @@ def _versions(client: Any, branch_id: int | None, receipt: dict[str, Any]) -> di
     return versions
 
 
-def config_items(result: dict[str, Any], versions: dict[str, int]) -> list[dict[str, Any]]:
-    """One receipt item per config or row the push wrote or failed to write."""
+def config_items(
+    result: dict[str, Any],
+    versions: tuple[dict[str, int], dict[str, int]],
+    created: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """One receipt item per config or row the push wrote or failed to write.
+
+    A config created by this push has no id in its change (only a folder): the
+    id comes from the created list, by component and path.
+    """
     schedules = {
         str(s.get("config_id")): str(s.get("registration") or "")
         for s in result.get("schedules_activated") or []
         if isinstance(s, dict)
     }
+    new_ids = {
+        (str(c["component_id"]), str(c.get("path") or "")): str(c["config_id"])
+        for c in created or []
+        if not c.get("row_id")
+    }
     items: list[dict[str, Any]] = []
     for change in result.get("pushed_details") or []:
-        items.append(_item(change, versions, schedules, error=""))
+        items.append(_item(change, versions, schedules, "", new_ids))
     for error in result.get("errors") or []:
-        items.append(_item(error, versions, schedules, error=str(error.get("message") or "")))
+        message = str(error.get("message") or "")
+        items.append(_item(error, versions, schedules, message, new_ids))
     return items
 
 
 def _item(
-    change: dict[str, Any], versions: dict[str, int], schedules: dict[str, str], error: str
+    change: dict[str, Any],
+    versions: tuple[dict[str, int], dict[str, int]],
+    schedules: dict[str, str],
+    error: str,
+    new_ids: dict[tuple[str, str], str],
 ) -> dict[str, Any]:
     component_id = str(change.get("component_id") or "")
     is_row = bool(change.get("is_row"))
     config_id = str((change.get("parent_config_id") if is_row else change.get("config_id")) or "")
+    path = str(change.get("path") or "")
+    if not is_row and change.get("change_type") == "added" and not error:
+        config_id = new_ids.get((component_id, path), config_id)
+    key = f"{component_id}/{config_id}"
     item: dict[str, Any] = {
         "component_id": component_id,
         "config_id": config_id,
-        "path": change.get("path") or "",
+        "path": path,
         "change_type": change.get("change_type") or "",
         "is_row": is_row,
-        "version": versions.get(f"{component_id}/{config_id}"),
+        "version_before": versions[0].get(key),
+        "version": versions[1].get(key),
         "error": error,
     }
     if config_id in schedules and component_id == "keboola.scheduler":
@@ -459,6 +324,67 @@ def _item(
     if error and change.get("error_code"):
         item["error_code"] = str(change["error_code"])
     return item
+
+
+def written_versions(
+    items: list[dict[str, Any]],
+    created: list[dict[str, Any]],
+    versions: tuple[dict[str, int], dict[str, int]],
+) -> dict[str, list[int]]:
+    """``component/config`` -> ``[low, high]``: the versions this apply wrote (low exclusive).
+
+    ``sync drift`` treats exactly these versions as git's (NB-7). A config
+    created here owns every version up to ``high``.
+    """
+    before, after = versions
+    created_keys = {f"{c['component_id']}/{c['config_id']}" for c in created}
+    out: dict[str, list[int]] = {}
+    for item in items:
+        if item.get("error") or not item["config_id"]:
+            continue
+        key = f"{item['component_id']}/{item['config_id']}"
+        high = after.get(key)
+        if high is None:
+            continue
+        low = 0 if key in created_keys else before.get(key, high - 1)
+        if low < high:
+            out[key] = [low, high]
+    return out
+
+
+def unknown_creates(result: dict[str, Any], created: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Creates whose answer was lost and whose id this push did not record beforehand (NB-1).
+
+    A config or row create records its id in ``pending_creates`` before the
+    POST (#926): it is listed in *created* with ``outcome: "unknown"``, and the
+    next push reads that id and adopts the object if the POST landed. A create
+    without such a record (a data app, whose id the Data Science API chooses)
+    may exist under an id nobody knows: it makes the outcome unknown.
+    """
+    pending: dict[str, int] = {}
+    for item in created:
+        if item.get("outcome") == "unknown":
+            component_id = str(item["component_id"])
+            pending[component_id] = pending.get(component_id, 0) + 1
+    lost: list[dict[str, Any]] = []
+    for error in result.get("errors") or []:
+        if error.get("change_type") != "added":
+            continue
+        code = str(error.get("error_code") or "")
+        if code not in record_ops.UNKNOWN_OUTCOME_CODES:
+            continue
+        component_id = str(error.get("component_id") or "")
+        if pending.get(component_id, 0) > 0:
+            pending[component_id] -= 1
+            continue
+        lost.append(
+            {
+                "component_id": component_id,
+                "config_id": str(error.get("config_id") or ""),
+                "error_code": code,
+            }
+        )
+    return lost
 
 
 def _annotate_conflicts(result: dict[str, Any]) -> None:
@@ -503,7 +429,12 @@ def finalize(project_root: Path, persisted: bool, name: str | None = None) -> di
     changed = data.get("state_persisted") is not persisted
     if changed:
         data["state_persisted"] = persisted
-        receipts.write_receipt(project_root, data)
+        # Written back to the file that was validated and read, never to a
+        # destination named inside its JSON.
+        try:
+            receipts.write_receipt(project_root, data, name=path.name)
+        except ValueError as exc:
+            raise ConfigError(f"The receipt {path.name} was not updated: {exc}.") from None
     return {
         "status": "updated" if changed else "unchanged",
         "receipt": path.name,
@@ -547,7 +478,7 @@ def describe(short_sha: str, prs: list[dict[str, Any]], head_author: str, head_s
         logins = ", ".join(dict.fromkeys(pr["login"] or "unknown" for pr in prs))
         titles = "; ".join(pr["title"][:100] for pr in prs)
         text = f"PRs {numbers} {short_sha} by {logins}: {titles}"
-    return text[:_MAX_DESCRIPTION]
+    return text[:APPLY_DESCRIPTION_MAX_CHARS]
 
 
 def included_pull_requests(project_root: Path, gh: GitHub) -> dict[str, Any]:

@@ -1343,12 +1343,14 @@ class SyncService(BaseService):
         change_description: str | None = None,
         activate_schedules: bool = False,
         included_prs: Sequence[int] = (),
+        guard_apply: bool = True,
     ) -> dict[str, Any]:
         """Push local changes to Keboola (see :meth:`_push`).
 
         A production push in a code-first tree first passes the apply recovery
-        guard; with ``change_description`` it also writes an apply receipt
-        naming ``included_prs`` (:mod:`._sync_apply_receipt`, #1065 W14).
+        guard (``guard_apply=False``: `sync reconcile`, which creates nothing);
+        with ``change_description`` it also writes an apply receipt naming
+        ``included_prs`` (:mod:`._sync_apply_receipt`, #1065 W14).
         """
         run = partial(
             self._push,
@@ -1365,7 +1367,7 @@ class SyncService(BaseService):
         if dry_run:
             return run()
         request = ReceiptRequest(
-            alias, project_root, branch_override, change_description, included_prs
+            alias, project_root, branch_override, change_description, included_prs, guard_apply
         )
         return push_with_receipt(self, run, request)
 

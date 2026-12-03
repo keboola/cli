@@ -48,6 +48,15 @@ _REPOSITORY_ENV = frozenset(
 )
 
 
+# Open PRs with the drift label, one `gh pr list --json` shaped object per line.
+_OPEN_DRIFT_PRS_JQ = (
+    f'.[] | select(any(.labels[]?; .name == "{DRIFT_LABEL}")) | '
+    "{number, headRefName: .head.ref, baseRefName: .base.ref, "
+    'isCrossRepository: ((.head.repo.full_name // "") != .base.repo.full_name), '
+    'body: (.body // ""), url: .html_url, reviews: []} | @json'
+)
+
+
 def redact(text: str) -> str:
     """``text`` with the credentials of any URL in it replaced by ``***``."""
     return _URL_CREDENTIALS.sub(r"\1***@", text)
@@ -221,6 +230,43 @@ class GitHub:
             ]
         )
         return [_open_pr(item) for item in _json_list(out)]
+
+    def all_open_drift_prs(self) -> list[OpenDriftPr]:
+        """Every open PR labelled ``kbagent-drift``, all pages (no ``--limit`` cut).
+
+        The REST listing paginated by ``gh api --paginate``; jq keeps the
+        labelled PRs and emits one JSON object per line in the shape of
+        ``gh pr list --json`` (a deleted fork's head repo reads as cross-repository).
+        """
+        out = self.run(
+            [
+                "gh",
+                "api",
+                "--paginate",
+                "repos/{owner}/{repo}/pulls?state=open&per_page=100",
+                "--jq",
+                _OPEN_DRIFT_PRS_JQ,
+            ]
+        )
+        items = []
+        for line in out.splitlines():
+            if not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                item = None
+            if not isinstance(item, dict):
+                # A listing that cannot be read whole is not a listing: fail, never skip.
+                raise _failed(
+                    ["gh", "api", "pulls"],
+                    line[:200],
+                    code=ErrorCode.GIT_COMMAND_FAILED,
+                    message="The open pull requests could not be read: `gh api` returned a "
+                    "line that is not a pull request.",
+                )
+            items.append(_open_pr(item))
+        return items
 
     def pr(self, number: int) -> dict[str, Any]:
         """One PR (any state) with its labels, fork flag, merge time and changed files."""

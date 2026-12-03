@@ -59,11 +59,27 @@ def receipt_name(started_at: datetime, source_sha: str) -> str:
     return f"{started_at.astimezone(UTC).strftime('%Y%m%dT%H%M%SZ')}-{sha}.json"
 
 
-def write_receipt(project_root: Path, receipt: dict[str, Any]) -> Path:
-    """Write *receipt* under its ``receipt`` name, atomically (temp file + replace)."""
+def write_receipt(project_root: Path, receipt: dict[str, Any], name: str | None = None) -> Path:
+    """Write *receipt* as ``.keboola/receipts/<name>``, atomically (temp file + replace).
+
+    *name* defaults to the receipt's own ``receipt`` field when kbagent made
+    it; a caller that read a file passes the name it validated, never a value
+    from the JSON. The name must be a bare receipt file name, and neither the
+    directory nor the file may be a symbolic link.
+
+    Raises:
+        ValueError: a name that is not a receipt file name, or a symbolic link.
+    """
+    name = str(receipt["receipt"]) if name is None else name
+    if not _NAME.match(name):
+        raise ValueError(f"{name!r} is not a receipt file name")
     directory = receipts_dir(project_root)
+    if directory.is_symlink() or directory.parent.is_symlink():
+        raise ValueError(f"{directory} is a symbolic link; receipts are not written through it")
     directory.mkdir(parents=True, exist_ok=True)
-    path = directory / str(receipt["receipt"])
+    path = directory / name
+    if path.is_symlink():
+        raise ValueError(f"{path} is a symbolic link; receipts are not written through it")
     text = json.dumps(receipt, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     fd, tmp = tempfile.mkstemp(prefix=".receipt-", suffix=".json", dir=directory)
     try:
@@ -130,10 +146,3 @@ def latest(project_root: Path) -> tuple[Path, dict[str, Any]] | None:
     return receipts[-1] if receipts else None
 
 
-def known_descriptions(project_root: Path) -> set[str]:
-    """The change descriptions every local receipt wrote (what ``sync drift`` ignores)."""
-    return {
-        str(data["change_description"])
-        for _path, data in list_receipts(project_root)
-        if data.get("change_description")
-    }
