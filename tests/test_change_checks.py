@@ -8,6 +8,7 @@ replaced by fakes.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -445,10 +446,13 @@ class TestHelpers:
 
 class TestHiddenCiCommands:
     def test_ci_only_commands_are_hidden_but_run(self) -> None:
-        listing = runner.invoke(app, ["sync", "--help"]).output
-        assert " reconcile " not in listing
-        assert " drift-merge " not in listing
-        assert " doctor " in listing
+        # GitHub Actions forces colour, so Rich wraps every name in ANSI codes;
+        # strip them and match whole command names instead of " name ".
+        listing = re.sub(r"\x1b\[[0-9;]*m", "", runner.invoke(app, ["sync", "--help"]).output)
+        names = set(re.findall(r"[a-z][a-z-]*", listing))
+        assert "reconcile" not in names
+        assert "drift-merge" not in names
+        assert "doctor" in names
         assert runner.invoke(app, ["sync", "reconcile", "--help"]).exit_code == 0
         assert runner.invoke(app, ["sync", "drift-merge", "--help"]).exit_code == 0
 
