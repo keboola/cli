@@ -8060,7 +8060,9 @@ request and revision history; the result shape is the same; `serve`'s
   drift. When the version history cannot be read, the run puts all drift into ONE Drift PR
   (`DRIFT_HISTORY_UNAVAILABLE`).
 - A plaintext value under a `#` key pulled from production is masked in the Drift PR
-  (`DRIFT_PLAINTEXT_SECRET`). Do not merge such a PR before the secret is set again encrypted.
+  (`DRIFT_PLAINTEXT_SECRET`). `sync push` refuses a config that still holds the mask (an `errors[]`
+  `SYNC_LOCAL_FILE_INVALID` item naming the key; nothing is written for that config): set the secret
+  again as an encrypted value and commit it.
 - A Drift PR body ends with a `<!-- kbagent-drift {...} -->` block. Never edit it by hand. A PR with
   a malformed block, from a fork, with another base branch or with a head outside `kbagent-drift/`
   is not used (`DRIFT_PR_SKIPPED`). A reviewed PR is not rewritten: new changes arrive as a comment.

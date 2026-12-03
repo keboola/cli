@@ -1473,7 +1473,8 @@ kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]
 #   origin/<base>; needs gh (GH_UNAVAILABLE, exit 5). Pull --theirs on a scratch copy, then per
 #   cascade a worktree from origin/<base> (or the PR's / an orphan branch's head), only the configs
 #   actually written go into the commit and the block, plaintext `#` values are masked
-#   (DRIFT_PLAINTEXT_SECRET), commit "drift: N change(s) by A (HH:MM-HH:MM UTC)" + the block, push,
+#   (DRIFT_PLAINTEXT_SECRET; `sync push` holds back a config still holding the mask: errors[]
+#   SYNC_LOCAL_FILE_INVALID naming the key, services/_sync_masked_secrets.py), commit "drift: N change(s) by A (HH:MM-HH:MM UTC)" + the block, push,
 #   open (label kbagent-drift) or update. An unreviewed PR gets its generated section replaced (text
 #   outside the markers kept); a reviewed one only its block, plus a comment listing the new
 #   changes. A branch pushed whose PR could not be opened is reused next run (found by the block in

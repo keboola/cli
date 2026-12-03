@@ -56,7 +56,8 @@ What `--open-pr` does:
   each cascade builds the branch `kbagent-drift/<UTC date>-<n>` (or the joined PR's branch) in a
   temporary git worktree (new branches start at a fresh `origin/<base>`), copies only that
   cascade's config directories and manifest entries (only configs actually written go into the
-  block), masks plaintext `#` values (`DRIFT_PLAINTEXT_SECRET`),
+  block), masks plaintext `#` values (`DRIFT_PLAINTEXT_SECRET`; `sync push` then refuses that config until
+  the secret is set again as an encrypted value),
   commits `drift: N change(s) by A, B (HH:MM-HH:MM UTC)`, pushes and opens the PR
   `Drift: N changes by A, B (HH:MM-HH:MM UTC)` with the label `kbagent-drift` (created if
   missing), or updates the joined one: an unreviewed PR gets its generated section replaced (your

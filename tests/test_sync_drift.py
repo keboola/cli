@@ -48,6 +48,8 @@ from keboola_agent_cli.services._drift_tree import (
     mask_plaintext_secrets,
     reconcile_tree,
 )
+from keboola_agent_cli.services._sync_masked_secrets import hold_masked_secrets
+from keboola_agent_cli.services._sync_push_ops import PushPlan
 from keboola_agent_cli.services.sync_drift_service import (
     DriftOptions,
     GuardedClient,
@@ -1506,3 +1508,62 @@ def test_cascade_dicts_are_json_ready() -> None:
     data = json.loads(json.dumps(cascade.to_dict()))
     assert data["start"] == "2026-12-03T10:00:00Z"
     assert data["time_range"] == "10:00-10:05 UTC"
+
+
+class TestPushRefusesMaskedSecrets:
+    """`sync push` never writes a secret still masked by a Drift PR (#1065)."""
+
+    class _Service:
+        def _resolve_source_branch_path(self, manifest: Any, root: Path, branch_id: Any) -> str:
+            return "main"
+
+    def test_config_with_the_mask_is_held_back_with_its_rows(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path / "tree")
+        _write(
+            root / "main" / ORDERS / "_config.yml",
+            {"version": 2, "name": "orders", "parameters": {"db": {"#password": MASK_PLACEHOLDER}}},
+        )
+        orders = {
+            "change_type": "modified",
+            "component_id": "keboola.ex-db",
+            "config_id": "201",
+            "path": ORDERS,
+        }
+        orders_row = {
+            "change_type": "deleted",
+            "component_id": "keboola.ex-db",
+            "config_id": "x1",
+            "is_row": True,
+            "parent_config_id": "201",
+            "path": "rows/x1",
+        }
+        tr_row = {
+            "change_type": "modified",
+            "component_id": "keboola.snowflake-transformation",
+            "config_id": "r1",
+            "is_row": True,
+            "parent_config_id": "301",
+            "path": "rows/r1",
+        }
+        plan = PushPlan(changes=[orders, orders_row, tr_row], skipped=[], skipped_deletions=[])
+        service: Any = self._Service()
+        errors = hold_masked_secrets(service, load_manifest(root), root, 1, plan)
+        assert plan.changes == [tr_row]
+        assert len(errors) == 1
+        assert errors[0]["error_code"] == "SYNC_LOCAL_FILE_INVALID"
+        assert errors[0]["config_id"] == "201"
+        assert "parameters.db.#password" in errors[0]["message"]
+        assert "encrypted value" in errors[0]["message"]
+
+    def test_clean_configs_are_untouched(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path / "tree")
+        change = {
+            "change_type": "modified",
+            "component_id": "keboola.ex-db",
+            "config_id": "201",
+            "path": ORDERS,
+        }
+        plan = PushPlan(changes=[change], skipped=[], skipped_deletions=[])
+        service: Any = self._Service()
+        assert hold_masked_secrets(service, load_manifest(root), root, 1, plan) == []
+        assert plan.changes == [change]
