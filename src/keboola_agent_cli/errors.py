@@ -136,6 +136,8 @@ class ErrorCode(StrEnum):
     CONFIG_SCHEMA_INVALID = "CONFIG_SCHEMA_INVALID"
     INVALID_SCHEDULE = "INVALID_SCHEDULE"
     SCHEMA_UNAVAILABLE = "SCHEMA_UNAVAILABLE"
+    # A new keboola.scheduler config for a flow the project already schedules.
+    DUPLICATE_SCHEDULE = "DUPLICATE_SCHEDULE"
 
     # Encryption
     ENCRYPTION_FAILED = "ENCRYPTION_FAILED"
@@ -536,6 +538,7 @@ ERROR_CODE_TABLE: dict[str, ErrorClass] = {
     ErrorCode.CONFIG_SCHEMA_INVALID: ErrorClass("validation", 1),
     ErrorCode.INVALID_SCHEDULE: ErrorClass("validation", 1),
     ErrorCode.SCHEMA_UNAVAILABLE: ErrorClass("validation", 1),
+    ErrorCode.DUPLICATE_SCHEDULE: ErrorClass("validation", 1),
     # Encryption
     ErrorCode.ENCRYPTION_FAILED: ErrorClass("api", 1),
     # Job / queue: local --timeout elapsed and the remote job was cancelled.

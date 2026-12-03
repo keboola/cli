@@ -1318,3 +1318,87 @@ class TestPlanCommentReadsWell:
         body = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"]).stdout
 
         assert "1 change(s) planned: 0 create, 1 update (1 of them changes what runs)." in body
+
+
+# ---------------------------------------------------------------------------
+# Real-user finding (padak/kbagent-code-first-e2e PR #12): a second schedule
+# ---------------------------------------------------------------------------
+
+EXISTING_SCHEDULE = {
+    "id": "sch-prod",
+    "name": "Nightly in production",
+    "configuration": _schedule_body(target="flow-1"),
+}
+
+
+def _new_schedule_dir(tree: Tree, config_id: str = "") -> None:
+    new_dir = tree.root / "main" / "other" / SCHEDULER / "second"
+    new_dir.mkdir(parents=True)
+    keboola = {"component_id": SCHEDULER, **({"config_id": config_id} if config_id else {})}
+    (new_dir / CONFIG_FILENAME).write_text(
+        yaml.safe_dump(
+            {
+                "name": "Second",
+                "_configuration_extra": _schedule_body(target="flow-1"),
+                "_keboola": keboola,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+class TestSecondSchedule:
+    def test_plan_warns_about_a_second_schedule(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        _new_schedule_dir(tree)
+        tree.client.list_component_configs.return_value = [EXISTING_SCHEDULE]
+
+        result = tree.checker().plan("prod", tree.root)
+        body = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"]).stdout
+
+        (warning,) = [w for w in result["warnings"] if w["code"] == "DUPLICATE_SCHEDULE"]
+        assert warning["existing_schedule_ids"] == ["sch-prod"]
+        assert warning["target"] == f"{FLOW}/flow-1"
+        assert "creates a second schedule for keboola.flow/flow-1" in body
+        tree.client.list_component_configs.assert_any_call(SCHEDULER, branch_id=12345)
+
+    def test_validate_warns_and_strict_fails(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        _new_schedule_dir(tree)
+        tree.client.list_component_configs.return_value = [EXISTING_SCHEDULE]
+
+        lenient = tree.checker().validate(tree.root, alias="prod")
+        strict = tree.checker().validate(tree.root, alias="prod", strict=True)
+
+        assert "DUPLICATE_SCHEDULE" in _codes(lenient["warnings"])
+        assert "DUPLICATE_SCHEDULE" not in _codes(lenient["errors"])
+        assert "DUPLICATE_SCHEDULE" in _codes(strict["errors"])
+
+    def test_the_schedule_itself_is_not_a_second_one(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        _new_schedule_dir(tree, config_id="sch-prod")  # an adopted file of the same schedule
+        tree.client.list_component_configs.return_value = [EXISTING_SCHEDULE]
+
+        result = tree.checker().validate(tree.root, alias="prod")
+
+        assert "DUPLICATE_SCHEDULE" not in _codes(result["warnings"])
+
+    def test_a_failed_listing_is_reported_not_silent(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        _new_schedule_dir(tree)
+        tree.client.list_component_configs.side_effect = KeboolaApiError(
+            message="boom", status_code=500, error_code="API_ERROR"
+        )
+
+        result = tree.checker().plan("prod", tree.root)
+
+        assert any("not checked" in w["message"] for w in result["warnings"])
+
+    def test_offline_lists_the_check_as_not_run(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        _new_schedule_dir(tree)
+
+        result = tree.checker().validate(tree.root, offline=True)
+
+        assert "duplicate_schedule" in {s["check"] for s in result["skipped_checks"]}
+        assert tree.client.method_calls == []

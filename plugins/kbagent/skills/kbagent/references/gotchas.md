@@ -8070,6 +8070,9 @@ request and revision history; the result shape is the same; `serve`'s
   `Failed:` line goes to stderr there; do not merge stderr into the comment file.
 - **Read `skipped_checks[]`.** Components with no row schema, configs of an unknown
   component and (offline) the network checks are listed there, not checked.
+- **A new schedule for an already scheduled flow is `DUPLICATE_SCHEDULE`.** The tree
+  may not track the existing schedule (its Drift PR is not merged); push would create
+  a second one and the flow would run twice. Pull the existing schedule and edit it.
 - **The impact is local.** `impact.scope` is `local_tree`: a flow or schedule that is
   not in the synced tree is not seen.
 - Older versions have neither command (`No such command`).

@@ -47,7 +47,15 @@ CHECK_SQL = "sql_select_skip"
 # The checks that need the network, reported in ``skipped_checks`` when offline.
 CHECK_FLOW_SCHEMA = "flow_schema"
 CHECK_SCHEDULE_TARGET_REMOTE = "schedule_target_remote"
-NETWORK_CHECKS = (CHECK_SCHEMA, CHECK_ROW_SCHEMA, CHECK_FLOW_SCHEMA, CHECK_SCHEDULE_TARGET_REMOTE)
+# A new schedule for a flow the project already schedules (one listing).
+CHECK_DUPLICATE_SCHEDULE = "duplicate_schedule"
+NETWORK_CHECKS = (
+    CHECK_SCHEMA,
+    CHECK_ROW_SCHEMA,
+    CHECK_FLOW_SCHEMA,
+    CHECK_SCHEDULE_TARGET_REMOTE,
+    CHECK_DUPLICATE_SCHEDULE,
+)
 
 
 @dataclass

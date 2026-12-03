@@ -1471,6 +1471,8 @@ kbagent sync plan [--project ALIAS] [--directory DIR] [--branch ID] [--format te
 #   unknown keys) plus the
 #   target in the tree (a moved config keeps its id) or the project (INVALID_SCHEDULE), a '#' key with
 #   a non-empty non-KBC:: value (SYNC_PLAINTEXT_SECRET, paths only), local_select_skips (warning).
+#   A new keboola.scheduler config whose target the project already schedules is DUPLICATE_SCHEDULE
+#   (one scheduler listing; a warning, an error with --strict; plan adds it to warnings[]).
 #   An unknown component is a skipped_checks note. --changed: only configs whose files differ from the
 #   manifest baseline, plus new ones (offline). The project and its active branch / git mapping pick
 #   the tree in every mode; --offline (or no registered project, OWN_PROJECT_DEFAULT_COMMANDS) only
