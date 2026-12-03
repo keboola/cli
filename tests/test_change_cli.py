@@ -325,6 +325,12 @@ class TestNotGovernedRules:
         assert self._warnings("flow.run", {"project": "demo"}, tmp_path) == []
         assert len(self._warnings("config.delete", {"project": "demo"}, tmp_path)) == 1
 
+    def test_config_new_scaffold_is_local(self, repo: Path, tmp_path: Path) -> None:
+        """#1065 E2E O2: `config new` without --push writes only local files."""
+        params = {"project": "demo", "component_id": "keboola.flow", "push": False}
+        assert self._warnings("config.new", params, tmp_path) == []
+        assert len(self._warnings("config.new", {**params, "push": True}, tmp_path)) == 1
+
     def test_deleted_cwd_does_not_crash(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
