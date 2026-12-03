@@ -336,6 +336,36 @@ class TestSecrets:
         )
         assert _checks(_service(store, gh).run(repo))["secrets"]["status"] == "fail"
 
+    def test_unreadable_environment_secrets_are_unknown_not_missing(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        """Devin 4788001398: KBC_TOKEN only in an Environment gh cannot list (user repo)."""
+        gh = FakeGh()
+        gh.set(f"api repos/{REPO} --jq .owner.type", _done(0, "User"))
+        gh.set(f"secret list -R {REPO} --json name", _done(0, [{"name": "KBC_TOKEN_READONLY"}]))
+        gh.set(f"secret list --env keboola-production -R {REPO} --json name", _forbidden())
+        checks = _checks(_service(store, gh).run(repo))
+        secrets = checks["secrets"]
+        assert secrets["status"] == "warn"
+        assert "KBC_TOKEN" in secrets["message"] and "keboola-production" in secrets["message"]
+        assert "admin access" in secrets["message"]
+        # The apply side is unknown too, not "not set".
+        push = checks["push_token"]
+        assert push["status"] == "warn" and "Environment" in push["message"]
+        assert "is not set" not in push["message"]
+
+    def test_unreadable_environment_does_not_hide_a_missing_readonly_secret(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        # KBC_TOKEN_READONLY is read by the PR check (no Environment): still a failure.
+        gh = FakeGh()
+        gh.set(f"api repos/{REPO} --jq .owner.type", _done(0, "User"))
+        gh.set(f"secret list -R {REPO} --json name", _done(0, [{"name": "KBC_TOKEN"}]))
+        gh.set(f"secret list --env keboola-production -R {REPO} --json name", _forbidden())
+        secrets = _checks(_service(store, gh).run(repo))["secrets"]
+        assert secrets["status"] == "fail"
+        assert "KBC_TOKEN_READONLY" in secrets["message"]
+
     def test_unreadable_secrets_warn_not_pass(self, repo: Path, store: ConfigStore) -> None:
         gh = FakeGh()
         gh.set(f"secret list -R {REPO} --json name", _forbidden())

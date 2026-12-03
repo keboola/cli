@@ -288,34 +288,42 @@ def check_secrets(report: DoctorReport, gh: GitHubReader, env: str) -> PushToken
         report.add("push_token", WARN, f"Unknown whether {PUSH_TOKEN_SECRET} is set ({repo.why}).")
         return PushToken(None, None)
     org = gh.org_names("secrets")
-    env_secrets = gh.names("secret", "list", "--env", env).names or frozenset()
+    # Kept as a NameList: an Environment listing gh cannot read is "unknown",
+    # never "empty" (a token without Environment read access is common).
+    env_list = gh.names("secret", "list", "--env", env)
+    env_secrets = env_list.names or frozenset()
     known = repo.names | (org.names or frozenset())
     missing = [s for s in (READONLY_TOKEN_SECRET,) if s not in known]
     # The apply jobs run in the Environment, so its secret counts for KBC_TOKEN.
     missing += [s for s in (TOKEN_SECRET,) if s not in known | env_secrets]
     fix = "; ".join(f"gh secret set {name} -R {gh.repo}" for name in missing)
-    if missing and org.names is None:
+    # Where a missing secret may still be, because that place could not be read.
+    unread = [f"organization secrets ({org.why})"] if missing and org.names is None else []
+    if TOKEN_SECRET in missing and env_list.names is None:
+        unread.append(f"secrets of the Environment '{env}' ({env_list.why})")
+    if unread:
         report.add(
             "secrets",
             WARN,
-            f"Not repository secrets: {', '.join(missing)}; they may be organization secrets, "
-            f"which could not be read ({org.why}).",
+            f"Not repository secrets: {', '.join(missing)}; unknown whether they are set, "
+            f"because these could not be read: {'; '.join(unread)}.",
             fix,
         )
     elif missing:
         report.add("secrets", FAIL, f"Missing secret(s): {', '.join(missing)}.", fix)
     else:
         report.add("secrets", PASS, f"Secrets {TOKEN_SECRET} and {READONLY_TOKEN_SECRET} are set.")
-    return _push_token(report, gh, known, env_secrets, org)
+    return _push_token(report, gh, known, env_list, org)
 
 
 def _push_token(
     report: DoctorReport,
     gh: GitHubReader,
     known: frozenset[str],
-    env_secrets: frozenset[str],
+    env_list: NameList,
     org: NameList,
 ) -> PushToken:
+    env_secrets = env_list.names or frozenset()
     fix = f"gh secret set {PUSH_TOKEN_SECRET} -R {gh.repo}"
     if PUSH_TOKEN_SECRET in known:
         report.add(
@@ -342,6 +350,17 @@ def _push_token(
             fix,
         )
         return PushToken(None, None)
+    if env_list.names is None:
+        # The drift job (no Environment) has no copy; the apply jobs may have one.
+        report.add(
+            "push_token",
+            WARN,
+            f"{PUSH_TOKEN_SECRET} is not a repository secret; whether the apply workflows get "
+            f"it from their Environment is unknown, its secrets could not be read "
+            f"({env_list.why}).",
+            fix,
+        )
+        return PushToken(None, False)
     note = f" ({org.note[0].upper()}{org.note[1:]}.)" if org.note else ""
     report.add(
         "push_token",
