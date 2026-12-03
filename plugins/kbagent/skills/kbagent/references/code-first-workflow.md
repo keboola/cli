@@ -48,12 +48,14 @@ Set up in the GitHub repository before the first run (the command prints these):
 - branch protection: the apply jobs push their state commit to the base branch. Allow
   `github-actions[bot]` to push, or set the optional secret `KBAGENT_PUSH_TOKEN` to a GitHub App
   or fine-grained token that may push (the checkout then uses it). The drift run also opens
-  its PRs with it: PRs opened with `github.token` start no workflow, so without it the Drift
-  PRs get no `kbagent-check.yml`.
+  its PRs with it. On a Drift PR opened with `github.token`, GitHub creates the
+  `kbagent-check.yml` run with the conclusion `action_required`: it waits (pending /
+  blocked on the PR) until someone approves it in the Actions tab. Approve it by hand, or
+  set `KBAGENT_PUSH_TOKEN` for automatic checks.
 - Drift PRs: GitHub refuses a pull request opened with `github.token` unless **Settings >
   Actions > General > Workflow permissions > "Allow GitHub Actions to create and approve pull
-  requests"** is on, and it is OFF by default. Turn it on, or set `KBAGENT_PUSH_TOKEN` (which also
-  runs `kbagent-check.yml` on the Drift PRs). Without either, the drift run pushes the
+  requests"** is on, and it is OFF by default. Turn it on, or set `KBAGENT_PUSH_TOKEN` (with it the
+  check on the Drift PRs also runs without a manual approval). Without either, the drift run pushes the
   `kbagent-drift/...` branch and then fails; its last step prints an error naming the setting
   and the secret.
 

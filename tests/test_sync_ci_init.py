@@ -703,6 +703,8 @@ class TestCiInitCli:
         # The setup list names the setting Drift PRs need (whitespace from wrapping).
         flat = " ".join(result.output.split())
         assert "Allow GitHub Actions to create and approve pull requests" in flat
+        # A check on a github.token Drift PR is held for approval, not skipped.
+        assert "action_required" in flat
         # Rich must not eat "[bot]" as a style tag.
         assert "github-actions[bot]" in flat
 
