@@ -87,6 +87,18 @@ DRIFT_REJECT_FILENAME = "kbagent-drift-reject.yml"
 # `sync drift --open-pr` labels its PRs with this and names their branches so.
 DRIFT_LABEL = "kbagent-drift"
 DRIFT_BRANCH_PREFIX = "kbagent-drift/"
+# The repository setting without which github.token cannot open a PR (off by default).
+ACTIONS_PR_SETTING = (
+    "Settings > Actions > General > Workflow permissions > "
+    "Allow GitHub Actions to create and approve pull requests"
+)
+DRIFT_PR_FAILURE_HINT = (
+    "If the drift run failed creating or updating a Drift PR: GitHub refuses pull requests "
+    f"from github.token unless '{ACTIONS_PR_SETTING}' is on. Turn it on, or set the "
+    f"{PUSH_TOKEN_SECRET} secret to a GitHub App or fine-grained token that may open pull "
+    "requests (then kbagent-check.yml also runs on the Drift PRs). The kbagent-drift/... "
+    "branch may already be pushed; the next run opens its PR."
+)
 # Hourly, off the full hour (GitHub delays runs scheduled at :00 most).
 DRIFT_CRON = "17 * * * *"
 
@@ -621,6 +633,12 @@ def _render_drift(params: CiTemplateParams) -> str:
         "        run: |\n"
         f"{_GIT_IDENTITY}"
         '          kbagent sync drift --open-pr --project __env__ --directory "$SYNC_DIR"\n'
+        "      # GitHub refuses `gh pr create` with github.token unless the repository\n"
+        "      # allows it; the branch is pushed by then, so say what to change.\n"
+        "      - name: Explain a refused Drift PR\n"
+        "        if: ${{ failure() }}\n"
+        "        run: |\n"
+        f'          echo "::error::{DRIFT_PR_FAILURE_HINT}"\n'
     )
 
 

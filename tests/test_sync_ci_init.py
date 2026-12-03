@@ -406,6 +406,17 @@ class TestDriftWorkflows:
         secrets = set(re.findall(r"secrets\.(\w+)", yaml.safe_dump(wf)))
         assert secrets == {"KBC_TOKEN_READONLY", "KBAGENT_PUSH_TOKEN"}
 
+    def test_refused_drift_pr_names_the_setting_and_the_secret(self) -> None:
+        wf = _render("drift")
+        names = _names(wf)
+        assert names.index("Open or update Drift PRs") < names.index("Explain a refused Drift PR")
+        explain = _step(wf, "Explain a refused Drift PR")
+        assert explain["if"] == "${{ failure() }}"
+        assert "::error::" in explain["run"]
+        assert "Allow GitHub Actions to create and approve pull requests" in explain["run"]
+        assert "KBAGENT_PUSH_TOKEN" in explain["run"]
+        assert "secrets." not in explain["run"]
+
     def test_reject_runs_only_for_a_closed_unmerged_drift_pr_of_this_repo(self) -> None:
         wf = _render("drift-reject")
         assert wf["on"] == {"pull_request": {"types": ["closed"], "branches": ["develop"]}}
@@ -464,6 +475,11 @@ class TestCiInitService:
         assert (repo / ".github/workflows/kbagent-apply-deletions.yml").is_file()
         assert result.required_settings["variable_value"] == "https://connection.keboola.com"
         assert result.required_settings["readonly_secret"] == "KBC_TOKEN_READONLY"
+        # Off by default on GitHub: without it github.token cannot open Drift PRs.
+        assert (
+            "Allow GitHub Actions to create and approve pull requests"
+            in (result.required_settings["actions_pr_setting"])
+        )
 
     def test_base_branch_defaults_to_main(self, repo: Path) -> None:
         result = ci_init(_sync_tree(repo / "proj"), kbagent_version="1.4.0")
@@ -684,6 +700,11 @@ class TestCiInitCli:
         assert result.exit_code == 0, result.output
         assert not (repo / ".github").exists()
         assert ".github/workflows/kbagent-check.yml" in result.output
+        # The setup list names the setting Drift PRs need (whitespace from wrapping).
+        flat = " ".join(result.output.split())
+        assert "Allow GitHub Actions to create and approve pull requests" in flat
+        # Rich must not eat "[bot]" as a style tag.
+        assert "github-actions[bot]" in flat
 
     def test_existing_files_exit_1(self, tmp_path: Path, repo: Path) -> None:
         tree = _sync_tree(repo / "proj")

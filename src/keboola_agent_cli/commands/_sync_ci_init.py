@@ -114,9 +114,15 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         "workflow by hand, the environment reviewers approve it"
     )
     formatter.console.print(
-        f"  - branch protection: let github-actions[bot] push to '{result['base_branch']}' "
+        # "\\[" keeps Rich from reading "[bot]" as a style tag.
+        f"  - branch protection: let github-actions\\[bot] push to '{result['base_branch']}' "
         "(the apply job commits back the pushed state), or set the optional secret "
         f"{s['optional_push_secret']} to a token that may push"
+    )
+    formatter.console.print(
+        f"  - Drift PRs: turn on '{s['actions_pr_setting']}' (off by default; without it "
+        f"GitHub refuses the Drift PRs), or set {s['optional_push_secret']}, which also "
+        "runs kbagent-check.yml on them"
     )
     if result["dry_run"]:
         if result["conflicts"]:
