@@ -875,7 +875,9 @@ class TestIncludedPrs:
             ),
         )
         service = SyncReceiptService(
-            store, client_factory=lambda url, token: client, runner=FakeGh(VIEWS)
+            store,
+            client_factory=lambda url, token: client,  # ty: ignore[invalid-argument-type]
+            runner=FakeGh(VIEWS),
         )
         result = service.included_prs(root)
         # Not HEAD only (the first no-op left no file), and not #9 again.
