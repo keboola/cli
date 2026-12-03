@@ -1284,12 +1284,16 @@ def test_pending_id_changed_in_keboola_is_a_conflict_not_an_adoption(
 
     diff = w.diff()
     (change,) = diff["changes"]
-    assert change["change_type"] == "conflict"
-    assert "sync pull" in " ".join(change["details"])
+    assert "sync pull" in change["pending_create_conflict"]
     assert classify(change)["action"] != "adopt"
+    assert diff["summary"]["adopt"] == 0
     # Drift still sees the remote config: it stays in remote_only.
     assert any(r["config_id"] == recorded_id for r in diff["remote_only"])
-    assert diff["summary"]["adopt"] == 0 and diff["summary"]["conflict"] == 1
+    # The dry run reports the refusal the real push returns.
+    dry = w.svc.push(alias="prod", project_root=w.root, dry_run=True)
+    assert [e["error_code"] for e in dry["errors"]] == ["SYNC_CONFLICT"]
+    real = w.svc.push(alias="prod", project_root=w.root)
+    assert [e["error_code"] for e in real["errors"]] == ["SYNC_CONFLICT"]
 
 
 def test_pending_id_missing_in_keboola_is_planned_as_a_create(

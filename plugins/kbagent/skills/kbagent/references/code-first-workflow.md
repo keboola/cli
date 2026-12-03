@@ -683,8 +683,9 @@ each id, finds the object and tracks it instead of creating it. *(since vNEXT)* 
 `pending_create_id`), from the remote listing the diff already read:
 the id is in Keboola at version 1 -> `adopt: true`, plan `action: "adopt"` (`= ADOPT`,
 `summary.adopt`), the config leaves `remote_only`; at another version (edited in Keboola since)
--> a `conflict` whose `details` name the fix (`sync pull`, move the changes, delete the folder),
-the config stays in `remote_only` so `sync drift` still sees the edit; not in Keboola -> a
+-> `pending_create_conflict` (the message): plan and `push --dry-run` list it as a refused create
+(`SYNC_CONFLICT`, the fix: `sync pull`, move the changes, delete the folder), exactly what the
+push returns, and the config stays in `remote_only` so `sync drift` still sees the edit; not in Keboola -> a
 create under that id. The push counts an adopted config in `adopted`, not `created` (its
 `pushed_details[]` entry carries the real `config_id` and `adopted_pending: true`, its receipt
 item the id, the version and `adopted: true`). After a killed run or an unknown

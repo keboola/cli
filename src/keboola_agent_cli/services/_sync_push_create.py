@@ -276,9 +276,9 @@ def mark_pending_adoptions(
     - the id is in Keboola at version 1: ``adopt: true`` (plan ``adopt``), and
       the config leaves ``remote_only`` -- it is this folder, not one to pull;
     - the id is in Keboola at another version (changed since, e.g. in the UI):
-      push would refuse with ``SYNC_CONFLICT``, so the change is a ``conflict``
-      with that fix in ``details``; the config stays in ``remote_only``, so
-      ``sync drift`` still sees the edit;
+      push refuses it with ``SYNC_CONFLICT``; ``pending_create_conflict`` holds
+      that message, so plan and dry run list it as a refused create; the config
+      stays in ``remote_only``, so ``sync drift`` still sees the edit;
     - the id is not in Keboola: a create under that id (``pending_create_id``).
     """
     records = (pending_config_creates(manifest, branch_id) or {}).get(PENDING_CREATES_KEY) or {}
@@ -300,18 +300,16 @@ def mark_pending_adoptions(
             change["adopt"] = True
             adopting.add((component_id, str(recorded)))
             continue
-        change["change_type"] = "conflict"
-        change.setdefault("details", []).append(
-            f"An earlier apply created this config as {recorded} and it changed in Keboola "
-            f"since (version {remote.get('version')}): push would refuse it. Run `kbagent "
-            "sync pull` for this branch (it fetches that config into its own folder), move "
-            "this folder's changes there and delete this folder."
+        # The create push makes refuses it (`plan_create`): `create_refusals`
+        # reports it in plan and dry run with the same code and fix.
+        change["pending_create_conflict"] = (
+            f"Config {component_id} at {change.get('path', '')} was not created: an earlier "
+            f"push already created it as {recorded}, and it changed in Keboola since (version "
+            f"{remote.get('version')}). Run `kbagent sync pull` for this branch: it fetches that "
+            "object into its own folder. Move your changes there and delete this folder."
         )
     summary = report.get("summary")
     if isinstance(summary, dict):
-        changes = report.get("changes") or []
-        summary["added"] = sum(1 for c in changes if c.get("change_type") == "added")
-        summary["conflict"] = sum(1 for c in changes if c.get("change_type") == "conflict")
         summary["adopt"] = len(adopting)
     if adopting and report.get("remote_only"):
         report["remote_only"] = [
