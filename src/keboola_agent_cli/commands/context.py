@@ -2444,6 +2444,13 @@ remain branch-aware because modifying a dev branch is the expected intent.
   Every other write inside such a tree still writes to Keboola and adds a NOT_GOVERNED warning:
   tell the user it skipped review. A dev-branch target (--branch, branch use) is not governed.
   The config row-* commands are governed too. Governance is a guard rail, not a lock.
+  Project marker (since vNEXT): `sync init --gitops` also writes Storage branch metadata
+  KBC.kbagent.codeFirst (repo, sync dir); `sync gitops-status` shows it, `sync init
+  --adopt-existing --no-gitops` removes it. OUTSIDE the marked tree (another folder or machine)
+  and over `kbagent serve`, a governed write to production of that project is CODE_FIRST_PROJECT
+  (exit 1, HTTP 409): clone the named repository and make a change there; do not reach for
+  --direct. Other writes get NOT_GOVERNED (REST: Kbagent-Warnings header). A failed marker read
+  never blocks (CODE_FIRST_MARKER_UNKNOWN on a governed write).
   `change create/finish --dry-run` show the plan. `change finish` without gh prints the
   compare URL (warning, exit 0) and is safe to re-run; it refuses a plaintext # value in any
   commit of the change (squash first). `change delete` (destructive, --dry-run) discards it.
@@ -2533,8 +2540,10 @@ remain branch-aware because modifying a dev branch is the expected intent.
     deletions listed in the job summary), then commits back what the push rewrote.
     kbagent-apply-deletions.yml (run by hand, approved by the environment reviewers): sync
     push --force. kbagent-drift.yml (hourly): sync drift --open-pr with the read-only
-    token. kbagent-drift-reject.yml: a Drift PR closed without merging runs sync reconcile
-    --from-pr N --yes with the write token. Local files only. Existing files with other content: ALREADY_EXISTS (exit
+    token. kbagent-drift-reject.yml: only a Drift PR closed without merging AND labelled
+    kbagent-reject is rejected (a plain close changes nothing): a preview comment (reconcile
+    --dry-run), then after the environment approval sync reconcile --from-pr N --yes with the
+    write token. Local files only. Existing files with other content: ALREADY_EXISTS (exit
     1) unless --force; no git repo or a symlinked .github: CONFIG_ERROR (exit 5). Tell the
     user to set secrets KBC_TOKEN + KBC_TOKEN_READONLY, variable KBC_STORAGE_API_URL, the
     environment's required reviewers, and to let github-actions[bot] push to the base
@@ -2738,6 +2747,9 @@ remain branch-aware because modifying a dev branch is the expected intent.
     exit 1 after the report. Run it on the base branch: it reads the history of HEAD.
     --format markdown prints a weekly digest to commit or post.
 
+  sync gitops-status
+    (since vNEXT, #1065) Whether the project is code first: its marker (repo, sync dir, who,
+    when), read fresh, and whether the tree at --directory is the marked one. Read-only.
   sync drift / sync reconcile / sync drift-merge
     (since vNEXT, #1065, code-first mode) Drift = configs changed in Keboola outside git.
     `sync drift` compares production with the base branch tree, reads each drifted config's
@@ -2749,7 +2761,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     or updates PRs labelled kbagent-drift; the PR body ends with a `<!-- kbagent-drift {...} -->`
     block (configs, base_versions, project, directory). It never writes Keboola; plaintext `#`
     values are masked (DRIFT_PLAINTEXT_SECRET). `sync reconcile --from-pr N` (a Drift PR closed
-    without a merge) is DESTRUCTIVE: it writes origin/<base> over production, only where
+    without a merge AND labelled kbagent-reject; a plain close changes nothing) is DESTRUCTIVE: it writes origin/<base> over production, only where
     production still has the PR's base version (else errors[] SYNC_CONFLICT); configs added or
     deleted in Keboola, or with a row deleted there, are refused; rows added there are deleted. Dry-run first and confirm with the user. `sync drift-merge --pr N --pr M` folds
     Drift PRs into the first one (refused when a config has two base versions).

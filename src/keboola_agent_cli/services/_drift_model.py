@@ -37,9 +37,10 @@ from ..constants import (
     DRIFT_MAX_CHANGE_ROWS,
     DRIFT_MAX_DESCRIPTION_CHARS,
     DRIFT_MAX_TITLE_AUTHORS,
+    DRIFT_REJECT_LABEL,
 )
 
-__all__ = ["DRIFT_BRANCH_PREFIX", "DRIFT_COMMIT_PREFIX", "DRIFT_LABEL"]
+__all__ = ["DRIFT_BRANCH_PREFIX", "DRIFT_COMMIT_PREFIX", "DRIFT_LABEL", "DRIFT_REJECT_LABEL"]
 
 DEFAULT_GAP_MINUTES = DRIFT_DEFAULT_GAP_MINUTES
 MAX_CHANGE_ROWS = DRIFT_MAX_CHANGE_ROWS
@@ -479,9 +480,11 @@ def render_body(block: DriftBlock) -> str:
         SECTION_START,
         (
             "Configurations were changed in Keboola outside git. Merging this PR takes the "
-            "changes into the base branch. Closing it without a merge runs `kbagent sync "
-            "reconcile --from-pr` (when the reject workflow is installed), which writes the "
-            "base branch version back over production."
+            "changes into the base branch. To REJECT them, add the label "
+            f"`{DRIFT_REJECT_LABEL}` and close the PR without a merge: the reject workflow "
+            "(when installed) posts a preview, then, after the production environment's "
+            "approval, runs `kbagent sync reconcile --from-pr`, which writes the base branch "
+            "version back over production. A plain close changes nothing in Keboola."
         ),
         "",
         *changes_table(rows),

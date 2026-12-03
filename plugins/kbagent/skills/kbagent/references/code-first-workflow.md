@@ -301,16 +301,18 @@ kbagent change finish                                  # encrypt secrets, commit
   its project (also `http post/patch/delete`) still writes to Keboola and adds a
   top-level `NOT_GOVERNED` warning naming the command and object. Not for a
   `--dry-run`, `job run` or `flow run`. Tell the user the write skipped review.
-- **A guard rail, not a lock** (ADR 0002): governance depends on the working
-  directory of a CLI command. Run from outside the tree, with `--direct`, or
-  through `kbagent serve`, a write still reaches production.
+- **A guard rail, not a lock** (ADR 0002): inside the tree, governance depends on the
+  working directory of a CLI command. Outside it, the project marker (below) refuses
+  the governed commands; `--direct`, an older kbagent and any other client still
+  reach production.
 - A dev-branch target (`--branch ID`, `branch use`) writes to that branch as before,
   with a `NOT_GOVERNED` warning. `--direct` is destructive-class (blocked by
   `--deny-destructive`). Write results mask plaintext `#` values (`***`) and list them
   in `plaintext_written`. `transformation show` reads the local files, so its block
   ids match what `transformation edit` applies.
-- Only the CLI is governed. `kbagent serve` REST routes always write to Keboola
-  (no sink, no `NOT_GOVERNED`), whatever directory the server runs in.
+- `kbagent serve` never writes the tree's files, whatever directory the server runs
+  in. Its routes follow the project marker (below): HTTP 409 `CODE_FIRST_PROJECT` for
+  a governed route, a `NOT_GOVERNED` header warning for other writes.
 - A change commits only the sync tree. Uncommitted files elsewhere in the repo
   make `create`, `finish` and `delete` refuse with `CHANGE_REFUSED`.
 - Plaintext secrets sit in the working tree until `change finish` encrypts them;
@@ -324,6 +326,51 @@ kbagent change finish                                  # encrypt secrets, commit
 | `CHANGE_REFUSED` | 1 | Detached HEAD, already in a change, dirty files outside the tree, no open change, nothing to finish, no `origin` remote |
 | `GIT_COMMAND_FAILED` | 1 | A `git` / `gh` command failed (`details.command`, `details.stderr`); re-run `change finish` after fixing it |
 | `CONFIG_ERROR` | 5 | The directory is not in a code-first tree |
+| `CODE_FIRST_PROJECT` | 1 (HTTP 409) | Governed write to production of a marked project outside its tree, or over `kbagent serve` |
+
+### Project marker
+
+*(since vNEXT)* (#1065 W17)
+
+The `gitops: true` switch lives in the tree; a colleague on another machine, a script
+in another folder or a `kbagent serve` never sees it. So `sync init --gitops` also
+marks the PROJECT: Storage branch metadata `KBC.kbagent.codeFirst` on the default
+branch, JSON `{"repo", "sync_dir", "enabled_at", "enabled_by"}` (the `origin` URL
+without credentials, the sync directory in the repository, when, the git identity).
+
+```bash
+kbagent sync init --project ALIAS --adopt-existing --gitops      # writes it (write-class)
+kbagent sync gitops-status --project ALIAS                       # shows it, and whether this tree is the marked one
+kbagent sync init --project ALIAS --adopt-existing --no-gitops   # turns code-first off, removes it (destructive-class)
+```
+
+What every kbagent write path does with it, outside the marked tree (another folder,
+a sync tree without `gitops: true`, another machine) and on every `kbagent serve`
+request:
+
+| Write | Marked project | REST |
+|---|---|---|
+| Governed command (`flow schedule`, `flow update`, `config update`, `config row-*`, `transformation edit`) to production | Refused: `CODE_FIRST_PROJECT`, exit 1, `details.marker` | HTTP 409 |
+| The same with `--direct --reason` | Writes; `BREAK_GLASS_WRITE` (no log file outside the tree; the version comes back as a Drift PR) | no break-glass form |
+| The same to a dev branch, or `--dry-run` | Writes / previews; a dev branch adds `NOT_GOVERNED` | writes |
+| Any other write or destructive command | Writes; `NOT_GOVERNED` with `repo`, `sync_dir` | `Kbagent-Warnings` header |
+| Reads | Never read the marker | same |
+
+- **Read once per process.** One GET of the branch metadata, no retry, a 5 s read
+  timeout; the answer is kept for the process (`kbagent serve`: 5 minutes, so turning
+  it off is seen without a restart).
+- **A failed read never blocks.** The write goes through (fail open); a governed CLI
+  write adds `CODE_FIRST_MARKER_UNKNOWN`. `sync gitops-status` reports the failure as an
+  error.
+- `sync init --gitops` keeps an existing marker of the same repository and directory
+  (`marker.status: unchanged`), replaces one of another tree with the
+  `CODE_FIRST_MARKER_REPLACED` warning, and reports a failed write as the
+  `CODE_FIRST_MARKER_NOT_WRITTEN` warning (exit 0; the local tree is set up, re-run it).
+
+**Coverage** (guard rails, not security, D1): the marker reaches kbagent only. The
+Keboola UI, the Storage API, an older kbagent and any other client ignore it, and any
+token that may write branch metadata can delete it. Changes made that way are
+detected after the fact by `sync drift` (a Drift PR within the hour), not prevented.
 
 ## Drift
 
@@ -403,11 +450,18 @@ What `--open-pr` does:
 Accept or reject:
 
 - **Merge** a Drift PR to accept the change. The tree then matches production for those configs.
-- **Close** it without a merge to reject. `sync reconcile --from-pr N` (the reject workflow runs it
-  in the production environment) writes the base branch version, read from a fresh
-  `origin/<base>` (never the working tree), back over production. It takes only a Drift PR closed
-  without a merge, of this repository, on the base branch, with a block of this project and sync
-  directory. A config is overwritten only while production still has the version the PR was built
+- **Reject** it explicitly *(since vNEXT, W16)*: add the label `kbagent-reject` and close it without
+  a merge. A plain close (duplicate, superseded, abandoned) changes nothing in Keboola.
+  `kbagent-drift-reject.yml` first posts a preview comment (first line
+  `<!-- kbagent-reject-preview -->`: each config, its version now, the version the PR was built
+  from, the action) from `sync reconcile --from-pr N --dry-run` with the read-only token, then waits
+  for the production environment's approval and runs `sync reconcile --from-pr N --yes`, which
+  writes the base branch version, read from a fresh `origin/<base>` (never the working tree), back
+  over production. A failed preview (a refused config) stops it: nothing is written; fix the cause
+  and re-run the workflow. `sync reconcile --from-pr` takes only a Drift PR closed without a merge
+  AND labelled `kbagent-reject` (else `INVALID_ARGUMENT`), of this repository, on the base branch,
+  with a block of this project and sync directory. `sync drift --open-pr` creates the label. kbagent's
+  own closes (rebuild, replacement, `closed_empty`, `drift-merge`) never add it. A config is overwritten only while production still has the version the PR was built
   from (else an `errors[]` `SYNC_CONFLICT` item, exit 1) and only when the PR changes its files.
   The write is `sync push --force` limited to those configs (secret encryption, `If-Match`); rows
   added in Keboola are deleted. A config created or deleted in Keboola, or one with a row deleted
@@ -448,7 +502,8 @@ folder; started elsewhere, they work on another folder or none.
 ### 1. Set up (once per repository)
 
 1. `sync init --project ALIAS --directory DIR --gitops` -- the manifest gets `"gitops": true`, the
-   code-first switch. Then `sync pull --project ALIAS --directory DIR` and commit the tree to the
+   code-first switch, and the project gets the code-first marker (`sync gitops-status --project
+   ALIAS` shows it). Then `sync pull --project ALIAS --directory DIR` and commit the tree to the
    base branch (`gitBranching.defaultBranch`, default `main`).
 2. `sync ci-init --directory DIR` -- writes the five workflows (see "CI" below); commit them.
 3. In the GitHub repository set: secrets `KBC_TOKEN` (Storage token) and `KBC_TOKEN_READONLY`
@@ -487,20 +542,23 @@ rule working, not an error to work around.
 `gh workflow run kbagent-drift.yml -R OWNER/REPO`.
 
 - **Accept** = merge the Drift PR (git takes the Keboola state).
-- **Reject** = close it without merging: `kbagent-drift-reject.yml` runs `sync reconcile` and
-  Keboola gets the git version back (version history: "Drift rejected: PR #N").
+- **Reject** = add the label `kbagent-reject`, then close it without merging:
+  `kbagent-drift-reject.yml` posts a preview comment, waits for the environment approval, runs
+  `sync reconcile` and Keboola gets the git version back (version history: "Drift rejected: PR
+  #N"). A close without the label changes nothing.
 
 ### 4. Rules from the live run
 
 - **Always pass `--project ALIAS`** (except `sync status`, `change *`, `sync ci-init`).
 - **`sync status` is local only**: it never contacts Keboola; use `sync plan` / `sync diff` for
   the remote.
-- **Run a "UI-like" WRITE (one meant to change Keboola directly, like a colleague in the UI)
-  outside the tree** (e.g. from `~`). Only writes inside a code-first tree are governed: there a
-  write goes to the files of a change, or is refused on the base branch. Reads (`flow detail`,
-  `flow triggers`, ...) are not governed and run anywhere. The only direct write inside the
-  tree is the break-glass form `--direct --reason TEXT`, which is logged and comes back as a
-  Drift PR.
+- **A "UI-like" WRITE (one meant to change Keboola directly, like a colleague in the UI)
+  is no longer a kbagent command** *(since vNEXT)*: the project marker refuses the governed
+  commands outside the tree too (`CODE_FIRST_PROJECT`), and any other write warns
+  `NOT_GOVERNED`. Make such a change in the Keboola UI; it comes back as a Drift PR. Reads
+  (`flow detail`, `flow triggers`, ...) are not governed and run anywhere. The only direct
+  kbagent write is the break-glass form `--direct --reason TEXT` (logged inside the tree), which
+  comes back as a Drift PR.
 - **Merge the open Drift PRs (then `git checkout main && git pull`) before changing the same
   objects.** A change started from a tree that lacks a config the Drift PR adds can create a
   second copy instead of updating the existing one.
@@ -534,7 +592,7 @@ What it writes (into `<git root>/.github/workflows/`):
 | `kbagent-check.yml` | `pull_request` touching the sync directory | `sync validate --changed` (without `--strict`: a schema violation is a warning; a plaintext secret, a broken flow, a schedule rule or an invalid file fails the check), then `sync plan --format markdown`. Both steps get the READ-ONLY token `KBC_TOKEN_READONLY`; no other step and no job-level setting has a token. The plan becomes ONE PR comment whose first line is `<!-- kbagent-sync-plan -->`, updated on every push to the PR (via `gh api`, no third-party action), or with `--no-plan-comment` the job summary. A plan over 60 kB is cut on a UTF-8 character boundary and the full plan is uploaded as the `kbagent-plan` artifact, linked from the cut. A PR from a fork gets no token: `sync validate --changed --offline` only, no plan, no comment. |
 | `kbagent-apply.yml` | `push` to the base branch (`gitBranching.defaultBranch` from the manifest, default `main`) touching the sync directory | Runs in the GitHub Environment `--environment` (default `keboola-production`), one at a time per project (`concurrency: kbagent-apply-<project id>`, never cancelled in progress). Finds the merged PR of the commit and runs `sync push --activate-schedules --change-description "PR #N <sha> by <login>: <title>"`. It NEVER passes `--force`: the deletions push holds back are listed in the job summary. |
 | `kbagent-drift.yml` | `schedule` (hourly) + `workflow_dispatch` | One run at a time per project (`concurrency: kbagent-drift-<project id>`). Checks out the base branch and runs `sync drift --open-pr` with the READ-ONLY token: changes made outside git (Keboola UI) become Drift PRs (label `kbagent-drift`, branches `kbagent-drift/...`). |
-| `kbagent-drift-reject.yml` | `pull_request` `closed` | Only for a Drift PR closed WITHOUT merging (label `kbagent-drift`, head branch `kbagent-drift/...`, not from a fork). In the production environment and the apply concurrency group, runs `sync reconcile --from-pr N --yes` with the write token: Keboola goes back to what git holds. The PR number reaches the script through `env:`. |
+| `kbagent-drift-reject.yml` | `pull_request` `closed` / `labeled` | Only for an explicit rejection: a Drift PR closed WITHOUT merging that carries both `kbagent-drift` and `kbagent-reject` (head branch `kbagent-drift/...`, not from a fork; on `labeled` only when the label added is `kbagent-reject`). Job `preview` (read-only token, no environment) posts `sync reconcile --from-pr N --dry-run` as a PR comment; job `apply` (needs `preview`, in the production environment and the apply concurrency group) runs `sync reconcile --from-pr N --yes` with the write token: Keboola goes back to what git holds. The PR number reaches the scripts through `env:`. |
 | `kbagent-apply-deletions.yml` | `workflow_dispatch` (run by hand) | Same environment and concurrency group. Runs `sync push --force --activate-schedules --change-description "deletions approved by <actor> in run <url>"` on the base branch tip, so each deletion run waits for the environment's required reviewers. |
 
 The two apply workflows and the drift reject then ALWAYS -- also after a failed or cancelled push -- commit
@@ -594,6 +652,7 @@ Rules and pitfalls:
   `git format-patch` file): apply it to the base branch by hand before the next merge, or the next
   apply creates the new configurations again.
 - One sync directory per repository: the file names and secret names are fixed.
-- **Rejecting a Drift PR changes Keboola.** Closing it without merging runs
-  `sync reconcile` with the production token (after the environment's approval); merge it
-  to keep the change made in Keboola.
+- **Rejecting a Drift PR changes Keboola.** Closing it without merging WITH the label
+  `kbagent-reject` runs `sync reconcile` with the production token (after a preview comment and
+  the environment's approval); merge it to keep the change made in Keboola. A close without the
+  label changes nothing.

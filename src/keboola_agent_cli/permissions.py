@@ -435,6 +435,7 @@ OPERATION_REGISTRY: dict[str, str] = {
     "sync.branch-unlink": "write",
     "sync.branch-status": "read",
     "sync.report": "read",
+    "sync.gitops-status": "read",
     # Code-first changes (#1065): local git only (finish pushes to git, not Keboola).
     "change.create": "write",
     "change.detail": "read",
@@ -529,6 +530,11 @@ FLAG_ESCALATIONS: dict[str, str] = {
     "cls.create --scope organization": "destructive",
     # Deletes every orphaned policy binding it finds.
     "rls.bindings-sweep --yes": "destructive",
+    # Code-first mode (#1065 W17): `sync init --gitops` writes the project marker
+    # (Storage branch metadata); `--no-gitops` removes it, turning the guard
+    # rail off for every kbagent outside the tree.
+    "sync.init --gitops": "write",
+    "sync.init --no-gitops": "destructive",
     # Code-first mode (#1065): `--direct` writes to production without review.
     "config.update --direct": "destructive",
     "flow.update --direct": "destructive",

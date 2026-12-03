@@ -188,3 +188,24 @@ def json_formatter() -> OutputFormatter:
 def human_formatter() -> OutputFormatter:
     """Provide an OutputFormatter in human (Rich) mode."""
     return OutputFormatter(json_mode=False, no_color=True)
+
+
+@pytest.fixture(autouse=True)
+def _no_code_first_marker(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No test reads a real code-first project marker (#1065 W17).
+
+    Every write command outside a code-first tree (and every ``kbagent serve``
+    write route) reads the project's Storage branch metadata. Without this, a
+    CLI test of a write command would send that GET to the fake stack of its
+    registered project. The marker tests replace ``_fetch`` themselves.
+    """
+    from keboola_agent_cli.services import code_first_marker
+
+    code_first_marker.clear_marker_cache()
+    monkeypatch.setattr(
+        code_first_marker,
+        "_fetch",
+        lambda project, client_factory: code_first_marker.MarkerLookup(marker=None),
+    )
+    yield
+    code_first_marker.clear_marker_cache()

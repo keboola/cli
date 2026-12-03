@@ -5,7 +5,7 @@ Extracted verbatim from the former single-file ``client.py`` (issue #520).
 
 from typing import Any
 
-from ..constants import METADATA_NOT_FOUND
+from ..constants import CODE_FIRST_MARKER_TIMEOUT, METADATA_NOT_FOUND
 from ._core import _CoreClient
 
 
@@ -68,6 +68,22 @@ class _BranchesMixin(_CoreClient):
             List of metadata dicts with keys: id, key, value, provider, timestamp.
         """
         response = self._request("GET", f"/v2/storage/branch/{branch_id}/metadata")
+        return response.json()
+
+    def list_default_branch_metadata_once(self) -> list[dict[str, Any]]:
+        """``list_branch_metadata`` of the default branch, one bounded attempt.
+
+        For the code-first marker read (#1065 W17), which runs before writes and
+        inside ``kbagent serve`` requests: one attempt, no retry or backoff, and
+        the short :data:`CODE_FIRST_MARKER_TIMEOUT`, so a slow or failing Storage
+        API costs a few seconds at most.
+        """
+        response = self._do_request(
+            "GET",
+            "/v2/storage/branch/default/metadata",
+            max_attempts=1,
+            timeout=CODE_FIRST_MARKER_TIMEOUT,
+        )
         return response.json()
 
     def set_branch_metadata(
