@@ -34,7 +34,9 @@ activation whether it is ``new`` or ``existing``. Push reads ``GET /schedules``
 once (the Scheduler service lists what is registered, by ``configurationId``;
 it has no paging and returns at most 1,000 items, so a full page or a failed
 read makes the answer ``unknown`` with a ``warnings[]`` entry
-``SCHEDULE_LIST_UNAVAILABLE``). ``schedules_summary`` counts them.
+``SCHEDULE_LIST_UNAVAILABLE``). ``schedules_summary`` counts ``new``,
+``already_registered`` (re-applied, nothing changes), ``unknown`` and
+``deregistered``; it never calls a re-applied schedule "activated".
 
 A schedule whose target is a configuration created in the same push gets the
 new id written by the run-target backfill (Phase D) before this runs. When that
@@ -225,12 +227,17 @@ class ScheduleSync:
     def report(self, result: dict[str, Any]) -> None:
         result["schedules_activated"] = list(self.activated)
         result["schedules_deregistered"] = list(self.deregistered)
-        counts = {"new": 0, "existing": 0, "unknown": 0}
+        # Every tracked schedule is (re)applied on every push; only ``new`` ones
+        # change what runs. ``already_registered`` were registered before and are
+        # re-applied (idempotent), so an unchanged tree reports 0 new, not
+        # "N activated" (#1069 E2E finding).
+        counts = {"existing": 0, "new": 0, "unknown": 0}
         for entry in self.activated:
             counts[entry["registration"]] += 1
         result["schedules_summary"] = {
-            "activated": len(self.activated),
-            **counts,
+            "new": counts["new"],
+            "already_registered": counts["existing"],
+            "unknown": counts["unknown"],
             "deregistered": len(self.deregistered),
         }
 

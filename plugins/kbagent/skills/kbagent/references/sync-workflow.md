@@ -375,8 +375,11 @@ kbagent --json sync push --project prod --activate-schedules --dry-run   # what 
   every activation `registration: new` (not registered before: an enabled one
   starts to run), `existing` or `unknown` (the list could not be read, or came
   back as a full 1,000-item page that may be cut; a `warnings[]` entry
-  `SCHEDULE_LIST_UNAVAILABLE` says so). `schedules_summary` counts `activated`,
-  `new`, `existing`, `unknown` and `deregistered`. A tree pulled from a project
+  `SCHEDULE_LIST_UNAVAILABLE` says so). `schedules_summary` counts `new`,
+  `already_registered` (re-applied, nothing changes), `unknown` and
+  `deregistered`, and the headline reads `Schedules: N new, M already registered
+  (re-applied), K deregistered` -- an unchanged tree reports `0 new` on every
+  run, although every tracked schedule is re-applied. A tree pulled from a project
   holds every scheduler config, also ones nobody registered, so read the dry
   run before the first `--activate-schedules` push.
 - **Always explicit.** `gitops: true` in `.keboola/manifest.json` does not turn
