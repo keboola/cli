@@ -286,9 +286,9 @@ Diagrams *(since 0.99.1)*:
 - `--columns` now also reaches the flowcharts (column lists in table nodes);
   `--format html --columns` saves to `lineage_<dir>_<node>_columns.html`, so it does
   not overwrite the plain diagram.
-- The ER view (`--format er`, and the `lineage server` ER tab) always lists each
-  table's columns as attributes -- before 0.99.1 it showed only a rows/cols
-  count unless `--columns` was given; `--columns` no longer changes it.
+- The ER view (`--format er`, and the `lineage server` ER tab) shows a row/column
+  count line per table by default. It lists columns with PK markers and mapping
+  comments only with `--columns` / the Columns checkbox (since vNEXT).
   External systems render as `ext:<system>` entities related to the tables
   their config touches (or to the config itself when it touches none).
 - `--format html` defaults to `--depth 3` (a depth-10 diagram of a real project
