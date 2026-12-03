@@ -14,8 +14,6 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from ..config_store import ConfigStore
 from ..constants import (
     BRANCH_MAPPING_FILENAME,
@@ -42,7 +40,6 @@ from ..sync.branch_scope import (
     branch_tree_has_configs,
     branch_tree_path,
     classify_untracked,
-    entry_tree,
     find_untracked_configs,
     is_production,
     pending_removal_paths,
@@ -57,8 +54,6 @@ from ..sync.config_format import (
     api_row_to_local,
     classify_component_type,
     dump_config_yaml,
-    local_config_to_api,
-    local_row_to_api,
 )
 from ..sync.diff_engine import compute_changeset, compute_row_changeset, config_hash
 from ..sync.dir_lock import CREATE, REFUSE, UNLOCKED, locks_tree
@@ -78,7 +73,6 @@ from . import _sync_push_ops as push_ops
 from . import _sync_workspace as sql_workspaces
 from ._encryption import (
     encrypt_secrets_in_config,
-    find_plaintext_secret_keys,
 )
 from ._sync_baseline import (
     adopted_skip_detail,
@@ -133,7 +127,7 @@ from ._sync_link_pending import link_pending_entries, planned_row_refs
 from ._sync_link_recovery import resolve_transformation_links
 from ._sync_local_files import check_local_files, drop_held, load_config_yaml
 from ._sync_models import LocalConfigHashes
-from ._sync_moves import move_fields, persist_moves, relocate, settle_moves, status_moves
+from ._sync_moves import move_fields, persist_moves, relocate, settle_moves
 from ._sync_pending_removals import RemovalJournal, recover_pending_removals, relocate_records
 from ._sync_project_guard import (
     adopt_existing_manifest,
@@ -175,12 +169,16 @@ from ._sync_schedules import (
     prepare_schedule_sync,
     scheduler_factory,
 )
-from ._sync_snapshots import fetch_snapshots, not_governed_keys, with_not_governed
+from ._sync_snapshots import fetch_snapshots, with_not_governed
 from ._sync_stale import (
     apply_stale_sweep,
     find_stale_entries,
     remote_deleted_conflicts,
     reserved_paths,
+)
+from ._sync_status import (
+    local_status,
+    scan_synced_plaintext_secrets,  # noqa: F401  -- re-exported (doctor, tests)
 )
 from ._sync_storage import (
     fetch_jobs_per_config,
@@ -243,97 +241,6 @@ def _ensure_within_branch(
             f"'{branch_resolved}'. This indicates a malformed API response "
             f"or a regression in path sanitization."
         )
-
-
-def scan_synced_plaintext_secrets(
-    project_root: Path, manifest: Manifest | None = None
-) -> list[dict[str, Any]]:
-    """Find in-sync configs/rows whose local files still hold plaintext #-secrets.
-
-    Regression guard for issue #378. A config that is *in sync* with the remote
-    (local file hash == manifest ``pull_hash``) but whose ``#``-prefixed values
-    are NOT ``KBC::``-encrypted means the remote is holding that secret in
-    plaintext -- the value passed through the sync baseline unencrypted (written
-    by a pre-0.54.0 ``config``/``sync`` path, or pulled from an already-leaked
-    remote). Pending local edits (hash != ``pull_hash``) are deliberately
-    skipped: there a ``sync push`` on >=0.54.0 encrypts on write, so flagging
-    them would be noise.
-
-    Read-only -- filesystem + manifest only, no API client. Returns one entry
-    per affected config/row with the secret *key paths* (never the values).
-
-    Args:
-        project_root: Root of the sync working tree.
-        manifest: Already-loaded manifest to reuse (callers like
-            :meth:`SyncService.status` load it themselves). Loaded from
-            *project_root* when ``None``.
-
-    Raises:
-        FileNotFoundError: if *manifest* is ``None`` and *project_root* has no
-            ``.keboola/manifest.json``.
-    """
-    if manifest is None:
-        manifest = load_manifest(project_root)
-    warnings: list[dict[str, Any]] = []
-
-    def _branch_path(branch_id: int | None) -> str:
-        if branch_id is not None:
-            for b in manifest.branches:
-                if b.id == branch_id:
-                    return b.path
-        return manifest.branches[0].path if manifest.branches else "main"
-
-    def _read_yaml(path: Path) -> dict[str, Any] | None:
-        if not path.exists():
-            return None
-        try:
-            parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except yaml.YAMLError:
-            return None
-        return parsed if isinstance(parsed, dict) else None
-
-    def _in_sync(path: Path, pull_hash: str) -> bool:
-        if not pull_hash or not path.exists():
-            return False
-        return hashlib.sha256(path.read_bytes()).hexdigest() == pull_hash
-
-    for cfg in manifest.configurations:
-        config_dir = project_root / _branch_path(cfg.branch_id) / cfg.path
-        config_file = config_dir / CONFIG_FILENAME
-        data = _read_yaml(config_file)
-        if data is not None and _in_sync(config_file, cfg.metadata.get("pull_hash", "")):
-            _name, _desc, configuration = local_config_to_api(data)
-            keys = find_plaintext_secret_keys(configuration)
-            if keys:
-                warnings.append(
-                    {
-                        "component_id": cfg.component_id,
-                        "config_id": cfg.id,
-                        "path": str(cfg.path),
-                        "scope": "config",
-                        "secret_keys": keys,
-                    }
-                )
-
-        for row in cfg.rows:
-            row_file = config_dir / row.path / CONFIG_FILENAME
-            row_data = _read_yaml(row_file)
-            if row_data is not None and _in_sync(row_file, row.metadata.get("pull_hash", "")):
-                _name, _desc, row_cfg = local_row_to_api(row_data, cfg.component_id)
-                row_keys = find_plaintext_secret_keys(row_cfg)
-                if row_keys:
-                    warnings.append(
-                        {
-                            "component_id": cfg.component_id,
-                            "config_id": cfg.id,
-                            "row_id": row.id,
-                            "path": f"{cfg.path}/{row.path}",
-                            "scope": "row",
-                            "secret_keys": row_keys,
-                        }
-                    )
-
-    return warnings
 
 
 class SyncService(BaseService):
@@ -1041,69 +948,7 @@ class SyncService(BaseService):
             unchanged, and ``plaintext_secret_warnings`` -- in-sync configs/rows
             whose ``#``-secrets are still plaintext on the remote (issue #378).
         """
-        manifest = load_manifest(project_root)
-        moves = status_moves(self, manifest, project_root)  # in memory only (#792 I)
-
-        modified: list[dict[str, str]] = []
-        deleted: list[dict[str, str]] = []
-        never_fetched: list[dict[str, str]] = []
-        unchanged = 0
-
-        # Check each manifest entry against local files
-        for cfg in manifest.configurations:
-            config_dir = project_root / entry_tree(manifest, cfg) / cfg.path
-            config_file = config_dir / CONFIG_FILENAME
-
-            if not config_file.exists():
-                entry = {
-                    "component_id": cfg.component_id,
-                    "config_id": cfg.id,
-                    "path": str(cfg.path),
-                }
-                # A missing file with an EMPTY pull_hash was never
-                # materialized (pre-0.72 phantom, issue #472) -- reporting it
-                # as "deleted" would suggest a push should delete the remote.
-                if cfg.metadata.get("pull_hash"):
-                    deleted.append(entry)
-                else:
-                    never_fetched.append(entry)
-                continue
-
-            # _config.yml AND the companion set, the same check diff() makes.
-            if local_unchanged(self, config_dir, cfg.component_id, cfg.metadata):
-                unchanged += 1
-            else:
-                modified.append(
-                    {
-                        "component_id": cfg.component_id,
-                        "config_id": cfg.id,
-                        "path": str(cfg.path),
-                    }
-                )
-
-        # Scan for added configs (local files without manifest entry)
-        added = self._find_untracked_configs(project_root, manifest)
-
-        # Flag in-sync configs whose secrets are still plaintext (issue #378).
-        # Best-effort: a file race during the scan must not crash `sync status`
-        # (mirrors the doctor sync_secrets check's defensive guard).
-        try:
-            plaintext_secret_warnings = scan_synced_plaintext_secrets(project_root, manifest)
-        except Exception:
-            logger.warning("Plaintext-secret scan failed; skipping", exc_info=True)
-            plaintext_secret_warnings = []
-
-        return {
-            "modified": modified,
-            "added": added,
-            "deleted": deleted,
-            "never_fetched": never_fetched,
-            "unchanged": unchanged,
-            "total_tracked": len(manifest.configurations),
-            "plaintext_secret_warnings": plaintext_secret_warnings,
-            "moves": moves,
-            **not_governed_keys(project_root, manifest),
-        }
+        return local_status(self, project_root)
 
     # ------------------------------------------------------------------
     # diff
