@@ -242,7 +242,11 @@ class TestFinish:
         (repo / "OWNERS.yml").write_text("version: 1\nteams: {}\n", encoding="utf-8")
         result = service.finish(repo, no_pr=True)
         assert result["committed"] is True
-        assert git(repo, "show", "--name-only", "--format=", "HEAD") == "OWNERS.yml"
+        # The regenerated CODEOWNERS block rides along (live retest N1).
+        assert git(repo, "show", "--name-only", "--format=", "HEAD").splitlines() == [
+            ".github/CODEOWNERS",
+            "OWNERS.yml",
+        ]
 
     def test_refuses_dirty_files_outside(self, service: ChangeService, repo: Path) -> None:
         service.create(repo, "Rename flow")
