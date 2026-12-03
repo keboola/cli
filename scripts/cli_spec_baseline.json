@@ -548,6 +548,7 @@
       "sync branch-link": "terminal-only: works on a local directory tree of the caller",
       "sync branch-status": "terminal-only: works on a local directory tree of the caller",
       "sync branch-unlink": "terminal-only: works on a local directory tree of the caller",
+      "sync ci-init": "terminal-only: writes workflow files into the caller's local git repository",
       "sync clone": "terminal-only: works on a local directory tree of the caller",
       "sync diff": "terminal-only: works on a local directory tree of the caller",
       "sync drift": "terminal-only: works on a local directory tree of the caller",

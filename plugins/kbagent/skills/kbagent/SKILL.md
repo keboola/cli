@@ -283,6 +283,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Execute SQL query in a workspace via Query Service | `kbagent workspace query --project PROJECT --workspace-id WORKSPACE-ID` |
 | Garbage-collect orphaned workspaces | `kbagent workspace gc --project PROJECT` |
 | Create a workspace from a transformation config | `kbagent workspace from-transformation --project PROJECT --component-id COMPONENT-ID --config-id CONFIG-ID` |
+| Write GitHub Actions workflows that check pull requests and apply merges | `kbagent sync ci-init` |
 | Initialize a sync working directory for a Keboola project | `kbagent sync init --project PROJECT` |
 | Download configurations from a Keboola project to local files | `kbagent sync pull --project PROJECT` |
 | Show which local configurations have been modified, added, or deleted | `kbagent sync status` |
@@ -498,6 +499,7 @@ For detailed response parsing rules and common pitfalls, see [gotchas](reference
 | **Code-first mode** (changes through reviewed PRs; `sync report`: activity, drift, break-glass writes, failures traced to a PR, unowned flows) | [code-first-workflow](references/code-first-workflow.md) |
 | **Code-first changes** (`gitops: true`; `change start` -> governed writes go to files -> `change finish` opens the PR; `NOT_GOVERNED`, `--direct --reason`) | [code-first-workflow](references/code-first-workflow.md) |
 | **Code-first mode: Drift PRs** (`sync drift`: UI changes grouped into reviewed PRs; `sync reconcile` rejects them by overwriting production; `sync drift-merge`) | [code-first-workflow](references/code-first-workflow.md) |
+| **Code-first mode CI** (`sync ci-init`: PR check with a read-only token + plan comment, apply on merge without deletions, deletions only by a reviewed manual run) | [code-first-workflow](references/code-first-workflow.md) |
 | Sync row-level internals (manifest v3, hoist, encryption) | [sync-rows-workflow](references/sync-rows-workflow.md) |
 | **GitOps / CI/CD deploy pipeline** (headless `__env__`, `--branch` everywhere, pinned version, reading results, per-version pitfalls and workarounds) | [gitops-cicd-workflow](references/gitops-cicd-workflow.md) |
 | **Promote configs source -> destination project** (from-scratch GitHub Actions pull -> validate -> push pipeline built on `sync`; PR-gated, cross-project dry-run diff) -- a **separate skill**, not a reference doc | [kbagent-promotion-pipeline](../kbagent-promotion-pipeline/SKILL.md) |
