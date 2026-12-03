@@ -21,7 +21,7 @@ from ._helpers import finish_items, get_formatter, get_service, resolve_project_
 from ._project_ref import PROJECT_HELP
 from ._sync_errors import sync_errors
 
-DEFAULT_SINCE_DAYS = 7
+DEFAULT_DAYS = 7
 DEFAULT_STALE_DAYS = 90
 # Ten years: far beyond any git history worth reporting, and far from datetime limits.
 MAX_DAYS = 3650
@@ -50,6 +50,12 @@ def _md(value: Any) -> str:
     return text
 
 
+def _version_suffix(job: dict[str, Any], prefix: str) -> str:
+    """`` version N`` for a job that recorded its configuration version, else nothing."""
+    version = job.get("config_version")
+    return "" if version is None else f"{prefix}{_md(version)}"
+
+
 def render_markdown(report: dict[str, Any]) -> str:
     """The weekly digest: plain markdown, fit to commit to the repo or to post."""
     window = report["window"]
@@ -59,7 +65,7 @@ def render_markdown(report: dict[str, Any]) -> str:
     failures = report["failures"]
     unowned = report["unowned"]
     lines = [
-        f"# Sync report: last {window['since_days']} day(s)",
+        f"# Sync report: last {window['days']} day(s)",
         "",
         f"Window: {window['from'][:16]} to {window['to'][:16]} UTC. "
         f"Project ID {report['project_id']}"
@@ -119,6 +125,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append(
             f"- {entry['time'][:16]} {_md(entry.get('user') or '?')}: "
             f"{_md(entry.get('command') or '')} ({_md(entry.get('reason') or 'no reason given')})"
+            f", outcome {_md(entry.get('outcome') or 'unknown')}"
         )
     lines += ["", "## Failures", ""]
     if not failures["checked"]:
@@ -128,8 +135,8 @@ def render_markdown(report: dict[str, Any]) -> str:
     for job in failures["jobs"]:
         cause = f"PR #{job['pr']}" if job.get("pr") else _md(job.get("pr_reason") or "")
         lines.append(
-            f"- Job {_md(job['job_id'])} {_md(job['component_id'])}/{_md(job['config_id'])} "
-            f"version {_md(job.get('config_version'))}: {cause}"
+            f"- Job {_md(job['job_id'])} {_md(job['component_id'])}/{_md(job['config_id'])}"
+            f"{_version_suffix(job, ' version ')}: {cause}"
         )
     if failures.get("truncated"):
         lines.append("- (more failed jobs than one listing returns; older ones not shown)")
@@ -165,7 +172,7 @@ def _print_text(formatter: Any, report: dict[str, Any]) -> None:
     window = report["window"]
     activity = report["activity"]
     console.print(
-        f"[bold]Sync report[/bold] last {window['since_days']} day(s) "
+        f"[bold]Sync report[/bold] last {window['days']} day(s) "
         f"[dim]({escape(window['from'][:16])} to {escape(window['to'][:16])} UTC)[/dim]"
     )
     console.print(f"\n[bold]Activity[/bold] [dim]{escape(activity['note'])}[/dim]")
@@ -189,7 +196,8 @@ def _print_text(formatter: Any, report: dict[str, Any]) -> None:
     for entry in glass["entries"][:TOP]:
         console.print(
             f"  {escape(entry['time'][:16])} {escape(str(entry.get('user') or '?'))}: "
-            f"{escape(str(entry.get('command') or ''))}"
+            f"{escape(str(entry.get('command') or ''))} "
+            f"[dim]({escape(str(entry.get('outcome') or 'unknown'))})[/dim]"
         )
     failures = report["failures"]
     console.print(
@@ -200,7 +208,7 @@ def _print_text(formatter: Any, report: dict[str, Any]) -> None:
         cause = f"PR #{job['pr']}" if job.get("pr") else (job.get("pr_reason") or "")
         console.print(
             f"  {escape(job['job_id'])} {escape(job['component_id'])}/"
-            f"{escape(job['config_id'])} v{job.get('config_version')}: {escape(cause)}"
+            f"{escape(job['config_id'])}{escape(_version_suffix(job, ' v'))}: {escape(cause)}"
         )
     unowned = report["unowned"]
     console.print(
@@ -227,9 +235,9 @@ def register(app: typer.Typer) -> None:
             "-p",
             help=f"{PROJECT_HELP}. Without any project, only the git sections run.",
         ),
-        since: int = typer.Option(
-            DEFAULT_SINCE_DAYS,
-            "--since",
+        days: int = typer.Option(
+            DEFAULT_DAYS,
+            "--days",
             min=1,
             max=MAX_DAYS,
             help="Window length in days, ending now",
@@ -261,7 +269,7 @@ def register(app: typer.Typer) -> None:
         options = ReportOptions(
             project_root=directory.resolve(),
             alias=alias,
-            since_days=since,
+            days=days,
             stale_days=stale_days,
         )
         with sync_errors(formatter):
@@ -297,12 +305,15 @@ def register(app: typer.Typer) -> None:
                 render()
             return
         # A failed Keboola read: the whole report first, then exit 1 (INV-3).
+        # One section can have several entries (a version read per
+        # configuration), so the headline counts sections, not entries.
+        failed_sections = len({err["section"] for err in errors})
         finish_items(
             formatter,
             report,
-            failed=len(errors),
+            failed=failed_sections,
             total=KEBOOLA_SECTIONS,
             noun="Keboola report sections",
-            summary=f"{KEBOOLA_SECTIONS} Keboola report section(s) read.",
+            summary=f"{KEBOOLA_SECTIONS - failed_sections} Keboola report section(s) read.",
             render=render,
         )

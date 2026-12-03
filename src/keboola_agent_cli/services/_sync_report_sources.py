@@ -9,8 +9,10 @@ Conventions read here (built by other code-first slices, #1065):
 
 - A Drift PR branch is named ``kbagent-drift/...`` and its commits start with
   ``drift:``; on GitHub the PR carries the label ``kbagent-drift``.
-- ``.keboola/break-glass.log`` holds one JSON object per line with the keys
-  ``time``, ``command``, ``reason`` and ``user``.
+- ``.keboola/break-glass.log`` is JSON Lines (owner decision, shared with the
+  writer in #1071): one object per line with ``time`` (ISO 8601 UTC),
+  ``command``, ``reason``, ``user`` and ``outcome`` (``ok`` or the error code),
+  appended after the API call.
 """
 
 from __future__ import annotations
@@ -363,5 +365,6 @@ def _add_break_glass_line(log: BreakGlassLog, line: str, since: datetime) -> Non
                 "command": entry.get("command"),
                 "reason": entry.get("reason"),
                 "user": entry.get("user"),
+                "outcome": entry.get("outcome"),
             }
         )

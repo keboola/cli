@@ -5227,7 +5227,7 @@ class TestE2ESyncWorkflow:
 
         data = self._run_ok(
             "sync", "report", "--project", self.alias, "--directory", directory,
-            "--since", "30", "--format", "markdown",
+            "--days", "30", "--format", "markdown",
         )  # fmt: skip
         report = data["data"]
         assert report["errors"] == [], report["errors"]

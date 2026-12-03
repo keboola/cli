@@ -2627,7 +2627,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
   sync report
     (since vNEXT, #1065) Who changes what, how often, and what breaks, from the git history of
     the sync directory plus Keboola jobs. Read-only, no lock. Sections: activity (commits and
-    merged PRs per author, top-level folder and config in the last --since days; ACTIVITY, never
+    merged PRs per author, top-level folder and config in the last --days days; ACTIVITY, never
     present it as productivity), drift (commits starting "drift:", PRs from kbagent-drift/
     branches, and `gh` counts of label kbagent-drift when gh works), break-glass writes
     (.keboola/break-glass.log), failures (jobs in error joined to the config version that ran;

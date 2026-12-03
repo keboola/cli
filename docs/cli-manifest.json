@@ -4231,7 +4231,7 @@
       "params": [
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/)"},
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project). Without any project, only the git sections run."},
-        {"kind": "option", "name": "since", "opts": ["--since"], "type": "integer", "default": 7, "help": "Window length in days, ending now"},
+        {"kind": "option", "name": "days", "opts": ["--days"], "type": "integer", "default": 7, "help": "Window length in days, ending now"},
         {"kind": "option", "name": "stale_days", "opts": ["--stale-days"], "type": "integer", "default": 90, "help": "A flow with no commit for this many days and no description is unowned"},
         {"kind": "option", "name": "output_format", "opts": ["--format"], "type": "choice", "choices": ["text", "markdown"], "default": "text", "help": "text (terminal) | markdown (a weekly digest to commit or post)"}
       ]

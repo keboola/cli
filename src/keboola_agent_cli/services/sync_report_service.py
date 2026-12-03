@@ -21,7 +21,7 @@ import re
 import subprocess
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -54,10 +54,6 @@ FLOW_COMPONENT_ID = "keboola.flow"
 SCHEDULER_COMPONENT_ID = "keboola.scheduler"
 CONFIG_FILENAME = "_config.yml"
 ROOT_FOLDER = "(root)"
-# Versions are listed newest first, 100 per page; a failed job almost always
-# ran a recent version, so a few pages are enough and bound the calls.
-VERSION_PAGE_SIZE = 100
-VERSION_MAX_PAGES = 5
 # Version reads of one report run, across every configuration. A window with
 # hundreds of failed jobs of different configurations must not turn one report
 # into hundreds of API calls; past the budget a job gets a pr_reason instead.
@@ -74,13 +70,13 @@ class ReportOptions:
     Attributes:
         project_root: The sync directory (holds ``.keboola/manifest.json``).
         alias: Project for the Keboola sections; None skips them.
-        since_days: Length of the window in days, ending now.
+        days: Length of the window in days, ending now.
         stale_days: A flow without a commit for this many days counts as stale.
     """
 
     project_root: Path
     alias: str | None
-    since_days: int
+    days: int
     stale_days: int
 
 
@@ -117,7 +113,7 @@ class SyncReportService(BaseService):
         else:
             manifest = load_manifest(root)
         now = self._now()
-        since = now - timedelta(days=options.since_days)
+        since = now - timedelta(days=options.days)
         warnings: list[dict[str, str]] = []
         errors: list[dict[str, str]] = []
 
@@ -170,7 +166,7 @@ class SyncReportService(BaseService):
             "project_alias": options.alias,
             "project_id": manifest.project.id,
             "window": {
-                "since_days": options.since_days,
+                "days": options.days,
                 "from": since.isoformat(),
                 "to": now.isoformat(),
             },
@@ -209,7 +205,7 @@ class SyncReportService(BaseService):
                         "code": "VERSION_READ_BUDGET_REACHED",
                         "message": f"Configuration versions were read {VERSION_CALL_BUDGET} "
                         "times, the limit of one report; the remaining failed jobs have no PR "
-                        "(see pr_reason). Shorten --since.",
+                        "(see pr_reason). Shorten --days.",
                     }
                 )
         else:
@@ -403,28 +399,20 @@ def _job_time(job: dict[str, Any]) -> datetime | None:
     return None
 
 
-@dataclass
-class _ConfigVersions:
-    """The versions of one configuration read so far, newest first."""
-
-    versions: list[dict[str, Any]] = field(default_factory=list)
-    pages: int = 0
-    exhausted: bool = False
-    failure: str | None = None
-
-
 class _VersionLookup:
-    """Joins jobs to configuration versions, reading version pages lazily.
+    """Joins jobs to the configuration version each one ran.
 
-    Pages are read newest first and only until the wanted version shows up,
-    at most ``VERSION_MAX_PAGES`` per configuration and ``VERSION_CALL_BUDGET``
-    per report. A failed read is an ``errors`` entry (once per configuration),
-    except a 404: the configuration was deleted since, which is a reason.
+    One ``GET .../versions/{version}`` per configuration version, cached, at
+    most ``VERSION_CALL_BUDGET`` per report. A failed read is an ``errors``
+    entry, once per configuration, and no further version of that
+    configuration is read; a 404 (the configuration or the version was
+    deleted since) is a reason, not an error.
     """
 
     def __init__(self, client: Any) -> None:
         self._client = client
-        self._configs: dict[tuple[str, str, str], _ConfigVersions] = {}
+        self._versions: dict[tuple[str, str, str, int], dict[str, Any] | str] = {}
+        self._failed_configs: dict[tuple[str, str, str], str] = {}
         self.calls = 0
         self.budget_reached = False
         self.errors: list[dict[str, str]] = []
@@ -432,9 +420,11 @@ class _VersionLookup:
     def join(self, job: dict[str, Any]) -> dict[str, Any]:
         component = str(job.get("component") or "")
         config = str(job.get("config") or job.get("configId") or "")
-        raw_version = job.get("configVersion")
-        branch = job.get("branchId")
         result = job.get("result") if isinstance(job.get("result"), dict) else {}
+        # The Queue API records the version a job ran in result.configVersion;
+        # a top-level configVersion is read only as a fallback.
+        raw_version = (result or {}).get("configVersion", job.get("configVersion"))
+        branch = job.get("branchId")
         entry: dict[str, Any] = {
             "job_id": str(job.get("id", "")),
             "component_id": component,
@@ -454,6 +444,7 @@ class _VersionLookup:
         try:
             version = int(str(raw_version))
         except ValueError:
+            entry["config_version"] = None
             entry["pr_reason"] = "the job records no configuration version"
             return entry
         found = self._find(component, config, branch, version)
@@ -476,64 +467,49 @@ class _VersionLookup:
     def _find(self, component: str, config: str, branch: Any, version: int) -> dict[str, Any] | str:
         """The version dict, or a reason why there is none."""
         branch_id = int(branch) if isinstance(branch, int | str) and str(branch).isdigit() else None
-        state = self._configs.setdefault(
-            (component, config, str(branch_id or "default")), _ConfigVersions()
-        )
-        while True:
-            for item in state.versions:
-                if str(item.get("version")) == str(version):
-                    return item
-            if state.failure:
-                return state.failure
-            if state.exhausted:
-                return f"version {version} is not in the configuration's version list"
-            if state.pages >= VERSION_MAX_PAGES:
-                return f"version {version} is older than the {len(state.versions)} newest versions read"
-            if self.calls >= VERSION_CALL_BUDGET:
-                self.budget_reached = True
-                return (
-                    f"not looked up: the report read versions {VERSION_CALL_BUDGET} times already"
-                )
-            self._read_page(state, component, config, branch_id)
-
-    def _read_page(
-        self, state: _ConfigVersions, component: str, config: str, branch_id: int | None
-    ) -> None:
+        config_key = (component, config, str(branch_id or "default"))
+        if config_key in self._failed_configs:
+            return self._failed_configs[config_key]
+        key = (*config_key, version)
+        if key in self._versions:
+            return self._versions[key]
+        if self.calls >= VERSION_CALL_BUDGET:
+            self.budget_reached = True
+            return f"not looked up: the report read versions {VERSION_CALL_BUDGET} times already"
         self.calls += 1
+        found = self._read(config_key, component, config, version, branch_id)
+        self._versions[key] = found
+        return found
+
+    def _read(
+        self,
+        config_key: tuple[str, str, str],
+        component: str,
+        config: str,
+        version: int,
+        branch_id: int | None,
+    ) -> dict[str, Any] | str:
         try:
-            batch = self._client.list_config_versions(
-                component,
-                config,
-                branch_id=branch_id,
-                limit=VERSION_PAGE_SIZE,
-                offset=state.pages * VERSION_PAGE_SIZE,
-            )
+            found = self._client.get_config_version(component, config, version, branch_id=branch_id)
         except KeboolaApiError as exc:
             if exc.error_code == ErrorCode.NOT_FOUND:
-                state.failure = "the configuration no longer exists (its versions answer 404)"
-                return
-            state.failure = f"configuration versions could not be read ({exc.error_code})"
-            self.errors.append(
-                {
-                    "section": "failures",
-                    "error_code": str(exc.error_code),
-                    "message": f"versions of {component}/{config}: {exc.message}",
-                }
+                return f"version {version} no longer exists (the configuration was deleted)"
+            return self._fail(
+                config_key, f"{exc.error_code}", f"versions of {component}/{config}: {exc.message}"
             )
-            return
-        if not isinstance(batch, list) or not all(isinstance(v, dict) for v in batch):
-            state.failure = "configuration versions could not be read (unexpected answer)"
-            self.errors.append(
-                {
-                    "section": "failures",
-                    "error_code": str(ErrorCode.API_ERROR),
-                    "message": f"versions of {component}/{config}: the API did not answer a list",
-                }
+        if not isinstance(found, dict):
+            return self._fail(
+                config_key,
+                str(ErrorCode.API_ERROR),
+                f"version {version} of {component}/{config}: the API did not answer an object",
             )
-            return
-        state.versions.extend(batch)
-        state.pages += 1
-        state.exhausted = len(batch) < VERSION_PAGE_SIZE
+        return found
+
+    def _fail(self, config_key: tuple[str, str, str], code: str, message: str) -> str:
+        reason = f"configuration versions could not be read ({code})"
+        self._failed_configs[config_key] = reason
+        self.errors.append({"section": "failures", "error_code": code, "message": message})
+        return reason
 
 
 def _activity(manifest: Manifest, commits: list[Commit], merges: list[Commit]) -> dict[str, Any]:

@@ -186,7 +186,7 @@ def _client(jobs: list[dict[str, Any]] | None = None) -> MagicMock:
         # Same config id, another component: does not start flow 101.
         {"id": "t2", "component": "keboola.ex-db", "configurationId": "101"},
     ]
-    client.list_config_versions.return_value = []
+    client.get_config_version.return_value = {"version": 1, "changeDescription": ""}
     return client
 
 
@@ -196,8 +196,8 @@ def _service(store: ConfigStore, client: MagicMock, run: Any = _no_gh) -> SyncRe
     )
 
 
-def _options(root: Path, alias: str | None = "prod", since: int = 7) -> ReportOptions:
-    return ReportOptions(project_root=root, alias=alias, since_days=since, stale_days=90)
+def _options(root: Path, alias: str | None = "prod", days: int = 7) -> ReportOptions:
+    return ReportOptions(project_root=root, alias=alias, days=days, stale_days=90)
 
 
 class TestGitSections:
@@ -385,6 +385,7 @@ class TestBreakGlass:
                     "command": "config update",
                     "reason": "outage",
                     "user": "ann",
+                    "outcome": "ok",
                 }
             ),
             json.dumps(
@@ -405,6 +406,7 @@ class TestBreakGlass:
         (tmp_path / ".keboola" / "break-glass.log").write_text("\n".join(lines))
         log = read_break_glass(tmp_path, NOW - timedelta(days=7))
         assert [e["user"] for e in log.entries] == ["ann", "bo"]
+        assert [e["outcome"] for e in log.entries] == ["ok", None]
         assert log.invalid_lines == 2
 
     def test_unreadable_log_is_a_warning(self, repo: Path, tmp_path: Path) -> None:
@@ -434,28 +436,36 @@ def _job(
         "status": "error",
         "component": "keboola.ex-db",
         "config": config,
-        "configVersion": version,
         "branchId": 1,
         "createdTime": (NOW - timedelta(days=days_ago)).isoformat(),
-        "result": {"message": "boom"},
+        # The Queue API keeps the version a job ran in result.configVersion,
+        # never at the top level (verified on a live project in review).
+        "result": {"message": "boom", "configVersion": version},
     }
+
+
+_VERSIONS = {
+    5: {
+        "version": 5,
+        "changeDescription": "PR #42 abc1234 by alice: Tune",
+        "creatorToken": {"description": "ci"},
+    },
+    4: {
+        "version": 4,
+        "changeDescription": "Edited in the UI",
+        "creatorToken": {"description": "bob@x"},
+    },
+}
+
+
+def _version_by_number(component: str, config: str, version: int, **_: Any) -> dict[str, Any]:
+    return _VERSIONS[version]
 
 
 class TestFailures:
     def test_failed_job_joined_to_pr(self, repo: Path, tmp_path: Path) -> None:
         client = _client([_job("j1", "5", 1), _job("j2", 4, 2), _job("j-old", 3, 30)])
-        client.list_config_versions.return_value = [
-            {
-                "version": 5,
-                "changeDescription": "PR #42 abc1234 by alice: Tune",
-                "creatorToken": {"description": "ci"},
-            },
-            {
-                "version": 4,
-                "changeDescription": "Edited in the UI",
-                "creatorToken": {"description": "bob@x"},
-            },
-        ]
+        client.get_config_version.side_effect = _version_by_number
         report = _service(_store(tmp_path), client).build_report(_options(repo))
         jobs = {j["job_id"]: j for j in report["failures"]["jobs"]}
         assert set(jobs) == {"j1", "j2"}
@@ -464,13 +474,29 @@ class TestFailures:
             "abc1234",
             "alice",
         )
+        assert jobs["j1"]["config_version"] == "5"
         assert jobs["j2"]["pr"] is None
-        assert "names no PR" in jobs["j2"]["pr_reason"]
+        assert jobs["j2"]["pr_reason"] == "the version's change description names no PR"
         assert jobs["j2"]["version_author"] == "bob@x"
-        # One listing per configuration, on the job's branch.
-        client.list_config_versions.assert_called_once()
-        assert client.list_config_versions.call_args.kwargs["branch_id"] == 1
+        # One direct read per version, on the job's branch.
+        assert sorted(c.args[2] for c in client.get_config_version.call_args_list) == [4, 5]
+        assert all(c.kwargs["branch_id"] == 1 for c in client.get_config_version.call_args_list)
         assert report["errors"] == []
+
+    def test_top_level_config_version_is_only_a_fallback(self, repo: Path, tmp_path: Path) -> None:
+        job = _job("j1", 4, 1)
+        job["configVersion"] = 5  # ignored: result.configVersion is what ran
+        client = _client([job])
+        client.get_config_version.side_effect = _version_by_number
+        report = _service(_store(tmp_path), client).build_report(_options(repo))
+        assert report["failures"]["jobs"][0]["config_version"] == 4
+
+    def test_same_version_read_once(self, repo: Path, tmp_path: Path) -> None:
+        client = _client([_job("j1", 5, 1), _job("j2", 5, 2)])
+        client.get_config_version.side_effect = _version_by_number
+        report = _service(_store(tmp_path), client).build_report(_options(repo))
+        assert [j["pr"] for j in report["failures"]["jobs"]] == [42, 42]
+        client.get_config_version.assert_called_once()
 
     def test_job_created_before_window_but_failed_inside_counts(
         self, repo: Path, tmp_path: Path
@@ -482,7 +508,7 @@ class TestFailures:
 
     def test_deleted_config_is_a_reason_not_an_error(self, repo: Path, tmp_path: Path) -> None:
         client = _client([_job("j1", 5, 1)])
-        client.list_config_versions.side_effect = KeboolaApiError(
+        client.get_config_version.side_effect = KeboolaApiError(
             message="Configuration not found", status_code=404, error_code=ErrorCode.NOT_FOUND
         )
         report = _service(_store(tmp_path), client).build_report(_options(repo))
@@ -493,40 +519,29 @@ class TestFailures:
 
     def test_version_read_failure_is_a_report_error(self, repo: Path, tmp_path: Path) -> None:
         client = _client([_job("j1", 5, 1), _job("j2", 4, 2)])
-        client.list_config_versions.side_effect = KeboolaApiError(
+        client.get_config_version.side_effect = KeboolaApiError(
             message="Server error", status_code=500, error_code=ErrorCode.API_ERROR
         )
         report = _service(_store(tmp_path), client).build_report(_options(repo))
         assert all("could not be read" in j["pr_reason"] for j in report["failures"]["jobs"])
-        # One entry per configuration, and the failed read is not repeated.
+        # One entry per configuration; its other versions are not read after a failure.
         assert [e["section"] for e in report["errors"]] == ["failures"]
-        client.list_config_versions.assert_called_once()
+        client.get_config_version.assert_called_once()
 
-    def test_version_payload_not_a_list_is_a_report_error(self, repo: Path, tmp_path: Path) -> None:
+    def test_version_payload_not_an_object_is_a_report_error(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
         client = _client([_job("j1", 5, 1)])
-        client.list_config_versions.return_value = {"error": "unexpected"}
+        client.get_config_version.return_value = ["unexpected"]
         report = _service(_store(tmp_path), client).build_report(_options(repo))
         assert report["errors"][0]["error_code"] == "API_ERROR"
         assert "could not be read" in report["failures"]["jobs"][0]["pr_reason"]
 
-    def test_versions_paged_lazily(self, repo: Path, tmp_path: Path) -> None:
-        client = _client([_job("j1", 950, 1)])
-        client.list_config_versions.side_effect = lambda *a, offset, **k: [
-            {"version": 1000 - offset - i} for i in range(100)
-        ]
-        report = _service(_store(tmp_path), client).build_report(_options(repo))
-        assert report["failures"]["jobs"][0]["pr_reason"] == (
-            "the version's change description names no PR"
-        )
-        # Version 950 is on the first page: no second page is read.
-        client.list_config_versions.assert_called_once()
-
     def test_version_read_budget(self, repo: Path, tmp_path: Path) -> None:
         jobs = [_job(f"j{i}", 1, 1, config=f"c{i}") for i in range(60)]
         client = _client(jobs)
-        client.list_config_versions.return_value = [{"version": 1}]
         report = _service(_store(tmp_path), client).build_report(_options(repo))
-        assert client.list_config_versions.call_count == 50
+        assert client.get_config_version.call_count == 50
         reasons = [j["pr_reason"] or "" for j in report["failures"]["jobs"]]
         assert sum("not looked up" in r for r in reasons) == 10
         assert "VERSION_READ_BUDGET_REACHED" in {w["code"] for w in report["warnings"]}
@@ -537,20 +552,14 @@ class TestFailures:
         report = _service(_store(tmp_path), _client([no_config, no_version])).build_report(
             _options(repo)
         )
-        reasons = {j["job_id"]: j["pr_reason"] for j in report["failures"]["jobs"]}
-        assert reasons == {
-            "j1": "the job ran no stored configuration",
-            "j2": "the job records no configuration version",
-        }
-
-    def test_version_beyond_pages_read(self, repo: Path, tmp_path: Path) -> None:
-        client = _client([_job("j1", 1, 1)])
-        client.list_config_versions.side_effect = lambda *a, offset, **k: [
-            {"version": 1000 - offset - i} for i in range(100)
-        ]
-        report = _service(_store(tmp_path), client).build_report(_options(repo))
-        assert "older than the 500 newest" in report["failures"]["jobs"][0]["pr_reason"]
-        assert client.list_config_versions.call_count == 5
+        jobs = {j["job_id"]: j for j in report["failures"]["jobs"]}
+        assert jobs["j1"]["pr_reason"] == "the job ran no stored configuration"
+        assert jobs["j2"]["pr_reason"] == "the job records no configuration version"
+        assert jobs["j2"]["config_version"] is None
+        # No "vNone" / "version :" in the human views.
+        text = render_markdown(report)
+        assert "version None" not in text
+        assert "version :" not in text
 
     def test_job_listing_failure_is_a_report_error(self, repo: Path, tmp_path: Path) -> None:
         client = _client()
@@ -604,7 +613,7 @@ class TestCli:
 
     def test_json_without_project(self, repo: Path, tmp_path: Path) -> None:
         result = self._invoke(
-            tmp_path, "--json", "sync", "report", "-d", str(repo), "--since", "400"
+            tmp_path, "--json", "sync", "report", "-d", str(repo), "--days", "400"
         )
         assert result.exit_code == 0, result.output
         envelope = json.loads(result.stdout)
@@ -632,12 +641,12 @@ class TestCli:
         assert result.exit_code == 1
         assert json.loads(result.stdout)["error"]["code"] == "NOT_INITIALIZED"
 
-    def test_since_must_be_positive(self, repo: Path, tmp_path: Path) -> None:
-        result = self._invoke(tmp_path, "sync", "report", "-d", str(repo), "--since", "0")
+    def test_days_must_be_positive(self, repo: Path, tmp_path: Path) -> None:
+        result = self._invoke(tmp_path, "sync", "report", "-d", str(repo), "--days", "0")
         assert result.exit_code == 2
 
-    def test_since_has_an_upper_bound(self, repo: Path, tmp_path: Path) -> None:
-        result = self._invoke(tmp_path, "sync", "report", "-d", str(repo), "--since", "99999")
+    def test_days_has_an_upper_bound(self, repo: Path, tmp_path: Path) -> None:
+        result = self._invoke(tmp_path, "sync", "report", "-d", str(repo), "--days", "99999")
         assert result.exit_code == 2
 
     def test_report_errors_exit_1_after_output(
@@ -670,3 +679,34 @@ class TestCli:
         envelope = json.loads(result.stdout)
         assert envelope["exit_code"] == 1
         assert envelope["data"]["errors"][0]["section"] == "failures"
+
+    def test_headline_counts_failed_sections(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = _store(tmp_path)
+        client = _client([_job(f"j{i}", 5, 1, config=f"c{i}") for i in range(3)])
+        client.get_config_version.side_effect = KeboolaApiError(
+            message="Server error", status_code=500, error_code=ErrorCode.API_ERROR
+        )
+        service = _service(store, client)
+        monkeypatch.setattr(
+            "keboola_agent_cli.cli.SyncReportService", lambda **_: service, raising=False
+        )
+        result = runner.invoke(
+            app,
+            [
+                "--config-dir",
+                str(store.config_dir),
+                "sync",
+                "report",
+                "-d",
+                str(repo),
+                "-p",
+                "prod",
+            ],
+        )
+        assert result.exit_code == 1, result.output
+        # Three version-read errors are ONE failed section of two.
+        assert "Failed: 1 of 2 Keboola report sections. 1 Keboola report section(s) read." in (
+            " ".join(result.stdout.split())
+        )
