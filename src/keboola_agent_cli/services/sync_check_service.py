@@ -24,7 +24,7 @@ from ..constants import CONFIG_FILENAME
 from ..errors import KeboolaApiError
 from ..models import ProjectConfig
 from ..sync.branch_mapping import load_branch_mapping
-from ..sync.branch_scope import pending_removal_paths
+from ..sync.branch_scope import entry_tree, pending_removal_paths
 from ..sync.dir_lock import REFUSE, locks_tree
 from ..sync.git_utils import get_current_branch
 from ..sync.manifest import Manifest, load_manifest
@@ -307,7 +307,15 @@ class SyncCheckService(BaseService):
             changes + skipped_deletions,
             impact.to_dict(),
             warnings,
-            {(c.component_id, c.config_id): c.path for c in tree.configs if c.config_id},
+            {
+                # The manifest knows deleted configs (no folder); the tree, new ones.
+                **{
+                    (c.component_id, c.id): c.path
+                    for c in manifest.configurations
+                    if c.path and entry_tree(manifest, c) == branch_path
+                },
+                **{(c.component_id, c.config_id): c.path for c in tree.configs if c.config_id},
+            },
         )
         report = planned.report()
         actions = [c["action"] for c in changes]

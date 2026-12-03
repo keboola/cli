@@ -341,7 +341,7 @@ class TestPlanOwnership:
             {
                 "component_id": "keboola.ex-db",
                 "config_id": "r9",
-                "path": f"{EXTRACTOR}/rows/r9",
+                "path": "rows/r9",
                 "is_row": True,
                 "parent_config_id": "1",
             },
@@ -364,7 +364,9 @@ class TestPlanOwnership:
             ]
         }
         warnings: list[dict[str, str]] = []
-        ownership = plan_ownership(tree, changes, impact, warnings)
+        ownership = plan_ownership(
+            tree, changes, impact, warnings, {("keboola.ex-db", "1"): EXTRACTOR}
+        )
         assert [c["owner"]["team"] if c["owner"] else None for c in changes] == [
             "ingest",
             "ingest",
@@ -602,7 +604,13 @@ class TestCheckCli:
         envelope = json.loads(result.output)
         assert envelope["data"]["status"] == "out_of_date"
         assert envelope["exit_code"] == 1
-        generate_codeowners(tree, load_manifest(tree))
+        # The command writes from the configs on disk, the same source --check uses.
+        written = runner.invoke(
+            app,
+            ["--config-dir", str(tmp_path / "cfg"), "sync", "owners", "generate-codeowners",
+             "--directory", str(tree)],
+        )  # fmt: skip
+        assert written.exit_code == 0, written.output
         assert self._run(tmp_path, tree).exit_code == 0
 
 

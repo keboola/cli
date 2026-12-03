@@ -88,9 +88,16 @@ def local_tree_configs(service: SyncService, manifest: Manifest, root: Path) -> 
 
 
 def _change_path(change: dict[str, Any], config_paths: dict[tuple[str, str], str]) -> str:
-    """The configuration directory a change belongs to (a row: its parent's, tree-relative)."""
+    """The configuration directory a change belongs to (a row: its parent's, tree-relative).
+
+    A deleted configuration has no path in the diff (its folder is gone): the
+    manifest's path, from ``config_paths``, is used.
+    """
     if not change.get("is_row"):
-        return str(change.get("path", ""))
+        if change.get("path"):
+            return str(change["path"])
+        key = (str(change.get("component_id", "")), str(change.get("config_id", "")))
+        return config_paths.get(key, "")
     if change.get("parent_path"):
         return str(change["parent_path"])
     key = (str(change.get("component_id", "")), str(change.get("parent_config_id", "")))
