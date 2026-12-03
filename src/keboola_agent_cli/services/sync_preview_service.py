@@ -381,12 +381,14 @@ def _not_pushed(
     if error:
         message = str(error.get("message") or "")
     else:
-        held = f" Push held back {push['skipped']} change(s): {push.get('skipped_reason', '')}"
+        held = push.get("skipped") or 0
         message = (
             "The push did not write this configuration to the preview branch (a conflict "
             "with a change made in Keboola, or a remote change), so the pull request's "
-            "version was not run." + (held if push.get("skipped") else "")
+            "version was not run."
         )
+        if held:
+            message += f" Push held back {held} change(s): {push.get('skipped_reason', '')}"
     return JobRun(
         config=target.label,
         name=target.name,

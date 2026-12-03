@@ -997,10 +997,16 @@ class TestReviewRound1:
         original_push = tree.push_mock.side_effect
 
         def slow_push(alias: str, project_root: Path, **kwargs: Any) -> dict[str, Any]:
-            tree.clock.now += 3600  # the push itself took longer than --timeout
+            tree.clock.now += 3600  # the push is not part of the job budget
             return original_push(alias, project_root, **kwargs)
 
+        def slow_job(**kwargs: Any) -> dict[str, Any]:
+            tree.clock.now += 3600  # the first job outlives the whole budget
+            return {"id": f"j-{kwargs['config_id']}", "status": "success"}
+
         tree.push_mock.side_effect = slow_push
+        tree.job_results["tr-1"] = slow_job
+        tree.job_results["tr-2"] = slow_job
 
         result = tree.service().preview(tree.options(timeout=10))
 
