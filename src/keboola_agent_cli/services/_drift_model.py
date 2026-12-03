@@ -480,8 +480,9 @@ def render_body(block: DriftBlock) -> str:
         SECTION_START,
         (
             "Configurations were changed in Keboola outside git. Merging this PR takes the "
-            "changes into the base branch. To REJECT them, add the label "
-            f"`{DRIFT_REJECT_LABEL}` and close the PR without a merge: the reject workflow "
+            "changes into the base branch. To REJECT them, first add the label "
+            f"`{DRIFT_REJECT_LABEL}`, then close the PR without a merge (a label added after "
+            "the close does nothing; reopen and close again): the reject workflow "
             "(when installed) posts a preview, then, after the production environment's "
             "approval, runs `kbagent sync reconcile --from-pr`, which writes the base branch "
             "version back over production. A plain close changes nothing in Keboola."
