@@ -2163,10 +2163,12 @@ class TestDownloadTableService:
             changed_until=None,
         )
 
-    def test_derives_filename_from_table_id(self, tmp_path: Path) -> None:
-        import os
-
-        os.chdir(tmp_path)
+    def test_derives_filename_from_table_id(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # monkeypatch restores the cwd: a bare os.chdir leaked into later tests of
+        # the same xdist worker (scripts/ resolved against tmp_path).
+        monkeypatch.chdir(tmp_path)
         store = _make_store(tmp_path)
         mock_client = MagicMock()
         mock_client.export_table_async.return_value = {
