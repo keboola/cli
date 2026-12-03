@@ -5,23 +5,29 @@
 sees job status, duration and output row counts before the merge:
 
 1. Read the tree (no network): the configs whose files differ from the
-   manifest baseline -- the same notion as ``sync validate --changed``.
-2. Delete a ``kbagent-pr-<N>`` branch an earlier run left, then create it
-   again. A branch is never reused: the configs an earlier preview created
-   there have IDs only that run knew, so pushing into it again would create
-   them a second time. A branch that still has running jobs is refused
+   manifest baseline -- the same notion as ``sync validate --changed``. What
+   runs is decided from the component ID only (:mod:`._sync_preview_jobs`),
+   at most :data:`PREVIEW_MAX_JOBS` of them.
+2. Delete the ``kbagent-pr-<N>`` branch an earlier preview of the same
+   repository and PR made, then create it again, stamped with the repository
+   and PR (:mod:`._sync_preview_branch`). A branch is never reused: configs an
+   earlier preview created there have IDs only that run knew, so pushing into
+   it again would create them twice. A branch with that name but without the
+   stamp is refused (``PREVIEW_BRANCH_FOREIGN``); one with running jobs too
    (``PREVIEW_BRANCH_BUSY``): kbagent never kills a job.
 3. ``sync push --branch`` of a COPY of the tree into the new branch (the
    existing promote path; never ``--force``, so it deletes nothing). The copy
-   keeps the working tree and its manifest untouched: push writes the new IDs
-   and baselines of the dev branch into the copy, which is then thrown away.
-   ``#`` values are encrypted before the first write, as in every push.
-4. Run the changed transformations (flows with ``run_flows``) one after the
-   other with :meth:`JobService.run_job`, with ``kill_on_timeout`` off: a job
-   still running at the deadline keeps running and the rest do not start.
+   keeps the working tree and its manifest untouched: push writes the dev
+   branch IDs and baselines into the copy, which is then thrown away. ``#``
+   values are encrypted before the first write, as in every push.
+4. Run each changed config under the ID the push recorded for the DEV BRANCH
+   (never a production ID: a config without a dev-branch entry is an error
+   item), one after the other with :meth:`JobService.run_job` and
+   ``kill_on_timeout`` off: a job still running at the deadline keeps running
+   and the rest do not start.
 5. Read the row count of each table a job wrote, in the dev branch.
 
-``preview-delete`` deletes the branch (the PR was closed). Both are
+``preview-delete`` deletes the stamped branch (the PR was closed). Both are
 filesystem-local CLI commands like ``sync push``: no ``kbagent serve`` route.
 """
 
@@ -31,23 +37,24 @@ import shutil
 import tempfile
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ..config_store import ConfigStore
-from ..constants import (
-    KEBOOLA_DIR_NAME,
-    KILLABLE_JOB_STATUSES,
-    PREVIEW_BRANCH_PREFIX,
-    PREVIEW_DEFAULT_TIMEOUT_SECONDS,
-    PREVIEW_JOB_LOOKUP_LIMIT,
-)
-from ..errors import ErrorCode, KeboolaApiError
+from ..constants import KEBOOLA_DIR_NAME, PREVIEW_DEFAULT_TIMEOUT_SECONDS, PREVIEW_MAX_JOBS
+from ..errors import ErrorCode
 from ..models import ProjectConfig
 from ..sync.branch_scope import branch_tree_path, same_branch
 from ..sync.dir_lock import REFUSE, sync_dir_lock
 from ..sync.manifest import Manifest, load_manifest
+from ._sync_preview_branch import (
+    owned_preview_branches,
+    preview_branch_name,
+    refuse_busy,
+    repo_identity,
+    stamp,
+)
 from ._sync_preview_jobs import (
     JobContext,
     JobRun,
@@ -65,19 +72,20 @@ from .sync_service import SyncService
 # Left out of the tree copy: git history and the held directory lock.
 _COPY_IGNORED = frozenset({".git"})
 _LOCK_DIR = "lock"
+# `warnings[]` code: more changed configs than a preview runs.
+JOBS_CAPPED_CODE = "PREVIEW_JOBS_CAPPED"
 # Shown in every result: what a preview does not show.
 PREVIEW_NOTES = (
+    (
+        "A preview runs the pull request's code with a write token: it must be approved by a "
+        "reviewer of the kbagent-preview environment."
+    ),
     "Extractors and writers never run in a preview; flows only with --run-flows.",
     (
         "Without the project feature for branched storage, a dev-branch job reads production "
         "tables and writes branch-prefixed buckets, so row counts can differ from production."
     ),
 )
-
-
-def preview_branch_name(pr: int) -> str:
-    """The dev branch of pull request *pr*."""
-    return f"{PREVIEW_BRANCH_PREFIX}{pr}"
 
 
 @dataclass(frozen=True)
@@ -88,6 +96,8 @@ class PreviewOptions:
         project_root: The sync tree (a checkout of the pull request).
         alias: The project.
         pr: The pull request number (names the dev branch).
+        repo: The repository (``OWNER/NAME``) stamped on the branch; ``None``
+            reads the ``origin`` remote of *project_root*.
         run_flows: Also run changed flows.
         timeout: Seconds all jobs together may take.
         dry_run: Read only: name the branch and the configs that would run.
@@ -96,6 +106,7 @@ class PreviewOptions:
     project_root: Path
     alias: str
     pr: int
+    repo: str | None = None
     run_flows: bool = False
     timeout: float = PREVIEW_DEFAULT_TIMEOUT_SECONDS
     dry_run: bool = False
@@ -103,10 +114,11 @@ class PreviewOptions:
 
 @dataclass
 class _Selection:
-    """The changed configs of the tree, split into those that run and those that do not."""
+    """The changed configs of the tree: those that run, those that do not, and warnings."""
 
     run: list[PreviewTarget]
-    skipped: list[PreviewTarget]
+    skipped: list[dict[str, str]]
+    warnings: list[dict[str, str]] = field(default_factory=list)
 
 
 class SyncPreviewService(BaseService):
@@ -138,17 +150,18 @@ class SyncPreviewService(BaseService):
 
         Returns:
             ``status`` (``previewed``; ``no_changes`` or ``nothing_to_run``
-            without a branch or a push; ``dry_run``), ``branch``,
-            ``push``, ``jobs``, ``skipped``, ``errors`` (per failed item),
-            ``notes`` and ``summary``.
+            without a branch or a push; ``dry_run``), ``repo``, ``branch``,
+            ``push``, ``jobs``, ``skipped``, ``warnings``, ``errors`` (per
+            failed item), ``notes`` and ``summary``.
 
         Raises:
-            KeboolaApiError: ``PREVIEW_BRANCH_BUSY`` when the old branch has
-                running jobs; an API error of the branch create or the push.
+            KeboolaApiError: ``PREVIEW_BRANCH_FOREIGN`` / ``PREVIEW_BRANCH_BUSY``
+                (nothing written); INVALID_ARGUMENT without a repository
+                identity; an API error of the branch create or the push.
             ConfigError: the tree belongs to another project.
         """
         project = self.resolve_projects([options.alias])[options.alias]
-        name = preview_branch_name(options.pr)
+        repo = repo_identity(options.repo, options.project_root)
         with tempfile.TemporaryDirectory(prefix="kbagent-preview-") as scratch:
             copy_root = Path(scratch) / "tree"
             with sync_dir_lock(options.project_root, outside=REFUSE):
@@ -158,26 +171,26 @@ class SyncPreviewService(BaseService):
                 selection = self._select(manifest, options)
                 if selection.run and not options.dry_run:
                     _copy_tree(options.project_root, copy_root)
-            base = _base_result(options, name, selection)
+            base = _base_result(options, repo, selection)
             if not selection.run:
                 # Nothing to run: no branch, no push, no cost.
                 return {**base, "status": "nothing_to_run" if selection.skipped else "no_changes"}
             client = self._client_factory(project.stack_url, project.token)
             try:
-                stale = _preview_branches(client, name)
+                stale = owned_preview_branches(client, repo, options.pr)
+                base["branch"]["replaces"] = [int(b["id"]) for b in stale]
                 if options.dry_run:
-                    base["branch"]["replaces"] = [int(b["id"]) for b in stale]
                     return {**base, "status": "dry_run"}
-                _refuse_busy(client, stale, options.alias)
+                refuse_busy(client, stale, options.alias)
                 for branch in stale:
                     client.delete_dev_branch(int(branch["id"]))
                 created = client.create_dev_branch(
-                    name=name, description=f"kbagent preview of pull request #{options.pr}"
+                    name=preview_branch_name(options.pr), description=stamp(repo, options.pr)
                 )
             finally:
                 client.close()
             branch_id = int(created["id"])
-            base["branch"].update({"id": branch_id, "replaces": [int(b["id"]) for b in stale]})
+            base["branch"]["id"] = branch_id
             push = self._sync.push(
                 options.alias,
                 copy_root,
@@ -197,10 +210,23 @@ class SyncPreviewService(BaseService):
             for c in tree.configs
             if is_changed(self._sync, c)
         ]
-        return _Selection(
-            run=[t for t in targets if t.runs(options.run_flows)],
-            skipped=[t for t in targets if not t.runs(options.run_flows)],
-        )
+        runnable = [t for t in targets if t.runs(options.run_flows)]
+        skipped = [_skipped(t, t.skip_reason()) for t in targets if not t.runs(options.run_flows)]
+        selection = _Selection(run=runnable[:PREVIEW_MAX_JOBS], skipped=skipped)
+        over = runnable[PREVIEW_MAX_JOBS:]
+        if over:
+            reason = f"over the limit of {PREVIEW_MAX_JOBS} jobs per preview"
+            selection.skipped += [_skipped(t, reason) for t in over]
+            selection.warnings.append(
+                {
+                    "code": JOBS_CAPPED_CODE,
+                    "message": (
+                        f"{len(runnable)} changed configs could run; the preview runs the first "
+                        f"{PREVIEW_MAX_JOBS}. Split the pull request to preview the rest."
+                    ),
+                }
+            )
+        return selection
 
     def _run_jobs(
         self,
@@ -229,103 +255,71 @@ class SyncPreviewService(BaseService):
         )
         failed_push = _failed_push_keys(push)
         runs: list[JobRun] = []
-        for target in targets:
-            config_id = ids.get(target.label, "")
-            if not config_id or target.label in failed_push:
-                runs.append(_not_pushed(target, config_id, failed_push.get(target.label)))
-                continue
-            runs.append(run_preview_job(ctx, target, config_id))
-        self._add_row_counts(project, branch_id, runs, {t.label: t for t in targets})
-        return runs
-
-    def _add_row_counts(
-        self,
-        project: ProjectConfig,
-        branch_id: int,
-        runs: list[JobRun],
-        targets: dict[str, PreviewTarget],
-    ) -> None:
-        finished = [r for r in runs if not r.failed]
-        if not finished:
-            return
         client = self._client_factory(project.stack_url, project.token)
         try:
-            for run in finished:
-                tables = run.reported_tables or list(targets[run.config].output_tables)
-                run.tables = table_row_counts(client, tables, branch_id)
+            for target in targets:
+                config_id = ids.get(target.label, "")
+                if not config_id or target.label in failed_push:
+                    runs.append(_not_pushed(target, config_id, failed_push.get(target.label), push))
+                    continue
+                started = any(r.job_id for r in runs)
+                run = run_preview_job(ctx, target, config_id, first=not started)
+                if not run.failed:
+                    # Right after the job, before the next one: two jobs that
+                    # write one table must each show their own count.
+                    tables = run.reported_tables or list(target.output_tables)
+                    run.tables = table_row_counts(client, tables, branch_id)
+                runs.append(run)
         finally:
             client.close()
+        return runs
 
     # ------------------------------------------------------------------
     # preview-delete
     # ------------------------------------------------------------------
 
-    def delete_preview(self, alias: str, pr: int, *, dry_run: bool = False) -> dict[str, Any]:
-        """Delete the ``kbagent-pr-<N>`` branch; a missing branch is ``not_found`` (exit 0).
+    def delete_preview(
+        self,
+        alias: str,
+        pr: int,
+        *,
+        repo: str | None = None,
+        directory: Path = Path("."),
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Delete the stamped ``kbagent-pr-<N>`` branch; none is ``not_found`` (exit 0).
 
         Idempotent: a second run, or a run for a PR that never had a preview,
         finds nothing and changes nothing.
 
         Raises:
-            KeboolaApiError: ``PREVIEW_BRANCH_BUSY`` (jobs running), or the delete's error.
+            KeboolaApiError: ``PREVIEW_BRANCH_FOREIGN`` (a branch of that name
+                kbagent did not stamp), ``PREVIEW_BRANCH_BUSY`` (jobs running),
+                INVALID_ARGUMENT (no repository identity), or the delete's error.
         """
         project = self.resolve_projects([alias])[alias]
+        repo = repo_identity(repo, directory)
         name = preview_branch_name(pr)
         client = self._client_factory(project.stack_url, project.token)
         try:
-            branches = _preview_branches(client, name)
+            branches = owned_preview_branches(client, repo, pr)
             ids = [int(b["id"]) for b in branches]
-            result: dict[str, Any] = {"pr": pr, "branch_name": name, "branch_ids": ids}
+            result: dict[str, Any] = {
+                "pr": pr,
+                "repo": repo,
+                "branch_name": name,
+                "branch_ids": ids,
+            }
             if not branches:
                 return {**result, "status": "not_found"}
             if dry_run:
                 return {**result, "status": "dry_run"}
-            _refuse_busy(client, branches, alias)
+            refuse_busy(client, branches, alias)
             for branch_id in ids:
                 client.delete_dev_branch(branch_id)
         finally:
             client.close()
         return {**result, "status": "deleted"}
-
-
-def _preview_branches(client: Any, name: str) -> list[dict[str, Any]]:
-    """The dev branches named exactly *name*; never the default branch."""
-    return [
-        b
-        for b in client.list_dev_branches()
-        if isinstance(b, dict) and b.get("name") == name and not b.get("isDefault")
-    ]
-
-
-def _refuse_busy(client: Any, branches: list[dict[str, Any]], alias: str) -> None:
-    """Raise ``PREVIEW_BRANCH_BUSY`` when a job still runs in one of *branches*.
-
-    The Queue search has no branch filter: the active statuses are read one
-    by one and matched on ``branchId`` here, like ``job terminate --branch``.
-    """
-    wanted = {str(b["id"]) for b in branches}
-    if not wanted:
-        return
-    running: list[str] = []
-    for status in sorted(KILLABLE_JOB_STATUSES):
-        jobs = client.list_jobs(status=status, limit=PREVIEW_JOB_LOOKUP_LIMIT)
-        running += [str(j.get("id")) for j in jobs if str(j.get("branchId")) in wanted]
-    running = list(dict.fromkeys(running))
-    if not running:
-        return
-    branch_ids = sorted(int(b) for b in wanted)
-    raise KeboolaApiError(
-        message=(
-            f"The preview branch ({', '.join(map(str, branch_ids))}) still has "
-            f"{len(running)} job(s) running: {', '.join(running)}. kbagent never kills "
-            "them; wait for them to end (or stop them with kbagent job terminate "
-            f"--project {alias} --job-id ID), then run the command again."
-        ),
-        status_code=409,
-        error_code=ErrorCode.PREVIEW_BRANCH_BUSY,
-        retryable=True,
-        details={"branch_id": branch_ids[0], "job_ids": running},
-    )
 
 
 def _copy_tree(source: Path, target: Path) -> None:
@@ -345,9 +339,10 @@ def _dev_branch_ids(
 ) -> dict[str, str]:
     """The ID of each target in the dev branch, from the copy's manifest after the push.
 
-    A config push created there has an entry of the dev branch with the same
-    path. A config with no such entry kept its ID: the branch was created as a
-    copy of production. A new config with neither has no ID (not created).
+    Push records a dev-branch entry at the same path for every config it
+    created or updated there (a promote create or a promote shadow). A target
+    without one gets no ID -- never its production ID: the push did not write
+    it, so running it would run production's version and report it green.
     """
     ids: dict[str, str] = {}
     for target in targets:
@@ -362,7 +357,7 @@ def _dev_branch_ids(
             ),
             None,
         )
-        ids[target.label] = entry.id if entry is not None else target.source_id
+        ids[target.label] = entry.id if entry is not None else ""
     return ids
 
 
@@ -375,12 +370,23 @@ def _failed_push_keys(push: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return failed
 
 
-def _not_pushed(target: PreviewTarget, config_id: str, error: dict[str, Any] | None) -> JobRun:
-    message = (
-        str(error.get("message") or "")
-        if error
-        else "The push did not create this configuration in the preview branch."
-    )
+def _not_pushed(
+    target: PreviewTarget, config_id: str, error: dict[str, Any] | None, push: dict[str, Any]
+) -> JobRun:
+    """A changed config the push did not write to the preview branch: an error item, never run.
+
+    Running it would run the version the branch inherited from production
+    and report the pull request's change as green.
+    """
+    if error:
+        message = str(error.get("message") or "")
+    else:
+        held = f" Push held back {push['skipped']} change(s): {push.get('skipped_reason', '')}"
+        message = (
+            "The push did not write this configuration to the preview branch (a conflict "
+            "with a change made in Keboola, or a remote change), so the pull request's "
+            "version was not run." + (held if push.get("skipped") else "")
+        )
     return JobRun(
         config=target.label,
         name=target.name,
@@ -392,17 +398,20 @@ def _not_pushed(target: PreviewTarget, config_id: str, error: dict[str, Any] | N
     )
 
 
-def _base_result(options: PreviewOptions, name: str, selection: _Selection) -> dict[str, Any]:
+def _skipped(target: PreviewTarget, reason: str) -> dict[str, str]:
+    return {"config": target.label, "kind": target.kind, "reason": reason}
+
+
+def _base_result(options: PreviewOptions, repo: str, selection: _Selection) -> dict[str, Any]:
     return {
         "pr": options.pr,
-        "branch": {"name": name, "id": None, "replaces": []},
+        "repo": repo,
+        "branch": {"name": preview_branch_name(options.pr), "id": None, "replaces": []},
         "run_flows": options.run_flows,
         "timeout_seconds": options.timeout,
         "planned": [t.label for t in selection.run],
-        "skipped": [
-            {"config": t.label, "kind": t.kind, "reason": t.skip_reason()}
-            for t in selection.skipped
-        ],
+        "skipped": selection.skipped,
+        "warnings": selection.warnings,
         "jobs": [],
         "errors": [],
         "notes": list(PREVIEW_NOTES),
@@ -439,6 +448,9 @@ def _finish(base: dict[str, Any], push: dict[str, Any], runs: list[JobRun]) -> d
             "updated": push.get("updated", 0),
             "errors": push_errors,
             "warnings": push.get("warnings") or [],
+            # Changes push held back (conflicts, remote changes): never run.
+            "skipped": push.get("skipped", 0),
+            "skipped_reason": push.get("skipped_reason", ""),
         },
         "jobs": [r.to_dict() for r in runs],
         "errors": job_errors + other_push_errors,

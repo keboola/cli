@@ -1658,28 +1658,36 @@ kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]
 #   closes the others (a failed close is a DRIFT_PR_NOT_CLOSED warning; a re-run skips a closed PR
 #   whose configs the target holds). New error codes: GH_UNAVAILABLE, GIT_COMMAND_FAILED. Version
 #   gate lives in gotchas.md.
-kbagent sync preview --pr N [--project ALIAS] [--directory DIR] [--run-flows] [--timeout SECONDS] [--dry-run] [--format text|markdown]
-kbagent sync preview-delete --pr N [--project ALIAS] [--dry-run] [--yes]
+kbagent sync preview --pr N [--project ALIAS] [--directory DIR] [--repo OWNER/NAME] [--run-flows] [--timeout SECONDS] [--dry-run] [--format text|markdown]
+kbagent sync preview-delete --pr N [--project ALIAS] [--repo OWNER/NAME] [--directory DIR] [--dry-run] [--yes]
 # sync preview (#1065 W24, code-first): write-class (IMPLIED_OPERATIONS: sync.push, job.run,
 #   branch.create, branch.delete), filesystem-local, no serve route. Changed configs = files that
-#   differ from the manifest baseline (offline, as validate --changed); none to run = no branch, no
-#   push (status no_changes / nothing_to_run). Deletes every non-default dev branch named exactly
-#   kbagent-pr-<N> (never reused: configs an earlier preview created have IDs only that run knew),
-#   refusing PREVIEW_BRANCH_BUSY (exit 1, retryable, details.branch_id/job_ids) while a job runs in
-#   one, creates it, then SyncService.push of a temp COPY of the tree with branch_override (promote
-#   path, never --force, change description "kbagent preview of pull request #N"); the working tree
-#   and its manifest are never written. Dev-branch IDs come from the copy's manifest after the push
-#   (same path, dev branch entry), else the source ID. Runs transformations (flows with --run-flows;
-#   extractors/writers/applications/other never, listed in skipped[]) sequentially via
-#   JobService.run_job(kill_on_timeout=False) within one --timeout budget (default 1800): a job
-#   past it is `timeout` (QUEUE_JOB_TIMEOUT, keeps running), later ones `not_started`. Row counts:
-#   table detail in the dev branch of result.output.tables (else the config's output mapping).
-#   Each failed job or push error = one errors[] item, exit 1 after the payload. preview-delete
-#   (destructive, asks unless --yes; --dry-run): same name match and busy check; no branch =
-#   status not_found, exit 0. Workflows: kbagent-preview.yml / kbagent-preview-cleanup.yml in
-#   `sync ci-init` (sync/ci_templates_preview.py), opt-in by variable KBAGENT_PREVIEW=1, token
-#   KBC_TOKEN_PREVIEW else KBC_TOKEN, environment kbagent-preview, one concurrency group per PR
-#   that never cancels. New error code: PREVIEW_BRANCH_BUSY. Version gate lives in gotchas.md.
+#   differ from the manifest baseline (offline, as validate --changed). What runs comes from the
+#   COMPONENT ID only, never the folder (services/_sync_preview_jobs.component_kind): *-transformation
+#   (-vN) run, flows with --run-flows, ex-/wr-/other never (skipped[]); at most PREVIEW_MAX_JOBS (20),
+#   the rest skipped + warnings[] PREVIEW_JOBS_CAPPED. None to run = no branch, no push (no_changes /
+#   nothing_to_run). Branch kbagent-pr-<N> is stamped at creation: description
+#   `kbagent-preview {"pr": N, "repo": R}` (R = --repo, else the origin remote of --directory, GitHub
+#   -> owner/name; none = INVALID_ARGUMENT). Only branches with that exact stamp are deleted (never
+#   reused: configs an earlier preview created have IDs only that run knew); an unstamped one of that
+#   name = PREVIEW_BRANCH_FOREIGN (exit 1, never deleted). Busy check before a delete: every page
+#   (500) of created/waiting/processing/terminating Queue jobs, matched on branchId (the search has no
+#   branch filter); a job there or > 40 pages = PREVIEW_BRANCH_BUSY (exit 1, retryable). Then
+#   SyncService.push of a temp COPY of the tree with branch_override (promote path, never --force);
+#   the working tree and manifest are never written. Each config runs under its DEV-BRANCH entry
+#   from the copy's manifest; none (push conflict, remote change, push error) = errors[] not_pushed,
+#   never the production version. Jobs run sequentially via JobService.run_job(kill_on_timeout=False)
+#   in one --timeout budget (default 1800; the first job always starts with >= 10 s); past it
+#   `timeout` (keeps running), later `not_started`. Row counts read right after each job (table
+#   detail in the dev branch of result.output.tables, else the output mapping). The markdown comment
+#   never quotes a job/push error message (status, duration, link, generic text). preview-delete
+#   (destructive, asks unless --yes; --dry-run): same stamp + busy rules; none = not_found, exit 0.
+#   Workflows (sync/ci_templates_preview.py): kbagent-preview.yml (pull_request labeled/synchronize/
+#   reopened, label kbagent-preview present, same repo) and kbagent-preview-cleanup.yml (closed with
+#   the label, or workflow_dispatch), both opt-in by variable KBAGENT_PREVIEW=1, both in Environment
+#   kbagent-preview with secret KBC_TOKEN_PREVIEW ONLY (no repo-level fallback; the environment MUST
+#   have required reviewers: a PR can edit the workflow), one never-cancelling concurrency group per
+#   PR. New error codes: PREVIEW_BRANCH_BUSY, PREVIEW_BRANCH_FOREIGN. Version gate lives in gotchas.md.
 
 kbagent dev-portal identity add --alias A --username U [--password P | --password-stdin]
                                 [--role-hint vendor|admin] [--vendor V] [--portal-url URL]

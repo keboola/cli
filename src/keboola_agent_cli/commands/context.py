@@ -2757,19 +2757,23 @@ remain branch-aware because modifying a dev branch is the expected intent.
 
   sync preview / sync preview-delete
     (since vNEXT, #1065 W24, code-first mode) Run a pull request before the merge.
-    `sync preview --pr N` deletes the dev branch kbagent-pr-<N> an earlier run left, creates
-    it again, pushes a COPY of the tree into it (sync push --branch, never --force; the working
-    tree and manifest are untouched) and runs the changed transformations there one after
-    another (flows with --run-flows; extractors and writers never), then reads the row count of
-    each table a job wrote. A job still running at --timeout (1800 s for all jobs) keeps
-    running, is reported `timeout` and the rest are `not_started`: never killed. Writes Keboola
-    (a dev branch) and costs job time: ask the user first. A branch with running jobs is
-    refused (PREVIEW_BRANCH_BUSY, retryable). Nothing changed = no branch, no push.
-    `--format markdown` is the PR comment (<!-- kbagent-preview -->). `sync preview-delete --pr N`
-    (destructive, --yes) deletes the branch; a missing branch is status not_found, exit 0.
-    CI: kbagent-preview.yml / kbagent-preview-cleanup.yml from `sync ci-init`, opt-in by the
-    repository variable KBAGENT_PREVIEW=1. Without branched storage a dev-branch job reads
-    production tables, so row counts can differ.
+    `sync preview --pr N` deletes the dev branch kbagent-pr-<N> an earlier preview of this
+    repository and PR made (only a branch whose description carries kbagent's stamp; an
+    unstamped one is PREVIEW_BRANCH_FOREIGN, never deleted), creates it again, pushes a COPY of
+    the tree into it (sync push --branch, never --force; the working tree and manifest are
+    untouched) and runs the changed transformations there one after another (by component ID,
+    never the folder; flows with --run-flows; extractors and writers never; at most 20). A config
+    the push did not write to the branch is not_pushed: an error, never run. A job still running
+    at --timeout (1800 s for all jobs; the first job always starts) keeps running, is `timeout`,
+    the rest `not_started`: never killed. It runs the PR's code with a write token and costs job
+    time: ask the user first. A branch with running jobs is refused (PREVIEW_BRANCH_BUSY,
+    retryable). `--repo OWNER/NAME` (default: the origin remote). `--format markdown` is the PR
+    comment (<!-- kbagent-preview -->; it never quotes job errors). `sync preview-delete --pr N`
+    (destructive, --yes) deletes the stamped branch; none is status not_found, exit 0.
+    CI: kbagent-preview.yml / kbagent-preview-cleanup.yml from `sync ci-init`: variable
+    KBAGENT_PREVIEW=1, a reviewer adds label kbagent-preview; Environment kbagent-preview with
+    REQUIRED reviewers and secret KBC_TOKEN_PREVIEW as its secret only (never a repo secret).
+    Without branched storage a dev-branch job reads production tables, so row counts can differ.
 """,
     "token": """\
 #### Scoped Storage Tokens

@@ -49,6 +49,7 @@ from ..sync.ci_templates import (
 )
 from ..sync.ci_templates_preview import (
     PREVIEW_ENVIRONMENT,
+    PREVIEW_LABEL,
     PREVIEW_TOKEN_SECRET,
     PREVIEW_VARIABLE,
 )
@@ -298,9 +299,11 @@ def ci_init(
             "environment": environment,
             "deletions_workflow": DELETIONS_WORKFLOW_NAME,
             "actions_pr_setting": ACTIONS_PR_SETTING,
-            # Opt-in PR preview (#1065 W24): off until the variable is "1".
+            # Opt-in PR preview (#1065 W24): off until the variable is "1"; REQUIRED then:
+            # the environment with required reviewers and the token as its secret only.
             "preview_variable": PREVIEW_VARIABLE,
             "preview_secret": PREVIEW_TOKEN_SECRET,
             "preview_environment": PREVIEW_ENVIRONMENT,
+            "preview_label": PREVIEW_LABEL,
         },
     )

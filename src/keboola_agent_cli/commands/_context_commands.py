@@ -1453,10 +1453,12 @@ Sync project configurations with local filesystem
     Show what 'sync push' would do, with the risk of each change.
 
   kbagent sync preview --pr N [--project PROJECT] [--directory PATH]
-      [--run-flows] [--timeout N] [--dry-run] [--format text|markdown]
+      [--repo REPO] [--run-flows] [--timeout N] [--dry-run]
+      [--format text|markdown]
     Run a pull request's changed transformations in a Keboola dev branch.
 
-  kbagent sync preview-delete --pr N [--project PROJECT] [--dry-run] [--yes]
+  kbagent sync preview-delete --pr N [--project PROJECT] [--repo REPO]
+      [--directory PATH] [--dry-run] [--yes]
     Delete the preview dev branch kbagent-pr-<N> of a closed pull request.
 
   kbagent sync pull [--project PROJECT] [--all-projects] [--directory PATH]

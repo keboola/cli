@@ -12,6 +12,7 @@ systems outside Keboola, so a preview never starts them; flows run only with
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -25,12 +26,12 @@ from ._sync_models import FLOW_COMPONENT_ID, ORCHESTRATOR_COMPONENT_ID
 
 KIND_TRANSFORMATION = "transformation"
 KIND_FLOW = "flow"
-# The component types of the default naming template's first path segment.
-_PATH_KINDS = ("extractor", "writer", "transformation", "application")
+# The part of a component ID after the vendor that names a transformation:
+# `snowflake-transformation`, `python-transformation-v2`, the legacy `transformation`.
+_TRANSFORMATION_NAME = re.compile(r"(?:[a-z0-9-]+-)?transformation(?:-v\d+)?")
 _SKIP_REASONS = {
     "extractor": "extractors read systems outside Keboola: a preview never runs them",
     "writer": "writers write to systems outside Keboola: a preview never runs them",
-    "application": "applications can reach systems outside Keboola: a preview never runs them",
     KIND_FLOW: "flows run only with --run-flows",
     "other": "only transformations (and flows with --run-flows) run in a preview",
 }
@@ -69,24 +70,24 @@ class PreviewTarget:
         return _SKIP_REASONS.get(self.kind, _SKIP_REASONS["other"])
 
 
-def component_kind(component_id: str, path: str) -> str:
-    """What a config is, from its component and its path in the tree.
+def component_kind(component_id: str) -> str:
+    """What a config is, from its component ID ONLY.
 
-    The default naming template starts the path with the component type
-    (``transformation/keboola.snowflake-transformation/...``). A tree with
-    another template falls back to the component ID.
+    Never from the path in the tree: the folder is the pull request's to
+    choose, so a writer placed under ``transformation/`` must not run. An
+    ``ex-`` / ``wr-`` component is an extractor / writer whatever else its
+    name says; a transformation is a component whose name (after the vendor)
+    ends in ``transformation`` or ``transformation-vN``.
     """
     if component_id in (FLOW_COMPONENT_ID, ORCHESTRATOR_COMPONENT_ID):
         return KIND_FLOW
-    first = path.split("/", 1)[0]
-    if first in _PATH_KINDS:
-        return first
-    if "transformation" in component_id:
-        return KIND_TRANSFORMATION
-    if ".ex-" in component_id:
+    name = component_id.split(".", 1)[-1]
+    if name.startswith("ex-"):
         return "extractor"
-    if ".wr-" in component_id:
+    if name.startswith("wr-"):
         return "writer"
+    if _TRANSFORMATION_NAME.fullmatch(name):
+        return KIND_TRANSFORMATION
     return "other"
 
 
@@ -105,7 +106,7 @@ def read_target(component_id: str, source_id: str, path: str, config_dir: Path) 
         source_id=source_id,
         path=path,
         name=str(data.get("name") or ""),
-        kind=component_kind(component_id, path),
+        kind=component_kind(component_id),
         output_tables=destinations,
     )
 
@@ -171,12 +172,17 @@ class JobContext:
     clock: Callable[[], float] = time.monotonic
 
 
-def run_preview_job(ctx: JobContext, target: PreviewTarget, config_id: str) -> JobRun:
+def run_preview_job(
+    ctx: JobContext, target: PreviewTarget, config_id: str, *, first: bool = False
+) -> JobRun:
     """Run one config in the preview branch and wait for it, within the time left.
 
     A job that does not finish in time keeps running (``kill_on_timeout`` is
     off): the result names it with status ``timeout``. A config whose time ran
-    out before it started is ``not_started``. Never raises for a job error.
+    out before it started is ``not_started``. The *first* job always starts and
+    gets at least :data:`PREVIEW_MIN_JOB_SECONDS`: the branch and the push
+    already happened, so a preview never ends without running anything.
+    Never raises for a job error.
     """
     run = JobRun(
         config=target.label,
@@ -186,7 +192,9 @@ def run_preview_job(ctx: JobContext, target: PreviewTarget, config_id: str) -> J
         status="not_started",
     )
     remaining = ctx.deadline - ctx.clock()
-    if remaining < PREVIEW_MIN_JOB_SECONDS:
+    if first:
+        remaining = max(remaining, PREVIEW_MIN_JOB_SECONDS)
+    elif remaining < PREVIEW_MIN_JOB_SECONDS:
         run.error_code = str(ErrorCode.QUEUE_JOB_TIMEOUT)
         run.message = "Not started: the --timeout of the preview ran out."
         return run

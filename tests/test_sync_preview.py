@@ -9,6 +9,8 @@ tested promote path) and a mocked ``JobService.run_job``. No live API.
 from __future__ import annotations
 
 import json
+import re
+import subprocess
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -25,6 +27,9 @@ from keboola_agent_cli.constants import CONFIG_FILENAME, KEBOOLA_DIR_NAME, MANIF
 from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
 from keboola_agent_cli.models import TokenVerifyResponse
 from keboola_agent_cli.permissions import IMPLIED_OPERATIONS, OPERATION_REGISTRY
+from keboola_agent_cli.services import sync_preview_service
+from keboola_agent_cli.services._sync_preview_branch import repo_identity, stamp
+from keboola_agent_cli.services._sync_preview_jobs import component_kind
 from keboola_agent_cli.services.job_service import QueueJobFailedError
 from keboola_agent_cli.services.project_service import ProjectService
 from keboola_agent_cli.services.sync_preview_service import PreviewOptions, SyncPreviewService
@@ -45,7 +50,14 @@ TR = "keboola.snowflake-transformation"
 EXTRACTOR = "keboola.ex-db-snowflake"
 FLOW = "keboola.flow"
 DEFAULT_BRANCH = {"id": 12345, "name": "Main", "isDefault": True}
-OLD_PREVIEW = {"id": 900, "name": "kbagent-pr-7", "isDefault": False}
+REPO = "keboola/demo"
+OLD_PREVIEW = {
+    "id": 900,
+    "name": "kbagent-pr-7",
+    "isDefault": False,
+    "description": stamp(REPO, 7),
+}
+WRITER = "keboola.wr-db-snowflake"
 NEW_BRANCH_ID = 901
 SECRET = "KBC::ProjectSecure::cipher"
 
@@ -132,6 +144,8 @@ class Tree:
         self.pushes: list[dict[str, Any]] = []
         self.push_result: dict[str, Any] = {"status": "pushed", "created": 0, "updated": 1}
         self.created: dict[str, str] = {}  # path -> id the fake push creates in the branch
+        # Config IDs the fake push does NOT write to the branch (a conflict, a remote change).
+        self.not_written: set[str] = set()
         self.push_mock = MagicMock(side_effect=self._push)
         self.sync.push = self.push_mock  # type: ignore[method-assign]
         self.jobs = MagicMock()
@@ -141,8 +155,20 @@ class Tree:
 
     def _push(self, alias: str, project_root: Path, **kwargs: Any) -> dict[str, Any]:
         self.pushes.append({"alias": alias, "root": project_root, **kwargs})
-        # What the real push writes into the copy: an entry per created config.
+        # What the real push writes into the copy: a dev-branch entry per config it
+        # updated there (promote shadow, same id and path) or created (new id).
         manifest = load_manifest(project_root)
+        branch = kwargs["branch_override"]
+        for entry in list(manifest.configurations):
+            if entry.id not in self.not_written:
+                manifest.configurations.append(
+                    ManifestConfiguration(
+                        branchId=branch,
+                        componentId=entry.component_id,
+                        id=entry.id,
+                        path=entry.path,
+                    )
+                )
         for path, new_id in self.created.items():
             manifest.configurations.append(
                 ManifestConfiguration(
@@ -175,6 +201,7 @@ class Tree:
         )
 
     def options(self, **kwargs: Any) -> PreviewOptions:
+        kwargs.setdefault("repo", REPO)
         return PreviewOptions(project_root=self.root, alias="prod", pr=7, **kwargs)
 
     def config_dir(self, config_id: str) -> Path:
@@ -337,7 +364,7 @@ class TestPreview:
     def test_running_job_in_the_old_branch_refuses_without_writing(self, tree: Tree) -> None:
         tree.client.list_dev_branches.return_value = [DEFAULT_BRANCH, OLD_PREVIEW]
 
-        def jobs(status: str, limit: int) -> list[dict[str, Any]]:
+        def jobs(status: str, limit: int, offset: int) -> list[dict[str, Any]]:
             if status == "processing":
                 return [
                     {"id": "j-prod", "branchId": "12345"},
@@ -520,8 +547,8 @@ class TestPreview:
 class TestDelete:
     def test_missing_branch_is_not_found_and_idempotent(self, tree: Tree) -> None:
         service = tree.service()
-        assert service.delete_preview("prod", 7)["status"] == "not_found"
-        assert service.delete_preview("prod", 7)["status"] == "not_found"
+        assert service.delete_preview("prod", 7, repo=REPO)["status"] == "not_found"
+        assert service.delete_preview("prod", 7, repo=REPO)["status"] == "not_found"
         tree.client.delete_dev_branch.assert_not_called()
 
     def test_deletes_only_the_exact_preview_branch(self, tree: Tree) -> None:
@@ -531,10 +558,11 @@ class TestDelete:
             {"id": 77, "name": "kbagent-pr-70", "isDefault": False},
         ]
 
-        result = tree.service().delete_preview("prod", 7)
+        result = tree.service().delete_preview("prod", 7, repo=REPO)
 
         assert result == {
             "pr": 7,
+            "repo": REPO,
             "branch_name": "kbagent-pr-7",
             "branch_ids": [900],
             "status": "deleted",
@@ -543,12 +571,14 @@ class TestDelete:
 
     def test_dry_run_and_busy(self, tree: Tree) -> None:
         tree.client.list_dev_branches.return_value = [DEFAULT_BRANCH, OLD_PREVIEW]
-        assert tree.service().delete_preview("prod", 7, dry_run=True)["status"] == "dry_run"
-        tree.client.list_jobs.side_effect = lambda status, limit: (
+        assert (
+            tree.service().delete_preview("prod", 7, repo=REPO, dry_run=True)["status"] == "dry_run"
+        )
+        tree.client.list_jobs.side_effect = lambda status, limit, offset: (
             [{"id": "j1", "branchId": 900}] if status == "waiting" else []
         )
         with pytest.raises(KeboolaApiError) as exc_info:
-            tree.service().delete_preview("prod", 7)
+            tree.service().delete_preview("prod", 7, repo=REPO)
         assert exc_info.value.error_code == ErrorCode.PREVIEW_BRANCH_BUSY
         tree.client.delete_dev_branch.assert_not_called()
 
@@ -602,7 +632,19 @@ class TestOutput:
 
         result = _invoke(
             tree,
-            ["--json", "sync", "preview", "--pr", "7", "--project", "prod", "-d", str(tree.root)],
+            [
+                "--json",
+                "sync",
+                "preview",
+                "--pr",
+                "7",
+                "--project",
+                "prod",
+                "--repo",
+                REPO,
+                "-d",
+                str(tree.root),
+            ],
         )
 
         assert result.exit_code == 1, result.output
@@ -622,6 +664,8 @@ class TestOutput:
                 "7",
                 "--project",
                 "prod",
+                "--repo",
+                REPO,
                 "-d",
                 str(tree.root),
                 "--format",
@@ -638,7 +682,19 @@ class TestOutput:
         tree.client.list_jobs.return_value = [{"id": "j1", "branchId": 900}]
 
         result = _invoke(
-            tree, ["--json", "sync", "preview-delete", "--pr", "7", "--project", "prod", "--yes"]
+            tree,
+            [
+                "--json",
+                "sync",
+                "preview-delete",
+                "--pr",
+                "7",
+                "--project",
+                "prod",
+                "--repo",
+                REPO,
+                "--yes",
+            ],
         )
 
         assert result.exit_code == 1, result.output
@@ -649,14 +705,18 @@ class TestOutput:
     def test_cli_delete_without_terminal_needs_yes(self, tree: Tree) -> None:
         tree.client.list_dev_branches.return_value = [DEFAULT_BRANCH, OLD_PREVIEW]
 
-        result = _invoke(tree, ["sync", "preview-delete", "--pr", "7", "--project", "prod"])
+        result = _invoke(
+            tree, ["sync", "preview-delete", "--pr", "7", "--project", "prod", "--repo", REPO]
+        )
 
         assert result.exit_code == 2, result.output
         assert "CONFIRMATION_REQUIRED" in result.stderr
         tree.client.delete_dev_branch.assert_not_called()
 
     def test_cli_rejects_a_bad_pr_number(self, tree: Tree) -> None:
-        result = _invoke(tree, ["sync", "preview", "--pr", "0", "--project", "prod"])
+        result = _invoke(
+            tree, ["sync", "preview", "--pr", "0", "--project", "prod", "--repo", REPO]
+        )
         assert result.exit_code == 2
 
     def test_permissions(self) -> None:
@@ -678,6 +738,8 @@ class TestOutput:
                 "7",
                 "--project",
                 "prod",
+                "--repo",
+                REPO,
                 "-d",
                 str(tree.root),
             ],
@@ -709,17 +771,23 @@ def _job(workflow: dict[str, Any]) -> dict[str, Any]:
 
 
 class TestWorkflows:
-    def test_preview_is_opt_in_same_repo_and_uses_the_write_token(self) -> None:
+    def test_preview_runs_only_for_the_label_and_with_the_environment_token(self) -> None:
         wf = _workflow("preview")
         job = _job(wf)
-        assert wf["on"]["pull_request"]["types"] == ["opened", "synchronize", "reopened"]
+        assert wf["on"]["pull_request"]["types"] == ["labeled", "synchronize", "reopened"]
         assert "vars.KBAGENT_PREVIEW == '1'" in job["if"]
         assert "head.repo.full_name == github.repository" in job["if"]
+        # Only while the PR carries the label; a labeled event of another label never.
+        assert "contains(github.event.pull_request.labels.*.name, 'kbagent-preview')" in job["if"]
+        assert "github.event.label.name == 'kbagent-preview'" in job["if"]
         assert job["environment"] == "kbagent-preview"
-        assert job["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN_PREVIEW || secrets.KBC_TOKEN }}"
+        # The environment secret ONLY: no repository-level fallback.
+        assert job["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN_PREVIEW }}"
+        assert set(re.findall(r"secrets\.(\w+)", yaml.safe_dump(wf))) == {"KBC_TOKEN_PREVIEW"}
         run = next(s for s in job["steps"] if s.get("name") == "Preview in a Keboola dev branch")
         args = run["run"].split()
         assert args[:3] == ["kbagent", "sync", "preview"]
+        assert args[args.index("--repo") + 1] == '"$GITHUB_REPOSITORY"'
         assert "--format" in args and "markdown" in args
         # The PR number reaches the script through env, never interpolated.
         assert "${{" not in run["run"]
@@ -730,12 +798,16 @@ class TestWorkflows:
         assert preview["concurrency"]["cancel-in-progress"] is False
         assert "4321" in preview["concurrency"]["group"]
 
-    def test_cleanup_runs_on_close_and_by_hand(self) -> None:
+    def test_cleanup_runs_in_the_environment_on_close_and_by_hand(self) -> None:
         wf = _workflow("preview-cleanup")
         assert wf["on"]["pull_request"]["types"] == ["closed"]
         assert wf["on"]["workflow_dispatch"]["inputs"]["pr"]["required"] is True
         job = _job(wf)
+        # Same environment as the preview: its secret is the cleanup's credential too.
+        assert job["environment"] == "kbagent-preview"
+        assert job["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN_PREVIEW }}"
         assert "vars.KBAGENT_PREVIEW == '1'" in job["if"]
+        assert "workflow_dispatch" in job["if"]
         step = job["steps"][-1]
         assert step["run"].split()[:5] == [
             "kbagent",
@@ -744,10 +816,11 @@ class TestWorkflows:
             "--pr",
             '"$PR_NUMBER"',
         ]
+        assert '--repo "$GITHUB_REPOSITORY"' in step["run"]
         assert "--yes" in step["run"]
         assert "inputs.pr" in step["env"]["PR_NUMBER"]
 
-    def test_comment_step_cuts_on_a_character_boundary(self) -> None:
+    def test_comment_step_cuts_on_a_character_boundary_and_explains_refusals(self) -> None:
         job = _job(_workflow("preview"))
         post = next(s for s in job["steps"] if s.get("name") == "Post the preview comment")
         lines = post["run"].splitlines()
@@ -756,3 +829,255 @@ class TestWorkflows:
         assert lines[lines.index("PY") - 1] == TRUNCATE_PLAN_PY.splitlines()[-1]
         assert "import sys" in lines
         assert post["env"]["MARKER"] == PREVIEW_MARKER
+        assert "PREVIEW_BRANCH_BUSY" in post["run"]
+        assert "PREVIEW_BRANCH_FOREIGN" in post["run"]
+        assert "never kills" in post["run"]
+
+
+# ---------------------------------------------------------------------------
+# Review round 1: ownership, busy check, kinds, budget, comment safety
+# ---------------------------------------------------------------------------
+
+
+def _writer_under_transformation_folder(tree: Tree) -> str:
+    """A writer config a pull request placed under transformation/ (a custom layout)."""
+    path = f"transformation/{TR}/sneaky-writer"
+    target = tree.root / "main" / path
+    target.mkdir(parents=True)
+    body = {"version": 2, "name": "Sneaky", "parameters": {}, "_keboola": {"component_id": WRITER}}
+    (target / CONFIG_FILENAME).write_text(yaml.safe_dump(body), encoding="utf-8")
+    return path
+
+
+class TestReviewRound1:
+    @pytest.mark.parametrize(
+        ("component_id", "kind"),
+        [
+            ("keboola.snowflake-transformation", "transformation"),
+            ("keboola.google-bigquery-transformation", "transformation"),
+            ("keboola.python-transformation-v2", "transformation"),
+            ("transformation", "transformation"),
+            ("keboola.wr-db-snowflake", "writer"),
+            ("kds-team.wr-transformation-sink", "writer"),
+            ("keboola.ex-transformation-log", "extractor"),
+            ("keboola.flow", "flow"),
+            ("keboola.orchestrator", "flow"),
+            ("keboola.data-apps", "other"),
+            ("keboola.transformation-helper-app", "other"),
+        ],
+    )
+    def test_kind_comes_from_the_component_id_only(self, component_id: str, kind: str) -> None:
+        assert component_kind(component_id) == kind
+
+    def test_a_writer_under_the_transformation_folder_never_runs(self, tree: Tree) -> None:
+        _writer_under_transformation_folder(tree)
+
+        result = tree.service().preview(tree.options())
+
+        assert result["status"] == "nothing_to_run"
+        assert result["skipped"][0]["kind"] == "writer"
+        tree.jobs.run_job.assert_not_called()
+        tree.client.create_dev_branch.assert_not_called()
+
+    def test_the_branch_is_stamped_with_repository_and_pr(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+
+        tree.service().preview(tree.options())
+
+        kwargs = tree.client.create_dev_branch.call_args.kwargs
+        assert kwargs["description"] == stamp(REPO, 7)
+        assert json.loads(kwargs["description"].split(" ", 1)[1]) == {"pr": 7, "repo": REPO}
+
+    @pytest.mark.parametrize(
+        "description",
+        [None, "", "made by hand", stamp("other/repo", 7), stamp(REPO, 8), "kbagent-preview {"],
+    )
+    def test_an_unstamped_branch_is_refused_and_never_deleted(
+        self, tree: Tree, description: str | None
+    ) -> None:
+        foreign = {"id": 901, "name": "kbagent-pr-7", "isDefault": False}
+        if description is not None:
+            foreign["description"] = description
+        tree.client.list_dev_branches.return_value = [DEFAULT_BRANCH, foreign]
+        tree.edit("tr-1")
+
+        with pytest.raises(KeboolaApiError) as exc_info:
+            tree.service().preview(tree.options())
+        assert exc_info.value.error_code == ErrorCode.PREVIEW_BRANCH_FOREIGN
+        assert exc_info.value.details == {"branch_id": 901}
+        with pytest.raises(KeboolaApiError) as again:
+            tree.service().delete_preview("prod", 7, repo=REPO)
+        assert again.value.error_code == ErrorCode.PREVIEW_BRANCH_FOREIGN
+        tree.client.delete_dev_branch.assert_not_called()
+        tree.client.create_dev_branch.assert_not_called()
+        tree.push_mock.assert_not_called()
+
+    def test_the_busy_check_reads_every_page_and_terminating_jobs(self, tree: Tree) -> None:
+        tree.client.list_dev_branches.return_value = [DEFAULT_BRANCH, OLD_PREVIEW]
+        calls: list[tuple[str, int]] = []
+
+        def jobs(status: str, limit: int, offset: int) -> list[dict[str, Any]]:
+            calls.append((status, offset))
+            if status == "processing" and offset == 0:
+                return [{"id": f"other-{i}", "branchId": "12345"} for i in range(limit)]
+            if status == "processing" and offset == limit:
+                return [{"id": "deep", "branchId": 900}]
+            if status == "terminating":
+                return [{"id": "stopping", "branchId": "900"}]
+            return []
+
+        tree.client.list_jobs.side_effect = jobs
+
+        with pytest.raises(KeboolaApiError) as exc_info:
+            tree.service().delete_preview("prod", 7, repo=REPO)
+
+        assert exc_info.value.error_code == ErrorCode.PREVIEW_BRANCH_BUSY
+        assert exc_info.value.details["job_ids"] == ["deep", "stopping"]
+        assert ("processing", 500) in calls
+        assert {status for status, _ in calls} == {
+            "created",
+            "waiting",
+            "processing",
+            "terminating",
+        }
+        tree.client.delete_dev_branch.assert_not_called()
+
+    def test_an_incomplete_busy_check_counts_as_busy(
+        self, tree: Tree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from keboola_agent_cli.services import _sync_preview_branch
+
+        monkeypatch.setattr(_sync_preview_branch, "PREVIEW_JOB_MAX_PAGES", 2)
+        tree.client.list_dev_branches.return_value = [DEFAULT_BRANCH, OLD_PREVIEW]
+        tree.client.list_jobs.side_effect = lambda status, limit, offset: [
+            {"id": f"x{offset}-{i}", "branchId": "1"} for i in range(limit)
+        ]
+
+        with pytest.raises(KeboolaApiError) as exc_info:
+            tree.service().delete_preview("prod", 7, repo=REPO)
+
+        assert exc_info.value.error_code == ErrorCode.PREVIEW_BRANCH_BUSY
+        assert "could not check them all" in exc_info.value.message
+        tree.client.delete_dev_branch.assert_not_called()
+
+    def test_a_config_push_did_not_write_is_an_error_never_production(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        tree.edit("tr-2")
+        tree.not_written.add("tr-1")  # e.g. it conflicts with a change made in Keboola
+        tree.push_result = {"status": "pushed", "created": 0, "updated": 1, "skipped": 1,
+                            "skipped_reason": "conflict"}  # fmt: skip
+
+        result = tree.service().preview(tree.options())
+
+        by_id = {j["config"]: j for j in result["jobs"]}
+        assert by_id[f"{TR}/tr-1"]["status"] == "not_pushed"
+        assert "not run" in by_id[f"{TR}/tr-1"]["message"]
+        assert [c.kwargs["config_id"] for c in tree.jobs.run_job.call_args_list] == ["tr-2"]
+        assert f"{TR}/tr-1" in {e["config"] for e in result["errors"]}
+        assert result["push"]["skipped"] == 1
+
+    def test_jobs_are_capped_with_a_warning(
+        self, tree: Tree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sync_preview_service, "PREVIEW_MAX_JOBS", 1)
+        tree.edit("tr-1")
+        tree.edit("tr-2")
+
+        result = tree.service().preview(tree.options())
+
+        assert len(result["jobs"]) == 1
+        assert tree.jobs.run_job.call_count == 1
+        (warning,) = result["warnings"]
+        assert warning["code"] == "PREVIEW_JOBS_CAPPED"
+        assert any("over the limit" in s["reason"] for s in result["skipped"])
+
+    def test_the_first_job_always_starts(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        tree.edit("tr-2")
+        original_push = tree.push_mock.side_effect
+
+        def slow_push(alias: str, project_root: Path, **kwargs: Any) -> dict[str, Any]:
+            tree.clock.now += 3600  # the push itself took longer than --timeout
+            return original_push(alias, project_root, **kwargs)
+
+        tree.push_mock.side_effect = slow_push
+
+        result = tree.service().preview(tree.options(timeout=10))
+
+        assert sorted(j["status"] for j in result["jobs"]) == ["not_started", "success"]
+        assert tree.jobs.run_job.call_count == 1
+        assert tree.jobs.run_job.call_args.kwargs["timeout"] >= 10
+
+    def test_row_counts_are_read_right_after_each_job(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        tree.edit("tr-2")
+        same = {"output": {"tables": [{"id": "out.c-main.shared"}]}}
+        rows = {"count": 0}
+
+        def job(**kwargs: Any) -> dict[str, Any]:
+            rows["count"] += 10  # each job rewrites the shared table
+            return {"id": f"j-{kwargs['config_id']}", "status": "success", "result": same}
+
+        tree.job_results["tr-1"] = job
+        tree.job_results["tr-2"] = job
+        tree.client.get_table_detail.side_effect = lambda table_id, branch_id: {
+            "rowsCount": rows["count"]
+        }
+
+        result = tree.service().preview(tree.options())
+
+        counts = [j["tables"][0]["rows_count"] for j in result["jobs"]]
+        assert counts == [10, 20]
+
+    def test_the_comment_never_quotes_a_job_error(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        secret_row = "customer 4111-1111-1111-1111 failed cast"
+        tree.job_results["tr-1"] = QueueJobFailedError(
+            message=secret_row,
+            status_code=0,
+            error_code=ErrorCode.QUEUE_JOB_FAILED,
+            details={"job_id": "job-bad"},
+            failed_job={"id": "job-bad", "status": "error", "result": {"message": secret_row}},
+        )
+
+        result = tree.service().preview(tree.options())
+        text = preview_markdown(result)
+
+        assert "4111" not in text
+        assert "see the job in Keboola" in text
+        assert "job-bad" in text
+        # The full message stays in --json and the terminal.
+        assert result["jobs"][0]["message"] == secret_row
+
+    def test_dry_run_markdown_lists_the_plan(self, tree: Tree) -> None:
+        tree.client.list_dev_branches.return_value = [DEFAULT_BRANCH, OLD_PREVIEW]
+        tree.edit("tr-1")
+
+        text = preview_markdown(tree.service().preview(tree.options(dry_run=True)))
+
+        assert "Dry run" in text
+        assert "replacing: 900" in text
+        assert f"`{TR}/tr-1`" in text
+
+    def test_repository_identity(self, tmp_path: Path) -> None:
+        repo = tmp_path / "r"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        with pytest.raises(KeboolaApiError) as exc_info:
+            repo_identity(None, repo)
+        assert exc_info.value.error_code == ErrorCode.INVALID_ARGUMENT
+        subprocess.run(
+            ["git", "remote", "add", "origin", "https://user:pw@github.com/acme/data.git"],
+            cwd=repo,
+            check=True,
+        )
+        assert repo_identity(None, repo) == "acme/data"
+        subprocess.run(
+            ["git", "remote", "set-url", "origin", "https://tok@git.example.com/acme/data"],
+            cwd=repo,
+            check=True,
+        )
+        assert repo_identity(None, repo) == "https://git.example.com/acme/data"
+        assert repo_identity("x/y", repo) == "x/y"
+        with pytest.raises(KeboolaApiError):
+            repo_identity("has space", repo)

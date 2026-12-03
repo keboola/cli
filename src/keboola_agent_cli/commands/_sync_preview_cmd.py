@@ -32,6 +32,10 @@ from ._sync_errors import sync_errors
 
 DIRECTORY_HELP = "Sync directory (must contain .keboola/); a checkout of the pull request"
 PR_HELP = "Pull request number; the dev branch is kbagent-pr-<N>"
+REPO_HELP = (
+    "Repository OWNER/NAME stamped on the preview branch (CI: $GITHUB_REPOSITORY); "
+    "default: the git origin remote of --directory"
+)
 
 
 class PreviewFormat(StrEnum):
@@ -57,8 +61,28 @@ def _tables(job: dict[str, Any], *, markdown: bool = False) -> str:
     return ", ".join(parts) or "-"
 
 
+# What the PR comment says about a failed item. Never the raw message: a job
+# error can quote source data, and the comment is readable by everyone who can
+# read the repository, Keboola access or not. --json and the terminal keep it.
+_COMMENT_TEXT = {
+    "QUEUE_JOB_FAILED": "the job failed; see the job in Keboola",
+    "QUEUE_JOB_TIMEOUT": "still running or not started when the preview's time ran out",
+}
+_COMMENT_DEFAULT = "see the job in Keboola, or the workflow run log"
+
+
+def _comment_reason(error: dict[str, Any], job_status: str) -> str:
+    if job_status == "not_pushed":
+        return "not written to the preview branch (a conflict or a remote change): not run"
+    return _COMMENT_TEXT.get(str(error.get("error_code")), _COMMENT_DEFAULT)
+
+
 def preview_markdown(result: dict[str, Any]) -> str:
-    """The pull request comment: starts with :data:`PREVIEW_MARKER`, ends with a newline."""
+    """The pull request comment: starts with :data:`PREVIEW_MARKER`, ends with a newline.
+
+    Everything from the pull request (names) is shown as text, never markup,
+    and no job or push error message is copied in (see ``_COMMENT_TEXT``).
+    """
     branch = result["branch"]
     lines = [PREVIEW_MARKER, f"### kbagent preview of #{result['pr']}", ""]
     status = result["status"]
@@ -68,6 +92,13 @@ def preview_markdown(result: dict[str, Any]) -> str:
             if status == "nothing_to_run"
             else "No configuration differs from the base branch: nothing to preview."
         )
+    elif status == "dry_run":
+        replaces = ", ".join(map(str, branch["replaces"])) or "none"
+        lines.append(
+            f"Dry run: would create dev branch {_code(branch['name'])} (replacing: {replaces}) "
+            "and run:"
+        )
+        lines += [f"- {_code(label)}" for label in result["planned"]]
     else:
         where = _code(branch["name"]) + (f" (ID {branch['id']})" if branch["id"] else "")
         summary = result["summary"]
@@ -77,10 +108,11 @@ def preview_markdown(result: dict[str, Any]) -> str:
             "| Configuration | Status | Duration | Output tables (rows) | Job |",
             "|---|---|---|---|---|",
         ]
+        statuses = {}
         for job in result["jobs"]:
+            statuses[job["config"]] = job["status"]
             job_id = _cell(job["job_id"] or "-")
             link = f"[{job_id}]({job['url']})" if job["url"] else job_id
-            # Names and messages come from the pull request: text, never markup.
             name = _cell(job["name"] or job["config"])
             lines.append(
                 f"| {name} | {_cell(job['status'])} | {_duration(job['duration_seconds'])} "
@@ -89,10 +121,10 @@ def preview_markdown(result: dict[str, Any]) -> str:
         if result["errors"]:
             lines.append("")
         for error in result["errors"]:
-            lines.append(
-                f"- {_code(error['config'])}: {_cell(error['error_code'])}: "
-                f"{_cell(error['message'])}"
-            )
+            reason = _comment_reason(error, statuses.get(error["config"], ""))
+            lines.append(f"- {_code(error['config'])}: {_cell(error['error_code'])}: {reason}")
+    for warning in result.get("warnings") or []:
+        lines += ["", f"**{_cell(warning['code'])}**: {_cell(warning['message'])}"]
     if result["skipped"]:
         lines += ["", "Not run:"]
         lines += [f"- {_code(s['config'])}: {_cell(s['reason'])}" for s in result["skipped"]]
@@ -115,6 +147,8 @@ def _print_preview(formatter: Any, result: dict[str, Any]) -> None:
         )
     for skipped in result["skipped"]:
         console.print(f"  [dim]not run: {escape(skipped['config'])} ({skipped['reason']})[/dim]")
+    for warning in result.get("warnings") or []:
+        formatter.warning(escape(warning["message"]), code=warning["code"])
     for error in result["errors"]:
         formatter.item_error(error["config"], f"{error['error_code']}: {error['message']}")
 
@@ -138,6 +172,7 @@ def register(app: typer.Typer) -> None:
         pr: int = typer.Option(..., "--pr", min=1, help=PR_HELP),
         project: str | None = typer.Option(None, "--project", "-p", help=PROJECT_HELP),
         directory: Path = typer.Option(Path("."), "--directory", "-d", help=DIRECTORY_HELP),
+        repo: str | None = typer.Option(None, "--repo", help=REPO_HELP),
         run_flows: bool = typer.Option(
             False,
             "--run-flows",
@@ -163,7 +198,8 @@ def register(app: typer.Typer) -> None:
     ) -> None:
         """Run a pull request's changed transformations in a Keboola dev branch.
 
-        Deletes the dev branch kbagent-pr-<N> an earlier preview left (refused
+        Deletes the dev branch kbagent-pr-<N> an earlier preview of this
+        repository and PR left (only a branch carrying kbagent's stamp; refused
         while it has running jobs), creates it again, pushes a copy of the tree
         into it ('sync push --branch', never deleting; the working tree is not
         changed) and runs the changed transformations there one after another
@@ -179,6 +215,7 @@ def register(app: typer.Typer) -> None:
             project_root=directory.resolve(),
             alias=alias,
             pr=pr,
+            repo=repo,
             run_flows=run_flows,
             timeout=float(timeout),
             dry_run=dry_run,
@@ -211,6 +248,10 @@ def register(app: typer.Typer) -> None:
         ctx: typer.Context,
         pr: int = typer.Option(..., "--pr", min=1, help=PR_HELP),
         project: str | None = typer.Option(None, "--project", "-p", help=PROJECT_HELP),
+        repo: str | None = typer.Option(None, "--repo", help=REPO_HELP),
+        directory: Path = typer.Option(
+            Path("."), "--directory", "-d", help="Git checkout whose origin names the repository"
+        ),
         dry_run: bool = typer.Option(
             False, "--dry-run", help="Name the branch that would be deleted, delete nothing"
         ),
@@ -218,8 +259,10 @@ def register(app: typer.Typer) -> None:
     ) -> None:
         """Delete the preview dev branch kbagent-pr-<N> of a closed pull request.
 
-        Deletes only dev branches named exactly kbagent-pr-<N>, never the
-        default branch. Refused (PREVIEW_BRANCH_BUSY) while a job runs in it:
+        Deletes only dev branches named exactly kbagent-pr-<N> that carry
+        kbagent's stamp for this repository and PR, never the default branch;
+        an unstamped one is refused (PREVIEW_BRANCH_FOREIGN) and kept. Refused
+        (PREVIEW_BRANCH_BUSY) while a job runs in it:
         kbagent never kills jobs. A missing branch is not an error (status
         not_found), so it can run on every pull request close.
         """
@@ -233,7 +276,9 @@ def register(app: typer.Typer) -> None:
                 f"Delete the preview dev branch kbagent-pr-{pr} of project '{alias}'?",
             )
         with sync_errors(formatter):
-            result = service.delete_preview(alias, pr, dry_run=dry_run)
+            result = service.delete_preview(
+                alias, pr, repo=repo, directory=directory.resolve(), dry_run=dry_run
+            )
         if formatter.json_mode:
             formatter.output(result)
             return
