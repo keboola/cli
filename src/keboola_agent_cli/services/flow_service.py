@@ -31,6 +31,7 @@ from ..effective_branch import resolve_branch
 from ..errors import ErrorCode, KeboolaApiError
 from ..models import ComponentDetail, ProjectConfig
 from ..scheduler_client import SchedulerClient
+from ._config_sink import SinkChoice, choose_sink, close_sink
 from .base import (
     BaseService,
     ClientFactory,
@@ -220,6 +221,34 @@ def _schedules_targeting_flow(
         ) == str(config_id):
             matching.append(sched)
     return matching
+
+
+def _refuse_untracked_production_schedules(client: Any, config_id: str) -> None:
+    """Refuse a new local schedule when production already schedules the flow (#1065).
+
+    The tree does not track that schedule (its Drift PR is open, or the tree
+    was not pulled since), so a new local one would become a second schedule
+    after the merge. Reads production once.
+    """
+    try:
+        remote = client.list_component_configs(SCHEDULER_COMPONENT_ID, branch_id=None)
+    except KeboolaApiError as exc:
+        if exc.error_code == ErrorCode.NOT_FOUND:
+            return
+        raise
+    ids = [str(s.get("id", "")) for s in _schedules_targeting_flow(remote, config_id)]
+    if ids:
+        raise KeboolaApiError(
+            message=(
+                f"Production already has schedule(s) {', '.join(ids)} for flow {config_id}, "
+                "and the code-first tree does not track them, so a new one would be a second "
+                "schedule after the merge. Merge the open Drift PR that brings them, or run "
+                "'kbagent sync pull' on the base branch, then run this command again."
+            ),
+            status_code=409,
+            error_code=ErrorCode.CHANGE_REFUSED,
+            details={"flow_id": config_id, "schedule_ids": ids},
+        )
 
 
 def _triggers_targeting_config(
@@ -612,12 +641,18 @@ class FlowService(BaseService):
         phases: list[dict[str, Any]] | None = None,
         tasks: list[dict[str, Any]] | None = None,
         branch_id: int | None = None,
+        direct_reason: str | None = None,
     ) -> dict[str, Any]:
         """Update an existing conditional-flow (keboola.flow) configuration.
 
         When phases and/or tasks are provided, validation runs on the merged
         body (the unspecified side is fetched from the current config) so a
         half-config is never validated.
+
+        In a code-first tree (#1065) the current config is read from, and the
+        result written to, the local ``_config.yml`` of the open change;
+        ``direct_reason`` (``--direct --reason``) writes to the API instead
+        (:func:`._config_sink.choose_sink`).
 
         Raises:
             KeboolaApiError: On API failure or definition validation error
@@ -629,10 +664,15 @@ class FlowService(BaseService):
 
         warnings: list[str] = []
         client = self._client_factory(project.stack_url, project.token)
+        choice: SinkChoice | None = None
         try:
+            choice = choose_sink(
+                self, alias, client, effective_branch, command="flow update",
+                direct_reason=direct_reason,
+            )  # fmt: skip
             configuration: dict[str, Any] | None = None
             if phases is not None or tasks is not None:
-                current = client.get_config_detail(
+                current = choice.sink.get_config_detail(
                     FLOW_COMPONENT_ID, config_id, branch_id=effective_branch
                 )
                 current_body = _parse_configuration(current.get("configuration"))
@@ -663,7 +703,7 @@ class FlowService(BaseService):
                 configuration["phases"] = merged_phases
                 configuration["tasks"] = merged_tasks
 
-            result = client.update_config(
+            result = choice.sink.update_config(
                 component_id=FLOW_COMPONENT_ID,
                 config_id=config_id,
                 name=name,
@@ -673,8 +713,10 @@ class FlowService(BaseService):
                 branch_id=effective_branch,
             )
         finally:
+            close_sink(choice)
             client.close()
 
+        choice.annotate(result)
         result["project_alias"] = alias
         result["branch_id"] = effective_branch
         result["warnings"] = warnings
@@ -996,6 +1038,7 @@ class FlowService(BaseService):
         enabled: bool = True,
         schedule_name: str | None = None,
         branch_id: int | None = None,
+        direct_reason: str | None = None,
     ) -> dict[str, Any]:
         """Upsert a keboola.scheduler config that targets this flow.
 
@@ -1018,16 +1061,33 @@ class FlowService(BaseService):
             enabled: Whether the schedule is active.
             schedule_name: Optional scheduler config name.
             branch_id: Dev branch override.
+            direct_reason: ``--direct --reason`` in a code-first tree (#1065).
+
+        In a code-first tree the schedule is written to the local tree of the
+        open change (a new one as a folder without an id, which ``sync push``
+        creates) and nothing is activated: ``sync push`` does that.
         """
         projects = self.resolve_projects([alias])
         project = projects[alias]
         effective_branch = resolve_branch(self._config_store, alias, branch_id)
 
         client = self._client_factory(project.stack_url, project.token)
+        choice: SinkChoice | None = None
         try:
-            if not schedule_name:
+            choice = choose_sink(
+                self, alias, client, effective_branch, command="flow schedule",
+                direct_reason=direct_reason,
+            )  # fmt: skip
+            sink = choice.sink
+            if choice.local is not None:
+                # Code-first: the flow must be in the tree (NOT_FOUND names
+                # the open Drift PR / `sync pull`); never scaffold from a
+                # remote-only flow.
+                detail = sink.get_config_detail(FLOW_COMPONENT_ID, config_id)
+                schedule_name = schedule_name or f"{detail.get('name', config_id)} (Schedule)"
+            elif not schedule_name:
                 try:
-                    detail = client.get_config_detail(
+                    detail = sink.get_config_detail(
                         FLOW_COMPONENT_ID, config_id, branch_id=effective_branch
                     )
                     schedule_name = f"{detail.get('name', config_id)} (Schedule)"
@@ -1049,7 +1109,7 @@ class FlowService(BaseService):
 
             # Upsert: update existing schedule if one exists
             try:
-                existing = client.list_component_configs(
+                existing = sink.list_component_configs(
                     SCHEDULER_COMPONENT_ID, branch_id=effective_branch
                 )
             except KeboolaApiError as exc:
@@ -1060,9 +1120,11 @@ class FlowService(BaseService):
 
             matching = _schedules_targeting_flow(existing, config_id)
             existing_id = str(matching[0].get("id", "")) if matching else None
+            if choice.local is not None and not matching:
+                _refuse_untracked_production_schedules(client, config_id)
 
             if existing_id:
-                result = client.update_config(
+                result = sink.update_config(
                     component_id=SCHEDULER_COMPONENT_ID,
                     config_id=existing_id,
                     name=schedule_name,
@@ -1071,7 +1133,7 @@ class FlowService(BaseService):
                 )
                 status = "updated"
             else:
-                result = client.create_config(
+                result = sink.create_config(
                     component_id=SCHEDULER_COMPONENT_ID,
                     name=schedule_name,
                     configuration=configuration,
@@ -1079,9 +1141,25 @@ class FlowService(BaseService):
                 )
                 status = "created"
         finally:
+            close_sink(choice)
             client.close()
 
         schedule_id = str(result.get("id", existing_id or ""))
+        summary = {
+            "status": status,
+            "project_alias": alias,
+            "schedule_id": schedule_id,
+            "schedule_name": schedule_name,
+            "component_id": FLOW_COMPONENT_ID,
+            "config_id": config_id,
+            "cron_tab": cron_tab,
+            "timezone": timezone,
+            "state": "enabled" if enabled else "disabled",
+            "branch_id": effective_branch,
+        }
+        if choice.local is not None:
+            # Not in Keboola yet: `sync push` creates and activates it.
+            return choice.annotate({**summary, "activated": False, "warnings": []})
 
         # The service re-reads the config on activation, so this also
         # deregisters a disabled schedule.
@@ -1115,20 +1193,7 @@ class FlowService(BaseService):
                     "schedules."
                 )
 
-        return {
-            "status": status,
-            "project_alias": alias,
-            "schedule_id": schedule_id,
-            "schedule_name": schedule_name,
-            "component_id": FLOW_COMPONENT_ID,
-            "config_id": config_id,
-            "cron_tab": cron_tab,
-            "timezone": timezone,
-            "state": "enabled" if enabled else "disabled",
-            "activated": activated,
-            "branch_id": effective_branch,
-            "warnings": warnings,
-        }
+        return choice.annotate({**summary, "activated": activated, "warnings": warnings})
 
     def remove_flow_schedule(
         self,

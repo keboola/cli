@@ -35,6 +35,14 @@ from ._all_projects import (
     fanout_projects,
     finish_fanout,
 )
+from ._code_first import (
+    DIRECT_HELP,
+    REASON_CALLBACK,
+    REASON_FILE_HELP,
+    REASON_HELP,
+    direct_reason,
+    report_code_first,
+)
 from ._config_variables_render import (
     format_variables_clear,
     format_variables_dry_run,
@@ -665,8 +673,17 @@ def config_update(
         "--allow-plaintext-on-encrypt-failure",
         help="Allow write even if secret encryption fails (DANGEROUS: secrets stored as plaintext)",
     ),
+    direct: bool = typer.Option(False, "--direct", help=DIRECT_HELP),
+    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP, callback=REASON_CALLBACK),
+    reason_file: Path | None = typer.Option(
+        None, "--reason-file", help=REASON_FILE_HELP, allow_dash=True
+    ),
 ) -> None:
     """Update a configuration's metadata and/or content.
+
+    In a code-first sync tree (manifest `gitops: true`) the update goes to the
+    config's local files in the open change (`kbagent change create`), not to
+    Keboola; --direct --reason writes to Keboola instead.
 
     \b
     Metadata options (--name, --description) update display info.
@@ -743,12 +760,19 @@ def config_update(
             change_description=change_description,
             branch_id=branch,
             allow_plaintext_fallback=allow_plaintext,
+            direct_reason=direct_reason(ctx, "config.update", direct, reason, reason_file),
         )
     except (ConfigError, KeboolaApiError) as exc:
         _handle_config_service_error(formatter, exc)
 
     # --- Output ---------------------------------------------------------------
     normalizations = result.get("normalizations") or []
+    if report_code_first(
+        formatter, result, change_description_given=change_description is not None
+    ):
+        if not formatter.json_mode:  # nothing may follow the JSON envelope
+            _emit_normalizations_warning(formatter, normalizations)
+        return
 
     if result.get("dry_run"):
         changes = result.get("changes", [])
@@ -2046,8 +2070,17 @@ def config_row_create(
         "--allow-plaintext-on-encrypt-failure",
         help="Allow write even if secret encryption fails (DANGEROUS: secrets stored as plaintext)",
     ),
+    direct: bool = typer.Option(False, "--direct", help=DIRECT_HELP),
+    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP, callback=REASON_CALLBACK),
+    reason_file: Path | None = typer.Option(
+        None, "--reason-file", help=REASON_FILE_HELP, allow_dash=True
+    ),
 ) -> None:
     """Create a new configuration row.
+
+    In a code-first sync tree (manifest `gitops: true`) the row goes to the
+    local files of the open change (`kbagent change create`), not to Keboola;
+    --direct --reason writes to Keboola instead.
 
     \b
     Examples:
@@ -2088,10 +2121,13 @@ def config_row_create(
             is_disabled=is_disabled,
             branch_id=branch,
             allow_plaintext_fallback=allow_plaintext,
+            direct_reason=direct_reason(ctx, "config.row-create", direct, reason, reason_file),
         )
     except (ConfigError, KeboolaApiError) as exc:
         _handle_config_service_error(formatter, exc)
 
+    if report_code_first(formatter, result):
+        return
     if formatter.json_mode:
         formatter.output(result)
     else:
@@ -2191,8 +2227,17 @@ def config_row_update(
         "--allow-plaintext-on-encrypt-failure",
         help="Allow write even if secret encryption fails (DANGEROUS: secrets stored as plaintext)",
     ),
+    direct: bool = typer.Option(False, "--direct", help=DIRECT_HELP),
+    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP, callback=REASON_CALLBACK),
+    reason_file: Path | None = typer.Option(
+        None, "--reason-file", help=REASON_FILE_HELP, allow_dash=True
+    ),
 ) -> None:
     """Update an existing configuration row.
+
+    In a code-first sync tree (manifest `gitops: true`) the row goes to the
+    local files of the open change (`kbagent change create`), not to Keboola;
+    --direct --reason writes to Keboola instead.
 
     \b
     Content options modify the row configuration JSON:
@@ -2283,9 +2328,15 @@ def config_row_update(
             is_disabled=is_disabled_value,
             branch_id=branch,
             allow_plaintext_fallback=allow_plaintext,
+            direct_reason=direct_reason(ctx, "config.row-update", direct, reason, reason_file),
         )
     except (ConfigError, KeboolaApiError) as exc:
         _handle_config_service_error(formatter, exc)
+
+    if report_code_first(
+        formatter, result, change_description_given=change_description is not None
+    ):
+        return
 
     if result.get("dry_run"):
         changes = result.get("changes", [])
@@ -2332,8 +2383,17 @@ def config_row_delete(
         None, "--branch", help="Delete from a specific dev branch ID (defaults to active branch)"
     ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt"),
+    direct: bool = typer.Option(False, "--direct", help=DIRECT_HELP),
+    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP, callback=REASON_CALLBACK),
+    reason_file: Path | None = typer.Option(
+        None, "--reason-file", help=REASON_FILE_HELP, allow_dash=True
+    ),
 ) -> None:
     """Delete a configuration row.
+
+    In a code-first sync tree (manifest `gitops: true`) the row's local
+    directory is removed in the open change (`sync push --force` deletes the
+    row in Keboola); --direct --reason deletes it in Keboola instead.
 
     \b
     Examples:
@@ -2355,10 +2415,13 @@ def config_row_delete(
             config_id=config_id,
             row_id=row_id,
             branch_id=branch,
+            direct_reason=direct_reason(ctx, "config.row-delete", direct, reason, reason_file),
         )
     except (ConfigError, KeboolaApiError) as exc:
         _handle_config_service_error(formatter, exc)
 
+    if report_code_first(formatter, result):
+        return
     if formatter.json_mode:
         formatter.output(result)
     else:

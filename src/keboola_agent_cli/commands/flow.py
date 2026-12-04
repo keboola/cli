@@ -31,6 +31,14 @@ from ._all_projects import (
     fanout_projects,
     finish_fanout,
 )
+from ._code_first import (
+    DIRECT_HELP,
+    REASON_CALLBACK,
+    REASON_FILE_HELP,
+    REASON_HELP,
+    direct_reason,
+    report_code_first,
+)
 from ._flow_definition import load_definition_or_exit
 from ._helpers import (
     BRANCH_ONE_PROJECT_MESSAGE,
@@ -720,8 +728,17 @@ def flow_update(
         allow_dash=True,
     ),
     branch: int | None = typer.Option(None, "--branch", help="Dev branch ID"),
+    direct: bool = typer.Option(False, "--direct", help=DIRECT_HELP),
+    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP, callback=REASON_CALLBACK),
+    reason_file: Path | None = typer.Option(
+        None, "--reason-file", help=REASON_FILE_HELP, allow_dash=True
+    ),
 ) -> None:
     """Update a flow's name, description, or phases/tasks.
+
+    In a code-first sync tree (manifest `gitops: true`) the update goes to the
+    flow's local files in the open change (`kbagent change create`), not to
+    Keboola; --direct --reason writes to Keboola instead.
 
     \b
     Examples:
@@ -759,6 +776,7 @@ def flow_update(
             phases=phases,
             tasks=tasks,
             branch_id=branch,
+            direct_reason=direct_reason(ctx, "flow.update", direct, reason, reason_file),
         )
     except ConfigError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
@@ -767,6 +785,8 @@ def flow_update(
         emit_api_error(formatter, exc)
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
+    if report_code_first(formatter, result):
+        return
     if formatter.json_mode:
         formatter.output(result)
     else:
@@ -865,6 +885,11 @@ def flow_schedule(
         None, "--name", "-n", help="Name for the scheduler config (auto-generated if omitted)"
     ),
     branch: int | None = typer.Option(None, "--branch", help="Dev branch ID"),
+    direct: bool = typer.Option(False, "--direct", help=DIRECT_HELP),
+    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP, callback=REASON_CALLBACK),
+    reason_file: Path | None = typer.Option(
+        None, "--reason-file", help=REASON_FILE_HELP, allow_dash=True
+    ),
 ) -> None:
     """Bind a cron schedule to a flow (upsert: creates or updates).
 
@@ -875,6 +900,11 @@ def flow_schedule(
     The schedule is also activated on the Scheduler Service so the cron
     trigger actually fires. If activation fails (e.g. the token cannot
     manage schedules), the config stays written and a warning is shown.
+
+    In a code-first sync tree (manifest `gitops: true`) the schedule goes to
+    the local files of the open change instead (a new one as a folder that
+    `sync push` creates); nothing is activated until then. --direct --reason
+    writes to Keboola instead.
 
     \b
     Examples:
@@ -896,6 +926,7 @@ def flow_schedule(
             enabled=enabled,
             schedule_name=schedule_name,
             branch_id=branch,
+            direct_reason=direct_reason(ctx, "flow.schedule", direct, reason, reason_file),
         )
     except ConfigError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
@@ -904,6 +935,8 @@ def flow_schedule(
         emit_api_error(formatter, exc)
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
+    if report_code_first(formatter, result):
+        return
     if formatter.json_mode:
         formatter.output(result)
     else:
