@@ -16,6 +16,8 @@ response-shape gotchas. Three functional groups:
   repo (``app.managedGitRepoId`` set); apps created via
   ``data-app create --git-repo <url>`` are external, so these return 409. Needs
   an admin storage token.
+* Repository switch (``git-change``) -- managed <-> external through sandboxes-service
+  ``POST /apps/{id}/git-repo/change`` (see ``_data_app_git_change``).
 * Git auth switch (``git-auth-set``) -- moves an *external* repo's
   ``parameters.dataApp.git`` to organization auth in one Storage write (see
   ``_data_app_git_source``).
@@ -32,6 +34,12 @@ from ._data_app_bodies import (
     _coerce_config_dict,
     _redact_git_block,
     _redact_storage_config,
+)
+from ._data_app_git_change import (
+    build_change_body,
+    change_result,
+    dry_run_result,
+    map_change_error,
 )
 from ._data_app_git_source import (
     VALID_GIT_AUTH_TYPES,
@@ -173,6 +181,52 @@ class DataAppGitService(BaseService):
             "message": message,
         }
 
+    def change_data_app_git_repository(
+        self,
+        *,
+        alias: str,
+        app_id: str,
+        target: str,
+        repository: str | None = None,
+        branch: str | None = None,
+        entrypoint: str | None = None,
+        auth_type: str | None = None,
+        username: str | None = None,
+        password: str | None = None,
+        ssh_key: str | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Switch a data app between a Keboola-managed and an external Git repository.
+
+        Omitted ``branch`` / ``entrypoint`` / auth keep the stored value. The
+        service checks that the target is readable, writes the configuration and
+        revokes credentials of a managed repository the app left; it never
+        copies code and never deploys. ``status`` is ``unchanged`` on a 204.
+        Secrets go to the service only and are not part of the result;
+        ``dry_run`` returns the request with them masked and sends nothing.
+        """
+        body = build_change_body(
+            target=target,
+            repository=repository,
+            branch=branch,
+            entrypoint=entrypoint,
+            auth_type=auth_type,
+            username=username,
+            password=password,
+            ssh_key=ssh_key,
+        )
+        if dry_run:
+            return dry_run_result(alias, str(app_id), body)
+        project = self.resolve_projects([alias])[alias]
+        ds_client = self._ds_client_factory(project.stack_url, project.token)
+        try:
+            raw = ds_client.change_git_repo(str(app_id), body)
+        except KeboolaApiError as exc:
+            raise map_change_error(exc) from None
+        finally:
+            ds_client.close()
+        return change_result(alias, str(app_id), raw)
+
     def set_data_app_git_auth(
         self,
         *,
@@ -271,7 +325,9 @@ class DataAppGitService(BaseService):
         if app.get("hasManagedGitRepo"):
             reason = (
                 "uses a Keboola-managed git repository; organization GitHub auth "
-                "applies only to an external GitHub repo."
+                "applies only to an external GitHub repo. To move the app to an "
+                "external repository, use `kbagent data-app git-change --git-repo URL "
+                "--git-auth organization`."
             )
         elif app.get("mode") == "dev":
             reason = (

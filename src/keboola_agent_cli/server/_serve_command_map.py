@@ -214,6 +214,7 @@ SERVE_COMMAND_MAP: dict[tuple[str, str], str] = {
     ("POST", "/data-apps/validate-repo"): "data-app validate-repo",
     ("POST", "/data-apps/{project}"): "data-app create",
     ("POST", "/data-apps/{project}/{app_id}/deploy"): "data-app deploy",
+    ("POST", "/data-apps/{project}/{app_id}/git-repo/change"): "data-app git-change",
     (
         "POST",
         "/data-apps/{project}/{app_id}/git-repo/credentials",

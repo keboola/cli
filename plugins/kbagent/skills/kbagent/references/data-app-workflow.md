@@ -430,6 +430,42 @@ unpatched gap is `data-app detail` showing `Git: {}` (empty) on a `running`
 app with no `WORKSPACE_ID` -- see the gotchas reference for the manual
 workaround.
 
+### Move an app between Keboola-managed and external Git (`git-change`)
+
+`git-change` switches the repository the app's configuration names. It does
+**not** copy code and does **not** deploy. A managed app can move to your own
+repository, and an external app can move to a new managed one.
+
+```bash
+# 1. Managed -> external: read-only credential for the managed repo, then copy EVERYTHING.
+kbagent --json data-app git-credentials-create \
+  --project prod --app-id 12345678 --type http_token --permissions readOnly --yes
+kbagent --json data-app git-repo --project prod --app-id 12345678      # -> https_url
+git clone --mirror "https://<token>@<managed-host>/keboola/app-12345678.git" old.git
+cd old.git && git push --mirror https://github.com/acme/dashboard.git   # all branches and tags
+
+# 2. Switch the configuration (the branch must exist in the target; --dry-run shows the request).
+printf '%s' "$GH_TOKEN" | kbagent data-app git-change --project prod --app-id 12345678 \
+  --git-repo https://github.com/acme/dashboard --git-branch main \
+  --git-username bot --git-pat-stdin --yes
+#   or: --git-auth organization (Keboola GitHub connection), --git-auth none (public repo),
+#       --git-ssh-key-file ./key with an SSH URL.  Never put a secret in argv.
+
+# 3. Deploy (or pass --deploy to git-change to deploy the returned config_version).
+kbagent data-app deploy --project prod --app-id 12345678 --wait
+
+# External -> managed (a new EMPTY managed repository; the first push creates its branch):
+kbagent data-app git-change --project prod --app-id 12345678 --managed --yes
+```
+
+`status: unchanged` (HTTP 204) means there was nothing to change. A 409 carries
+`details.reason`: `openDrafts` (publish or delete the drafts first),
+`targetUnreachable`, `branchNotFound`, `appBusy` / `configurationChanged` (kbagent
+repeats these 3 times; run again), `configurationNotFound`,
+`managedRepositoryNotFound` (switch to an external repository). It needs an
+admin Storage token. The service revokes credentials still open on a managed
+repository the app left. `git-auth-set` refuses a managed app and points here.
+
 ### Manage app-runtime secrets
 
 ```bash
