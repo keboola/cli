@@ -5287,6 +5287,42 @@ class TestE2ESyncWorkflow:
     def _run_ok(self, *args: str) -> dict[str, Any]:
         return _json_ok(self._run(*args))
 
+    def test_sync_ci_init(self) -> None:
+        """sync ci-init writes the code-first workflows into the git repo (#1065)."""
+        _step(1, "sync init")
+        self._run_ok("sync", "init", "--project", self.alias, "--directory", str(self.project_dir))
+
+        _step(2, "sync ci-init --dry-run writes nothing")
+        data = self._run_ok(
+            "sync",
+            "ci-init",
+            "--directory",
+            str(self.project_dir),
+            "--kbagent-version",
+            "1.4.0",
+            "--dry-run",
+        )["data"]
+        assert {f["status"] for f in data["files"]} == {"would_create"}
+        assert len(data["files"]) == 5
+        assert not (self.project_dir / ".github").exists()
+
+        _step(3, "sync ci-init writes both workflows")
+        args = ("--directory", str(self.project_dir), "--kbagent-version", "1.4.0")
+        data = self._run_ok("sync", "ci-init", *args)["data"]
+        assert data["directory"] == "."
+        for entry in data["files"]:
+            workflow = yaml.safe_load((self.project_dir / entry["path"]).read_text())
+            assert workflow["jobs"]
+
+        _step(4, "re-run is unchanged; another version is refused without --force")
+        data = self._run_ok("sync", "ci-init", *args)["data"]
+        assert {f["status"] for f in data["files"]} == {"unchanged"}
+        result = self._run(
+            "sync", "ci-init", "--directory", str(self.project_dir), "--kbagent-version", "1.4.1"
+        )
+        assert result.exit_code == 1
+        assert json.loads(result.output)["error"]["code"] == "ALREADY_EXISTS"
+
     def test_sync_workflow(self) -> None:
         """Full sync lifecycle: init, pull, status, diff, push --dry-run."""
 
