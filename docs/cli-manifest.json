@@ -1085,7 +1085,7 @@
         {"kind": "option", "name": "git_pat_stdin", "opts": ["--git-pat-stdin"], "type": "boolean", "is_flag": true, "default": false, "help": "Read the password or token from stdin."},
         {"kind": "option", "name": "git_pat_env", "opts": ["--git-pat-env"], "type": "text", "default": null, "help": "Name of the environment variable that holds the password."},
         {"kind": "option", "name": "git_ssh_key_file", "opts": ["--git-ssh-key-file"], "type": "file", "default": null, "help": "Read the OpenSSH private key from this file (SSH URL)."},
-        {"kind": "option", "name": "git_ssh_key_env", "opts": ["--git-ssh-key-env"], "type": "text", "default": null, "help": "Name of the environment variable that holds the OpenSSH private key."},
+        {"kind": "option", "name": "git_ssh_key_stdin", "opts": ["--git-ssh-key-stdin"], "type": "boolean", "is_flag": true, "default": false, "help": "Read the OpenSSH private key from stdin."},
         {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Show the request, secrets masked, without sending it."},
         {"kind": "option", "name": "deploy", "opts": ["--deploy"], "type": "boolean", "is_flag": true, "default": false, "help": "After the change, deploy the new configuration version."},
         {"kind": "option", "name": "yes", "opts": ["--yes", "-y"], "type": "boolean", "is_flag": true, "default": false, "help": "Skip the confirmation prompt."}

@@ -372,7 +372,7 @@ Keboola data-app lifecycle (create, deploy, manage)
       [--git-repo REPO] [--managed] [--git-branch BRANCH]
       [--entrypoint ENTRYPOINT] [--git-auth AUTH] [--git-username USERNAME]
       [--git-pat-file PATH] [--git-pat-stdin] [--git-pat-env ENV]
-      [--git-ssh-key-file PATH] [--git-ssh-key-env ENV] [--dry-run] [--deploy]
+      [--git-ssh-key-file PATH] [--git-ssh-key-stdin] [--dry-run] [--deploy]
       [--yes]
     Switch a data app between a Keboola-managed and an external Git
     repository.

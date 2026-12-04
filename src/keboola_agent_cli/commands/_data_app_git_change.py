@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import typer
@@ -42,7 +41,7 @@ def _target_and_auth(
         raise _bad(f"--git-auth must be one of {', '.join(_GIT_CHANGE_AUTH)}.", "--git-auth")
     if secret_sources > 1:
         raise _bad(
-            "--git-pat-file, --git-pat-env, --git-pat-stdin, --git-ssh-key-file and --git-ssh-key-env "
+            "--git-pat-file, --git-pat-env, --git-pat-stdin, --git-ssh-key-file and --git-ssh-key-stdin "
             "are mutually exclusive.",
             "--git-pat-file",
         )
@@ -113,10 +112,8 @@ def data_app_git_change(
         readable=True,
         dir_okay=False,
     ),
-    git_ssh_key_env: str | None = typer.Option(
-        None,
-        "--git-ssh-key-env",
-        help="Name of the environment variable that holds the OpenSSH private key.",
+    git_ssh_key_stdin: bool = typer.Option(
+        False, "--git-ssh-key-stdin", help="Read the OpenSSH private key from stdin."
     ),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Show the request, secrets masked, without sending it."
@@ -135,12 +132,12 @@ def data_app_git_change(
     the stored values. Needs an admin Storage token. The password and SSH key
     are read from a file, stdin or an environment variable, never from argv.
     """
+    from .data_app import _read_pat_from_env
+
     formatter = get_formatter(ctx)
     pat_given = git_pat_file is not None or git_pat_env is not None or git_pat_stdin
-    ssh_given = git_ssh_key_file is not None or git_ssh_key_env is not None
-    sources = sum(
-        v is not None for v in (git_pat_file, git_pat_env, git_ssh_key_file, git_ssh_key_env)
-    )
+    ssh_given = git_ssh_key_file is not None or git_ssh_key_stdin
+    sources = sum(v is not None for v in (git_pat_file, git_pat_env, git_ssh_key_file))
     auth_type = _target_and_auth(
         git_repo, managed, git_auth, git_username, sources, ssh_given, pat_given
     )
@@ -148,14 +145,14 @@ def data_app_git_change(
     if git_pat_file is not None:
         password = read_text_arg(formatter, git_pat_file, label="--git-pat-file").strip()
     elif git_pat_env is not None:
-        password = _read_secret_env(git_pat_env, "--git-pat-env")
+        password = _read_pat_from_env(git_pat_env)
     elif git_pat_stdin:
         password = read_text_arg(formatter, "-", label="--git-pat-stdin").strip()
     ssh_key = None
     if git_ssh_key_file is not None:
         ssh_key = read_text_arg(formatter, git_ssh_key_file, label="--git-ssh-key-file")
-    elif git_ssh_key_env is not None:
-        ssh_key = _read_secret_env(git_ssh_key_env, "--git-ssh-key-env")
+    elif git_ssh_key_stdin:
+        ssh_key = read_text_arg(formatter, "-", label="--git-ssh-key-stdin")
 
     destination = "the Keboola-managed repository" if managed else git_repo
     if not dry_run:
@@ -190,13 +187,6 @@ def data_app_git_change(
         formatter.error(message=exc.message, error_code=error_code)
         raise typer.Exit(code=exit_code_for(error_code)) from None
     formatter.output(result, _print_change_result)
-
-
-def _read_secret_env(name: str, option: str) -> str:
-    value = os.environ.get(name, "")
-    if not value:
-        raise _bad(f"Environment variable {name!r} is unset or empty.", option)
-    return value
 
 
 def _deploy(ctx: typer.Context, project: str, app_id: str, changed: dict) -> dict:

@@ -630,14 +630,14 @@ class TestDryRunAndSshEnv:
         assert result.exit_code == 0, result.output
         assert git.change_data_app_git_repository.call_args.kwargs["dry_run"] is True
 
-    def test_ssh_key_from_env(self, tmp_path, monkeypatch) -> None:
-        monkeypatch.setenv("MY_KEY", SSH_SECRET)
+    def test_ssh_key_from_stdin(self, tmp_path) -> None:
         git = MagicMock()
         git.change_data_app_git_repository.return_value = _changed(git_auth="sshKey")
         result = _invoke(
-            [*BASE, "--git-repo", "git@github.com:a/b.git", "--git-ssh-key-env", "MY_KEY", "--yes"],
+            [*BASE, "--git-repo", "git@github.com:a/b.git", "--git-ssh-key-stdin", "--yes"],
             store=_make_store(tmp_path),
             git_service=git,
+            stdin=SSH_SECRET,
         )
         assert result.exit_code == 0, result.output
         assert git.change_data_app_git_repository.call_args.kwargs["ssh_key"] == SSH_SECRET
