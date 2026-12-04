@@ -2802,7 +2802,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     rules for limited tokens, and on any stack for a custom-role identity (whose workspace
     list, and so workspace gc, does not show foreign workspaces). The message names the creator token
     (details.creator_token_id, null when the token cannot read the workspace);
-    delete with that token or an admin token.
+    delete with that token or an admin token, or ask a project administrator.
 
   workspace password
     Reset and return new workspace password.
