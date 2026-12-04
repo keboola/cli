@@ -1209,8 +1209,9 @@ kbagent workspace load [--project ALIAS] --workspace-id ID --table-id TABLE_ID [
 #   gains per-table `load_type` / `data_size_bytes` / `clone_ineligible_reason` plus a top-level
 #   `load_type_requested` (`auto` when the flag was omitted); existing keys are unchanged.
 #   Cheap alternative for analytics-only access: with the read-only input-mapping feature, a
-#   workspace can query production data directly via the `KBC_<STACK>_<PROJECT>` shared
-#   database (zero load, zero storage) -- `workspace query` works on it, no load needed.
+#   workspace with read_only true can query production data directly via the `KBC_<STACK>_<PROJECT>`
+#   shared database (zero load, zero storage) -- `workspace query` works on it, no load needed.
+#   A read_only false workspace (--no-read-only, or a limited token where DMD-3171 is enforced) cannot.
 kbagent workspace query [--project ALIAS] --workspace-id ID --sql "SELECT ..." [--transactional] [--full] [--limit N]
 kbagent workspace query [--project ALIAS] --workspace-id ID --sql-file query.sql
 # query: default reads results inline via Query Service `GET .../results` (fast, JSON columns+rows),

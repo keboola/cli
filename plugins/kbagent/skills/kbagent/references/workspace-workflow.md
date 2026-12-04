@@ -165,10 +165,12 @@ the error names the job id and how to poll it
 **Don't load at all for read-only analytics.** If you only need to query
 production data -- no writes, no need for a workspace-local copy -- a
 project with the read-only input-mapping feature exposes it directly to
-any workspace via the `KBC_<STACK>_<PROJECT>` shared database.
-`workspace query` runs against it with zero load and zero extra storage;
-reach for `workspace load` only when the data must actually live inside
-the workspace.
+a workspace with `read_only: true` (check `workspace detail`) via the
+`KBC_<STACK>_<PROJECT>` shared database. `workspace query` runs against it
+with zero load and zero extra storage; reach for `workspace load` only when
+the data must actually live inside the workspace, or when the workspace has
+`read_only: false` (`--no-read-only`, or a limited token on a stack that
+enforces the workspace rules).
 
 ## Option C: UI-visible workspace (`--ui`) -- currently NOT working for SQL backends
 
