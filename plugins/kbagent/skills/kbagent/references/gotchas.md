@@ -131,6 +131,7 @@ These lists keep `error`, because their entries are not failed items with an err
 
 *(since vNEXT)*
 
+- **Make ANY Git-related change of an existing data app (repository, branch, entrypoint, Git auth) with `kbagent data-app git-change`, never by editing the Git section of its configuration (`config update`, `sync push`, `git-auth-set`).** The service checks the target and the branch, refuses a change while drafts are open, and revokes credentials of a managed repository the app left; a config edit does none of that.
 - **It changes the configuration only.** It never copies code and never deploys. Copy the code first (`git-credentials-create --permissions readOnly`, `git clone --mirror`, push all branches and tags to the new repository), then `git-change`, then `data-app deploy` (or `--deploy`). The branch must exist in the target (`branchNotFound` otherwise).
 - **`status: unchanged` (HTTP 204, exit 0) is not an error.** For an external target it means the URL is the very string that is stored and the app already left managed Git. A request with a password or an SSH key always applies.
 - **A 409 has a reason in `error.details.reason`**: `openDrafts` (publish or delete the drafts), `targetUnreachable`, `branchNotFound`, `appBusy` and `configurationChanged` (kbagent already repeated 3 times; run again), `configurationNotFound`, `managedRepositoryNotFound` (switch to external with `--git-repo`). A 403 means the Storage token is not an admin token or has a read-only role.
