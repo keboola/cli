@@ -2460,7 +2460,9 @@ that a rule selects can still get it. `--qs-compatible` leaves governed workspac
 
 *(since 1.3.0)*
 
-`workspace create --no-read-only` sends `readOnlyStorageAccess: false`. The workspace reads only its own schema and what `workspace load` puts into it, for example tables loaded as views. Use this to give a SQL client access to a selected set of tables only. `--read-only` is the default and sends nothing, as before: the workspace gets the default of the project. On BigQuery that is read-only access to all project Storage. On Snowflake it is read-only access only when the project has the feature `input-mapping-read-only-storage`, otherwise no access to project Storage. The `read_only` key of the result is the value Storage stored, the same value that `workspace detail` shows. `--no-read-only` with `--ui` is `INVALID_ARGUMENT` (exit 2) and nothing is created, because the Queue job cannot request it. The REST route `POST /workspaces/{project}` takes `read_only: false` for the same effect as `--no-read-only`.
+`workspace create --no-read-only` sends `readOnlyStorageAccess: false`. The workspace reads only its own schema and what `workspace load` puts into it. Such a workspace cannot read Storage through a view: Storage turns `--load-type view` into CLONE or COPY for it, but the result still says `load_type: view` and kbagent skips the 1 GiB copy guard, so a large COPY can start without a prompt. Use `--load-type clone`, or the default, for a `read_only: false` workspace. Use this to give a SQL client access to a selected set of tables only. `--read-only` is the default and sends nothing, as before: the workspace gets the default of the project. On BigQuery that is read-only access to all project Storage. On Snowflake it is read-only access only when the project has the feature `input-mapping-read-only-storage`, otherwise no access to project Storage. The `read_only` key of the result is the value Storage stored, the same value that `workspace detail` shows. `--no-read-only` with `--ui` is `INVALID_ARGUMENT` (exit 2) and nothing is created, because the Queue job cannot request it. The REST route `POST /workspaces/{project}` takes `read_only: false` for the same effect as `--no-read-only`.
+
+*(since vNEXT)* A limited token (no admin rights, no `canManageBuckets`) gets no read-only access on a stack that enforces the workspace rules for limited tokens. A custom-role identity (a session or PAT of a member without a built-in role, or its minted token) in a project with the `custom-roles` feature gets the same on every stack, whatever the per-stack switch says. Storage refuses `readOnlyStorageAccess: true` with HTTP 403, and the default of the project gives `read_only: false`. kbagent never sends `true`, so `workspace create` with such a token succeeds and the result says `read_only: false`; the workspace reads only what `workspace load` puts into it (no views, see above). The same token can delete only the workspaces it created: `workspace delete` on another token's workspace is `ACCESS_DENIED` (exit 1; Storage answers HTTP 403, but `kbagent serve` answers HTTP 502 like every `ACCESS_DENIED`, so a REST caller branches on `error.code`, not on 403), and the message names the creator token (also in `details.creator_token_id`) when the token can read the workspace; a token whose custom role hides it gets no creator, and `details.creator_token_id` is `null`. Delete it with that token or an admin token; a custom-role identity usually has neither and asks a project administrator to delete it. `workspace gc` keeps going: such a workspace is an `errors[]` entry with `error_code` `ACCESS_DENIED` and the same message, but no `details` (exit 1; HTTP 200 over REST). A custom-role identity never gets that entry: its workspace list hides the workspaces of other tokens, so `workspace list` and `workspace gc` do not see them.
 
 Before 1.3.0, kbagent never sent the flag. `--no-read-only` created a workspace with the default of the project, often read-only access to every bucket, and the result still said `read_only: false`. The result of `--read-only` and of a `--ui` create always said `read_only: true`. Check `workspace detail` for workspaces made that way.
 
@@ -6967,7 +6969,10 @@ server's HTTP 400 message** -- it never silently degrades to a different
 type the way the auto-default does. `view` is a zero-storage read-only
 view: on BigQuery any same-backend bucket qualifies; on Snowflake only an
 external-schema bucket AND the project feature
-`input-mapping-read-only-storage` qualify.
+`input-mapping-read-only-storage` qualify. *(since vNEXT)* Exception: on a
+`read_only: false` workspace Storage turns `view` into CLONE or COPY, the
+result still says `load_type: view` and the 1 GiB guard does not run (see
+"`workspace create --no-read-only`").
 
 **Size guard on `copy`:** a table resolved (auto) or forced (`--load-type
 copy`) to `copy` whose `dataSizeBytes` exceeds 1 GiB requires confirmation
@@ -6990,8 +6995,12 @@ only on exit 4 now correctly retries this case.
 **Cheaper alternative for analytics-only access:** if all you need is to
 query production data (no writes, no need for a workspace-local copy), a
 project with the read-only input-mapping feature exposes production
-directly to a workspace via the `KBC_<STACK>_<PROJECT>` shared database --
-`workspace query` runs against it with zero load and zero extra storage.
+directly to a workspace with `read_only: true` via the `KBC_<STACK>_<PROJECT>`
+shared database -- `workspace query` runs against it with zero load and zero
+extra storage. A workspace with `read_only: false` (`--no-read-only`, or a
+limited token on a stack that enforces the workspace rules, or a custom-role
+identity on any stack) cannot read it;
+load the tables instead.
 Reach for `workspace load` only when the workflow actually needs the data
 materialized inside the workspace.
 
