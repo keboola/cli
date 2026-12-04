@@ -1038,11 +1038,12 @@ class TestDeleteWorkspace:
         assert err.details["api_error_code"] == "storage.tokens.customRoleReachRefused"
 
     def test_delete_workspace_other_403_unchanged(self, tmp_config_dir: Path) -> None:
-        """A 403 without the reach-rule code is passed through as it was."""
+        """A 403 with another API code is passed through as it was."""
         mock_client = MagicMock()
         mock_client.list_dev_branches.return_value = [{"id": 123, "isDefault": True}]
         mock_client.get_workspace.return_value = {}
         original = _api_error(403, ErrorCode.ACCESS_DENIED)
+        original.details = {"api_error_code": "accessDenied"}
         mock_client.delete_workspace.side_effect = original
         svc = WorkspaceService(
             config_store=setup_single_project(tmp_config_dir),
