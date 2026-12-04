@@ -28,6 +28,67 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
+    "1.4.2": [
+        "BREAKING (#993): `merge-request merge` reports a merge that is still running as the new "
+        "error `MR_MERGE_RUNNING` (exit 4, not retryable). Before, a repeated `merge` that found "
+        "the merge request in state `in_merge` answered `MR_NOT_READY_TO_MERGE` (exit 1, "
+        "retryable), as if the merge was refused. No second merge is started and no local "
+        "cleanup runs, because the merge can still fail. Poll `merge-request detail` until the "
+        "merge request is merged or back in `approved`, and do not call `merge` again. Over "
+        "`kbagent serve` the error is HTTP 409.",
+        "New (#1040): `kbagent storage clustering-set` changes the clustering of a BigQuery table "
+        "in place, with no copy and no swap. `--clustering-field` (repeat it, in order) sets the "
+        "new clustering and `--clear` removes it. It works on typed BigQuery tables only. A table "
+        "that Storage cannot change, such as an alias, a table in an external bucket or a table "
+        "on another backend, is `INVALID_ARGUMENT` (exit 2). Data written after the change is "
+        "clustered; existing rows keep their order until they are rewritten, for example by a "
+        "full load. When the table already has the requested clustering, the result is "
+        "`status: unchanged` and nothing is written. A wait timeout is `STORAGE_JOB_TIMEOUT` "
+        "(exit 4, not retryable): the job keeps running, so follow it with "
+        "`storage job-detail --wait` instead of running the command again. `kbagent serve` has "
+        "`PUT /storage/tables/{project}/{table_id}/clustering`.",
+        "New (#991, #1042): `storage upload-table` and `storage load-file` take "
+        "`--import-method auto|single_statement|multi_statement` for Snowflake tables. The "
+        "method is sent to Storage with the import. `auto`, the default, sends nothing, so the "
+        "platform default applies. Another value on a table of another backend is "
+        "`INVALID_ARGUMENT` (exit 2). `upload-table` reads the bucket's backend first and then "
+        "creates and uploads nothing; `load-file` gets Storage's refusal before the import. The "
+        "result adds `import_method`. `kbagent serve` takes `import_method` on the upload and "
+        "load-to-table routes, and the SDK `Client.upload_table(import_method=...)` refuses the "
+        "same way.",
+        "New (#990, #1047, #1050, #1044): the plugin skill `kbagent-bigquery-repartition` "
+        "converts a production BigQuery table to a new partitioning or clustering. Its runbook "
+        "covers the preflight, the copy and swap, validation, a 7-day rollback window and the "
+        "recovery of a half-moved swap. Every write waits for the owner's yes. A table that "
+        "needs only a new clustering is changed in place with `storage clustering-set` (#1044). "
+        "A table over 5 TiB is measured first and copied in ranges when one copy would take too "
+        "long (#1047). An integer column, such as an autoincrement `id`, can be the key of "
+        "integer-range partitioning (#1050). A table with a row access policy is not converted.",
+        "Fix (#993): `merge-request detail` and `list` no longer show a merge request in an "
+        "unknown or missing state as mergeable. Such a state adds the `state` blocker to "
+        "`merge_blockers`, so `mergeable` is false, as in the Keboola MCP server.",
+        "Fix (#1041): `merge-request detail` adds `conflicts` to the merge blockers that "
+        "Connection sends when the live conflicts list is not empty. Every name in the server "
+        "list is kept, also a kind that kbagent does not know yet. Before, an empty server list "
+        "hid live conflicts and the merge request read `mergeable: true`. Without the server "
+        "list nothing changes.",
+        "Note (#1039): the docs say that a data app deploy with row-level or column-level "
+        "security policies needs the project feature `row-level-security`. Before, they said "
+        "that only the MCP server reads this feature. During the free public beta (until "
+        "28 February 2027) a project admin enables it in Project settings, from 1 March 2027 "
+        "only Keboola. Governed workspaces are documented for Snowflake and BigQuery, not "
+        "Snowflake only.",
+        "Note (#1051): the data app docs and `kbagent context` say how to start or restart a "
+        "data app from a flow. Add a `keboola.data-app-control` task "
+        "(`configData.parameters.appId`, optional `forceRestart`), and do not run "
+        "`keboola.data-apps` as a job.",
+        "Note (#992, #1027): the data app gotchas drop two stale items. The example `runtime` "
+        "block no longer shows the backend type `e2bSandbox`, because data apps run only on "
+        "Kubernetes. The removed project feature `data-apps-storage-workspace` is no longer "
+        "mentioned.",
+        "Note (#984, #985): dependency updates in the web UI and its backend: fastify 5.12.6 (a "
+        "security release), and mermaid 12 with katex 0.18.",
+    ],
     "1.4.1": [
         "Fix (#1026, #725): `config update --merge` with an empty body no longer erases the "
         "configuration. `--configuration '{}'` with `--merge` (also on `config row-update`) now "

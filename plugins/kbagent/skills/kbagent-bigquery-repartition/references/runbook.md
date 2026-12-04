@@ -776,7 +776,7 @@ command of section 1) and record both, as a second signal only.
 
 ### In-place path: change the clustering of a cluster-only table
 
-*(since vNEXT)* `kbagent storage clustering-set` changes the clustering of
+*(since 1.4.2)* `kbagent storage clustering-set` changes the clustering of
 the table itself. This is the default path of a cluster-only table.
 
 **When.** The table needs clustering columns and no partitioning change: no
