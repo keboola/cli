@@ -2448,7 +2448,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
   sync init
     Initialize sync working directory. --git-branching enables git-to-Keboola branch mapping.
     --with-workspaces (since 0.96.1, CLI-25) sets "syncWorkspaces": true in the manifest
-    (with --adopt-existing: turns it on in an existing one). pull/diff/push/clone then also
+    (with --adopt-existing: turns it on in an existing one; --no-with-workspaces turns it off). pull/diff/push/clone then also
     sync shared SQL workspaces: keboola.sandboxes configs with no parameters.id and
     runtime.shared true (Python/R and legacy SQL sandboxes carry parameters.id and stay
     skipped). Config only: push never runs a job, opens a SQL editor session or loads
@@ -2462,6 +2462,14 @@ remain branch-aware because modifying a dev branch is the expected intent.
     the next pull drop the entries as "ignored", except a locally edited workspace, which
     pull (also --force) keeps and reports as "skipped" (only --theirs deletes it). An
     ignoredComponents entry wins.
+    --with-snapshots (#1065) sets "syncSnapshots": true (with --adopt-existing; --no-with-snapshots turns it off). Every
+    pull then writes READ-ONLY snapshots snapshots/table-triggers.json (production only),
+    snapshots/notifications.json and snapshots/tokens.json -- no token value, a webhook URL is
+    stored as url_scheme + url_host + url_sha256. Push never applies them; sync status /
+    sync diff list them under not_governed (only while syncSnapshots is on). Any failing source
+    (a token without canManageTokens -- the API answers 200 with only itself --, a connection
+    error, a payload that is not a list) keeps its old
+    file and adds a SNAPSHOT_SKIPPED warning; pull --no-snapshots skips them for one run.
 
   sync pull
     Download configs as local files. Idempotent, protects local modifications.

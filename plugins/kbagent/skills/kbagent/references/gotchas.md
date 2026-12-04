@@ -8025,6 +8025,30 @@ production and `--branch 0` stay `null`. The `--dry-run` body of `data-app
 create` shows the same string. On an older version, create the app in
 production or in the Keboola UI.
 
+## `sync pull` can snapshot triggers, notifications and tokens, read-only (`syncSnapshots`)
+
+*(since vNEXT)* With `"syncSnapshots": true` in the manifest (`sync init --with-snapshots`,
+or `--adopt-existing --with-snapshots`) a pull writes `snapshots/table-triggers.json`,
+`snapshots/notifications.json` and `snapshots/tokens.json`. Details:
+`code-first-workflow.md` > "What git does not govern".
+
+- **They are not desired state.** Editing a file and pushing does nothing;
+  `sync push` never reads `snapshots/`. While `syncSnapshots` is on, `sync status` /
+  `sync diff` list the files under `not_governed`. Change the object with `notification` / `token`
+  commands or the UI, then pull.
+- **Webhook URLs are fingerprinted** (`url_scheme`, `url_host`, `url_sha256`),
+  never stored; to see which URL a subscription uses, run
+  `kbagent notification detail`.
+- **A token without `canManageTokens` is not refused by the API**: it gets
+  200 with only itself. kbagent detects that (verify + listing of exactly the
+  caller) and skips `tokens.json` with a `SNAPSHOT_SKIPPED` warning
+  (`ACCESS_DENIED`), keeping the old file. A payload that is not a list is
+  skipped the same way (`INVALID_FORMAT`). Do not read an unchanged
+  `snapshots/tokens.json` as "no token changed" when that warning is present.
+- **Named `snapshots`, not `state`**: `state` already means a configuration's
+  runtime state (`config state-get` / `config detail --with-state`).
+- **Triggers are production only**, also in a dev-branch pull.
+
 ## `--import-method` chooses how a Snowflake import writes the table
 
 *(since vNEXT)*
