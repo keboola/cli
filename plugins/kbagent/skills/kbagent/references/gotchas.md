@@ -6992,8 +6992,11 @@ only on exit 4 now correctly retries this case.
 **Cheaper alternative for analytics-only access:** if all you need is to
 query production data (no writes, no need for a workspace-local copy), a
 project with the read-only input-mapping feature exposes production
-directly to a workspace via the `KBC_<STACK>_<PROJECT>` shared database --
-`workspace query` runs against it with zero load and zero extra storage.
+directly to a workspace with `read_only: true` via the `KBC_<STACK>_<PROJECT>`
+shared database -- `workspace query` runs against it with zero load and zero
+extra storage. A workspace with `read_only: false` (`--no-read-only`, or a
+limited token on a stack that enforces the workspace rules) cannot read it;
+load the tables instead.
 Reach for `workspace load` only when the workflow actually needs the data
 materialized inside the workspace.
 
