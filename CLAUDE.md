@@ -1454,6 +1454,45 @@ kbagent sync clone --source DIR --target ALIAS --target-dir DIR [--bucket-map FI
 kbagent sync branch-link [--project ALIAS] (--branch-id ID | --branch-name NAME) [--directory DIR]
 kbagent sync branch-unlink [--directory DIR]
 kbagent sync branch-status [--directory DIR]
+kbagent sync validate [--project ALIAS] [--directory DIR] [--branch ID] [--changed] [--strict] [--offline]
+kbagent sync plan [--project ALIAS] [--directory DIR] [--branch ID] [--format text|markdown]
+# sync validate / plan (#1065, code-first PR checks; read-class, write nothing, no serve route:
+#   filesystem-local like sync init/pull/push). Logic in services/sync_check_service.py +
+#   _sync_validate.py / _sync_risk.py / _sync_tree.py; commands in commands/_sync_check_cmd.py.
+#   validate reuses the write-path checks: check_local_files (SYNC_LOCAL_FILE_INVALID; also a
+#   non-mapping _configuration_extra, per file, never an abort), validate_conditional_flow /
+#   check_flow_configuration (INVALID_FLOW_DEFINITION), the component schema of config new --push
+#   (services/_component_schema.py: CONFIG_SCHEMA_INVALID, a WARNING unless --strict -- Storage does
+#   not enforce schemas; `enum: []` (sync-action dropdowns) is skipped; rows against
+#   configurationRowSchema when published; a component the AI Service has no detail for (404) is a
+#   skipped_checks note, never an error; messages name keyword + constraint only, never a value,
+#   and every '#' value is redacted -- config new --push gets the same messages; an unreadable or
+#   malformed schema, or no keboola.flow schema, is SCHEMA_UNAVAILABLE, an error with --strict), the
+#   Scheduler's own rules (services/_scheduler_rules.py, mirroring keboola/scheduler's validator:
+#   5-field cron or an @macro, timezone checked case-insensitively against the bundled `tzdata`
+#   package (a runtime dependency; never the host tz database), state, required target keys, no
+#   unknown keys) plus the
+#   target in the tree (a moved config keeps its id) or the project (INVALID_SCHEDULE), a '#' key with
+#   a non-empty non-KBC:: value (SYNC_PLAINTEXT_SECRET, paths only), local_select_skips (warning).
+#   A new keboola.scheduler config whose target the project already schedules is DUPLICATE_SCHEDULE
+#   (one scheduler listing; a warning, an error with --strict; plan adds it to warnings[]).
+#   An unknown component is a skipped_checks note. --changed: only configs whose files differ from the
+#   manifest baseline, plus new ones (offline). The project and its active branch / git mapping pick
+#   the tree in every mode; --offline (or no registered project, OWN_PROJECT_DEFAULT_COMMANDS) only
+#   skips the network checks, listed in skipped_checks (a schedule target it could not look up too).
+#   Without a project (and without --offline) a CHECKS_SKIPPED warning says so and the headline
+#   counts the checks not run; `tree` names the branch tree read and what chose it. Every error
+#   counts as a failed item; exit 1 on any error (finish_items).
+#   plan = SyncService.diff + plan_push(force=False) + create_refusals + add_select_skips, the steps of
+#   push --dry-run; a create push refuses (and its rows) moves from changes to refused_creates. Adds
+#   action/risk (OPERATION_REGISTRY["sync.push"] = write, FLAG_ESCALATIONS["sync.push --force"] =
+#   destructive), changes_what_runs (flow/scheduler) and impact (scope local_tree: flows running a
+#   changed config -- a flow task with componentId + configId and type job or no type, transitively
+#   through flows that run flows, new configs by their placeholder id
+#   -- and schedules starting a changed/impacted flow); skipped_deletions, conflicts, remote_changes
+#   and remote_only (new in Keboola) apart; the headline counts items (changes + held-back configs). --format markdown: stdout is only the document, starting with the line
+#   `<!-- kbagent-sync-plan -->` (names escaped: no markup, HTML or @mention); the HO2 headline goes
+#   to stderr there. Exit 1 when errors[] is non-empty. Version gate in gotchas.md.
 
 kbagent dev-portal identity add --alias A --username U [--password P | --password-stdin]
                                 [--role-hint vendor|admin] [--vendor V] [--portal-url URL]

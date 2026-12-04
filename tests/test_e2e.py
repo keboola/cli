@@ -5377,6 +5377,68 @@ class TestE2ESyncWorkflow:
         assert clone_result["status"] == "dry_run"
         assert clone_result["target_alias"] == self.alias
 
+    def test_sync_validate_and_plan(self) -> None:
+        """`sync validate` + `sync plan` (#1065): the read-only PR checks, end-to-end.
+
+        Pull, then both checks on the clean tree; then a plaintext `#` secret
+        is added to one local file (nothing is pushed): validate --changed
+        fails with SYNC_PLAINTEXT_SECRET and plan lists the update with its
+        risk class, as JSON and as the Markdown PR comment.
+        """
+        import yaml as _yaml
+
+        from keboola_agent_cli.constants import CONFIG_FILENAME
+        from keboola_agent_cli.sync.manifest import load_manifest
+
+        directory = str(self.project_dir)
+        self._run_ok("sync", "init", "--project", self.alias, "--directory", directory)
+        self._run_ok("sync", "pull", "--project", self.alias, "--directory", directory)
+
+        _step(1, "sync validate --changed on a clean tree")
+        data = self._run_ok(
+            "sync", "validate", "--project", self.alias, "--directory", directory, "--changed"
+        )
+        assert data["data"]["errors"] == []
+
+        _step(2, "sync plan on a clean tree")
+        data = self._run_ok("sync", "plan", "--project", self.alias, "--directory", directory)
+        assert data["data"]["changes"] == []
+
+        manifest = load_manifest(self.project_dir)
+        candidates = [
+            c
+            for c in manifest.configurations
+            if c.component_id not in ("keboola.flow", "keboola.scheduler")
+            and (self.project_dir / "main" / c.path / CONFIG_FILENAME).is_file()
+        ]
+        if not candidates:
+            pytest.skip("project has no configuration to edit locally")
+        config_file = self.project_dir / "main" / candidates[0].path / CONFIG_FILENAME
+        local = _yaml.safe_load(config_file.read_text(encoding="utf-8"))
+        local.setdefault("parameters", {})["#e2e_plain"] = "not-encrypted"
+        config_file.write_text(_yaml.safe_dump(local, sort_keys=False), encoding="utf-8")
+
+        _step(3, "sync validate --changed --offline finds the plaintext secret")
+        result = self._run("sync", "validate", "--directory", directory, "--changed", "--offline")
+        assert result.exit_code == 1, result.output
+        payload = _json(result)
+        codes = {e["code"] for e in payload["data"]["errors"]}
+        assert "SYNC_PLAINTEXT_SECRET" in codes
+        assert "not-encrypted" not in result.output
+
+        _step(4, "sync plan lists the update")
+        data = self._run_ok("sync", "plan", "--project", self.alias, "--directory", directory)
+        updates = [c for c in data["data"]["changes"] if c["action"] == "update"]
+        assert updates and updates[0]["risk"] == "write"
+
+        _step(5, "sync plan --format markdown")
+        result = _invoke(
+            self.config_dir,
+            ["sync", "plan", "--project", self.alias, "-d", directory, "--format", "markdown"],
+        )
+        assert result.exit_code == 0, result.output
+        assert result.stdout.splitlines()[0] == "<!-- kbagent-sync-plan -->"
+
     def test_sync_force_pull_conflict_aware(self) -> None:
         """`sync pull --force` is conflict-aware (0.53.0+), end-to-end.
 
