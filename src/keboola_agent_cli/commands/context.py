@@ -2800,7 +2800,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
     delete only the workspaces it created: another token's workspace is
     ACCESS_DENIED (HTTP 403, exit 1) on a stack that enforces the workspace
     rules for limited tokens. The message names the creator token
-    (details.creator_token_id); delete with that token or an admin token.
+    (details.creator_token_id, null when the token cannot read the workspace);
+    delete with that token or an admin token.
 
   workspace password
     Reset and return new workspace password.

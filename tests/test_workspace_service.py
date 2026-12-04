@@ -977,6 +977,31 @@ class TestDeleteWorkspace:
         assert err.details["api_error_code"] == "storage.tokens.customRoleReachRefused"
         mock_client.delete_config.assert_not_called()
 
+    def test_delete_foreign_workspace_creator_unknown(self, tmp_config_dir: Path) -> None:
+        """A workspace the token cannot read: the message has no creator token, the hint stays."""
+        mock_client = MagicMock()
+        mock_client.list_dev_branches.return_value = [{"id": 123, "isDefault": True}]
+        mock_client.get_workspace.side_effect = _api_error(403, ErrorCode.ACCESS_DENIED)
+        mock_client.delete_workspace.side_effect = KeboolaApiError(
+            message="Access denied.",
+            error_code=ErrorCode.ACCESS_DENIED,
+            status_code=403,
+            details={"api_error_code": "storage.tokens.customRoleReachRefused"},
+        )
+        svc = WorkspaceService(
+            config_store=setup_single_project(tmp_config_dir),
+            client_factory=lambda url, token: mock_client,
+        )
+
+        with pytest.raises(KeboolaApiError) as excinfo:
+            svc.delete_workspace(alias="prod", workspace_id=42)
+
+        err = excinfo.value
+        assert "Workspace 42 was created by another token. A token without" in err.message
+        assert "creator token" not in err.message
+        assert err.details["creator_token_id"] is None
+        mock_client.delete_config.assert_not_called()
+
     def test_delete_workspace_other_403_unchanged(self, tmp_config_dir: Path) -> None:
         """A 403 without the reach-rule code is passed through as it was."""
         mock_client = MagicMock()
