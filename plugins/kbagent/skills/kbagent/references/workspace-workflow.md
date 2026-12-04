@@ -169,8 +169,8 @@ a workspace with `read_only: true` (check `workspace detail`) via the
 `KBC_<STACK>_<PROJECT>` shared database. `workspace query` runs against it
 with zero load and zero extra storage; reach for `workspace load` only when
 the data must actually live inside the workspace, or when the workspace has
-`read_only: false` (`--no-read-only`, or a limited token on a stack that
-enforces the workspace rules).
+`read_only: false` (`--no-read-only`, a limited token on a stack that
+enforces the workspace rules, or a custom-role identity on any stack).
 
 ## Option C: UI-visible workspace (`--ui`) -- currently NOT working for SQL backends
 
