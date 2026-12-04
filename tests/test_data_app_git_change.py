@@ -641,3 +641,17 @@ class TestDryRunAndSshEnv:
         )
         assert result.exit_code == 0, result.output
         assert git.change_data_app_git_repository.call_args.kwargs["ssh_key"] == SSH_SECRET
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"target": "managed"}, {"target": "external", "repository": "https://h/o/r"}]
+)
+def test_app_without_git_section_is_sent_straight_to_the_service(tmp_path, kwargs) -> None:
+    ds = MagicMock()
+    ds.change_git_repo.return_value = OK_RESULT
+    result = _service(_make_store(tmp_path), ds).change_data_app_git_repository(
+        alias="prod", app_id="42", **kwargs
+    )
+    assert result["status"] == "changed"
+    ds.get_app.assert_not_called()
+    ds.get_git_repo.assert_not_called()
