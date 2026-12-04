@@ -896,7 +896,21 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     (an ssh:// URL must become https://HOST/OWNER/REPO), --git-branch the
     branch. status: switched | unchanged (already on org auth, no write) |
     dry_run. Never deploys: run `data-app deploy --wait` after it. Refuses a
-    Keboola-managed repo and a dev-mode app (VALIDATION_ERROR, no write).
+    Keboola-managed repo and a dev-mode app (VALIDATION_ERROR, no write); its
+    message names git-change.
+
+  data-app git-change
+    Switch an app between a Keboola-managed and an external Git repository
+    (vNEXT): `--git-repo URL` (external) or `--managed`. Never copies code and
+    never deploys (--deploy deploys the new config version afterwards). Copy
+    the code first: git-credentials-create --permissions readOnly, git clone
+    --mirror, push branches and tags to the new repository. Omitted
+    --git-branch / --entrypoint / auth keep the stored value. Secrets: --git-pat-file /
+    --git-pat-env / --git-pat-stdin, --git-ssh-key-file / --git-ssh-key-env; never argv.
+    status: changed | unchanged (nothing to change, exit 0) | dry_run. A 409
+    has details.reason (openDrafts, targetUnreachable, branchNotFound, appBusy,
+    configurationChanged, configurationNotFound, managedRepositoryNotFound); appBusy
+    is retried 3 times first. Needs an admin storage token.
 """,
     "dev-portal": """\
 #### Developer Portal

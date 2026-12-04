@@ -490,6 +490,7 @@
     },
     "env.registry-complete": {
       "commands/_helpers.py:resolve_storage_token_input os.environ.get": "the variable name is the value of the user option --token-env; a name the user chooses cannot be registered",
+      "commands/_data_app_git_change.py:_read_secret_env os.environ.get": "the variable name is the value of the user options --git-pat-env and --git-ssh-key-env; a name the user chooses cannot be registered",
       "commands/data_app.py:_read_pat_from_env os.environ.get": "the variable name is the value of the user option --git-pat-env; a name the user chooses cannot be registered",
       "server/routers/data_apps.py:_resolve_git_pat os.environ.get": "the variable name is the value of the git_pat_env request field; a name the caller chooses cannot be registered"
     },

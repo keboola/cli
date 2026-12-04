@@ -1067,6 +1067,31 @@
       ]
     },
     {
+      "path": "data-app git-change",
+      "kind": "command",
+      "hidden": false,
+      "category": "write",
+      "help": "Switch a data app between a Keboola-managed and an external Git repository.\n\nWrites the new repository into the app's configuration after the service\nchecked that the branch is readable. It never copies code (clone the old\nrepository with `git clone --mirror` and push it first) and does not deploy\nunless you pass --deploy. Omitted --git-branch / --entrypoint / auth keep\nthe stored values. Needs an admin Storage token. The password and SSH key\nare read from a file, stdin or an environment variable, never from argv.",
+      "params": [
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
+        {"kind": "option", "name": "app_id", "opts": ["--app-id"], "type": "text", "required": true, "default": null, "help": "Data Science numeric app id"},
+        {"kind": "option", "name": "git_repo", "opts": ["--git-repo"], "type": "text", "default": null, "help": "External repository URL, without credentials. Mutually exclusive with --managed."},
+        {"kind": "option", "name": "managed", "opts": ["--managed"], "type": "boolean", "is_flag": true, "default": false, "help": "Use the Keboola-managed repository (a new empty one when the app has none)."},
+        {"kind": "option", "name": "git_branch", "opts": ["--git-branch"], "type": "text", "default": null, "help": "Git branch (default: keep the stored one). It must exist."},
+        {"kind": "option", "name": "entrypoint", "opts": ["--entrypoint"], "type": "text", "default": null, "help": "Streamlit entrypoint file (default: keep the stored one)."},
+        {"kind": "option", "name": "git_auth", "opts": ["--git-auth"], "type": "text", "default": null, "help": "organization (Keboola GitHub connection, HTTPS URL) or none (public repository)."},
+        {"kind": "option", "name": "git_username", "opts": ["--git-username"], "type": "text", "default": null, "help": "Username for password authentication (HTTPS URL)."},
+        {"kind": "option", "name": "git_pat_file", "opts": ["--git-pat-file"], "type": "file", "default": null, "help": "Read the password or token from this file."},
+        {"kind": "option", "name": "git_pat_stdin", "opts": ["--git-pat-stdin"], "type": "boolean", "is_flag": true, "default": false, "help": "Read the password or token from stdin."},
+        {"kind": "option", "name": "git_pat_env", "opts": ["--git-pat-env"], "type": "text", "default": null, "help": "Name of the environment variable that holds the password."},
+        {"kind": "option", "name": "git_ssh_key_file", "opts": ["--git-ssh-key-file"], "type": "file", "default": null, "help": "Read the OpenSSH private key from this file (SSH URL)."},
+        {"kind": "option", "name": "git_ssh_key_env", "opts": ["--git-ssh-key-env"], "type": "text", "default": null, "help": "Name of the environment variable that holds the OpenSSH private key."},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Show the request, secrets masked, without sending it."},
+        {"kind": "option", "name": "deploy", "opts": ["--deploy"], "type": "boolean", "is_flag": true, "default": false, "help": "After the change, deploy the new configuration version."},
+        {"kind": "option", "name": "yes", "opts": ["--yes", "-y"], "type": "boolean", "is_flag": true, "default": false, "help": "Skip the confirmation prompt."}
+      ]
+    },
+    {
       "path": "data-app git-credentials",
       "kind": "command",
       "hidden": false,

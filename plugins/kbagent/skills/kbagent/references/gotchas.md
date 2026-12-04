@@ -127,6 +127,18 @@ These lists keep `error`, because their entries are not failed items with an err
 - **A data check that must stop the job is `SET ABORT_TRANSFORMATION = (SELECT IFF(<ok>, '', '<message>') ...)`**, never `SELECT ... 1/0`: the SELECT form is skipped, so the job succeeds with bad data and sends no failure notification. Until Snowflake transformation 1.7.1 a comment or line break before the SELECT made such a check run by accident. `kbagent doctor --check skipped-selects` lists every skipped SELECT in the connected projects (production branch; a plain `doctor` only names this optional check and its command), `ran_before_fix: true` for those that ran until 1.7.1. Details: [transformation-workflow.md](transformation-workflow.md).
 - **`config update` / `config row-update` do not check.** Other SQL transformation components (Synapse, Redshift, ...) are not checked: their runtime was not verified.
 
+## `data-app git-change` moves an app between managed and external Git
+
+*(since vNEXT)*
+
+- **It changes the configuration only.** It never copies code and never deploys. Copy the code first (`git-credentials-create --permissions readOnly`, `git clone --mirror`, push all branches and tags to the new repository), then `git-change`, then `data-app deploy` (or `--deploy`). The branch must exist in the target (`branchNotFound` otherwise).
+- **`status: unchanged` (HTTP 204, exit 0) is not an error.** For an external target it means the URL is the very string that is stored and the app already left managed Git. A request with a password or an SSH key always applies.
+- **A 409 has a reason in `error.details.reason`**: `openDrafts` (publish or delete the drafts), `targetUnreachable`, `branchNotFound`, `appBusy` and `configurationChanged` (kbagent already repeated 3 times; run again), `configurationNotFound`, `managedRepositoryNotFound` (switch to external with `--git-repo`). A 403 means the Storage token is not an admin token or has a read-only role.
+- **`data-app deploy` and `git-credentials-create` repeat a 409 `appBusy` 3 times** (1 s, 2 s, 4 s) while a change of the same app runs. `data-app deploy` on a managed app whose configuration names another repository answers 409; run `git-change` to change the repository.
+- **`git-auth-set` on a managed app is refused**; its message names `git-change`.
+- **The secrets never appear in argv or output**: `--git-pat-file` / `--git-pat-env` / `--git-pat-stdin` (password or token with `--git-username`), `--git-ssh-key-file` / `--git-ssh-key-env`. Credentials on a managed repository the app left are revoked by the service.
+- **The endpoint may not be live on every stack yet.** A 404 or 405 from the Data Science host means the stack has not got it.
+
 ## Data apps clone a private GitHub repo through the organization connection: `--git-auth organization`, `git-auth-set`
 
 *(since 1.1.0)*

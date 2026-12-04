@@ -508,6 +508,11 @@ class BaseHttpClient:
                 # Passed through UNMASKED by decision: it is server-authored
                 # error context (ids, names, version identifiers), not
                 # credentials -- the same trust the error message text gets.
+                api_error_context = body.get("context")
+                if isinstance(api_error_context, dict):
+                    api_error_reason = api_error_context.get("reason")
+                    if isinstance(api_error_reason, str) and api_error_reason:
+                        details["api_error_reason"] = self._safe_exception_id(api_error_reason)
                 api_error_params = body.get("params")
                 if isinstance(api_error_params, dict) and api_error_params:
                     bounded, truncated = _bound_error_params(api_error_params)
