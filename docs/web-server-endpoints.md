@@ -9,7 +9,7 @@ auth, and the concepts behind these routes live in
 [`web-server.md`](web-server.md); a running server serves the same spec
 interactively at `/docs` (Swagger) and `/openapi.json`.
 
-**277 operations** across **234 paths** and **34 routers**.
+**278 operations** across **235 paths** and **34 routers**.
 
 Paths are shown as the server registers them. Reaching them through the
 Node BFF (or single-process `--ui` mode) prefixes every path with `/api`.
@@ -297,7 +297,7 @@ Flow Notifications-tab recipients (Notification Service subscriptions) -- audit 
 | `POST` | `/notifications/{project}/{subscription_id}/replace-recipient` | Replace a subscription's recipient |
 | `POST` | `/notifications/{project}/{subscription_id}/clone` | Create a subscription from an existing one |
 
-### `data-apps` (19 operations)
+### `data-apps` (20 operations)
 
 Python/JS (default), Streamlit and R data apps -- create, deploy, start/stop, manage secrets. Mirrors `kbagent data-app *`.
 
@@ -321,6 +321,7 @@ Python/JS (default), Streamlit and R data apps -- create, deploy, start/stop, ma
 | `GET` | `/data-apps/{project}/{app_id}/git-repo/credentials` | List managed git credentials |
 | `POST` | `/data-apps/{project}/{app_id}/git-repo/credentials` | Create a managed git credential |
 | `PATCH` | `/data-apps/{project}/{app_id}/git-auth` | Switch a data app to organization git auth |
+| `POST` | `/data-apps/{project}/{app_id}/git-repo/change` | Change a data app's git repository |
 | `GET` | `/data-apps/{project}/{app_id}/runs` | List a data app's deployment attempts |
 
 ### `workspaces` (10 operations)
