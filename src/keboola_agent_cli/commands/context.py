@@ -888,11 +888,10 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     Confirmation prompt unless --yes or --json.
 
   data-app git-auth-set
-    Switch an EXTERNAL repo to organization GitHub auth (1.1.0): one Storage
-    write sets parameters.dataApp.git.authType=organization + private=true and
-    REMOVES username / #password / #sshKey. Do not use `config update --merge
-    --set` for this -- a merge cannot delete keys, and the backend rejects a
-    git block with both authType and a credential. --git-repo replaces the URL
+    Switch an EXTERNAL repo to organization GitHub auth (1.1.0). Since vNEXT it
+    sends the stored repository with auth organization to git-repo/change (the
+    service removes username / #password / #sshKey); dry_run shows `request`.
+    Do not use `config update --merge --set` for this. --git-repo replaces the URL
     (an ssh:// URL must become https://HOST/OWNER/REPO), --git-branch the
     branch. status: switched | unchanged (already on org auth, no write) |
     dry_run. Never deploys: run `data-app deploy --wait` after it. Refuses a

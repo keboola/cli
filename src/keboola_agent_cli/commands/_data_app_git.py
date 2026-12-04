@@ -11,7 +11,7 @@ bottom of ``data_app.py`` -- so they still surface as
 (git-credentials / git-credentials-create) needs an admin storage token and
 targets *managed* git repos only. See ``references/gotchas.md`` for the
 deploy-once precondition. ``git-auth-set`` switches an *external* repo to
-organization GitHub auth (a Storage config write, no sandboxes call).
+organization GitHub auth (it calls git-repo/change, like ``git-change``).
 """
 
 from __future__ import annotations
@@ -63,17 +63,17 @@ def data_app_git_auth_set(
     branch: int | None = typer.Option(
         None,
         "--branch",
-        help="Storage branch ID for the linked config (defaults to production).",
+        help="Storage branch ID used to read the stored git block (defaults to production).",
     ),
     dry_run: bool = typer.Option(
-        False, "--dry-run", help="Show the Storage PUT body without writing it."
+        False, "--dry-run", help="Show the git-repo/change request without sending it."
     ),
 ) -> None:
     """Switch a data app's external GitHub repo to organization auth.
 
-    Sets parameters.dataApp.git.authType=organization and removes username /
-    #password / #sshKey in ONE write -- the backend rejects a config with both,
-    which is why `config update --merge` cannot do this. Nothing is deployed:
+    Sends the stored repository with auth organization to the git-repo/change
+    endpoint (same as `data-app git-change --git-auth organization`); the
+    service removes the stored username / #password / #sshKey. Nothing is deployed:
     run `kbagent data-app deploy --wait` afterwards. A Keboola-managed repo is
     refused (it needs no credential), and so is a dev-mode app (the platform
     does not support organization auth in dev mode).
@@ -109,7 +109,7 @@ def data_app_git_auth_set(
 def _print_git_auth_result(console: Console, result: dict) -> None:
     if result.get("dry_run"):
         console.print("[bold]DRY RUN -- nothing was written.[/bold]")
-        console.print(result.get("put_storage_config_preview", {}))
+        console.print(result.get("request", {}))
     else:
         console.print(f"[bold green]Success:[/bold green] {result['message']}")
     console.print(f"  [bold]Git auth:[/bold] {result['git_auth_before']} -> {result['git_auth']}")

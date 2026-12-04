@@ -432,7 +432,7 @@ workaround.
 
 ### Move an app between Keboola-managed and external Git (`git-change`)
 
-**Make any Git-related change of an existing app (repository, branch, entrypoint, Git auth) with `git-change`, never by editing the Git section of its configuration** (`config update`, `sync push`, `git-auth-set`): the service checks the target and branch, refuses while drafts are open and revokes credentials of a managed repository the app left. `git-change` switches the repository the app's configuration names. It does
+**Make any Git-related change of an existing app (repository, branch, entrypoint, Git auth) with `git-change`, never by editing the Git section of its configuration** (`config update`, `sync push`; `git-auth-set` calls the same endpoint): the service checks the target and branch, refuses while drafts are open and revokes credentials of a managed repository the app left. `git-change` switches the repository the app's configuration names. It does
 **not** copy code and does **not** deploy. A managed app can move to your own
 repository, and an external app can move to a new managed one.
 
