@@ -52,6 +52,7 @@ from ..sync.config_format import local_config_to_api
 from ..sync.manifest import Manifest, ManifestConfiguration
 from ._encryption import SecretCache, collect_secrets, encrypt_secrets_in_config
 from ._sync_baseline import raise_on_legacy_boundary
+from ._sync_change_note import change_note
 from ._sync_companions import require_decided_packages
 from ._sync_disabled import baseline_entry, pushed_disabled
 from ._sync_local_snapshot import (
@@ -209,7 +210,7 @@ def update_if_unchanged(
             name=sent.name,
             configuration=sent.configuration,
             description=sent.description,
-            change_description="Updated via kbagent sync push",
+            change_description=change_note("Updated via kbagent sync push"),
             is_disabled=sent.is_disabled,
             branch_id=branch_id,
             **precondition,

@@ -4226,7 +4226,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Push local configuration changes to a Keboola project.\n\nUse --project for a single project or --all-projects for all configured\nprojects in parallel.\n\n--force needs the destructive permission class: a forced delete of a SQL\nworkspace also deletes its SQL editor sessions and their workspaces.",
+      "help": "Push local configuration changes to a Keboola project.\n\nUse --project for a single project or --all-projects for all configured\nprojects in parallel.\n\n--force needs the destructive permission class: a forced delete of a SQL\nworkspace also deletes its SQL editor sessions and their workspaces.\n\n--activate-schedules registers the tree's keboola.scheduler configs with\nthe Scheduler service after the push (a deleted one is deregistered before\nits delete); a failure is an error and exits 1. --change-description stamps\nevery config and row version this push writes.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project; --all-projects for all projects)"},
         {"kind": "option", "name": "all_projects", "opts": ["--all-projects"], "type": "boolean", "is_flag": true, "default": false, "help": "Push all configured projects in parallel"},
@@ -4235,7 +4235,10 @@
         {"kind": "option", "name": "force", "opts": ["--force"], "type": "boolean", "is_flag": true, "default": false, "help": "Delete remote configs and rows whose local files were removed (for a SQL workspace also its SQL editor sessions). Without it push skips those deletions and lists them."},
         {"kind": "option", "name": "allow_plaintext", "opts": ["--allow-plaintext-on-encrypt-failure"], "type": "boolean", "is_flag": true, "default": false, "help": "Allow push even if secret encryption fails (DANGEROUS: secrets stored as plaintext)"},
         {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Dev branch ID. Overrides the manifest / 'branch use' active branch for this single invocation. Requires exactly one --project. When no '<branch_name>/' subtree exists on disk, the default tree (main/) is promoted to this branch."},
-        {"kind": "option", "name": "no_name_drift_warnings", "opts": ["--no-name-drift-warnings"], "type": "boolean", "is_flag": true, "default": false, "help": "Suppress the cosmetic name_drift_warnings array in the result envelope (the underlying detection still runs)."}
+        {"kind": "option", "name": "no_name_drift_warnings", "opts": ["--no-name-drift-warnings"], "type": "boolean", "is_flag": true, "default": false, "help": "Suppress the cosmetic name_drift_warnings array in the result envelope (the underlying detection still runs)."},
+        {"kind": "option", "name": "change_description", "opts": ["--change-description"], "type": "text", "default": null, "help": "Version changeDescription of every config and row this push creates or updates (e.g. 'PR #42 abc1234: Move revenue to 06:00'). Longer than 65535 bytes is cut, keeping the start. Default: the fixed kbagent texts."},
+        {"kind": "option", "name": "change_description_file", "opts": ["--change-description-file"], "type": "path", "default": null, "help": "Read the --change-description text from a UTF-8 file (- for stdin)."},
+        {"kind": "option", "name": "activate_schedules", "opts": ["--activate-schedules"], "type": "boolean", "is_flag": true, "default": false, "help": "After the push, activate every keboola.scheduler config of the tree with the Scheduler service (a disabled one stays registered, paused), also when nothing changed. A schedule not registered before is listed as new: an enabled one starts to run. Production branch only. Needs the flow.schedule permission."}
       ]
     },
     {
