@@ -63,10 +63,11 @@ CHANGELOG: dict[str, list[str]] = {
         "needs only a new clustering is changed in place with `storage clustering-set` (#1044). "
         "A table over 5 TiB is measured first and copied in ranges when one copy would take too "
         "long (#1047). An integer column, such as an autoincrement `id`, can be the key of "
-        "integer-range partitioning (#1050). A table with a row access policy is not converted.",
-        "Fix (#993): `merge-request detail` and `list` no longer show a merge request in an "
-        "unknown or missing state as mergeable. Such a state adds the `state` blocker to "
-        "`merge_blockers`, so `mergeable` is false, as in the Keboola MCP server.",
+        "integer-range partitioning (#1050). A table with a row access policy is not copied and "
+        "swapped.",
+        "Fix (#993): `merge-request detail` gives the reason why a merge request in an unknown "
+        "or missing state cannot be merged. `merge_blockers` then contains `state`, as in the "
+        "Keboola MCP server. Before, the list was empty, and `mergeable` was already false.",
         "Fix (#1041): `merge-request detail` adds `conflicts` to the merge blockers that "
         "Connection sends when the live conflicts list is not empty. Every name in the server "
         "list is kept, also a kind that kbagent does not know yet. Before, an empty server list "
@@ -75,9 +76,8 @@ CHANGELOG: dict[str, list[str]] = {
         "Note (#1039): the docs say that a data app deploy with row-level or column-level "
         "security policies needs the project feature `row-level-security`. Before, they said "
         "that only the MCP server reads this feature. During the free public beta (until "
-        "28 February 2027) a project admin enables it in Project settings, from 1 March 2027 "
-        "only Keboola. Governed workspaces are documented for Snowflake and BigQuery, not "
-        "Snowflake only.",
+        "28 February 2027) a project admin enables it in Project settings. Governed workspaces "
+        "are documented for Snowflake and BigQuery, not Snowflake only.",
         "Note (#1051): the data app docs and `kbagent context` say how to start or restart a "
         "data app from a flow. Add a `keboola.data-app-control` task "
         "(`configData.parameters.appId`, optional `forceRestart`), and do not run "
