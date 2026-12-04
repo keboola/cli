@@ -1163,7 +1163,10 @@ kbagent workspace create [--project ALIAS] [--name NAME] [--backend TYPE] [--ui]
 #   On a stack that enforces the DMD-3171 workspace rules (log-only elsewhere), a limited token (no admin, no
 #   canManageBuckets) gets read_only false: Storage refuses readOnlyStorageAccess true with 403, kbagent never
 #   sends true. There its `workspace delete` of another token's workspace is ACCESS_DENIED;
-#   services/_workspace_delete.py names the creator token. Version gate in gotchas.md.
+#   services/_workspace_delete.py names the creator token. A custom-role identity (session or PAT of a member
+#   without a built-in role, or its minted token; project feature custom-roles) gets the same on EVERY stack,
+#   whatever the per-stack switch says, and its workspace list (so `workspace gc` too) hides foreign workspaces.
+#   Version gate in gotchas.md.
 # workspace create --governed (AJDA-3460): requests loginType `governed` -- a Snowflake or BigQuery workspace with no login
 #   and no credentials (no private_key, empty password) that only Query Service reads, with the
 #   project's row- and column-level policies applied. Snowflake or BigQuery and headless only (`--governed` with `--ui`
@@ -1216,7 +1219,8 @@ kbagent workspace load [--project ALIAS] --workspace-id ID --table-id TABLE_ID [
 #   Cheap alternative for analytics-only access: with the read-only input-mapping feature, a
 #   workspace with read_only true can query production data directly via the `KBC_<STACK>_<PROJECT>`
 #   shared database (zero load, zero storage) -- `workspace query` works on it, no load needed.
-#   A read_only false workspace (--no-read-only, or a limited token where DMD-3171 is enforced) cannot.
+#   A read_only false workspace (--no-read-only, a limited token where DMD-3171 is enforced, or a
+#   custom-role identity on any stack) cannot.
 kbagent workspace query [--project ALIAS] --workspace-id ID --sql "SELECT ..." [--transactional] [--full] [--limit N]
 kbagent workspace query [--project ALIAS] --workspace-id ID --sql-file query.sql
 # query: default reads results inline via Query Service `GET .../results` (fast, JSON columns+rows),
