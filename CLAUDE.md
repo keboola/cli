@@ -1200,6 +1200,8 @@ kbagent workspace load [--project ALIAS] --workspace-id ID --table-id TABLE_ID [
 #   fails loudly with the server's HTTP 400 message -- it never silently degrades to COPY.
 #   `view` is a zero-storage read-only view (BigQuery: any same-backend bucket; Snowflake: only
 #   external-schema buckets + the project feature `input-mapping-read-only-storage`).
+#   Exception: Storage turns an explicit view into CLONE or COPY for a read_only false workspace
+#   (Connection DMD-3171); kbagent still reports load_type view and skips the 1 GiB guard. Gotchas.md.
 #   Size guard: a table resolved/forced to COPY whose dataSizeBytes exceeds 1 GiB requires
 #   interactive confirmation (TTY human mode) or --force (JSON/non-interactive) -- a huge copy
 #   never starts silently. --timeout SECONDS (default 300 here; other storage-job commands keep
