@@ -2726,7 +2726,7 @@
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "Show your own RLS subject, for the 'subjects' list of a policy rule.\n\nIt is 'keboola|<user id>', read from the project token: no Manage token is needed.\n\nPut it into the first policy of a table to keep reading that table.\n\nA token without a user has no subject: subject is null, exit code 0.\n\nAnother member's user ID: `kbagent project member-list`.",
+      "help": "Show your own RLS subject, for the 'subjects' list of a policy rule.\n\nIt is 'keboola|<user id>', read from the project token: no Manage token is needed.\nAn administrator's own token has one (a personal token or a `kbagent auth login` session).\n\nPut it into the first policy of a table to keep reading that table.\n\nA token without a user has no subject. Human mode then prints nothing on stdout and a\nwarning on stderr, exit code 0: scripts should use --json and test 'subject' (null).\n\nAnother member's user ID: `kbagent project member-list`.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias (default: the active project)"}
       ]
