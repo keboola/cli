@@ -1203,7 +1203,8 @@ kbagent workspace load [--project ALIAS] --workspace-id ID --table-id TABLE_ID [
 #   API's own default when loadType is omitted) -- a 282 GB table load burned warehouse credits
 #   for hours where CLONE is metadata-only and finishes in seconds.
 #   --load-type clone|copy|view FORCES the type for every table; an ineligible explicit choice
-#   fails loudly with the server's HTTP 400 message -- it never silently degrades to COPY.
+#   fails loudly with the server's HTTP 400 message -- it never silently degrades to COPY (except
+#   view on a read_only false workspace, below).
 #   `view` is a zero-storage read-only view (BigQuery: any same-backend bucket; Snowflake: only
 #   external-schema buckets + the project feature `input-mapping-read-only-storage`).
 #   Exception: Storage turns an explicit view into CLONE or COPY for a read_only false workspace

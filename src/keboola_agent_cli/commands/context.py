@@ -2811,7 +2811,9 @@ remain branch-aware because modifying a dev branch is the expected intent.
     Load storage tables into workspace. --preserve keeps existing tables.
     Default auto-picks zero-copy CLONE per table when eligible, else COPY (JSON reports
     clone_ineligible_reason). --load-type forces clone/copy/view for every table -- an
-    ineligible explicit choice fails loudly, it never silently degrades. A COPY over 1 GiB
+    ineligible explicit choice fails loudly, it never silently degrades. Exception: on a
+    read_only false workspace Storage turns view into CLONE or COPY, the result still says
+    view and the 1 GiB guard is skipped; use clone or the default there. A COPY over 1 GiB
     needs interactive confirmation or --force. --timeout defaults to 300s; on timeout the
     job keeps running server-side (exit 4, not 1). (since 0.91.0)
 

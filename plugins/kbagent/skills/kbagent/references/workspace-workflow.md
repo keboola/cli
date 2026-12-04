@@ -127,7 +127,8 @@ does not list it: `workspace query` uses a Storage token, which a policy must se
 
 *(since 0.91.0, #687)* **Cheapest first**: skip the load entirely if you can
 (see "Don't load at all" below) > `clone` (zero-copy, seconds, any table
-size) > `view` (zero-storage, narrower eligibility) > `copy` (real data
+size) > `view` (zero-storage, narrower eligibility, `read_only: true`
+workspace only) > `copy` (real data
 movement, size-guarded). `workspace load` supports all three as
 `--load-type`. **Default (no `--load-type`)**: kbagent decides per table,
 mirroring the server's own eligibility rules -- zero-copy `clone` when the
@@ -149,7 +150,11 @@ given table fell back to `copy`.
 - **`--load-type view`** -- zero-storage, read-only view, no data movement
   at all. BigQuery: any same-backend bucket. Snowflake: only an
   external-schema bucket with the project feature
-  `input-mapping-read-only-storage`.
+  `input-mapping-read-only-storage`. On a `read_only: false` workspace
+  (`--no-read-only`, a limited token on a stack that enforces the workspace
+  rules, or a custom-role identity) Storage turns it into CLONE or COPY, the
+  result still says `load_type: view` and the 1 GiB guard does not run: use
+  `clone` or the default there.
 
 **Verify what actually happened**: read `tables[].load_type` and
 `tables[].data_size_bytes` in the JSON result rather than assume -- with

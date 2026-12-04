@@ -6969,7 +6969,10 @@ server's HTTP 400 message** -- it never silently degrades to a different
 type the way the auto-default does. `view` is a zero-storage read-only
 view: on BigQuery any same-backend bucket qualifies; on Snowflake only an
 external-schema bucket AND the project feature
-`input-mapping-read-only-storage` qualify.
+`input-mapping-read-only-storage` qualify. *(since vNEXT)* Exception: on a
+`read_only: false` workspace Storage turns `view` into CLONE or COPY, the
+result still says `load_type: view` and the 1 GiB guard does not run (see
+"`workspace create --no-read-only`").
 
 **Size guard on `copy`:** a table resolved (auto) or forced (`--load-type
 copy`) to `copy` whose `dataSizeBytes` exceeds 1 GiB requires confirmation
