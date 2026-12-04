@@ -1294,10 +1294,11 @@ kbagent data-app git-repo [--project NAME] --app-id ID
 kbagent data-app git-credentials [--project NAME] --app-id ID
 kbagent data-app git-credentials-create [--project NAME] --app-id ID --type ssh_key|http_token --permissions readOnly|readWrite [--public-key KEY | --public-key-file PATH] [--name LABEL] [--yes]
 kbagent data-app git-auth-set [--project NAME] --app-id ID --git-auth organization [--git-repo URL] [--git-branch BRANCH] [--branch ID] [--dry-run]
-# git-auth-set: switches an EXTERNAL repo to organization auth in ONE Storage write -- sets authType +
-#   private: true and removes username / #password / #sshKey (a `config update --merge` cannot delete
-#   keys, and the backend rejects authType beside a credential). status switched|unchanged|dry_run;
-#   never deploys; refuses a managed repo (its message names git-change). serve: PATCH /data-apps/{project}/{app_id}/git-auth.
+# git-auth-set: switches an EXTERNAL repo to organization auth through POST git-repo/change (since vNEXT; before,
+#   a Storage PUT): it reads the stored git block and sends the same repository (or --git-repo) with
+#   auth organization, the service removes username / #password / #sshKey. --branch only selects the
+#   Storage branch of that read. status switched|unchanged (also HTTP 204)|dry_run (`request`, was
+#   `put_storage_config_preview`); a 409 reason / 403 maps like git-change; never deploys; refuses a managed repo (its message names git-change). serve: PATCH /data-apps/{project}/{app_id}/git-auth.
 kbagent data-app git-change [--project NAME] --app-id ID (--git-repo URL | --managed) [--git-branch BRANCH] [--entrypoint FILE] [--git-auth organization|none | --git-username U (--git-pat-file PATH | --git-pat-env VAR | --git-pat-stdin) | --git-ssh-key-file PATH | --git-ssh-key-stdin] [--deploy] [--dry-run] [--yes]
 # git-change (since vNEXT, AJDA-3848): the way to make ANY Git-related change of an existing app (repository,
 #   branch, entrypoint, Git auth), never an edit of the config Git section. POST /v2/apps/{id}/git-repo/change -- switches an app between a

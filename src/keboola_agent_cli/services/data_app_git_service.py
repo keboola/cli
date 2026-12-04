@@ -33,7 +33,6 @@ from ._data_app_bodies import (
     DATA_APP_COMPONENT_ID,
     _coerce_config_dict,
     _redact_git_block,
-    _redact_storage_config,
 )
 from ._data_app_git_change import (
     build_change_body,
@@ -42,6 +41,7 @@ from ._data_app_git_change import (
     map_change_error,
 )
 from ._data_app_git_source import (
+    GIT_AUTH_ORGANIZATION,
     VALID_GIT_AUTH_TYPES,
     GitAuthSwitch,
     describe_git_auth,
@@ -240,13 +240,13 @@ class DataAppGitService(BaseService):
     ) -> dict[str, Any]:
         """Switch an external-repo data app to organization GitHub auth.
 
-        Read-modify-write of the linked Storage config: ``authType`` is set
-        and ``username`` / ``#password`` / ``#sshKey`` are removed in the SAME
-        write -- the backend rejects a config that carries both, so a
-        ``config update --merge`` (which can only add keys) cannot do it. An
-        app already on organization auth with the same repo and branch is
-        left untouched (``status: unchanged``, no write). Never deploys: the
-        running container keeps the old config until ``data-app deploy``.
+        Reads the stored git block of the linked Storage config (``branch_id``
+        only selects that read) and sends the same repository with
+        ``auth.type: organization`` to ``POST git-repo/change``; the service
+        drops the stored credentials in its own write. An app already on
+        organization auth with the same repo and branch, or a 204, is
+        ``status: unchanged``. Never deploys: the running container keeps the
+        old config until ``data-app deploy``.
         """
         if git_auth not in VALID_GIT_AUTH_TYPES:
             raise KeboolaApiError(
@@ -270,29 +270,40 @@ class DataAppGitService(BaseService):
             result = self._git_auth_result(alias, str(app_id), config_id, switch)
             if not switch.changed:
                 return result | {"status": "unchanged", "deploy_required": False}
+            request = build_change_body(
+                target="external",
+                repository=str(switch.after["repository"]),
+                branch=git_branch,
+                entrypoint=None,
+                auth_type=GIT_AUTH_ORGANIZATION,
+                username=None,
+                password=None,
+                ssh_key=None,
+            )
             if dry_run:
                 return result | {
                     "status": "dry_run",
                     "dry_run": True,
-                    "put_storage_config_preview": _redact_storage_config(
-                        {"configuration": switch.body}
-                    ),
-                    "message": "Dry run -- no write. Inspect the Storage PUT body above.",
+                    "request": request,
+                    "message": "Dry run -- nothing was sent. This is the git-repo/change request.",
                 }
-            response = storage_client.update_config(
-                component_id=DATA_APP_COMPONENT_ID,
-                config_id=config_id,
-                configuration=switch.body,
-                change_description="Switch git auth to organization via kbagent data-app git-auth-set",
-                branch_id=branch_id,
-            )
+            try:
+                raw = ds_client.change_git_repo(str(app_id), request)
+            except KeboolaApiError as exc:
+                raise map_change_error(exc) from None
         finally:
             ds_client.close()
             storage_client.close()
+        if raw is None:
+            return result | {
+                "status": "unchanged",
+                "deploy_required": False,
+                "message": "Nothing changed: the app already uses this Git repository setting.",
+            }
         return result | {
             "status": "switched",
             "config_version_before": str(envelope.get("version", "") or ""),
-            "config_version_after": str(response.get("version", "") or ""),
+            "config_version_after": str(raw.get("configVersion", "") or ""),
         }
 
     @staticmethod

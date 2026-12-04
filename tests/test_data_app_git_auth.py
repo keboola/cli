@@ -262,26 +262,25 @@ def _make_switch_service(
     }
     storage_mock = MagicMock()
     storage_mock.get_config_detail.return_value = {"version": 4, "configuration": body}
-    storage_mock.update_config.return_value = {"version": 5}
+    ds_mock.change_git_repo.return_value = {"configVersion": "5", "authType": "organization"}
     service = DataAppGitService(
         config_store=store,
         client_factory=lambda url, token: storage_mock,
         ds_client_factory=lambda url, token: ds_mock,
     )
-    return service, storage_mock
+    return service, ds_mock
 
 
 class TestGitAuthSetService:
-    def test_switch_removes_credentials_in_one_write(self, tmp_path: Path) -> None:
-        service, storage_mock = _make_switch_service(_make_store(tmp_path), _pat_body())
+    def test_switch_posts_git_repo_change_with_the_stored_repository(self, tmp_path: Path) -> None:
+        service, ds_mock = _make_switch_service(_make_store(tmp_path), _pat_body())
 
         result = service.set_data_app_git_auth(alias="prod", app_id="77", git_auth="organization")
 
-        storage_mock.update_config.assert_called_once()
-        written = storage_mock.update_config.call_args.kwargs["configuration"]
-        git = written["parameters"]["dataApp"]["git"]
-        assert git == ORG_BLOCK | {"entrypoint": "app.py"}
-        assert written["runtime"] == {"backend": {"size": "tiny"}}
+        ds_mock.change_git_repo.assert_called_once_with(
+            "77",
+            {"target": "external", "repository": REPO, "auth": {"type": "organization"}},
+        )
         assert result["status"] == "switched"
         assert result["git_auth_before"] == "pat"
         assert result["removed_credentials"] == ["username", "#password"]
@@ -291,70 +290,101 @@ class TestGitAuthSetService:
         body = _pat_body(repository="ssh://git@github.com/acme/dashboard.git")
         body["parameters"]["dataApp"]["git"].pop("#password")
         body["parameters"]["dataApp"]["git"]["#sshKey"] = "KBC::ProjectSecureKV::key"
-        service, storage_mock = _make_switch_service(_make_store(tmp_path), body)
+        service, ds_mock = _make_switch_service(_make_store(tmp_path), body)
 
         with pytest.raises(KeboolaApiError) as excinfo:
             service.set_data_app_git_auth(alias="prod", app_id="77", git_auth="organization")
         assert excinfo.value.error_code == ErrorCode.DATA_APP_INVALID_GIT
-        storage_mock.update_config.assert_not_called()
+        ds_mock.change_git_repo.assert_not_called()
 
         result = service.set_data_app_git_auth(
             alias="prod", app_id="77", git_auth="organization", git_repo=REPO
         )
-        git = storage_mock.update_config.call_args.kwargs["configuration"]["parameters"]["dataApp"][
-            "git"
-        ]
-        assert "#sshKey" not in git and "username" not in git
-        assert git["repository"] == REPO
+        assert ds_mock.change_git_repo.call_args.args[1]["repository"] == REPO
         assert result["git_auth_before"] == "ssh-key"
 
     def test_already_organization_writes_nothing(self, tmp_path: Path) -> None:
         body = {"parameters": {"dataApp": {"git": dict(ORG_BLOCK)}}}
-        service, storage_mock = _make_switch_service(_make_store(tmp_path), body)
+        service, ds_mock = _make_switch_service(_make_store(tmp_path), body)
 
         result = service.set_data_app_git_auth(alias="prod", app_id="77", git_auth="organization")
 
         assert result["status"] == "unchanged"
         assert result["deploy_required"] is False
-        storage_mock.update_config.assert_not_called()
+        ds_mock.change_git_repo.assert_not_called()
 
     def test_dry_run_writes_nothing_and_redacts(self, tmp_path: Path) -> None:
         body = _pat_body()
         body["parameters"]["dataApp"]["secrets"] = {"#API_KEY": "KBC::ProjectSecureKV::xyz"}
-        service, storage_mock = _make_switch_service(_make_store(tmp_path), body)
+        service, ds_mock = _make_switch_service(_make_store(tmp_path), body)
 
         result = service.set_data_app_git_auth(
             alias="prod", app_id="77", git_auth="organization", dry_run=True
         )
 
-        storage_mock.update_config.assert_not_called()
-        preview = result["put_storage_config_preview"]["configuration"]
-        assert preview["parameters"]["dataApp"]["git"]["authType"] == "organization"
-        assert preview["parameters"]["dataApp"]["secrets"]["#API_KEY"] == "<encrypted>"
-        assert "KBC::ProjectSecureKV::xyz" not in json.dumps(preview)
+        ds_mock.change_git_repo.assert_not_called()
+        assert result["request"] == {
+            "target": "external",
+            "repository": REPO,
+            "auth": {"type": "organization"},
+        }
+        assert "KBC::ProjectSecureKV" not in json.dumps(result)
 
-    def test_dev_branch_is_read_and_written(self, tmp_path: Path) -> None:
-        service, storage_mock = _make_switch_service(_make_store(tmp_path), _pat_body())
+    def test_git_branch_is_sent_only_when_given(self, tmp_path: Path) -> None:
+        service, ds_mock = _make_switch_service(_make_store(tmp_path), _pat_body())
+
+        service.set_data_app_git_auth(
+            alias="prod", app_id="77", git_auth="organization", git_branch="release"
+        )
+
+        assert ds_mock.change_git_repo.call_args.args[1]["branch"] == "release"
+
+    def test_204_means_unchanged(self, tmp_path: Path) -> None:
+        service, ds_mock = _make_switch_service(_make_store(tmp_path), _pat_body())
+        ds_mock.change_git_repo.return_value = None
+
+        result = service.set_data_app_git_auth(alias="prod", app_id="77", git_auth="organization")
+
+        assert result["status"] == "unchanged"
+        assert result["deploy_required"] is False
+
+    def test_conflict_reason_gets_its_own_message(self, tmp_path: Path) -> None:
+        service, ds_mock = _make_switch_service(_make_store(tmp_path), _pat_body())
+        ds_mock.change_git_repo.side_effect = KeboolaApiError(
+            message="boom",
+            status_code=409,
+            error_code=ErrorCode.API_ERROR,
+            retryable=False,
+            details={"api_error_reason": "openDrafts"},
+        )
+
+        with pytest.raises(KeboolaApiError) as excinfo:
+            service.set_data_app_git_auth(alias="prod", app_id="77", git_auth="organization")
+        assert "drafts" in excinfo.value.message
+
+    def test_dev_branch_is_read_only_for_the_stored_repository(self, tmp_path: Path) -> None:
+        service, _ds = _make_switch_service(_make_store(tmp_path), _pat_body())
 
         service.set_data_app_git_auth(
             alias="prod", app_id="77", git_auth="organization", branch_id=4242
         )
 
+        storage_mock = service._client_factory("u", "t")
         assert storage_mock.get_config_detail.call_args.kwargs["branch_id"] == 4242
-        assert storage_mock.update_config.call_args.kwargs["branch_id"] == 4242
+        storage_mock.update_config.assert_not_called()
 
     def test_stored_token_in_url_is_not_echoed(self, tmp_path: Path) -> None:
         body = _pat_body(repository="https://bot:ghp_SECRET@github.com/acme/dashboard")
-        service, storage_mock = _make_switch_service(_make_store(tmp_path), body)
+        service, ds_mock = _make_switch_service(_make_store(tmp_path), body)
 
         with pytest.raises(KeboolaApiError) as excinfo:
             service.set_data_app_git_auth(alias="prod", app_id="77", git_auth="organization")
         assert excinfo.value.error_code == ErrorCode.DATA_APP_INVALID_GIT
         assert "ghp_SECRET" not in excinfo.value.message
-        storage_mock.update_config.assert_not_called()
+        ds_mock.change_git_repo.assert_not_called()
 
     def test_managed_repo_is_refused(self, tmp_path: Path) -> None:
-        service, _ = _make_switch_service(_make_store(tmp_path), _pat_body(), managed=True)
+        service, _ds = _make_switch_service(_make_store(tmp_path), _pat_body(), managed=True)
 
         with pytest.raises(KeboolaApiError) as excinfo:
             service.set_data_app_git_auth(alias="prod", app_id="77", git_auth="organization")
@@ -364,7 +394,7 @@ class TestGitAuthSetService:
     def test_dev_mode_app_is_refused_before_any_read_or_write(
         self, tmp_path: Path, dry_run: bool
     ) -> None:
-        service, storage_mock = _make_switch_service(_make_store(tmp_path), _pat_body(), mode="dev")
+        service, ds_mock = _make_switch_service(_make_store(tmp_path), _pat_body(), mode="dev")
 
         with pytest.raises(KeboolaApiError) as excinfo:
             service.set_data_app_git_auth(
@@ -372,19 +402,19 @@ class TestGitAuthSetService:
             )
         assert excinfo.value.error_code == ErrorCode.VALIDATION_ERROR
         assert "dev mode" in excinfo.value.message
-        storage_mock.get_config_detail.assert_not_called()
-        storage_mock.update_config.assert_not_called()
+        service._client_factory("u", "t").get_config_detail.assert_not_called()
+        ds_mock.change_git_repo.assert_not_called()
 
     def test_config_without_git_block_is_refused(self, tmp_path: Path) -> None:
         body = {"parameters": {"dataApp": {"slug": "dashboard"}}}
-        service, _ = _make_switch_service(_make_store(tmp_path), body)
+        service, _ds = _make_switch_service(_make_store(tmp_path), body)
 
         with pytest.raises(KeboolaApiError) as excinfo:
             service.set_data_app_git_auth(alias="prod", app_id="77", git_auth="organization")
         assert excinfo.value.error_code == ErrorCode.VALIDATION_ERROR
 
     def test_unknown_auth_type_is_refused(self, tmp_path: Path) -> None:
-        service, _ = _make_switch_service(_make_store(tmp_path), _pat_body())
+        service, _ds = _make_switch_service(_make_store(tmp_path), _pat_body())
 
         with pytest.raises(KeboolaApiError) as excinfo:
             service.set_data_app_git_auth(alias="prod", app_id="77", git_auth="pat")
@@ -526,7 +556,7 @@ class TestCli:
         git_mock.set_data_app_git_auth.assert_not_called()
 
     def test_git_auth_set_human_output(self, tmp_path: Path) -> None:
-        service, _ = _make_switch_service(_make_store(tmp_path), _pat_body())
+        service, _ds = _make_switch_service(_make_store(tmp_path), _pat_body())
 
         result = _invoke(
             [*SET_ARGS[1:], "--git-auth", "organization"],
