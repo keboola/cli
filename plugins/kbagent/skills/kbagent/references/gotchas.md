@@ -5164,6 +5164,17 @@ Both commands issue one `list_components_with_configs(branch_id=...)` call per p
 
 The trade-off is deliberate: one big call avoids the O(unique-parents) round-trip a smaller `list_component_configs("keboola.scheduler")` + per-parent `get_config_detail` path would cost, and the parent-name join happens in memory for free. For typical 14-project audits this finishes in seconds. If you encounter memory pressure on unusually large projects, split the audit per-project (`--project X`) instead of fanning out wide. `flow list --with-schedules` uses the lighter per-component path because it does not need the parent-name join that schedule-side audits do.
 
+## Flow: use `keboola.data-app-control` tasks for data apps
+
+*(since vNEXT)*
+
+`flow new` and `flow update` rewrite legacy `keboola.data-apps` tasks:
+they resolve the Storage configuration's `parameters.id` on the target
+branch, write it as a string in `configData.parameters.appId`, and remove
+the legacy `configId`. An unresolved reference fails with
+`INVALID_FLOW_DEFINITION`. For new tasks, use the app ID from
+`kbagent data-app list` directly; it is not the Storage configuration ID.
+
 ## Flow: `schedule` is an upsert (no `schedule-update`)
 
 - `kbagent flow schedule` creates a `keboola.scheduler` config on first run

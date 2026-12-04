@@ -355,6 +355,103 @@ def test_update_flow_uses_keboola_flow_component():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("operation", ["create", "replace_tasks", "replace_phases"])
+def test_flow_write_normalizes_legacy_data_app_tasks(operation):
+    phases, tasks = _valid_body()
+    tasks[0]["task"].update(componentId="keboola.data-apps", configId=321, delay=5)
+    original = dict(tasks[0]["task"])
+    client = MagicMock()
+    service = _make_flow_service(client)
+    app_config = {"configuration": {"parameters": {"id": 456}}}
+
+    if operation == "create":
+        client.get_config_detail.return_value = app_config
+        service.create_flow("prod", "App flow", phases=phases, tasks=tasks, branch_id=42)
+        persist = client.create_config
+    else:
+        client.get_config_detail.side_effect = iter(
+            [{"configuration": {"phases": phases, "tasks": tasks}}, app_config]
+        )
+        definition = {"tasks": tasks} if operation == "replace_tasks" else {"phases": phases}
+        service.update_flow("prod", "flow-1", branch_id=42, **definition)
+        persist = client.update_config
+
+    client.get_config_detail.assert_called_with("keboola.data-apps", "321", branch_id=42)
+    persist.assert_called_once()
+    assert persist.call_args.kwargs["configuration"]["tasks"] == [
+        {
+            **tasks[0],
+            "task": {
+                "type": "job",
+                "componentId": "keboola.data-app-control",
+                "mode": "run",
+                "delay": 5,
+                "configData": {"parameters": {"appId": "456"}},
+            },
+        }
+    ]
+    assert tasks[0]["task"] == original
+
+
+@pytest.mark.parametrize(
+    ("reference", "expected"),
+    [
+        (
+            {"configData": {"parameters": {"appId": 456, "skipRestart": True}}},
+            {"configData": {"parameters": {"appId": "456", "skipRestart": True}}},
+        ),
+        ({"configId": "control-config"}, {"configId": "control-config"}),
+    ],
+)
+def test_create_flow_preserves_data_app_control_task_options(reference, expected):
+    phases, tasks = _valid_body()
+    job = {"type": "job", "componentId": "keboola.data-app-control", "mode": "run"}
+    tasks[0]["task"] = {**job, **reference}
+    client = MagicMock()
+    service = _make_flow_service(client)
+
+    service.create_flow("prod", "App flow", phases=phases, tasks=tasks)
+
+    assert client.create_config.call_args.kwargs["configuration"]["tasks"][0]["task"] == {
+        **job,
+        **expected,
+    }
+    assert tasks[0]["task"] == {**job, **reference}
+    client.get_config_detail.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("component_id", "config_id", "lookup", "message"),
+    [
+        ("keboola.data-apps", None, None, 'has no "configId"'),
+        (
+            "keboola.data-apps",
+            "321",
+            KeboolaApiError(error_code=ErrorCode.NOT_FOUND, message="missing", status_code=404),
+            'missing data app configuration "321"',
+        ),
+        ("keboola.data-apps", "321", {"configuration": {}}, "has no app ID"),
+        ("keboola.data-app-control", None, None, 'without "configData.parameters.appId"'),
+    ],
+)
+def test_create_flow_rejects_unresolved_data_app_tasks(component_id, config_id, lookup, message):
+    phases, tasks = _valid_body()
+    tasks[0]["task"].update(componentId=component_id, configId=config_id)
+    client = MagicMock()
+    if isinstance(lookup, KeboolaApiError):
+        client.get_config_detail.side_effect = lookup
+    else:
+        client.get_config_detail.return_value = lookup
+    service = _make_flow_service(client)
+
+    with pytest.raises(KeboolaApiError, match=message) as exc:
+        service.create_flow("prod", "App flow", phases=phases, tasks=tasks)
+
+    assert exc.value.error_code == ErrorCode.INVALID_FLOW_DEFINITION
+    client.create_config.assert_not_called()
+    client.close.assert_called_once()
+
+
 def test_list_flows_reports_legacy_orchestrator_count():
     client = MagicMock()
 
