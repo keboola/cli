@@ -5,6 +5,11 @@ every section are in [../SKILL.md](../SKILL.md), "Guardrails": every write
 waits for an explicit yes, `--json` on every call, a timeout is never answered
 with a re-run, a person runs every `bq` command that writes.
 
+A cluster-only table that is converted in place is the exception: it runs
+section 0 and then only the in-place path of section 4, and no other section
+or path. The in-place path holds its own preflight, verification and
+rollback.
+
 Two kinds of people act in this runbook:
 
 - **The operator** follows the runbook, runs the kbagent commands, and has
@@ -393,6 +398,9 @@ command above):
 - The table takes path C and its partition column is INTEGER (integer-range
   partitioning, section 2). The size check (section 2a) and path C filter
   and plan the ranges on dates only. Hand the table to the owner.
+- The table is cluster only, goes through copy and swap (section 4,
+  in-place path, "Trade-off"), and is partitioned by ingestion time. This
+  runbook has no copy for that layout. Hand the table to the owner.
 
 The only object that this section creates is the helper workspace, so a
 refused table leaves nothing behind once the workspace is deleted.
@@ -436,8 +444,8 @@ dates from 1960-01-01 to 2159-12-31. BigQuery puts every date outside that
 range into one partition, `__UNPARTITIONED__`, and `out_of_range` counts
 those rows.
 
-A cluster-only table skips the query, but it still loads the view: sections
-3 and 5 count rows through it.
+A cluster-only table that goes through copy and swap skips the query, but it
+still loads the view: sections 3 and 5 count rows through it.
 
 ### Preflight record
 
@@ -766,6 +774,151 @@ command of section 1) and record both, as a second signal only.
 
 ## 4. Copy
 
+### In-place path: change the clustering of a cluster-only table
+
+*(since vNEXT)* `kbagent storage clustering-set` changes the clustering of
+the table itself. This is the default path of a cluster-only table.
+
+**When.** The table needs clustering columns and no partitioning change: no
+time or range partitioning is requested, or the partitioning stays as it is.
+The class of the table is "Cluster only" ([../SKILL.md](../SKILL.md)).
+
+**What it does not need.** There is no copy, no swap and no old table to keep
+for 7 days. The writers are not paused. The table keeps its ID and its data,
+so its IAM bindings, row access policies, search indexes, policy tags and
+aliases stay on the same table. No `bq` step is needed. The column defaults
+stay too, so a table with a column default does not need path B here, and the
+size check of section 2a does not apply to a table over 5 TiB: no data is
+copied.
+
+**Trade-off.** BigQuery clusters the data that is written after the change.
+The rows that are already in the table keep their order until they are
+rewritten, for example by a full load. Tell the owner before the change.
+Applying a new clustering may also return a table that is in long-term storage
+to active storage pricing; this is not verified. Tell the owner that as well.
+When the owner wants every existing row reclustered at once, use copy and
+swap instead. This is the copy-and-swap route of a cluster-only table, and
+the rest of the runbook points here: sections 1 to 10, through path A, or
+through path B without a type change when a column has a default or the
+table is untyped. Which route applies depends on the partitioning that the
+preflight recorded:
+
+- Not partitioned: this route, and the copy gets no partitioning flags.
+- Partitioned by a column (`timePartitioning` with a `field`, or
+  `rangePartitioning`): not this route. The table takes the path of its
+  partition class in [../SKILL.md](../SKILL.md) ("Partition, column ready",
+  "not ready" or "integer column"), with that column as `COL`, and section 2
+  decides the granularity or the ranges as for any partitioned table.
+- Partitioned by ingestion time (`timePartitioning` without a `field`): no
+  copy-and-swap route. Section 1 refuses it (refuse rules), so do not start
+  section 1: hand the table to the owner.
+
+**Availability.** Check that the installed kbagent has the command:
+
+```bash
+kbagent storage clustering-set --help
+```
+
+When this fails (exit 2, no such command), the kbagent is older than the
+release that ships the command. Tell the operator, and fall back to the
+copy-and-swap route ("Trade-off" above).
+
+**Preflight.** Nothing here writes. Section 0 still applies: no dev branch is
+active for the project.
+
+```bash
+kbagent --json storage table-detail --project ALIAS --table-id B.T \
+  | jq '.data | (.definition | if type=="object" then . else {} end) as $d | {backend, is_alias, typed_columns: ([($d.columns | if type=="array" then .[] else empty end) | select((.definition | type) == "object" and .definition.type != null)] | length), sql_path, column_details, layout: ($d | {timePartitioning, rangePartitioning, clustering})}'
+kbagent --json storage bucket-detail --project ALIAS --bucket-id B
+```
+
+- `backend` is not `bigquery`: stop. Only a BigQuery table has clustering,
+  and this skill does not apply. The dry run below does not check the
+  backend: it reports `would_change` and only the real run is refused.
+- `is_alias` is true: stop. An alias has no clustering of its own. Run this
+  section on the source table of the alias, in the project that owns it.
+- `typed_columns` is 0: the table is untyped (section 1, "Table"), and
+  `clustering-set` changes typed tables only. Do not change it in place: use
+  the copy-and-swap route ("Trade-off" above).
+- `is_linked` of the bucket is true: stop. The table belongs to another
+  project. The owner of the source changes the clustering there. The
+  preflight cannot see an external bucket (a dataset outside Storage):
+  `clustering-set` refuses it with `INVALID_ARGUMENT` (exit 2) and writes
+  nothing.
+- `C1`, `C2` must be columns of the table (`column_details[].name`), at most
+  4, in the order that the owner confirmed.
+- Record `layout.clustering`: the current clustering columns in order
+  (`clustering.fields`), or none. This is the value for the rollback.
+- `layout.timePartitioning` and `layout.rangePartitioning` stay as they are.
+  The command does not change them.
+
+**Dry run, then the change.** The dry run writes nothing:
+
+```bash
+kbagent --json storage clustering-set --project ALIAS --table-id B.T \
+  --clustering-field C1 --clustering-field C2 --dry-run
+```
+
+Check in the result that `clustering_before` equals the recorded clustering
+and that `clustering` lists the requested columns in order. Show it to the
+owner. After the owner's yes:
+
+```bash
+kbagent --json storage clustering-set --project ALIAS --table-id B.T \
+  --clustering-field C1 --clustering-field C2
+```
+
+- `status` is `updated`: the job ran and the clustering is set.
+- `status` is `unchanged`: the table already had the requested clustering,
+  and nothing was written.
+- Exit 2 with `INVALID_ARGUMENT`: Storage refused the change (not a BigQuery
+  table, an alias, an external bucket, an unknown column, or more than 4
+  columns). The table is unchanged. Stop and report the message.
+- Any other error: the outcome is unknown. The command may have failed
+  before the change, or Storage may have accepted it and the job failed, still
+  runs or could not be read (`STORAGE_JOB_FAILED`, a connection error, a
+  timeout or a 5xx while waiting; some of these carry `retryable: true`, and
+  none carries a job ID). Never re-run the change. Read the table with the
+  "Verify" command below, then report the error together with the clustering
+  that the table shows.
+- Exit 4 with `STORAGE_JOB_TIMEOUT`: the job still runs. Its ID is
+  `error.details.job_id`, and the error message names it too. Pass it as
+  `JOB_ID` to the `storage job-detail --wait` command of path A below, then
+  verify. Never re-run the change.
+
+**Verify.**
+
+```bash
+kbagent --json storage table-detail --project ALIAS --table-id B.T \
+  | jq '.data.definition | {timePartitioning, rangePartitioning, clustering}'
+```
+
+`clustering.fields` lists the requested columns in order, and the
+partitioning equals the recorded one. Record the clustering before and
+after.
+
+Run the same command once more after the next full load of the table. The
+check confirms that the clustering setting is still there after the load; the
+table detail shows table metadata only, not how the rows are stored. When the
+clustering is missing or differs, stop and report it to the owner.
+
+**Rollback.** Set the recorded previous clustering, with `P1`, `P2` as the
+recorded columns in their order. When the table had no clustering before,
+remove it with `--clear`. Each is a write and waits for a yes:
+
+```bash
+kbagent --json storage clustering-set --project ALIAS --table-id B.T \
+  --clustering-field P1 --clustering-field P2
+kbagent --json storage clustering-set --project ALIAS --table-id B.T --clear
+```
+
+Run one of the two, then verify as above. A rollback has the same
+trade-off: rows that were written under the new clustering keep their order
+until they are rewritten.
+
+The run of a cluster-only table converted in place ends here. No other
+section or path of this runbook runs for it.
+
 ### Path A: the partition column is DATE, DATETIME or TIMESTAMP, or cluster only
 
 ```bash
@@ -774,8 +927,11 @@ kbagent --json storage create-table --project ALIAS --bucket-id B --name T_repar
   --clustering-field C1 --clustering-field C2 --primary-key PK --timeout 3600
 ```
 
-Use the granularity of section 2. For a cluster-only table omit both
-`--time-partitioning-*` flags.
+Use the granularity of section 2. A cluster-only table gets no
+partitioning flags (an already partitioned table takes the path of its class:
+in-place path, "Trade-off"). A cluster-only table takes this path only when
+the owner wants the existing rows reclustered at once, or when the installed
+kbagent has no `storage clustering-set` (the in-place path above).
 
 For an INTEGER column use the range flags with the values of section 2
 instead of the `--time-partitioning-*` flags:
@@ -832,8 +988,8 @@ Path B has two variants. Decide which one applies before 4a:
 
 | Variant | When | What differs |
 |---|---|---|
-| With a type change | `COL` is a STRING, or the table is untyped. | 4a runs. In 4b `COL` becomes `DATE`. The fill parses `COL`. |
-| Without a type change | The table is here only because of a column default: `COL` is already DATE, DATETIME or TIMESTAMP, or the table is cluster only. | Skip 4a. In 4b every column, `COL` included, keeps its type. The fill selects every column unchanged. |
+| With a type change | `COL` is a STRING, or the table is untyped and not cluster only. | 4a runs. In 4b `COL` becomes `DATE`. The fill parses `COL`. |
+| Without a type change | The table is here only because of a column default: `COL` is already DATE, DATETIME or TIMESTAMP, or the table is cluster only. An untyped cluster-only table takes this variant too: it has no `COL` to parse. | Skip 4a. In 4b every column, `COL` included, keeps its type. The fill selects every column unchanged. |
 
 #### 4a. Profile the column (variant with a type change only)
 
@@ -863,7 +1019,7 @@ for example `--column NAME:STRING(100)` or `--column AMOUNT:NUMERIC(38,9)`. A
 bare `--column NAME:STRING` creates the column without the length limit of the
 source. On an untyped table every column is `STRING`. With a type change `COL`
 becomes `DATE`; without one it keeps its type and length like every other
-column, and a cluster-only table gets no `--time-partitioning-*` flags. NOT NULL and the primary key are the
+column, and a cluster-only table gets no partitioning flags. NOT NULL and the primary key are the
 same as on the source: pass one `--not-null-column` for every column recorded
 with `nullable: false` in section 1. For an untyped table those are the
 columns with mode `REQUIRED`; `COL` is one of them unless the owner mapped
@@ -1347,9 +1503,9 @@ bq --project_id=GCP_PROJECT get-iam-policy --format=prettyjson DATASET.T_repart
 ```
 
 Every partitioned table, on paths A, B and C, also gets a row count per
-partition. A cluster-only table has no partitions and skips it. On every
-table over 5 TiB, path A or path C, the check is required, like every other
-check here.
+partition. A cluster-only table that was copied has no partitions and skips
+it. On every table over 5 TiB, path A or path C, the check is required, like
+every other check here.
 
 ```bash
 kbagent --json workspace query --project ALIAS --workspace-id WS_ID --full --sql "SELECT p, SUM(old_c) AS old_rows, SUM(new_c) AS new_rows FROM (SELECT PART_OLD AS p, COUNT(*) AS old_c, 0 AS new_c FROM T GROUP BY p UNION ALL SELECT PART_NEW AS p, 0 AS old_c, COUNT(*) AS new_c FROM T_repart GROUP BY p) GROUP BY p HAVING SUM(old_c) != SUM(new_c)"
