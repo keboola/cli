@@ -1592,8 +1592,10 @@ kbagent rls bindings-sweep --project P [--older-than DAYS] [--dry-run | --yes]
 kbagent rls subject --project P
 # rls subject: your own RLS subject `keboola|<user id>` from the token verification (`admin` block) of the
 #   project token -- no Manage token (project member-list stays the way to another member's id). Read-class.
+#   An administrator's own token has one (a personal token or an `auth login` session).
 #   JSON {alias, project_id, token_id, token_description, user_id, user_name, subject, message}; human mode
-#   prints only the subject on stdout. A token without a user: subject null + message, exit 0.
+#   prints only the subject on stdout. A token without a user: subject null + message, exit 0 (human mode:
+#   nothing on stdout, a warning on stderr, so scripts use --json and test `subject`).
 #   REST: GET /rls/{project}/subject. Version gate lives in gotchas.md.
 # rls bind/unbind/bindings/bindings-sweep: a `policy-binding` metastore object restricts ONE governed
 #   workspace to some of the project's rls/cls policies; named by the workspace KID
