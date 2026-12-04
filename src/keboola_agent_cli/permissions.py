@@ -430,6 +430,7 @@ OPERATION_REGISTRY: dict[str, str] = {
     "sync.branch-link": "write",
     "sync.branch-unlink": "write",
     "sync.branch-status": "read",
+    "sync.report": "read",
     # Flow operations
     "flow.list": "read",
     "flow.detail": "read",
