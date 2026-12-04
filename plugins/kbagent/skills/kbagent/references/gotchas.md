@@ -8077,3 +8077,42 @@ request and revision history; the result shape is the same; `serve`'s
   re-read with `semantic-layer show` before repeating an edit.
 - `import --overwrite` and `promote` still use a whole-record `PUT`: they make the
   target equal to the source, so do not run them while someone edits the target.
+
+## `sync drift` / `reconcile` / `drift-merge`: what Drift PRs see and what they do not
+
+*(since vNEXT)*
+
+- `sync drift` measures drift against the CHECKED-OUT tree, on production = the branch Keboola marks
+  default. `--open-pr` refuses anywhere but a clean checkout of the base branch equal to
+  `origin/<base>`.
+- A config changed in Keboola AND in the tree (or in one of its rows) is a `DRIFT_CONFLICT` warning,
+  never a Drift PR. Apply the base branch first.
+- Versions written by the code-first workflows (change description `PR #N `,
+  `deletions approved by `, or `sync reconcile`'s own `Drift rejected: PR #N (kbagent sync reconcile)` /
+  `kbagent sync reconcile`) and versions older than the config directory's last commit are not
+  drift. When the version history cannot be read, the run puts all drift into ONE Drift PR
+  (`DRIFT_HISTORY_UNAVAILABLE`).
+- A plaintext value under a `#` key pulled from production is masked in the Drift PR
+  (`DRIFT_PLAINTEXT_SECRET`). `sync diff` lists a config that still holds the mask as invalid and
+  `sync push` refuses it (an `errors[]`
+  `SYNC_LOCAL_FILE_INVALID` item naming the key; nothing is written for that config): set the secret
+  again as an encrypted value and commit it.
+- A Drift PR body ends with a `<!-- kbagent-drift {...} -->` block. Never edit it by hand. A PR with
+  a malformed block, from a fork, with another base branch or with a head outside `kbagent-drift/`
+  is not used (`DRIFT_PR_SKIPPED`). A reviewed PR is not rewritten: new changes arrive as a comment.
+- `sync reconcile` overwrites production with `origin/<base>`, never with the working tree.
+  `--from-pr` only takes a Drift PR closed WITHOUT a merge. It refuses a config whose production
+  version differs from the PR's, a config the PR does not change, a config with a row deleted in
+  Keboola (restore it first), and never deletes a config created in Keboola nor restores one deleted
+  there. Rows added in Keboola ARE deleted.
+- "No drift" means production matches the tree. Configs that differ but are already in an open
+  Drift PR are listed as "already in open Drift PR #X" (`summary.in_open_prs`). `--open-pr` rebuilds
+  a stale Drift PR (behind `origin/<base>`): in place when only kbagent committed to it, else as a
+  replacement PR.
+- `sync drift`, `drift --open-pr` and `drift-merge` are `read` for permission policies: they change
+  git and GitHub, never Keboola (spec S1). Only `reconcile` is `destructive`.
+- `--json` values (`author`, `config_name`, `change_description`) are the raw Keboola text; only
+  the GitHub text (titles, commit messages, the PR table) has `@`/`#N` neutralised.
+- `gh` missing or signed out, or an `origin` that is not a GitHub repository, is `GH_UNAVAILABLE`
+  (exit 5); the message says which. Without `--open-pr`, `sync drift` only
+  warns and does not join open PRs.

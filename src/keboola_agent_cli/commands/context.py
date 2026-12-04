@@ -2638,6 +2638,22 @@ remain branch-aware because modifying a dev branch is the expected intent.
 
   sync branch-status
     Show current branch mapping status.
+
+  sync drift / sync reconcile / sync drift-merge
+    (since vNEXT, #1065, code-first mode) Drift = configs changed in Keboola outside git.
+    `sync drift` compares production with the base branch tree, reads each drifted config's
+    version history (author, time, change description) and groups changes into cascades: a
+    change --gap-minutes (60) or more after the previous one starts a new cascade; a config
+    already in an open Drift PR joins it; a new cascade joins the newest open Drift PR only while
+    that PR has no submitted review. Read-only without --open-pr. With --open-pr (clean checkout
+    of the base branch, git + signed-in gh) it pushes kbagent-drift/<date>-<n> branches and opens
+    or updates PRs labelled kbagent-drift; the PR body ends with a `<!-- kbagent-drift {...} -->`
+    block (configs, base_versions, project, directory). It never writes Keboola; plaintext `#`
+    values are masked (DRIFT_PLAINTEXT_SECRET). `sync reconcile --from-pr N` (a Drift PR closed
+    without a merge) is DESTRUCTIVE: it writes origin/<base> over production, only where
+    production still has the PR's base version (else errors[] SYNC_CONFLICT); configs added or
+    deleted in Keboola, or with a row deleted there, are refused; rows added there are deleted. Dry-run first and confirm with the user. `sync drift-merge --pr N --pr M` folds
+    Drift PRs into the first one (refused when a config has two base versions).
 """,
     "token": """\
 #### Scoped Storage Tokens

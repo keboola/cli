@@ -4186,6 +4186,32 @@
       ]
     },
     {
+      "path": "sync drift",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "Find changes made in Keboola outside git and group them into Drift PRs.\n\nCompares production with the base branch tree, reads each drifted\nconfiguration's version history (author, time, change description)\nand groups the changes into cascades: a change --gap-minutes or more\nafter the previous one starts a new cascade, a config already in an\nopen Drift PR joins it. Without --open-pr it only reports. With\n--open-pr it writes each cascade's remote state to a branch\nkbagent-drift/<date>-<n> and opens or updates its PR (label\nkbagent-drift). Never writes Keboola.",
+      "params": [
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/); a checkout of the base branch"},
+        {"kind": "option", "name": "gap_minutes", "opts": ["--gap-minutes"], "type": "integer", "default": 60, "help": "A change this many minutes or more after the previous one starts a new Drift PR"},
+        {"kind": "option", "name": "open_pr", "opts": ["--open-pr"], "type": "boolean", "is_flag": true, "default": false, "help": "Push kbagent-drift/... branches and open or update Drift PRs (needs git and gh)"},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "With --open-pr: print the branches and PRs, change nothing"}
+      ]
+    },
+    {
+      "path": "sync drift-merge",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "Combine Drift PRs into the first one and close the others.\n\nWrites the other PRs' configs into the first PR's branch, unites the\nkbagent-drift blocks and closes the others with a link to the first.\nRefused (SYNC_CONFLICT) when one config carries two different base\nversions. Never writes Keboola.",
+      "params": [
+        {"kind": "option", "name": "pr", "opts": ["--pr"], "type": "integer", "required": true, "multiple": true, "default": null, "help": "Drift PR number; repeat. The first one receives the others"},
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/); a checkout of the base branch"},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Check the PRs and print the result, change nothing"}
+      ]
+    },
+    {
       "path": "sync init",
       "kind": "command",
       "hidden": false,
@@ -4236,6 +4262,22 @@
         {"kind": "option", "name": "allow_plaintext", "opts": ["--allow-plaintext-on-encrypt-failure"], "type": "boolean", "is_flag": true, "default": false, "help": "Allow push even if secret encryption fails (DANGEROUS: secrets stored as plaintext)"},
         {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Dev branch ID. Overrides the manifest / 'branch use' active branch for this single invocation. Requires exactly one --project. When no '<branch_name>/' subtree exists on disk, the default tree (main/) is promoted to this branch."},
         {"kind": "option", "name": "no_name_drift_warnings", "opts": ["--no-name-drift-warnings"], "type": "boolean", "is_flag": true, "default": false, "help": "Suppress the cosmetic name_drift_warnings array in the result envelope (the underlying detection still runs)."}
+      ]
+    },
+    {
+      "path": "sync reconcile",
+      "kind": "command",
+      "hidden": false,
+      "category": "destructive",
+      "help": "Write the base branch version of configs over production (rejects drift).\n\nA config is overwritten only while production still holds the version\nthe Drift PR was built from (--from-pr); a newer version stops that\nconfig with SYNC_CONFLICT. The write is `sync push --force` limited to\nthese configs (encryption, rows, If-Match). Configs added or deleted\nin Keboola are not deleted or restored. Overwrites production.",
+      "params": [
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/); a checkout of the base branch"},
+        {"kind": "option", "name": "component_id", "opts": ["--component-id"], "type": "text", "default": null, "help": "Component of the one config to write back (with --config-id); default: every config of --from-pr"},
+        {"kind": "option", "name": "config_id", "opts": ["--config-id"], "type": "text", "default": null, "help": "ID of the one config to write back (with --component-id)"},
+        {"kind": "option", "name": "from_pr", "opts": ["--from-pr"], "type": "integer", "default": null, "help": "Drift PR whose block names the configs and the versions they must still have"},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Check the versions and print the plan, write nothing"},
+        {"kind": "option", "name": "yes", "opts": ["--yes", "-y"], "type": "boolean", "is_flag": true, "default": false, "help": "Skip the confirmation prompt"}
       ]
     },
     {
