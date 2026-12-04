@@ -4235,7 +4235,7 @@ type inventory and examples.
 
 ## `storage clustering-set` changes the clustering in place (BigQuery)
 
-*(since vNEXT)*
+*(since 1.4.2)*
 
 - **In place, not a copy.** `storage clustering-set` sends the new clustering to the
   table-definition endpoint; the table keeps its ID and data. The copy path
@@ -7210,8 +7210,8 @@ It carries the command name, the outcome, and the duration -- never argument val
   A retry while the merge job still runs answers `MR_MERGE_RUNNING` (exit 4, not retryable,
   `details.state: "in_merge"`) instead of `MR_NOT_READY_TO_MERGE` (exit 1): no second merge is
   started and no local cleanup runs -- the merge can still fail. Poll `detail`, do not merge
-  again (since vNEXT).
-- **`merge_blockers` from the server are unioned with the live conflicts** (since vNEXT). When
+  again (since 1.4.2).
+- **`merge_blockers` from the server are unioned with the live conflicts** (since 1.4.2). When
   Connection serializes `mergeBlockers` (DMD-1988), `detail` keeps every name in that list, unknown
   kinds included, and adds `conflicts` when its live conflicts list is non-empty. Before, the
   server list was taken as is, so an MR whose list was empty but which had live conflicts
@@ -8027,7 +8027,7 @@ production or in the Keboola UI.
 
 ## `--import-method` chooses how a Snowflake import writes the table
 
-*(since vNEXT)*
+*(since 1.4.2)*
 
 `storage upload-table` and `storage load-file` take `--import-method auto|single_statement|multi_statement`
 (serve: `import_method` on the upload form and the load-to-table body). `auto`, the default, sends

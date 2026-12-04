@@ -31,7 +31,7 @@ Requires kbagent 1.0.0 or later. The runbook relies on the table detail
 returning the Storage `definition` (layout and policy tag state), on
 `--timeout` of the copy and the swap, and on `swap-tables --branch 0`.
 The in-place path of a cluster-only table needs `kbagent storage clustering-set`
-*(since vNEXT)*. On an older kbagent the runbook falls back to copy and swap.
+*(since 1.4.2)*. On an older kbagent the runbook falls back to copy and swap.
 
 General kbagent usage (output parsing, exit codes, other workflows) is in the
 main skill: [../kbagent/SKILL.md](../kbagent/SKILL.md).

@@ -401,7 +401,7 @@ second copy.
 
 ## BigQuery clustering change in place
 
-*(since vNEXT)* When only the clustering of a typed BigQuery table changes, no
+*(since 1.4.2)* When only the clustering of a typed BigQuery table changes, no
 copy and no swap are needed:
 
 ```bash
