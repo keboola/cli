@@ -81,7 +81,8 @@ def _foreign_workspace_error(
         message=(
             f"Workspace {workspace_id} was created by another token{creator}. A token without "
             "admin rights or canManageBuckets can delete only the workspaces it created: use "
-            f"the token that created it or an admin token. {exc.message}"
+            "the token that created it or an admin token, or ask a project administrator to "
+            f"delete it. {exc.message}"
         ),
         status_code=exc.status_code,
         error_code=exc.error_code,

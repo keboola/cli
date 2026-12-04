@@ -1000,6 +1000,7 @@ class TestDeleteWorkspace:
         err = excinfo.value
         assert "Workspace 42 was created by another token. A token without" in err.message
         assert "creator token" not in err.message
+        assert "ask a project administrator to delete it" in err.message
         assert err.details["creator_token_id"] is None
         mock_client.delete_config.assert_not_called()
 
