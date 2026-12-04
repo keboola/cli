@@ -900,8 +900,10 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     message names git-change.
 
   data-app git-change
-    Switch an app between a Keboola-managed and an external Git repository
-    (vNEXT): `--git-repo URL` (external) or `--managed`. Never copies code and
+    Make ANY Git-related change of an existing app (repository, branch,
+    entrypoint, Git auth) with this command, never by editing the Git section
+    of its configuration. Switches an app between a Keboola-managed and an
+    external Git repository (vNEXT): `--git-repo URL` (external) or `--managed`. Never copies code and
     never deploys (--deploy deploys the new config version afterwards). Copy
     the code first: git-credentials-create --permissions readOnly, git clone
     --mirror, push branches and tags to the new repository. Omitted
