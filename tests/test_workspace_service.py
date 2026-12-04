@@ -5,6 +5,7 @@ create-from-transformation workflow, branch resolution, and
 multi-project parallel listing.
 """
 
+import re
 from pathlib import Path
 from unittest.mock import ANY, MagicMock
 
@@ -1001,6 +1002,40 @@ class TestDeleteWorkspace:
         assert "creator token" not in err.message
         assert err.details["creator_token_id"] is None
         mock_client.delete_config.assert_not_called()
+
+    def test_delete_foreign_workspace_real_client_keeps_api_code(
+        self, tmp_config_dir: Path, httpx_mock
+    ) -> None:
+        """Real client: the 403 body's ``code`` reaches the service as ``api_error_code``."""
+        httpx_mock.add_response(
+            url=re.compile(r".*/workspaces/42\?async=true$"),
+            method="DELETE",
+            status_code=403,
+            json={
+                "error": "The reach rule refuses this operation.",
+                "code": "storage.tokens.customRoleReachRefused",
+            },
+        )
+        real_client = client_module.KeboolaClient(
+            stack_url="https://connection.keboola.com", token="901-x-y"
+        )
+        mock_client = MagicMock()
+        mock_client.list_dev_branches.return_value = [{"id": 123, "isDefault": True}]
+        mock_client.get_workspace.return_value = {"creatorToken": {"id": 555}}
+        mock_client.delete_workspace.side_effect = real_client.delete_workspace
+        svc = WorkspaceService(
+            config_store=setup_single_project(tmp_config_dir),
+            client_factory=lambda url, token: mock_client,
+        )
+
+        with pytest.raises(KeboolaApiError) as excinfo:
+            svc.delete_workspace(alias="prod", workspace_id=42)
+        real_client.close()
+
+        err = excinfo.value
+        assert err.error_code == ErrorCode.ACCESS_DENIED
+        assert "(creator token 555)" in err.message
+        assert err.details["api_error_code"] == "storage.tokens.customRoleReachRefused"
 
     def test_delete_workspace_other_403_unchanged(self, tmp_config_dir: Path) -> None:
         """A 403 without the reach-rule code is passed through as it was."""
