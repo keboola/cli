@@ -4233,6 +4233,38 @@ type inventory and examples.
   `include=` on the list route accepts no `definition` value, so reading the
   layout costs one `table-detail` request per table.
 
+## `storage clustering-set` changes the clustering in place (BigQuery)
+
+*(since 1.4.2)*
+
+- **In place, not a copy.** `storage clustering-set` sends the new clustering to the
+  table-definition endpoint; the table keeps its ID and data. The copy path
+  (`create-table --source-table-id` + `swap-tables`) moves all data twice.
+- **Existing rows keep their order.** BigQuery clusters data written after the change;
+  rows already in the table stay as they are until rewritten (for example by a full
+  load). For an immediate full reclustering use the copy path.
+- **`unchanged` writes nothing.** Storage would run a job even for the same clustering,
+  so kbagent reads the table first and returns `status: unchanged` (`job_id: null`)
+  when the requested fields equal the stored ones, in the same order.
+- **422 is a usage error.** Storage refuses a non-BigQuery table, an alias, an external
+  bucket, more than 4 fields, a field twice or an unknown column with
+  `storage.tables.clusteringUpdateNotAllowed`; kbagent reports `INVALID_ARGUMENT`,
+  exit 2, with that code in `details.api_error_code`.
+- **Small result.** The result has `table_id`, `branch_id`, `clustering_before`,
+  `clustering`, `status`, `job_id` and, only when present, `warnings` (in
+  `.data.warnings`, not the envelope's top-level `warnings`). `branch_id` is the
+  branch used, the default branch ID for production and for `--branch 0` (null only
+  when the branch list could not be read). The Storage job result is not passed
+  through. `--dry-run` returns `dry_run`, `table_id`, `branch_id`,
+  `clustering_before`, `clustering`, `would_change` (no `status`, no `job_id`).
+- **`--clear` on a table without clustering support reaches Storage.** An untyped,
+  non-BigQuery or external-bucket table has no clustering either, but kbagent does
+  not answer `unchanged` for it: Storage refuses with the 422 (`INVALID_ARGUMENT`), and
+  `--dry-run` reports `would_change: true`.
+- **A timeout does not cancel the job.** `STORAGE_JOB_TIMEOUT`, exit 4,
+  `retryable: false`, `details.job_id`; the message names `storage job-detail --wait`
+  and `storage table-detail`. Following the job is safe.
+
 ## `storage create-table --source-table-id` + partition/clustering are BigQuery-only
 
 - **`--source-table-id` copies an existing table instead of building from `--column`.**
@@ -7178,8 +7210,8 @@ It carries the command name, the outcome, and the duration -- never argument val
   A retry while the merge job still runs answers `MR_MERGE_RUNNING` (exit 4, not retryable,
   `details.state: "in_merge"`) instead of `MR_NOT_READY_TO_MERGE` (exit 1): no second merge is
   started and no local cleanup runs -- the merge can still fail. Poll `detail`, do not merge
-  again (since vNEXT).
-- **`merge_blockers` from the server are unioned with the live conflicts** (since vNEXT). When
+  again (since 1.4.2).
+- **`merge_blockers` from the server are unioned with the live conflicts** (since 1.4.2). When
   Connection serializes `mergeBlockers` (DMD-1988), `detail` keeps every name in that list, unknown
   kinds included, and adds `conflicts` when its live conflicts list is non-empty. Before, the
   server list was taken as is, so an MR whose list was empty but which had live conflicts
@@ -7840,6 +7872,13 @@ governed-workspace flow.
   query`). The MCP server's own workspace is created governed in a project with the
   `row-level-security` feature; it gets every policy unless bound (see `rls-workflow.md`, "The MCP server's
   workspace"). A Data App is bound by its configuration `runtime.workspace.rlsPolicies` / `clsPolicies`, not by `rls bind`.
+- **Deploying a Data App with policy lists has two requirements.** The project needs the `row-level-security`
+  feature: without it the deploy is refused with `Row-level security ("runtime.workspace.rlsPolicies") requires
+  the "row-level-security" project feature, which this project does not have.` (`Column-level security` /
+  `Row- and column-level security` for the other lists). One feature covers RLS and CLS. During the free public
+  beta (until 28 February 2027) a project admin turns it on in Project settings → Features. The app must also
+  log in every path with OAuth/OIDC: a `password` provider, a public path or no login rule is refused with
+  `... requires an OAuth/OIDC login ...`.
 - **Rules select readers by `subjects` or `groups`, never by email (since 1.2.0, schema 1.2.0).** A new
   `rls-policy` / `cls-policy` rule has exactly one of `subjects` (`<idp>|<sub>` entries, matched exactly)
   or `groups` (exact strings, any listed group matches); `["*"]` as the sole entry is every identified
@@ -7996,7 +8035,7 @@ production or in the Keboola UI.
 
 ## `--import-method` chooses how a Snowflake import writes the table
 
-*(since vNEXT)*
+*(since 1.4.2)*
 
 `storage upload-table` and `storage load-file` take `--import-method auto|single_statement|multi_statement`
 (serve: `import_method` on the upload form and the load-to-table body). `auto`, the default, sends

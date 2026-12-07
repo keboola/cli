@@ -1707,7 +1707,13 @@ authors policies. Query Service enforces them (its policy-engine sidecar) on a g
 workspace (`workspace create --governed`, then `workspace query` -- no
 `workspace load`: the engine reads the Storage table by its bucket name); it always enforces a governed workspace, whatever the project.
 In a project with the `row-level-security` feature the MCP server creates such a
-workspace for its `query_data` tool. An ordinary reader
+workspace for its `query_data` tool. The same feature is required to deploy a Data
+App whose config sets `runtime.workspace.rlsPolicies` / `clsPolicies` (refused
+otherwise: `... requires the "row-level-security" project feature, which this
+project does not have.`); during the public beta (until 28 February 2027) a
+project admin turns it on in Project settings -> Features. Such an app must also log in
+every path with OAuth/OIDC (a `password` provider, a public path or no login rule is
+refused). An ordinary reader
 who may not read a table (no policy on it, or no rule selects them) gets an empty result;
 an administrator behind a Storage token gets the refusal `Row-level security does not
 allow this query`. The identity that queries needs a matching rule.
@@ -2151,6 +2157,21 @@ remain branch-aware because modifying a dev branch is the expected intent.
     Also returns `backend_path` (the owning bucket's Storage backendPath, verbatim) and `sql_path`
     (the quoted, directly queryable table path; null when Storage reports no location) (since
     0.95.0, #761). A linked bucket's path is the SOURCE project's database + schema.
+
+  storage clustering-set
+    Change the clustering of a typed BigQuery table IN PLACE (no copy, no swap): --clustering-field
+    COL (repeatable, 1 to 4, order matters) replaces it, --clear removes it. Waits for the job,
+    then reads `table-detail`; the result has `status` updated | unchanged (unchanged = the table
+    already has that clustering, nothing written), `table_id`, `branch_id` (the branch used; the
+    default branch ID for production, also for --branch 0), `clustering_before`, `clustering`,
+    `job_id`, and `warnings` (in the data, not the envelope) only when present. The Storage job
+    result is not passed through. --dry-run returns `dry_run`, `table_id`, `branch_id`,
+    `clustering_before`, `clustering`, `would_change` (no `status`, no `job_id`).
+    Storage's 422 `storage.tables.clusteringUpdateNotAllowed` (not BigQuery, alias, external
+    bucket, unknown column, more than 4 fields) is INVALID_ARGUMENT, exit 2, with
+    `details.api_error_code`. BigQuery clusters data written after the change; existing rows keep
+    their order until rewritten. For an immediate full reclustering use the
+    `create-table --source-table-id` + `swap-tables` path.
 
   storage create-bucket
     Create a new storage bucket. Stage must be "in" or "out". Branch-aware.
