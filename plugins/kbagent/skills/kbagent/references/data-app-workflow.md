@@ -389,9 +389,13 @@ kbagent --json data-app git-credentials-create \
 
 # 3. Read the managed repo URL and push your code to its default branch (main).
 kbagent --json data-app git-repo --project prod --app-id 12345678   # -> https_url
-#    The token from step 2 is the password; any username works. Git asks for it.
+#    The username is the managed repository name (the last part of the URL, here
+#    app-7329024-6b16995fe2bb2). The token from step 2 is the password; Git asks for it.
 #    Never put the token in the URL: it lands in .git/config and shell history.
-git push "https://x-access-token@<managed-host>/keboola/app-12345678.git" HEAD:main
+#    If Git does not ask for the password, it uses an old saved one. Run the push again and type the new password.
+#    (Git saves credentials per host and username, so a shared username brings back
+#    old tokens of other managed repositories.)
+git push "https://app-7329024-6b16995fe2bb2@<managed-host>/keboola/app-7329024-6b16995fe2bb2.git" HEAD:main
 
 # 4. Deploy. The platform injects the clone credentials at deploy time, so no
 #    credential is wired into the config. Since 0.99.0 (CLI-15), this step also
@@ -441,12 +445,13 @@ repository, and an external app can move to a new managed one.
 kbagent --json data-app git-credentials-create \
   --project prod --app-id 12345678 --type http_token --permissions readOnly --yes
 kbagent --json data-app git-repo --project prod --app-id 12345678      # -> https_url
-#    Git asks for the password: paste the HTTP token (any username works with the
-#    managed Git server). Never put the token in the URL: it lands in .git/config
-#    and in shell history.
-git clone --mirror "https://x-access-token@<managed-host>/keboola/app-12345678.git" old.git
-cd old.git
-git push https://github.com/acme/dashboard.git --all
+#    The username is the managed repository name (the last part of the URL, here
+#    app-7329024-6b16995fe2bb2). Git asks for the password: paste the HTTP token.
+#    Never put the token in the URL: it lands in .git/config and in shell history.
+#    If Git does not ask for the password, it uses an old saved one. Run the push again and type the new password.
+git clone --mirror "https://app-7329024-6b16995fe2bb2@<managed-host>/keboola/app-7329024-6b16995fe2bb2.git" old.git && \
+cd old.git && \
+git push https://github.com/acme/dashboard.git --all && \
 git push https://github.com/acme/dashboard.git --tags
 #    Do not use `git push --mirror`: it deletes branches in the target and pushes
 #    hidden refs that GitHub refuses.
