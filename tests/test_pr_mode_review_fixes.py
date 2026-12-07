@@ -171,7 +171,7 @@ def test_repair_in_a_beta_tree_uses_the_trees_project(
             used.append(alias)
             return real(alias, *args, **kwargs)
 
-        service.init_sync = init_sync  # type: ignore[method-assign]
+        service.init_sync = init_sync  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
         return service
 
     with patch("keboola_agent_cli.cli.SyncService", side_effect=build):
