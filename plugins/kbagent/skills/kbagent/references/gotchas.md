@@ -7209,7 +7209,7 @@ It carries the command name, the outcome, and the duration -- never argument val
   A retry after the merge finished answers `status: "already_merged"`, exit 0 (since 0.100.0).
   `MR_NOT_READY_TO_MERGE` is **not** retryable (and the message asks for the approvals) when the
   merge request still needs approvals: the re-read MR is `in_review` or lists an `approvals`
-  blocker, or Connection says "has X of Y required approvals" (since vNEXT).
+  blocker, or Connection says "has X of Y required approvals" (since 1.4.3).
   A retry while the merge job still runs answers `MR_MERGE_RUNNING` (exit 4, not retryable,
   `details.state: "in_merge"`) instead of `MR_NOT_READY_TO_MERGE` (exit 1): no second merge is
   started and no local cleanup runs -- the merge can still fail. Poll `detail`, do not merge
@@ -7222,7 +7222,7 @@ It carries the command name, the outcome, and the duration -- never argument val
 - **Every result may carry `warnings[]`** (post-merge cleanup failure, a dropped
   `--change-description` on a delete resolution). A truncated conflict list inside
   `MR_MERGE_CONFLICT` carries `details.api_error_params_truncated: true` -- run `conflicts`.
-- **A failed merge call is read back** (since vNEXT). After a 5xx, a read/write timeout or a
+- **A failed merge call is read back** (since 1.4.3). After a 5xx, a read/write timeout or a
   connection lost after sending, `merge` reads the MR once and never repeats the PUT:
   `in_merge` is `MR_MERGE_RUNNING` (exit 4), `published` is `already_merged` (exit 0, cleanup
   runs), anything else keeps the error with `details.outcome_unknown` -- check `detail` before

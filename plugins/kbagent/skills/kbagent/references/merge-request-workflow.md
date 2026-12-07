@@ -116,7 +116,7 @@ kbagent mr resolve --project P --component-id C --config-id I --resolved-file re
 ## What the outputs mean
 
 - **Status** is the *derived* state the web UI shows: `in_development`, `in_review`,
-  `approved`, `in_merge`, `merged`, `closed`, `rejected`, or `unknown` *(since vNEXT)* for a
+  `approved`, `in_merge`, `merged`, `closed`, `rejected`, or `unknown` *(since 1.4.3)* for a
   state kbagent does not know (`state` keeps the raw value). `closed` / `rejected` depend on
   reviewer status a 0-approval project never populates -- the same blind spot the UI has
   (DMD-1988). **There is no `close` command**: `request-changes` by the creator is the UI's
