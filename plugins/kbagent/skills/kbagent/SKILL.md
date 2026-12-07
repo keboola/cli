@@ -20,7 +20,7 @@ description: >
   PAYG credits, flow notifications, alert recipients, config trash,
   restore config, zero-copy clone, workspace load type,
   multipart, import job, job-detail, upload-table no-wait,
-  set up keboola, connect project, logout.
+  set up keboola, connect project.
 ---
 
 # kbagent -- Keboola Agent CLI

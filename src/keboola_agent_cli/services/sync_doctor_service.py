@@ -310,7 +310,7 @@ class SyncDoctorService(BaseService):
         if not lookup.known:
             report.add("project_marker", WARN, f"Cannot read the project marker: {lookup.error}")
             return
-        if _has_legacy_marker(client):
+        if lookup.legacy_present:
             report.add(
                 "project_marker",
                 WARN,
@@ -531,19 +531,3 @@ def _environment_of(workflows: dict[str, str | None]) -> str | None:
             match = _ENVIRONMENT.search(workflows[template.name] or "")
             return match.group(1) if match else None
     return None
-
-
-def _has_legacy_marker(client: Any) -> bool:
-    """Whether the default branch still has the beta marker ``KBC.kbagent.codeFirst``.
-
-    A failed read counts as no: the new marker was just read, so the project
-    is reachable, and this is only a clean-up hint.
-    """
-    try:
-        entries = client.list_default_branch_metadata_once()
-    except Exception:
-        return False
-    return isinstance(entries, list) and any(
-        isinstance(entry, dict) and entry.get("key") == LEGACY_PR_MODE_MARKER_KEY
-        for entry in entries
-    )

@@ -180,6 +180,9 @@ class MarkerLookup:
     marker: ProjectMarker | None
     error: str | None = None
     metadata_id: str | None = None
+    # The listing also holds the 1.5.0 beta key ``KBC.kbagent.codeFirst``
+    # (``sync doctor`` warns; nothing else reads it).
+    legacy_present: bool = False
 
     @property
     def known(self) -> bool:
@@ -199,13 +202,21 @@ def lookup_marker(client: Any) -> MarkerLookup:
 
 def find_marker(entries: list[Any]) -> MarkerLookup:
     """The marker entry of a branch metadata listing (an empty value is no marker)."""
+    legacy = any(
+        isinstance(entry, dict) and entry.get("key") == LEGACY_PR_MODE_MARKER_KEY
+        for entry in entries
+    )
     for entry in entries:
         if isinstance(entry, dict) and entry.get("key") == PR_MODE_MARKER_KEY:
             value = entry.get("value")
             if value in (None, ""):
-                return MarkerLookup(marker=None)
-            return MarkerLookup(marker=ProjectMarker.parse(value), metadata_id=str(entry.get("id")))
-    return MarkerLookup(marker=None)
+                return MarkerLookup(marker=None, legacy_present=legacy)
+            return MarkerLookup(
+                marker=ProjectMarker.parse(value),
+                metadata_id=str(entry.get("id")),
+                legacy_present=legacy,
+            )
+    return MarkerLookup(marker=None, legacy_present=legacy)
 
 
 def _fetch(project: ProjectConfig, client_factory: Callable[[str, str], Any]) -> MarkerLookup:

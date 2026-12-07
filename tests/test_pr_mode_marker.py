@@ -803,7 +803,7 @@ class TestPrModeStatus:
         with _sync_service(client):
             result = _run(config_dir, "sync", "pr-mode-status", "--project", "demo")
         assert result.exit_code == 0, result.output
-        assert "is not PR mode" in result.stdout
+        assert "PR mode off" in result.stdout
 
     def test_read_failure_is_an_error(self, config_dir: Path, outside: Path) -> None:
         client = _sync_client([])

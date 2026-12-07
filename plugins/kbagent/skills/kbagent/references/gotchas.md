@@ -85,7 +85,7 @@ The stable release calls it **PR mode**. The old names are refused, never read a
 - **The log of direct writes is `.keboola/direct-writes.log`.** The beta file
   `.keboola/break-glass.log` is not read: `sync report` and the team view start from an empty log.
 - **Workflows written by a beta `sync ci-init`** still call `sync reconcile --from-pr`: run
-  `kbagent sync ci-init --force` again (`sync doctor` reports them as out of date).
+  `sync ci-init --force` again (`sync doctor` reports them as out of date).
 
 ## PR mode: merge the open Drift PRs before changing the same objects
 

@@ -430,7 +430,7 @@ class TestHelpers:
         assert "closed" in next_step({**base, "pull_request": {"state": "CLOSED"}})
         pending = {**base, "pull_request": {"state": "OPEN", "checks": "pending"}}
         assert "Wait for the pull request checks" in next_step(pending)
-        assert "governed" in next_step({**base, "files_changed": [], "pull_request": None})
+        assert "PR-mode commands" in next_step({**base, "files_changed": [], "pull_request": None})
 
     def test_record_and_read_checks(self, tmp_path: Path) -> None:
         repo = make_repo(tmp_path)
