@@ -1137,7 +1137,8 @@ kbagent merge-request resolve --component-id C --config-id I (--take ours|theirs
 #   Errors: a project without the feature answers FEATURE_NOT_ENABLED (exit 5) from every command whose
 #   target was resolved implicitly, reads included -- two wordings, missing feature vs SOX project. A
 #   scoped Storage token 403s (ACCESS_DENIED) on everything but `list`. `MR_MERGE_CONFLICT` /
-#   `MR_NOT_READY_TO_MERGE` (exit 1; the latter retryable) come from the merge 409. After
+#   `MR_NOT_READY_TO_MERGE` (exit 1; the latter retryable, but not when the MR still needs approvals: re-read
+#   state `in_review`, a server `approvals` blocker or the text "required approvals") come from the merge 409. After
 #   MR_NOT_READY_TO_MERGE, `merge` reads the MR: state `published` (an earlier call merged it) answers
 #   status "already_merged", exit 0; state `in_merge` (a merge job still runs) answers
 #   MR_MERGE_RUNNING (exit 4, conflict, retryable false, `details.state`; was MR_NOT_READY_TO_MERGE,

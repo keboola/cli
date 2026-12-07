@@ -786,7 +786,8 @@ class MergeRequestService(BaseService):
 
         - ``storage.mergeRequests.notReadyToMerge`` (project merge lock /
           wrong state / another MR processing) -> ``MR_NOT_READY_TO_MERGE``,
-          retryable -- all three causes are transient.
+          retryable, except an MR that still needs approvals
+          (``_awaiting_approvals``): no retry clears that.
         - ``storage.mergeRequests.validation`` is the conflict validation ->
           ``MR_MERGE_CONFLICT``, not retryable; the conflicting
           configurations arrive in the 409's own ``params.errors`` and are
@@ -1026,13 +1027,39 @@ class MergeRequestService(BaseService):
         if conflicts:
             exc = self._with_conflicts(exc, conflicts)
         not_ready = conflicts == [] or exc.details.get("api_error_code") == self._NOT_READY_CODE
-        underway = self._merge_underway_or_done(client, merge_request_id) if not_ready else None
-        if underway is None:
-            self._remap_merge_conflict(exc, not_ready=not_ready)
-            raise exc
-        if underway.get("state") == "in_merge":
-            raise self._merge_running_error(merge_request_id, underway, exc) from exc
-        return underway
+        current = self._read_after_merge_call(client, merge_request_id) if not_ready else None
+        state = (current or {}).get("state")
+        if current is not None and state == "in_merge":
+            raise self._merge_running_error(merge_request_id, current, exc) from exc
+        if current is not None and state == "published":
+            return current
+        self._remap_merge_conflict(
+            exc,
+            not_ready=not_ready,
+            awaiting_approvals=not_ready and self._awaiting_approvals(exc, current),
+        )
+        raise exc
+
+    @staticmethod
+    def _awaiting_approvals(exc: KeboolaApiError, mr: dict[str, Any] | None) -> bool:
+        """Is this not-ready 409 the missing approvals, which no retry clears?
+
+        The re-read MR decides first: ``in_review`` is the state of an MR
+        without enough approvals (also right after the project raised the
+        required count, which Connection answers with "branch is in
+        \"in_review\" state"), and a server ``mergeBlockers`` with
+        ``approvals`` says it outright. Connection's own message covers an
+        ``approved`` MR whose count changed without a recompute ("the merge
+        request has X of Y required approvals"). A merge lock or another
+        merge in progress is none of these and stays retryable.
+        """
+        if mr is not None:
+            blockers = mr.get("mergeBlockers")
+            if mr.get("state") == "in_review" or (
+                isinstance(blockers, list) and "approvals" in blockers
+            ):
+                return True
+        return "required approvals" in exc.message
 
     def _conflicts_behind_codeless_409(
         self, client: Any, merge_request_id: int, exc: KeboolaApiError
@@ -1079,20 +1106,6 @@ class MergeRequestService(BaseService):
             return None
         return current if isinstance(current, dict) else None
 
-    def _merge_underway_or_done(self, client: Any, merge_request_id: int) -> dict[str, Any] | None:
-        """Return the MR when a not-ready 409 hides a merge that is running or done.
-
-        A merge whose response was lost has already started, so a repeat gets
-        ``notReadyToMerge``. Read the MR once: state ``published`` means the
-        merge finished, ``in_merge`` means a merge job is still running. Any
-        other state, or a failed read, returns ``None`` and the 409 is reported
-        as before.
-        """
-        current = self._read_after_merge_call(client, merge_request_id)
-        if current is not None and current.get("state") in ("published", "in_merge"):
-            return current
-        return None
-
     @staticmethod
     def _merge_running_error(
         merge_request_id: int,
@@ -1132,7 +1145,9 @@ class MergeRequestService(BaseService):
             },
         )
 
-    def _remap_merge_conflict(self, exc: KeboolaApiError, *, not_ready: bool) -> None:
+    def _remap_merge_conflict(
+        self, exc: KeboolaApiError, *, not_ready: bool, awaiting_approvals: bool = False
+    ) -> None:
         """Raise the RFC's dedicated error for a known merge 409; return for others.
 
         Only this call site knows the 409 came from the merge endpoint --
@@ -1146,6 +1161,18 @@ class MergeRequestService(BaseService):
         if exc.status_code != 409:
             return
         code = exc.details.get("api_error_code")
+        if awaiting_approvals:
+            raise KeboolaApiError(
+                message=(
+                    f"{exc.message} The merge request is not approved yet: get the "
+                    "required approvals, then merge again (`kbagent merge-request "
+                    "detail` shows its approvals)."
+                ),
+                status_code=409,
+                error_code=ErrorCode.MR_NOT_READY_TO_MERGE,
+                retryable=False,
+                details=exc.details,
+            ) from exc
         if not_ready:
             raise KeboolaApiError(
                 message=(

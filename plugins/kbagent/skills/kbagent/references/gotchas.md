@@ -7207,6 +7207,9 @@ It carries the command name, the outcome, and the duration -- never argument val
   `MR_NOT_READY_TO_MERGE` rather than start a second merge, so the retry is harmless. Wait
   and re-check with `merge-request detail` (state `in_merge` -> `merged`) before retrying.
   A retry after the merge finished answers `status: "already_merged"`, exit 0 (since 0.100.0).
+  `MR_NOT_READY_TO_MERGE` is **not** retryable (and the message asks for the approvals) when the
+  merge request still needs approvals: the re-read MR is `in_review` or lists an `approvals`
+  blocker, or Connection says "has X of Y required approvals" (since vNEXT).
   A retry while the merge job still runs answers `MR_MERGE_RUNNING` (exit 4, not retryable,
   `details.state: "in_merge"`) instead of `MR_NOT_READY_TO_MERGE` (exit 1): no second merge is
   started and no local cleanup runs -- the merge can still fail. Poll `detail`, do not merge
