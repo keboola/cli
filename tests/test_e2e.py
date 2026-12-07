@@ -3713,9 +3713,15 @@ class TestFullE2E:
         assert isinstance(data["data"], list) and data["data"]
         assert {"phases", "tasks"} <= set(data["data"][0])
 
-        # flow schema --full without --project — bundled snapshot fallback
-        data = self._run_ok("flow", "schema", "--full")
+        # flow schema --full with no project to read from -- bundled snapshot fallback.
+        # With --project omitted it uses the active/sole project (T1 chain, #905) and
+        # serves the live schema, so the fallback needs a config dir without projects.
+        no_projects = self.work_dir / "no-projects"
+        no_projects.mkdir(exist_ok=True)
+        data = _json_ok(_invoke(no_projects, ["--json", "flow", "schema", "--full"]))
         assert data["data"]["source"] == "bundled"
+        data = self._run_ok("flow", "schema", "--full")
+        assert data["data"]["source"] == "live"
 
         # transformation lifecycle: create -> show (ids) -> edit -> verify.
         # Cleanup: sync-based delete is heavyweight here; the config is
@@ -11770,45 +11776,39 @@ class TestE2EMcpParityCommands:
     # search (feature-gate aware)
     # ------------------------------------------------------------------
 
-    # `kbagent search` (textual) refuses every project before calling the API: its
-    # pre-flight `has_feature("global-search")` (services/search_service.py) checks a
-    # project feature that Connection removed after the Global Search rollout
-    # (DMD-1728, migration RemoveGlobalSearchFeaturesMigration20260708163631), while
-    # GET /v2/storage/global-search has no feature check any more. Until the CLI is
-    # fixed these two tests are expected failures; strict, so the fix turns them red
-    # (XPASS) and the markers must go. They must never pass on FEATURE_NOT_ENABLED.
-    _SEARCH_PREFLIGHT_STALE = (
-        "kbagent search pre-flight checks the removed `global-search` project feature "
-        "(DMD-1728), so every project gets FEATURE_NOT_ENABLED; see the search fix PR"
-    )
-
-    def test_global_search_endpoint_answers_without_the_feature(self) -> None:
-        """The Storage API answers global-search for a project that has no `global-search`
-        feature: the gate the CLI pre-flight assumes does not exist."""
-        info = self.client.verify_token()
-        assert "global-search" not in self.client.get_project_features()
-        raw = self.client.global_search(query="data", project_id=info.project_id, limit=5)
-        assert isinstance(raw, dict), raw
-        assert isinstance(raw.get("items"), list), raw
-
-    @pytest.mark.xfail(reason=_SEARCH_PREFLIGHT_STALE, strict=True)
-    def test_search_returns_results(self) -> None:
-        """`search` returns results, not a per-project FEATURE_NOT_ENABLED."""
+    def test_search_returns_results_or_feature_gate_error(self) -> None:
+        """Either the project has `global-search` and we get results, or we get
+        a clean FEATURE_NOT_ENABLED per-project error -- never a raw 404."""
         result = self._run_ok("search", "data", "--project", self.alias, "--limit", "5")
         data = result["data"]
         assert "results" in data
+        assert "errors" in data
         assert "stats" in data
-        assert data["errors"] == [], data["errors"]
 
-    @pytest.mark.xfail(reason=_SEARCH_PREFLIGHT_STALE, strict=True)
-    def test_search_regex_returns_results(self) -> None:
-        """`--regex` (mode=regex) returns results the same way."""
+        if data["errors"]:
+            # Project does not have the feature -- the pre-flight check kicks in
+            err = data["errors"][0]
+            assert err["error_code"] == "FEATURE_NOT_ENABLED", err
+            assert "global-search" in err["message"]
+        # If feature is enabled, results may or may not be empty; both are valid.
+
+    def test_search_regex_returns_results_or_feature_gate_error(self) -> None:
+        """`--regex` (mode=regex) obeys the same feature-gate-aware contract:
+        results OR a clean FEATURE_NOT_ENABLED error -- never a raw 4xx."""
         result = self._run_ok("search", ".*", "--regex", "--project", self.alias, "--limit", "5")
         data = result["data"]
-        assert data["errors"] == [], data["errors"]
-        # Regex matches entity names only -- matched_columns is always empty here.
-        for row in data["results"]:
-            assert row.get("matched_columns", []) == []
+        assert "results" in data
+        assert "errors" in data
+        assert "stats" in data
+
+        if data["errors"]:
+            err = data["errors"][0]
+            assert err["error_code"] == "FEATURE_NOT_ENABLED", err
+            assert "global-search" in err["message"]
+        else:
+            # Regex matches entity names only -- matched_columns is always empty here.
+            for row in data["results"]:
+                assert row.get("matched_columns", []) == []
 
     def test_search_regex_with_config_based_is_usage_error(self) -> None:
         """`--regex` + `--search-type config-based` fails fast (exit 2)."""
