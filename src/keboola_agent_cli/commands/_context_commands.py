@@ -931,6 +931,9 @@ gated as admin -- see CONTRIBUTING.md.
       [--target-project PROJECT ...] [--yes]
     Guided RLS setup: pick tables, build a condition, preview, then write.
 
+  kbagent rls subject [--project PROJECT]
+    Show your own RLS subject, for the 'subjects' list of a policy rule.
+
   kbagent rls unbind [--project PROJECT] --workspace-id N [--stack-id ID]
       [--dry-run] [--yes]
     Delete the policy binding of a workspace: it then gets every policy of the
