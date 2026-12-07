@@ -19,7 +19,7 @@ from pathlib import Path
 
 from ..constants import KEBOOLA_DIR_NAME, MANIFEST_FILENAME
 from ..models import ProjectConfig
-from .manifest import Manifest, load_manifest
+from .manifest import LegacyPrModeManifestError, Manifest, load_manifest
 
 DIRECT_WRITES_LOG = "direct-writes.log"
 # The `warnings[]` code of a `--direct` write in a PR-mode tree.
@@ -129,18 +129,25 @@ def find_sync_root(start: Path) -> Path | None:
     return None
 
 
-def find_pr_mode_tree(start: Path) -> PrModeTree | None:
+def find_pr_mode_tree(start: Path, *, legacy_ok: bool = False) -> PrModeTree | None:
     """The PR-mode tree at or above *start*, or ``None``.
 
     ``None`` also when the nearest manifest is not in PR mode or cannot be
     read: an unreadable manifest is reported by the sync commands, and a
-    write command outside PR mode must behave exactly as before.
+    write command outside PR mode must behave exactly as before. A manifest
+    with the 1.5.0 beta key ``gitops`` raises ``LegacyPrModeManifestError``,
+    unless ``legacy_ok`` (``sync init``, the repair): then it is the beta's
+    PR-mode tree, so its project is the command's default as usual.
     """
     root = find_sync_root(start)
     if root is None:
         return None
     try:
         manifest = load_manifest(root)
+    except LegacyPrModeManifestError:
+        if not legacy_ok:
+            raise
+        return PrModeTree(root=root, manifest=load_manifest(root, drop_legacy_pr_mode=True))
     except (OSError, ValueError):
         return None
     return PrModeTree(root=root, manifest=manifest) if manifest.pr_mode else None

@@ -9,7 +9,7 @@ description: >
   flows/schedules, invitations,
   feature flags, OTLP data streams, scoped Storage tokens, semantic
   layer, RLS/CLS, Developer Portal,
-  first-time setup, logout.
+  first-time setup.
   Triggers: kbagent, Keboola, keboola
   config, keboola job, keboola lineage, keboola sync, gitops, pr mode, dev branch,
   merge request,
@@ -20,7 +20,7 @@ description: >
   PAYG credits, flow notifications, alert recipients, config trash,
   restore config, zero-copy clone, workspace load type,
   multipart, import job, job-detail, upload-table no-wait,
-  set up keboola, connect project.
+  set up keboola, connect project, logout.
 ---
 
 # kbagent -- Keboola Agent CLI

@@ -35,6 +35,7 @@ from ..sync.pr_mode import (
     PrModeTree,
     cached_pr_mode_tree,
     current_dir,
+    find_pr_mode_tree,
     set_tree_alias,
     tree_matches_project,
 )
@@ -101,7 +102,9 @@ def _default_alias(tree: PrModeTree, config: AppConfig, ctx: Any) -> str | None:
     )
 
 
-def apply_tree_project(ctx: Any, command: Any, formatter: Any, config_store: Any) -> None:
+def apply_tree_project(
+    ctx: Any, command: Any, formatter: Any, config_store: Any, *, legacy_ok: bool = False
+) -> None:
     """Check ``--project`` against the PR-mode tree and set the tree's default project.
 
     A read that names another project gets a ``PROJECT_OUTSIDE_TREE``
@@ -118,7 +121,12 @@ def apply_tree_project(ctx: Any, command: Any, formatter: Any, config_store: Any
     if param is None or not _uses_project(command.operation, ctx.params):
         return
     start = _start(ctx)
-    tree = cached_pr_mode_tree(start) if start is not None else None
+    if start is None:
+        tree = None
+    elif legacy_ok:  # `sync init`: a 1.5.0 beta tree keeps its project (#1065)
+        tree = find_pr_mode_tree(start, legacy_ok=True)
+    else:
+        tree = cached_pr_mode_tree(start)
     if tree is None:
         return
     try:

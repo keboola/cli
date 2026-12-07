@@ -5316,7 +5316,7 @@ class TestE2ESyncWorkflow:
             "--directory",
             str(self.project_dir),
             "--kbagent-version",
-            "1.4.0",
+            "1.5.0",
             "--dry-run",
         )["data"]
         assert {f["status"] for f in data["files"]} == {"would_create"}
@@ -5324,7 +5324,7 @@ class TestE2ESyncWorkflow:
         assert not (self.project_dir / ".github").exists()
 
         _step(3, "sync ci-init writes both workflows")
-        args = ("--directory", str(self.project_dir), "--kbagent-version", "1.4.0")
+        args = ("--directory", str(self.project_dir), "--kbagent-version", "1.5.0")
         data = self._run_ok("sync", "ci-init", *args)["data"]
         assert data["directory"] == "."
         for entry in data["files"]:
@@ -5335,7 +5335,7 @@ class TestE2ESyncWorkflow:
         data = self._run_ok("sync", "ci-init", *args)["data"]
         assert {f["status"] for f in data["files"]} == {"unchanged"}
         result = self._run(
-            "sync", "ci-init", "--directory", str(self.project_dir), "--kbagent-version", "1.4.1"
+            "sync", "ci-init", "--directory", str(self.project_dir), "--kbagent-version", "1.5.1"
         )
         assert result.exit_code == 1
         assert json.loads(result.output)["error"]["code"] == "ALREADY_EXISTS"

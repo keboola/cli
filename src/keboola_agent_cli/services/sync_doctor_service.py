@@ -66,7 +66,12 @@ from ._doctor_github import (
 )
 from .base import BaseService, ClientFactory
 from .pr_mode_marker import lookup_marker, marker_for_tree
-from .sync_ci_service import DEFAULT_ENVIRONMENT, _lf, _relative_directory
+from .sync_ci_service import (
+    DEFAULT_ENVIRONMENT,
+    _lf,
+    _relative_directory,
+    supports_pr_mode_templates,
+)
 
 # The first kbagent release with the PR-mode commands the workflows run
 # (sync validate / plan / drift / reconcile, push --activate-schedules).
@@ -404,7 +409,13 @@ class SyncDoctorService(BaseService):
             }
             if _lf(text.encode("utf-8")).decode("utf-8") not in rendered:
                 stale.append(template.path)
-        pin = f" --kbagent-version {version}" if pinned else ""
+        # A pin older than the renamed commands (a 1.5.0 beta) is never repeated:
+        # the repair pins the running version instead (#1065).
+        pin = (
+            f" --kbagent-version {version}"
+            if pinned and supports_pr_mode_templates(version)
+            else ""
+        )
         if missing:
             report.add(
                 "workflows",
@@ -465,9 +476,14 @@ def _check_last_apply(
 
 
 def _supported(pin: str) -> bool:
-    """A pin at or above PR_MODE_MIN_VERSION; a pre-release of it counts."""
+    """A pin at or above PR_MODE_MIN_VERSION; a pre-release of it counts, but not a
+    beta before the PR-mode rename (1.5.0b1 / 1.5.0b2, #1065)."""
     version = _version(pin)
-    return version is not None and Version(version.base_version) >= Version(PR_MODE_MIN_VERSION)
+    return (
+        version is not None
+        and Version(version.base_version) >= Version(PR_MODE_MIN_VERSION)
+        and supports_pr_mode_templates(pin)
+    )
 
 
 def _check_pinned(report: DoctorReport, pinned: list[str], directory: str) -> None:

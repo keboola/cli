@@ -670,6 +670,27 @@ def apply_firewall_flags(
     )
 
 
+# Operation names of the 1.5.0 betas, before PR mode was renamed (#1065). A
+# persisted policy may still carry them: they keep matching the renamed
+# operation (a deny must not silently stop applying), and `permissions show`
+# and `kbagent doctor` name the new spelling.
+LEGACY_PATTERN_ALIASES: dict[str, str] = {
+    "sync.init --gitops": "sync.init --pr-mode",
+    "sync.init --no-gitops": "sync.init --no-pr-mode",
+}
+
+
+def find_legacy_patterns(policy: PermissionPolicy | None) -> dict[str, str]:
+    """``{old: new}`` for each 1.5.0 beta operation name in a persisted policy."""
+    if policy is None:
+        return {}
+    return {
+        p: LEGACY_PATTERN_ALIASES[p]
+        for p in [*policy.allow, *policy.deny]
+        if p in LEGACY_PATTERN_ALIASES
+    }
+
+
 def pattern_matches_known_operation(pattern: str) -> bool:
     """True if the pattern is a cli:* category or matches >=1 known operation.
 
@@ -683,6 +704,7 @@ def pattern_matches_known_operation(pattern: str) -> bool:
     and to flag ones already on disk (``find_inert_patterns``) -- kept as a
     single source of truth so the two checks cannot drift apart.
     """
+    pattern = LEGACY_PATTERN_ALIASES.get(pattern, pattern)
     if pattern in CLI_CATEGORY_PATTERNS:
         return True
     return bool(fnmatch.filter([*OPERATION_REGISTRY, *FLAG_ESCALATIONS], pattern))
@@ -729,6 +751,7 @@ def _matches_pattern(operation: str, pattern: str) -> bool:
     starts with `tool:`, so they fall through to the plain fnmatch below,
     match nothing, and stay inert instead of raising.
     """
+    pattern = LEGACY_PATTERN_ALIASES.get(pattern, pattern)
     # Category patterns: cli:read, cli:write, cli:destructive, cli:admin
     if pattern in CLI_CATEGORY_PATTERNS:
         target_category = pattern.split(":")[1]

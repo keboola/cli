@@ -201,7 +201,13 @@ class LeafCommand(TyperCommand):
             config_store = root_obj.get("config_store")
             if pr_mode:  # inside a PR-mode tree its project is the default (#1065)
                 with self._legacy_manifest_refused(formatter):
-                    apply_tree_project(ctx, self, formatter, config_store)
+                    apply_tree_project(
+                        ctx,
+                        self,
+                        formatter,
+                        config_store,
+                        legacy_ok=self.operation == "sync.init",
+                    )
             use_active_project(ctx, self)
             if pr_mode:  # a write that bypasses the change is visible
                 with self._legacy_manifest_refused(formatter):

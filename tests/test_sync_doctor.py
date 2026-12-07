@@ -575,10 +575,33 @@ class TestWorkflows:
     def test_old_pinned_version_warns_while_unconfirmed(
         self, repo: Path, store: ConfigStore
     ) -> None:
-        _workflows(repo, version="1.4.0")
+        _workflows(repo)
+        for template in WORKFLOWS:
+            path = repo / template.path
+            path.write_text(
+                path.read_text().replace('KBAGENT_VERSION: "1.5.0"', 'KBAGENT_VERSION: "1.4.0"')
+            )
         check = _checks(_service(store, FakeGh()).run(repo))["kbagent_version"]
         assert check["status"] == "warn"
         assert "1.5.0" in check["message"]
+
+    def test_beta_pin_before_the_rename_is_never_suggested_again(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
+        """Review finding (#1093): a 1.5.0b2 workflow is repaired with the running version."""
+        _workflows(repo)
+        for template in WORKFLOWS:
+            path = repo / template.path
+            path.write_text(
+                path.read_text()
+                .replace('KBAGENT_VERSION: "1.5.0"', 'KBAGENT_VERSION: "1.5.0b2"')
+                .replace("sync reconcile --pr ", "sync reconcile --from-pr ")
+            )
+        checks = _checks(_service(store, FakeGh()).run(repo))
+        assert checks["workflows"]["status"] == "warn"
+        assert "1.5.0b2" not in checks["workflows"]["fix"]
+        assert checks["kbagent_version"]["status"] == "warn"
+        assert "1.5.0b2" in checks["kbagent_version"]["message"]
 
     def test_pre_release_of_the_minimum_is_supported(self, repo: Path, store: ConfigStore) -> None:
         _workflows(repo, version="1.5.0rc1")

@@ -40,7 +40,7 @@ from ..errors import ConfigError, KeboolaApiError
 from ..sync import apply_receipt as receipts
 from ..sync.coverage import COVERAGE_LINE
 from ..sync.git_utils import get_git_root
-from ..sync.manifest import Manifest, load_manifest
+from ..sync.manifest import LegacyPrModeManifestError, Manifest, load_manifest
 from ..sync.owners import load_owners
 from . import _team_view_github as github
 from . import _team_view_model as model
@@ -59,27 +59,48 @@ MANIFEST = Path(KEBOOLA_DIR_NAME) / "manifest.json"
 _STALE_DAYS = 90
 _CRON = re.compile(r"cron:\s*['\"]?(\S+)\s+(\S+)")
 _READ_ERRORS = (KeboolaApiError, ConfigError, OSError, ValueError)
+# A tree below the serve directory with a 1.5.0 beta manifest (key `gitops`).
+LEGACY_TREE_CODE = "LEGACY_PR_MODE_MANIFEST"
 
 
 def _reason(exc: Exception) -> str:
     return getattr(exc, "message", None) or str(exc) or type(exc).__name__
 
 
-def _is_pr_mode(root: Path) -> bool:
+def _is_pr_mode(root: Path, legacy: list[Path] | None = None) -> bool:
+    """Whether *root* is a PR-mode tree; a 1.5.0 beta manifest goes to *legacy* instead."""
     try:
         return bool(load_manifest(root).pr_mode)
+    except LegacyPrModeManifestError:
+        if legacy is not None:
+            legacy.append(root)
+        return False
     except (OSError, ValueError):
         return False
 
 
-def find_trees(start: Path) -> list[Path]:
-    """PR-mode sync trees at ``start`` or one directory below it, sorted by path."""
+def find_trees(start: Path, legacy: list[Path] | None = None) -> list[Path]:
+    """PR-mode sync trees at ``start`` or one directory below it, sorted by path.
+
+    A tree whose manifest still has the 1.5.0 beta key ``gitops`` is skipped
+    like an unreadable one and appended to *legacy*, so the caller can name it.
+    """
     candidates = [start]
     with contextlib.suppress(OSError):
         candidates += sorted(
             p for p in start.iterdir() if p.is_dir() and not p.name.startswith(".")
         )
-    return [p for p in candidates if (p / MANIFEST).is_file() and _is_pr_mode(p)]
+    return [p for p in candidates if (p / MANIFEST).is_file() and _is_pr_mode(p, legacy)]
+
+
+def _legacy_repair(roots: list[Path]) -> str:
+    """The message that names beta trees and the command that turns PR mode on again."""
+    dirs = ", ".join(str(r) for r in roots)
+    return (
+        f"Skipped {dirs}: the manifest has the 1.5.0 beta key 'gitops'. Run 'kbagent sync "
+        "init --project ALIAS --directory DIR --adopt-existing --pr-mode' there to turn PR "
+        "mode on again."
+    )
 
 
 @dataclass(frozen=True)
@@ -121,13 +142,17 @@ class TeamViewService(BaseService):
     def overview(self, days: int, refresh: bool = False) -> dict[str, Any]:
         """The team view for the last ``days`` days (cached; ``refresh`` reads again)."""
         start = self._start_dir()
-        trees = find_trees(start)
+        legacy: list[Path] = []
+        trees = find_trees(start, legacy)
         if not trees:
+            reason = (
+                f"No PR-mode tree (.keboola/manifest.json with prMode: true) "
+                f"in {start} or a directory below it. Start 'kbagent serve' in the repository "
+                "of the tree."
+            )
             return {
                 "available": False,
-                "reason": f"No PR-mode tree (.keboola/manifest.json with prMode: true) "
-                f"in {start} or a directory below it. Start 'kbagent serve' in the repository "
-                "of the tree.",
+                "reason": f"{reason} {_legacy_repair(legacy)}" if legacy else reason,
                 "directory": str(start),
             }
         key = (str(trees[0]), days)
@@ -136,6 +161,11 @@ class TeamViewService(BaseService):
             if hit and not refresh and time.monotonic() - hit[0] < PR_MODE_TEAM_VIEW_CACHE_SECONDS:
                 return {**hit[1], "cached": True}
         data = self._build(trees, days)
+        if legacy:
+            data["warnings"] = [
+                *data.get("warnings", []),
+                {"code": LEGACY_TREE_CODE, "message": _legacy_repair(legacy)},
+            ]
         with self._lock:
             self._cache[key] = (time.monotonic(), data)
         return {**data, "cached": False}

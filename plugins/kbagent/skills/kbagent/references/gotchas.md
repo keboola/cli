@@ -88,7 +88,16 @@ The stable release calls it **PR mode**. The old names are refused, never read a
 - **The log of direct writes is `.keboola/direct-writes.log`.** The beta file
   `.keboola/break-glass.log` is not read: `sync report` and the team view start from an empty log.
 - **Workflows written by a beta `sync ci-init`** still call `sync reconcile --from-pr`: run
-  `sync ci-init --force` again (`sync doctor` reports them as out of date).
+  `sync ci-init --force` again (`sync doctor` reports them as out of date). Do not keep the beta
+  pin: `sync ci-init --kbagent-version` below 1.5.0b3 is `INVALID_ARGUMENT` (exit 2), and the
+  doctor's repair command pins the running version instead.
+- **A permission policy saved with `sync.init --gitops` / `--no-gitops`** keeps applying to
+  `sync.init --pr-mode` / `--no-pr-mode`; `permissions show` (`legacy_patterns`) and `kbagent
+  doctor` name the new spelling. Set the policy again with the new names.
+- **`sync init --adopt-existing --pr-mode` in a beta tree** uses the tree's project (matched by
+  the manifest's project ID and stack), like every command inside a PR-mode tree.
+- **The web UI team view** skips a tree with a beta manifest and names it in a
+  `LEGACY_PR_MODE_MANIFEST` warning (or in the reason, when no other tree is found).
 
 ## PR mode: merge the open Drift PRs before changing the same objects
 
