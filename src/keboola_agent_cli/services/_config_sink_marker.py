@@ -7,7 +7,7 @@ started elsewhere, or any ``kbagent serve`` route. The project marker
 
 - no marker, or a dry run: the API, as before;
 - the marker could not be read: the API, with ``marker_unknown`` (fail open);
-- a dev-branch target: the API, with ``not_governed`` (CLI only);
+- a dev-branch target: the API, with ``not_via_pr`` (CLI only);
 - ``--direct --reason`` (CLI only): the API, as a direct write that has no
   log file here (the version comes back as a Drift PR);
 - otherwise ``PR_MODE_PROJECT`` (exit 1, HTTP 409 over REST), naming the
@@ -96,7 +96,7 @@ def outside_tree_choice(
             return SinkChoice(sink=client)
         return SinkChoice(
             sink=client,
-            not_governed={"directory": None, "branch_id": branch_id, "repo": marker.where()},
+            not_via_pr={"directory": None, "branch_id": branch_id, "repo": marker.where()},
         )
     if cli and direct_reason is not None:
         return SinkChoice(

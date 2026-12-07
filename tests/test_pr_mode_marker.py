@@ -164,7 +164,7 @@ class TestMarkerValue:
         with patch("keboola_agent_cli.cli.ConfigService", return_value=service):
             result = _run(config_dir, "--json", *SET_METADATA)
         assert "@everyone" not in result.stdout and "script" not in result.stdout
-        assert "NOT_GOVERNED" in result.stdout
+        assert "NOT_VIA_PR" in result.stdout
 
     def test_lookup_finds_the_key_and_its_id(self) -> None:
         client = MagicMock()
@@ -466,13 +466,13 @@ class TestChooseSinkOutsideTree:
         choice = self._choose(self._service(config_dir, client), client)
         assert choice.sink is client and choice.annotate({}) == {}
 
-    def test_dev_branch_write_is_not_refused_but_not_governed(
+    def test_dev_branch_write_is_not_refused_but_not_via_pr(
         self, config_dir: Path, outside: Path, marked: FakeFetch
     ) -> None:
         client = MagicMock()
         client.list_dev_branches.return_value = [{"id": 1, "isDefault": True}, {"id": 7}]
         choice = self._choose(self._service(config_dir, client), client, branch_id=7)
-        assert choice.annotate({})["not_governed"]["branch_id"] == 7
+        assert choice.annotate({})["not_via_pr"]["branch_id"] == 7
 
     def test_default_branch_id_counts_as_production(
         self, config_dir: Path, outside: Path, marked: FakeFetch
@@ -589,9 +589,9 @@ class TestCli:
         for result in results:
             assert result.exit_code == 0, result.output
             warnings = json.loads(result.stdout).get("warnings") or []
-            governed = [w for w in warnings if w["code"] == "NOT_GOVERNED"]
-            assert len(governed) == 1
-            assert governed[0]["repo"] == MARKER.repo
+            not_via_pr = [w for w in warnings if w["code"] == "NOT_VIA_PR"]
+            assert len(not_via_pr) == 1
+            assert not_via_pr[0]["repo"] == MARKER.repo
         assert marked.calls == 1
 
     def test_write_without_project_uses_the_active_project(
@@ -603,8 +603,8 @@ class TestCli:
         with patch("keboola_agent_cli.cli.ConfigService", return_value=service):
             result = _run(config_dir, "--json", *args)
         warnings = json.loads(result.stdout).get("warnings") or []
-        governed = [w for w in warnings if w["code"] == "NOT_GOVERNED"]
-        assert [w["project"] for w in governed] == ["demo"]
+        not_via_pr = [w for w in warnings if w["code"] == "NOT_VIA_PR"]
+        assert [w["project"] for w in not_via_pr] == ["demo"]
 
     def test_clone_into_a_marked_target_project_warns_for_it(
         self, config_dir: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
@@ -625,9 +625,7 @@ class TestCli:
                 "--target-project", "other",
             )  # fmt: skip
         warnings = [
-            w
-            for w in json.loads(result.stdout).get("warnings") or []
-            if w["code"] == "NOT_GOVERNED"
+            w for w in json.loads(result.stdout).get("warnings") or [] if w["code"] == "NOT_VIA_PR"
         ]
         assert [w["project"] for w in warnings] == ["other"]
 
@@ -639,7 +637,7 @@ class TestCli:
         with patch("keboola_agent_cli.cli.ConfigService", return_value=service):
             result = _run(config_dir, "--json", *SET_METADATA)
         assert result.exit_code == 0, result.output
-        assert "NOT_GOVERNED" not in result.stdout
+        assert "NOT_VIA_PR" not in result.stdout
         service.set_config_metadata.assert_called_once()
 
     def test_reads_never_read_the_marker(
@@ -903,7 +901,7 @@ class TestServe:
         )  # fmt: skip
         assert res.status_code == 200, res.text
         warnings = json.loads(res.headers.get(WARNINGS_HEADER, "[]"))
-        assert [w["code"] for w in warnings].count("NOT_GOVERNED") == 1
+        assert [w["code"] for w in warnings].count("NOT_VIA_PR") == 1
 
     def test_unknown_marker_on_a_pr_mode_route_says_so(
         self, config_dir: Path, outside: Path, unknown: FakeFetch
@@ -925,7 +923,7 @@ class TestServe:
             json={"project": "demo", "config_data": {}},
         )  # fmt: skip
         warnings = json.loads(res.headers.get(WARNINGS_HEADER, "[]"))
-        assert [w["project"] for w in warnings if w["code"] == "NOT_GOVERNED"] == ["demo"]
+        assert [w["project"] for w in warnings if w["code"] == "NOT_VIA_PR"] == ["demo"]
 
     def test_clone_target_project_in_the_body_is_checked(
         self, config_dir: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
@@ -948,21 +946,21 @@ class TestServe:
         )  # fmt: skip
         assert res.status_code == 200, res.text
         warnings = json.loads(res.headers.get(WARNINGS_HEADER, "[]"))
-        assert [w["project"] for w in warnings if w["code"] == "NOT_GOVERNED"] == ["other"]
+        assert [w["project"] for w in warnings if w["code"] == "NOT_VIA_PR"] == ["other"]
         # A dry run in the body writes nothing: no warning.
         res = _send(
             application, "POST", "/configs/demo/keboola.flow/555/clone",
             json={"name": "Copy", "target_project": "other", "dry_run": True},
         )  # fmt: skip
         assert res.status_code == 200, res.text
-        assert "NOT_GOVERNED" not in res.headers.get(WARNINGS_HEADER, "")
+        assert "NOT_VIA_PR" not in res.headers.get(WARNINGS_HEADER, "")
 
     def test_route_without_a_project_uses_the_active_project(
         self, config_dir: Path, outside: Path, marked: FakeFetch
     ) -> None:
         res = _send(_serve(config_dir, MagicMock()), "POST", "/workspaces/gc")
         warnings = json.loads(res.headers.get(WARNINGS_HEADER, "[]"))
-        assert [w["project"] for w in warnings if w["code"] == "NOT_GOVERNED"] == ["demo"]
+        assert [w["project"] for w in warnings if w["code"] == "NOT_VIA_PR"] == ["demo"]
 
     def test_read_route_never_reads_the_marker(
         self, config_dir: Path, outside: Path, marked: FakeFetch

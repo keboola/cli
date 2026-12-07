@@ -77,6 +77,9 @@ The stable release calls it **PR mode**. The old names are refused, never read a
   `project_marker` check while the old key is there.
 - **Renamed outputs:** error code `PR_MODE_PROJECT` (was `CODE_FIRST_PROJECT`), warnings
   `PR_MODE_MARKER_UNKNOWN` / `_NOT_WRITTEN` / `_REPLACED`, `DIRECT_WRITE` (was `BREAK_GLASS_WRITE`),
+  `NOT_VIA_PR` (was `NOT_GOVERNED`; also the write-result key `not_via_pr` and the `sync status` /
+  `sync diff` key and `summary.not_via_pr`, was `not_governed`), the coverage class "Via pull request
+  (reviewed before production, by convention)" (was "Governed ..."),
   `project_source` `pr_mode_tree`, the `--json` key `pr_mode` of `sync init` and
   `sync pr-mode-status` (one key; `code_first` and `gitops` are gone), the `sync report` key
   `direct_writes` (was `break_glass`), the `sync doctor` check `pr_mode`, the reconcile key `pr`
@@ -235,16 +238,16 @@ The stable release calls it **PR mode**. The old names are refused, never read a
 - **A folder is deleted in one step out of the tree.** Pull first renames it into `.keboola/removing/` and deletes it there. A delete that stops half-way (a permission error, a crash) therefore never leaves a partly deleted folder in the tree, which the next pull read as an edit and kept forever. What stays in `.keboola/removing/` (reported as `PENDING_REMOVAL_FAILED`) is outside the sync tree; the next pull deletes it. The folder carries a `.gitignore` of `*`, so nothing in it is committed. A quarantine pull cannot read is reported (`PENDING_REMOVAL_FAILED`); the pull goes on. Pull never uses a `.keboola` or `.keboola/removing` that is a symbolic link or resolves outside the project: then nothing is deleted, the folder stays recorded and every pull reports `PENDING_REMOVAL_FAILED`. A folder on another file system (a mount inside the tree) cannot be moved into `.keboola/removing/` either; it stays recorded the same way until the layout changes, so delete it yourself.
 - **A dev-branch config promoted from a `main/` folder does not keep that folder.** When the production config is deleted remotely, a production pull deletes its folder although a promote entry (`push --branch DEV` from `main/`) points at it; the promote entry goes with the folder, and the dev-branch config stays as it is on the branch. Before, the folder was kept, its record dropped, and the next production push created the deleted config again. A promote entry never outlives the folder it reads from: also when the folder goes because its component is in `ignoredComponents`, and when a later pull finishes a removal that failed before. A removal that fails (the folder stays, recorded under `pendingRemovals`) drops the promote entry at once, so a `sync push --branch DEV --force` after you delete that folder yourself does not delete the dev-branch config.
 
-## PR mode: PR-mode writes go to files, other writes warn `NOT_GOVERNED`
+## PR mode: PR-mode writes go to files, other writes warn `NOT_VIA_PR`
 
 *(since vNEXT)* (#1065)
 
 - **In a sync tree whose manifest has `prMode: true`, `flow schedule`, `flow update`, `config update`, `config row-create/row-update/row-delete` and `transformation edit` do not write to Keboola.** They write the local files of the open change (`kbagent change create`) and return `sink: "local"`, `production_unchanged: true`, `files_changed`. Production changes only after the pull request is merged and CI runs `sync push`. Do not report such a write as "done in Keboola".
 - **On the base branch they are refused** with `USAGE_ERROR` (exit 2) naming `kbagent change create`. Create a change instead of retrying with `--direct`; `--direct --reason TEXT` is the direct write to production (logged to `.keboola/direct-writes.log`, `DIRECT_WRITE` warning) for an explicit user request only.
-- **Every other write or destructive command inside such a tree (also `http post/patch/delete`) writes to Keboola as before** and adds a top-level `NOT_GOVERNED` warning (`operation`, `object`, `directory`). Tell the user it skipped review. It is a guard rail, not a lock: `--direct` writes production, and so does any client that is not kbagent.
+- **Every other write or destructive command inside such a tree (also `http post/patch/delete`) writes to Keboola as before** and adds a top-level `NOT_VIA_PR` warning (`operation`, `object`, `directory`). Tell the user it skipped review. It is a guard rail, not a lock: `--direct` writes production, and so does any client that is not kbagent.
 - **`sync` commands on a `change create` branch without a dev-branch link work on production** (the tree the PR-mode writes change); any other unlinked git branch is still refused with `sync branch-link`.
 - **A PR-mode command never works from a remote-only object:** a config, row or flow the tree does not track is `NOT_FOUND` (merge its open Drift PR or `sync pull` first). `flow schedule` also reads production once and refuses with `CHANGE_REFUSED` (`details.schedule_ids`) when production already schedules the flow and the tree does not track that schedule, so a merge never creates a second schedule.
-- **A dev-branch target is not governed:** `--branch ID` / `branch use` writes to the dev branch as before, with a `NOT_GOVERNED` warning. `--direct` is destructive-class (`--deny-destructive` blocks it).
+- **A dev-branch target is outside PR mode:** `--branch ID` / `branch use` writes to the dev branch as before, with a `NOT_VIA_PR` warning. `--direct` is destructive-class (`--deny-destructive` blocks it).
 - **`change finish` refuses a plaintext `#` value in any commit of the change** (a commit made by hand), and a non-string value under a `#` key; it names commit, file and key path, never the value. Squash with `git reset --soft <base>` and finish again. `change delete` is destructive (`--dry-run` first) and refuses while a file that was already uncommitted at `change create` still is.
 - **`kbagent serve` never writes the tree's files**, whatever directory the server runs in; for a project with the PR-mode marker (below) its PR-mode routes answer HTTP 409 `PR_MODE_PROJECT`.
 - **Plaintext `#` secrets stay in the working tree until `change finish`**, which encrypts them before it commits. Never commit the sync tree by hand in PR mode.
@@ -259,7 +262,7 @@ The stable release calls it **PR mode**. The old names are refused, never read a
 - **`sync receipt prs` takes the PR author only from GitHub's API** (`gh pr view`, then `gh api .../commits/<sha>/pulls`); the merge commit gives only the title, so `by unknown` means the API did not answer (`PR_INFO_FALLBACK`, `prs[].source`). Titles and logins are cleaned and capped.
 - **A no-op apply writes no receipt file** (`receipt.file_written: false`), so the workflow adds no state commit; Keboola's record is closed with `no_op: true` and starts the next apply's PR range.
 - **`sync push` counts a config found by its `pending_creates` id in `adopted`, not `created`** (a narrower `created`; `adopted` is a new key). Diff / plan / `push --dry-run` show it as `adopt` only when that id is in Keboola at version 1; edited since -> a refused create (`SYNC_CONFLICT`, naming `sync pull`) in plan and dry run, as in the push; not in Keboola -> a create.
-- **`config new` without `--push` adds no `NOT_GOVERNED`** (local files only).
+- **`config new` without `--push` adds no `NOT_VIA_PR`** (local files only).
 - **The CLI `PR_MODE_PROJECT` envelope names the project** in `error.project` (was `""`), as the REST body does.
 
 ## PR-mode project marker: outside the tree a PR-mode write is `PR_MODE_PROJECT`
@@ -268,7 +271,7 @@ The stable release calls it **PR mode**. The old names are refused, never read a
 
 - **`sync init --pr-mode` also writes a marker on the project** (Storage branch metadata `KBC.kbagent.prMode` on the default branch: the repository as normalized `host/owner/repo`, the sync directory, when; `enabled_by` is always `kbagent`). The value is untrusted: one not in exactly that shape is an invalid marker (the project still counts as PR mode; nothing of it is shown). `sync pr-mode-status --project ALIAS` shows it; `sync init --adopt-existing --no-pr-mode` turns PR mode off and removes it (destructive-class).
 - **Outside the marked tree** (another folder, a sync tree without `prMode: true`, another machine) **and over `kbagent serve`**, `flow schedule`, `flow update`, `config update`, `config row-create/row-update/row-delete` and `transformation edit` to production of a marked project are refused: `PR_MODE_PROJECT`, exit 1 (HTTP 409), `details.marker` names the repository. Clone it and make the change there with `kbagent change create`; `--direct --reason` (CLI only, explicit user request) still writes, with `DIRECT_WRITE` and no log file (the version comes back as a Drift PR). A dev-branch target and a `--dry-run` are not refused.
-- **Every other write or destructive command of a marked project gets `NOT_GOVERNED`** (with `repo` and `sync_dir`), from any folder; over `kbagent serve` it is an entry in the `Kbagent-Warnings` header.
+- **Every other write or destructive command of a marked project gets `NOT_VIA_PR`** (with `repo` and `sync_dir`), from any folder; over `kbagent serve` it is an entry in the `Kbagent-Warnings` header.
 - **The marker never blocks on a failure:** it is read once per process (one GET, no retry, 5 s timeout, one in flight per project; `kbagent serve` re-reads it after 5 minutes, a failed read after 30 seconds). A failed read lets the write through; a PR-mode write then adds `PR_MODE_MARKER_UNKNOWN` (REST: a header warning). `config clone --target-project` and a REST body `project` / `target_project` are checked too. Reads never read the marker.
 - **It is a guard rail, not security:** an older kbagent, the Keboola UI, the Storage API and any other client ignore it, and any write token can delete the entry.
 
@@ -8099,7 +8102,7 @@ or `--adopt-existing --with-snapshots`) a pull writes `snapshots/table-triggers.
 
 - **They are not desired state.** Editing a file and pushing does nothing;
   `sync push` never reads `snapshots/`. While `syncSnapshots` is on, `sync status` /
-  `sync diff` list the files under `not_governed`. Change the object with `notification` / `token`
+  `sync diff` list the files under `not_via_pr`. Change the object with `notification` / `token`
   commands or the UI, then pull.
 - **Webhook URLs are fingerprinted** (`url_scheme`, `url_host`, `url_sha256`),
   never stored; to see which URL a subscription uses, run

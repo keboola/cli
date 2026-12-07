@@ -122,14 +122,14 @@ class TestChooseSink:
         assert choice.local is not None
         assert choice.local.change is not None and choice.local.change.title == "My change"
 
-    def test_dev_branch_target_stays_remote_and_is_not_governed(
+    def test_dev_branch_target_stays_remote_and_is_not_via_pr(
         self, repo: Path, store: Any, client: MagicMock
     ) -> None:
         start_change(repo)
         service = ConfigService(config_store=store, client_factory=lambda u, t: client)
         choice = choose_sink(service, "demo", client, 999, command="x")
         assert choice.sink is client
-        assert choice.annotate({})["not_governed"]["branch_id"] == 999
+        assert choice.annotate({})["not_via_pr"]["branch_id"] == 999
 
     def test_local_sink_holds_the_directory_lock_until_closed(
         self, repo: Path, store: Any, client: MagicMock

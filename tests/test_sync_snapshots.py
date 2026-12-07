@@ -451,7 +451,7 @@ class TestNonListPayload:
         assert (tmp_path / file).read_bytes() == old
 
 
-class TestNotGoverned:
+class TestNotViaPr:
     def test_status_and_diff_list_snapshots(self, tmp_config_dir: Path, tmp_path: Path) -> None:
         store = _init(tmp_config_dir, tmp_path, sync_snapshots=True)
         _pull(store, tmp_path, _client())
@@ -459,15 +459,15 @@ class TestNotGoverned:
         status = _svc(store, _client()).status(project_root=tmp_path)
         diff = _svc(store, _client()).diff(alias="prod", project_root=tmp_path)
 
-        paths = [item["path"] for item in status["not_governed"]]
+        paths = [item["path"] for item in status["not_via_pr"]]
         assert paths == [
             "snapshots/table-triggers.json",
             "snapshots/notifications.json",
             "snapshots/tokens.json",
         ]
-        assert {item["status"] for item in status["not_governed"]} == {"read_only_snapshot"}
-        assert diff["not_governed"] == status["not_governed"]
-        assert diff["summary"]["not_governed"] == 3
+        assert {item["status"] for item in status["not_via_pr"]} == {"read_only_snapshot"}
+        assert diff["not_via_pr"] == status["not_via_pr"]
+        assert diff["summary"]["not_via_pr"] == 3
         # Nothing for push to do: the snapshots are not configurations.
         assert diff["changes"] == []
         assert diff["summary"]["added"] == 0
@@ -479,9 +479,9 @@ class TestNotGoverned:
         status = _svc(store, _client()).status(project_root=tmp_path)
         diff = _svc(store, _client()).diff(alias="prod", project_root=tmp_path)
 
-        assert "not_governed" not in status
-        assert "not_governed" not in diff
-        assert "not_governed" not in diff["summary"]
+        assert "not_via_pr" not in status
+        assert "not_via_pr" not in diff
+        assert "not_via_pr" not in diff["summary"]
 
     def test_not_listed_once_sync_snapshots_is_off(
         self, tmp_config_dir: Path, tmp_path: Path
@@ -497,9 +497,9 @@ class TestNotGoverned:
         diff = _svc(store, _client()).diff(alias="prod", project_root=tmp_path)
 
         assert (tmp_path / "snapshots" / "tokens.json").is_file()
-        assert "not_governed" not in status
-        assert "not_governed" not in diff
-        assert "not_governed" not in diff["summary"]
+        assert "not_via_pr" not in status
+        assert "not_via_pr" not in diff
+        assert "not_via_pr" not in diff["summary"]
 
 
 class TestSourceFailures:

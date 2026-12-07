@@ -12,7 +12,7 @@ reviewed in git:
   module adds a ``PR_MODE_MARKER_UNKNOWN`` header warning to that route:
   the write went through unchecked (fail open);
 - every other write or destructive route of a marked project gets a
-  ``NOT_GOVERNED`` entry in the ``Kbagent-Warnings`` header -- this module.
+  ``NOT_VIA_PR`` entry in the ``Kbagent-Warnings`` header -- this module.
 
 Which projects a route writes to: the ``{project}`` path parameter, the
 ``project`` query parameter (each one, when repeated), and the top-level ``project`` / ``target_project``
@@ -41,7 +41,7 @@ from ..constants import ENV_KBAGENT_PROJECT
 from ..permissions import OPERATION_REGISTRY
 from ..services.base import make_client_factory, resolve_implicit_alias
 from ..services.pr_mode_marker import MARKER_UNKNOWN_CODE, read_marker
-from ..sync.pr_mode import NOT_GOVERNED_CODE
+from ..sync.pr_mode import NOT_VIA_PR_CODE
 from .dependencies import ServiceRegistry, flat_params, get_registry
 from .response_meta import add_warning
 from .route_permissions import resolve_route_operation
@@ -156,7 +156,7 @@ async def warn_pr_mode_project(
         add_warning(
             f"{request.method} {path} writes to Keboola directly: project '{alias}' is code "
             f"first ({marker.where()}), and this write is not reviewed in a pull request.",
-            code=NOT_GOVERNED_CODE,
+            code=NOT_VIA_PR_CODE,
             operation=operation,
             project=alias,
             repo=marker.repo,

@@ -889,7 +889,7 @@ def create_app(
             Depends(enforce_route_permission),
             Depends(reject_undeclared_dry_run),
             Depends(translate_project_refs("project")),
-            # A write to a PR-mode project gets NOT_GOVERNED (#1065 W17).
+            # A write to a PR-mode project gets NOT_VIA_PR (#1065 W17).
             Depends(warn_pr_mode_project),
         ],
         title="kbagent serve",

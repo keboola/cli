@@ -3,7 +3,7 @@
 - the ``--direct`` / ``--reason`` options of the four PR-mode commands
   (``flow schedule``, ``flow update``, ``config update``, ``transformation
   edit``) and the output of a write that landed in the local tree;
-- the ``NOT_GOVERNED`` warning every other write command gets when it runs
+- the ``NOT_VIA_PR`` warning every other write command gets when it runs
   inside a PR-mode tree: it still writes to the API, and the warning makes
   that visible.
 """
@@ -19,7 +19,7 @@ from ..services.pr_mode_marker import MARKER_UNKNOWN_CODE
 from ..sync.pr_mode import (
     CHANGE_DESCRIPTION_IGNORED_CODE,
     DIRECT_WRITE_CODE,
-    NOT_GOVERNED_CODE,
+    NOT_VIA_PR_CODE,
     cached_pr_mode_tree,
     current_dir,
     tree_matches_project,
@@ -53,7 +53,7 @@ PR_MODE_OPERATIONS = frozenset(
 )
 # Write commands that write only local files unless the named flag is given.
 _LOCAL_UNLESS = {"config.new": "push"}
-_UNGOVERNED_EXEMPT_PREFIXES = (
+_NOT_VIA_PR_EXEMPT_PREFIXES = (
     "change.",
     "sync.",
     "auth.",
@@ -62,7 +62,7 @@ _UNGOVERNED_EXEMPT_PREFIXES = (
     "dev-portal.",
     "encrypt.",
 )
-_UNGOVERNED_EXEMPT = frozenset(
+_NOT_VIA_PR_EXEMPT = frozenset(
     {
         "init",
         "update",
@@ -125,19 +125,19 @@ def report_pr_mode(
     local write is rendered here: the message ("production unchanged; N file(s) changed ...") and
     the changed files.
     """
-    ungoverned = result.get("not_governed")
-    if ungoverned:
+    not_via_pr = result.get("not_via_pr")
+    if not_via_pr:
         where = (
-            f"{escape(ungoverned['directory'])} is a PR-mode tree"
-            if ungoverned.get("directory")
-            else f"the project is in PR mode ({escape(str(ungoverned.get('repo')))})"
+            f"{escape(not_via_pr['directory'])} is a PR-mode tree"
+            if not_via_pr.get("directory")
+            else f"the project is in PR mode ({escape(str(not_via_pr.get('repo')))})"
         )
         formatter.warning(
-            f"Wrote to dev branch {ungoverned.get('branch_id')} directly: "
+            f"Wrote to dev branch {not_via_pr.get('branch_id')} directly: "
             f"{where}, and this write is not reviewed in a pull request.",
-            code=NOT_GOVERNED_CODE,
-            directory=ungoverned.get("directory"),
-            branch_id=ungoverned.get("branch_id"),
+            code=NOT_VIA_PR_CODE,
+            directory=not_via_pr.get("directory"),
+            branch_id=not_via_pr.get("branch_id"),
         )
     glass = result.get("direct_writes")
     if glass:
@@ -183,8 +183,8 @@ def is_exempt(operation: str) -> bool:
     """True for a PR-mode command and for writes that are not Keboola project changes."""
     return (
         operation in PR_MODE_OPERATIONS
-        or operation in _UNGOVERNED_EXEMPT
-        or operation.startswith(_UNGOVERNED_EXEMPT_PREFIXES)
+        or operation in _NOT_VIA_PR_EXEMPT
+        or operation.startswith(_NOT_VIA_PR_EXEMPT_PREFIXES)
     )
 
 
@@ -199,10 +199,10 @@ def _object_label(params: dict[str, Any]) -> str:
     return ", ".join(parts)
 
 
-def warn_not_governed(
+def warn_not_via_pr(
     formatter: Any, config_store: Any, operation: str, category: str, params: dict[str, Any]
 ) -> None:
-    """Add ``NOT_GOVERNED`` when a write runs inside a PR-mode tree of its project.
+    """Add ``NOT_VIA_PR`` when a write runs inside a PR-mode tree of its project.
 
     Only for write and destructive commands, not for a ``--dry-run``; the tree
     lookup is cached for the command, so the sink does not read it again.
@@ -244,7 +244,7 @@ def warn_not_governed(
         f"'kbagent {escape(command)}'{' on ' + escape(target) if target else ''} writes "
         f"to Keboola directly: {escape(str(tree.root))} is a PR-mode tree, and this "
         "write is not reviewed in a pull request.",
-        code=NOT_GOVERNED_CODE,
+        code=NOT_VIA_PR_CODE,
         operation=operation,
         object=target or None,
         directory=str(tree.root),
@@ -266,7 +266,7 @@ def _warn_marked_project(
     alias: Any,
     project: Any,
 ) -> None:
-    """``NOT_GOVERNED`` for a write to a project whose PR-mode marker is set.
+    """``NOT_VIA_PR`` for a write to a project whose PR-mode marker is set.
 
     One marker read per process (cached); a failed read adds nothing, so it
     never blocks the write or slows it beyond one bounded attempt. A command
@@ -288,7 +288,7 @@ def _warn_marked_project(
         f"'kbagent {escape(command)}'{' on ' + escape(target) if target else ''} writes "
         f"to Keboola directly: project '{escape(str(alias))}' is code "
         f"first ({escape(marker.where())}), and this write is not reviewed in a pull request.",
-        code=NOT_GOVERNED_CODE,
+        code=NOT_VIA_PR_CODE,
         operation=operation,
         object=target or None,
         directory=None,

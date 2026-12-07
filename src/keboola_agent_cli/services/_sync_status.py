@@ -22,7 +22,7 @@ from ..sync.manifest import Manifest, load_manifest
 from ._encryption import find_plaintext_secret_keys
 from ._sync_companions import local_unchanged
 from ._sync_moves import status_moves
-from ._sync_snapshots import not_governed_keys
+from ._sync_snapshots import not_via_pr_keys
 
 if TYPE_CHECKING:
     from .sync_service import SyncService
@@ -184,5 +184,5 @@ def local_status(service: SyncService, project_root: Path) -> dict[str, Any]:
         "total_tracked": len(manifest.configurations),
         "plaintext_secret_warnings": plaintext_secret_warnings,
         "moves": moves,
-        **not_governed_keys(project_root, manifest),
+        **not_via_pr_keys(project_root, manifest),
     }

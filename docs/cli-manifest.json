@@ -4380,7 +4380,7 @@
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "Show whether a project is in PR mode: its marker, and whether this tree is the one.\n\nThe marker (Storage branch metadata KBC.kbagent.prMode on the default\nbranch) is written by 'sync init --pr-mode' and removed by\n'sync init --adopt-existing --no-pr-mode'. Every kbagent write outside the\nmarked tree reads it: PR-mode commands refuse (PR_MODE_PROJECT), other\nwrites get a NOT_GOVERNED warning. A guard rail, not security.",
+      "help": "Show whether a project is in PR mode: its marker, and whether this tree is the one.\n\nThe marker (Storage branch metadata KBC.kbagent.prMode on the default\nbranch) is written by 'sync init --pr-mode' and removed by\n'sync init --adopt-existing --no-pr-mode'. Every kbagent write outside the\nmarked tree reads it: PR-mode commands refuse (PR_MODE_PROJECT), other\nwrites get a NOT_VIA_PR warning. A guard rail, not security.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory to compare with the marker (default: the current folder)"}

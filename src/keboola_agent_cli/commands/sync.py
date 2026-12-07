@@ -50,7 +50,7 @@ from ._sync_push_render import (
 )
 from ._sync_snapshot_render import (
     emit_snapshot_warnings,
-    print_not_governed,
+    print_not_via_pr,
     print_snapshots_written,
 )
 
@@ -851,7 +851,7 @@ def sync_status(
                 f"{len(deleted)} deleted, {unchanged} unchanged"
             )
 
-        print_not_governed(formatter, result)
+        print_not_via_pr(formatter, result)
         # Plaintext secret warning -- independent of local change state (issue #378).
         if secret_warnings:
             formatter.console.print(
@@ -975,7 +975,7 @@ def _render_diff_result(formatter: Any, result: dict[str, Any]) -> None:
     summary = result["summary"]
     remote_only = result.get("remote_only", [])
     print_moves(formatter, result)  # before the clean-state return (#792 I)
-    print_not_governed(formatter, result)
+    print_not_via_pr(formatter, result)
 
     if not changes and not has_remote_only(result):
         if result.get("never_fetched") or result.get("orphaned"):

@@ -21,7 +21,7 @@ prints it as its header line and `sync doctor` under its checks.
 
 | Class | What | How |
 |---|---|---|
-| Governed (reviewed before production, by convention) | component configurations and their rows (flows, schedules, transformations, extractors, writers) changed through a `kbagent change` in the PR-mode tree | a pull request, reviewed when the repository requires review (branch protection), then the apply workflow (`sync push`) after the Environment approval |
+| Via pull request (reviewed before production, by convention) | component configurations and their rows (flows, schedules, transformations, extractors, writers) changed through a `kbagent change` in the PR-mode tree | a pull request, reviewed when the repository requires review (branch protection), then the apply workflow (`sync push`) after the Environment approval |
 | Detected after the fact | configurations changed in Keboola outside git: the UI, the API, another token, `kbagent serve`, a write outside the tree, a `--direct` write | `sync drift` opens a Drift PR at the next hourly drift run, typically within an hour (scheduled workflows can run late, and GitHub disables them after 60 days without repository activity); snapshots show trigger, notification and token changes as a diff |
 | Not covered | table data, jobs and their runs, Storage buckets and tables, tokens, table triggers and notification subscriptions (read-only snapshots only), any write through `kbagent serve` or another token before the next drift run | their own commands and the Keboola audit log |
 
@@ -58,7 +58,7 @@ next drift pull request. Rules:
 
 - **Read-only.** Editing a file changes nothing in Keboola; `sync push` never
   reads them. While the manifest sets `syncSnapshots`, `sync status` and
-  `sync diff` list them under `not_governed` ("not governed: read-only
+  `sync diff` list them under `not_via_pr` ("not via PR: read-only
   snapshot"); after the key is removed, files left behind are not listed.
   Change the object with its own command, then pull.
 - **No secrets.** A token row keeps only `id`, `description`, `created`,
@@ -410,21 +410,21 @@ kbagent change finish                                  # encrypt secrets, commit
   explicit user request (an incident); the log is committed with the next change.
 - **Every other write or destructive command** run inside a PR-mode tree of
   its project (also `http post/patch/delete`) still writes to Keboola and adds a
-  top-level `NOT_GOVERNED` warning naming the command and object. Not for a
+  top-level `NOT_VIA_PR` warning naming the command and object. Not for a
   `--dry-run`, `job run` or `flow run`, and *(since vNEXT)* not for `config new` without
   `--push` (it writes local files only). Tell the user the write skipped review.
-- **A guard rail, not a lock** (ADR 0002): inside the tree, governance depends on the
+- **A guard rail, not a lock** (ADR 0002): inside the tree, PR mode depends on the
   working directory of a CLI command. Outside it, the project marker (below) refuses
   the PR-mode commands; `--direct`, an older kbagent and any other client still
   reach production.
 - A dev-branch target (`--branch ID`, `branch use`) writes to that branch as before,
-  with a `NOT_GOVERNED` warning. `--direct` is destructive-class (blocked by
+  with a `NOT_VIA_PR` warning. `--direct` is destructive-class (blocked by
   `--deny-destructive`). Write results mask plaintext `#` values (`***`) and list them
   in `plaintext_written`. `transformation show` reads the local files, so its block
   ids match what `transformation edit` applies.
 - `kbagent serve` never writes the tree's files, whatever directory the server runs
   in. Its routes follow the project marker (below): HTTP 409 `PR_MODE_PROJECT` for
-  a PR-mode route, a `NOT_GOVERNED` header warning for other writes.
+  a PR-mode route, a `NOT_VIA_PR` header warning for other writes.
 - A change commits only the sync tree. Uncommitted files elsewhere in the repo
   make `create`, `finish` and `delete` refuse with `CHANGE_REFUSED`.
 - Plaintext secrets sit in the working tree until `change finish` encrypts them;
@@ -444,7 +444,7 @@ Warning codes (`warnings[]`, exit 0):
 
 | Code | Where | Meaning |
 |---|---|---|
-| `NOT_GOVERNED` | any write in / of a PR-mode tree | the write reached Keboola without review |
+| `NOT_VIA_PR` | any write in / of a PR-mode tree | the write reached Keboola without review |
 | `DIRECT_WRITE` | `--direct` | the direct write and where it was logged |
 | `GH_PR_NOT_OPENED` | `change finish` | the branch is pushed, no PR opened; the compare URL |
 | `DEV_BRANCH_NOT_LINKED` | `change create --with-dev-branch` | no Keboola dev branch linked |
@@ -486,8 +486,8 @@ request:
 |---|---|---|
 | PR-mode command (`flow schedule`, `flow update`, `config update`, `config row-*`, `transformation edit`) to production | Refused: `PR_MODE_PROJECT`, exit 1, `details.marker` | HTTP 409 |
 | The same with `--direct --reason` | Writes; `DIRECT_WRITE` (no log file outside the tree; the version comes back as a Drift PR) | no direct write form |
-| The same to a dev branch, or `--dry-run` | Writes / previews; a dev branch adds `NOT_GOVERNED` | writes |
-| Any other write or destructive command | Writes; `NOT_GOVERNED` with `project`, `repo`, `sync_dir` | `Kbagent-Warnings` header |
+| The same to a dev branch, or `--dry-run` | Writes / previews; a dev branch adds `NOT_VIA_PR` | writes |
+| Any other write or destructive command | Writes; `NOT_VIA_PR` with `project`, `repo`, `sync_dir` | `Kbagent-Warnings` header |
 | Reads | Never read the marker | same |
 
 Which project a write is checked for: the CLI checks `--project` (filled from the active
@@ -811,7 +811,7 @@ rule working, not an error to work around.
 - **A "UI-like" WRITE (one meant to change Keboola directly, like a colleague in the UI)
   is no longer a kbagent command** *(since vNEXT)*: the project marker refuses the PR-mode
   commands outside the tree too (`PR_MODE_PROJECT`), and any other write warns
-  `NOT_GOVERNED`. Make such a change in the Keboola UI; it comes back as a Drift PR. Reads
+  `NOT_VIA_PR`. Make such a change in the Keboola UI; it comes back as a Drift PR. Reads
   (`flow detail`, `flow triggers`, ...) are not PR-mode commands and run anywhere. The only direct
   kbagent write is the direct write form `--direct --reason TEXT` (logged inside the tree), which
   comes back as a Drift PR.

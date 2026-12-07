@@ -35,7 +35,7 @@ def sync_pr_mode_status(
     branch) is written by 'sync init --pr-mode' and removed by
     'sync init --adopt-existing --no-pr-mode'. Every kbagent write outside the
     marked tree reads it: PR-mode commands refuse (PR_MODE_PROJECT), other
-    writes get a NOT_GOVERNED warning. A guard rail, not security.
+    writes get a NOT_VIA_PR warning. A guard rail, not security.
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "sync_service")

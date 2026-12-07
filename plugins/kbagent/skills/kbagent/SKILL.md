@@ -507,7 +507,7 @@ For detailed response parsing rules and common pitfalls, see [gotchas](reference
 | PR mode: what git does not govern, read-only `snapshots/` files of triggers, notifications, tokens (`syncSnapshots`) | [pr-mode-workflow](references/pr-mode-workflow.md) |
 | **PR-mode PR checks** (`sync validate --changed` + `sync plan --format markdown` in CI; plan is read-class, `push --dry-run` is not) | [pr-mode-workflow](references/pr-mode-workflow.md) |
 | **PR mode** (changes through reviewed PRs; `sync report`: activity, drift, direct writes, failures traced to a PR, unowned flows) | [pr-mode-workflow](references/pr-mode-workflow.md) |
-| **PR-mode changes** (`prMode: true`; `change create` -> PR-mode writes go to files -> `change finish` opens the PR; `NOT_GOVERNED`, `--direct --reason`) | [pr-mode-workflow](references/pr-mode-workflow.md) |
+| **PR-mode changes** (`prMode: true`; `change create` -> PR-mode writes go to files -> `change finish` opens the PR; `NOT_VIA_PR`, `--direct --reason`) | [pr-mode-workflow](references/pr-mode-workflow.md) |
 | **PR mode: Drift PRs** (`sync drift`: UI changes grouped into reviewed PRs; `sync reconcile` rejects them by overwriting production; `sync drift-merge`) | [pr-mode-workflow](references/pr-mode-workflow.md) |
 | **PR mode** (end-to-end setup: `sync ci-init`, secrets, environment reviewers; the change loop; Drift PRs: merge = accept, close = reject; deletions only by a reviewed manual run) | [pr-mode-workflow](references/pr-mode-workflow.md) |
 | Sync row-level internals (manifest v3, hoist, encryption) | [sync-rows-workflow](references/sync-rows-workflow.md) |

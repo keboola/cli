@@ -1005,7 +1005,7 @@ an existing tree; `--no-with-snapshots` turns it off) every `sync pull` writes r
 at the tree root, next to `storage/`. Without the key nothing changes.
 
 - Push never applies them; while `syncSnapshots` is on, `sync status` /
-  `sync diff` list them under `not_governed` (`summary.not_governed` in diff).
+  `sync diff` list them under `not_via_pr` (`summary.not_via_pr` in diff).
 - No token value, no webhook URL (scheme + host + `url_sha256` fingerprint
   instead); emails stay.
 - Byte-stable: volatile fields (`lastRun`, `lastUsed*`, `isExpired`) are left

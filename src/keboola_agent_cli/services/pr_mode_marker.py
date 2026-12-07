@@ -9,7 +9,7 @@ learns that the project is reviewed in git:
 
 - a PR-mode command (``PR_MODE_OPERATIONS``) refuses with ``PR_MODE_PROJECT``
   (HTTP 409 over REST), unless the CLI gets ``--direct --reason``;
-- any other write gets a ``NOT_GOVERNED`` warning (a ``Kbagent-Warnings``
+- any other write gets a ``NOT_VIA_PR`` warning (a ``Kbagent-Warnings``
   header over REST).
 
 The marker is a guard rail, not security (D1): a token can still write

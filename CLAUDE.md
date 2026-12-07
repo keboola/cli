@@ -1339,7 +1339,7 @@ kbagent sync init [--project ALIAS] [--directory DIR] [--git-branching] [--adopt
 #   sync doctor, each with its own permission key; a failed step stops and names the steps done
 #   (commands/_sync_init_ci.py). --ci without --pr-mode is USAGE_ERROR (exit 2). Exit 1 when a doctor
 #   check fails. Version gate in gotchas.md.
-# `sync init --with-snapshots` (#1065) sets the manifest key `syncSnapshots`: every pull writes read-only snapshots snapshots/table-triggers.json (production only), snapshots/notifications.json, snapshots/tokens.json at the tree root (services/_sync_snapshots.py). Allowlisted fields only: no token value, a webhook URL becomes url_scheme + url_host + url_sha256 (12 hex), emails kept; lastRun / lastUsed* / isExpired left out, items and keys sorted, an unchanged file is not rewritten. Any failing or partial source (API error, ConfigError, transport error, a payload that is not a list = INVALID_FORMAT, a token without canManageTokens -- the API answers 200 with only itself, checked via tokens/verify and the listing = ACCESS_DENIED) keeps its old file and is a SNAPSHOT_SKIPPED warnings[] entry (file, reason, error_code; project under --all-projects), exit 0. `pull --no-snapshots` skips them for one run. Push never reads snapshots/; `sync status` / `sync diff` list the files under `not_governed` (diff: summary.not_governed) while syncSnapshots is on. With --adopt-existing, --with-snapshots / --no-with-snapshots (and --with-workspaces / --no-with-workspaces) turn the key on / off and an omitted flag keeps it (spec A7). not_governed[].status is `read_only_snapshot`. Named snapshots, not state: state is a config's runtime state. Version gate for this entry lives in gotchas.md.
+# `sync init --with-snapshots` (#1065) sets the manifest key `syncSnapshots`: every pull writes read-only snapshots snapshots/table-triggers.json (production only), snapshots/notifications.json, snapshots/tokens.json at the tree root (services/_sync_snapshots.py). Allowlisted fields only: no token value, a webhook URL becomes url_scheme + url_host + url_sha256 (12 hex), emails kept; lastRun / lastUsed* / isExpired left out, items and keys sorted, an unchanged file is not rewritten. Any failing or partial source (API error, ConfigError, transport error, a payload that is not a list = INVALID_FORMAT, a token without canManageTokens -- the API answers 200 with only itself, checked via tokens/verify and the listing = ACCESS_DENIED) keeps its old file and is a SNAPSHOT_SKIPPED warnings[] entry (file, reason, error_code; project under --all-projects), exit 0. `pull --no-snapshots` skips them for one run. Push never reads snapshots/; `sync status` / `sync diff` list the files under `not_via_pr` (diff: summary.not_via_pr) while syncSnapshots is on. With --adopt-existing, --with-snapshots / --no-with-snapshots (and --with-workspaces / --no-with-workspaces) turn the key on / off and an omitted flag keeps it (spec A7). not_via_pr[].status is `read_only_snapshot`. Named snapshots, not state: state is a config's runtime state. Version gate for this entry lives in gotchas.md.
 # `sync init --with-workspaces` (CLI-25) sets the manifest key `syncWorkspaces`: pull/diff/push/clone then also sync shared SQL workspaces (keboola.sandboxes with no parameters.id and runtime.shared true; Python/R and legacy SQL sandboxes stay skipped), config only (services/_sync_workspace.py). A `push --force` delete removes the workspace's SQL editor sessions (Editor service, client/editor.py) before the config, `push --dry-run --force` lists them, and a plain push holds the delete back under skipped_deletions; clone warns about workspace input tables missing in the target. With --adopt-existing it turns the key on in an existing manifest. Version gate for this entry lives in gotchas.md.
 kbagent sync pull [--project ALIAS] [--all-projects] [--force] [--theirs] [--dry-run] [--with-samples] [--no-storage] [--no-snapshots] [--no-jobs] [--job-limit N] [--branch ID]
 # `sync pull` auto-inits: if the target directory has no `.keboola/manifest.json`, pull runs `init` first, so a separate `sync init` is NOT needed for a first checkout. `sync pull --project X -d ./dir` on an empty dir writes the manifest and fetches the configs in one step.
@@ -1640,12 +1640,12 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   `--direct --reason TEXT` writes to the API as before, appends a line to
 #   .keboola/direct-writes.log (JSON Lines: time, command, reason, user, outcome; written after the
 #   API call) and adds a DIRECT_WRITE warning (`<cmd> --direct` is destructive
-#   in FLAG_ESCALATIONS). A dev-branch target writes to the API with NOT_GOVERNED. Results mask
+#   in FLAG_ESCALATIONS). A dev-branch target writes to the API with NOT_VIA_PR. Results mask
 #   plaintext # values (`***`); `transformation show` reads the local tree. Every other write/destructive
-#   command there writes to the API and adds a top-level NOT_GOVERNED warning
+#   command there writes to the API and adds a top-level NOT_VIA_PR warning
 #   (commands/_pr_mode.py, hooked in LeafCommand.invoke; http post/patch/delete included; not
 #   for --dry-run, job run, flow run). A guard rail, not a lock (ADR 0002): outside the tree,
-#   --direct and serve write production. Warning codes: NOT_GOVERNED, DIRECT_WRITE,
+#   --direct and serve write production. Warning codes: NOT_VIA_PR, DIRECT_WRITE,
 #   CHANGE_DESCRIPTION_IGNORED, GH_PR_NOT_OPENED, DEV_BRANCH_NOT_LINKED.
 #   PR mode covers only CLI invocations (D1): `kbagent serve` routes never write the
 #   tree's files, whatever the server's working directory (sync/pr_mode.cli_invocation).
@@ -1660,8 +1660,8 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   (sync/pr_mode.mark_serve_request, set by ResponseMetaMiddleware) a PR-mode command to
 #   production of a marked project is PR_MODE_PROJECT (exit 1, HTTP 409; details.marker), except CLI
 #   `--direct --reason` (DIRECT_WRITE, no log file there); a dev-branch target writes with
-#   NOT_GOVERNED (CLI only); a dry run never reads the marker. Every other write/destructive command
-#   or route of a marked project adds NOT_GOVERNED (REST: Kbagent-Warnings header,
+#   NOT_VIA_PR (CLI only); a dry run never reads the marker. Every other write/destructive command
+#   or route of a marked project adds NOT_VIA_PR (REST: Kbagent-Warnings header,
 #   server/pr_mode_guard.py). The marker is read once per process (services/pr_mode_marker.py:
 #   one GET, no retry, 5 s read timeout, single flight per project, cached 300 s, a failed read 30 s);
 #   a failed read fails OPEN (PR-mode write: PR_MODE_MARKER_UNKNOWN, CLI warnings[] / REST header).
@@ -1737,7 +1737,7 @@ kbagent sync recover [--project ALIAS] [--directory DIR] [--dry-run]
 #   line); the check workflow's paths: filter lists the CODEOWNERS paths. With an OWNERS.yml,
 #   change finish regenerates CODEOWNERS (generate_codeowners) and commits it (result `codeowners`;
 #   --dry-run would_change; a render failure is CHANGE_REFUSED before any commit). sync init --pr-mode returns
-#   next_step for the OWNERS.yml example. config new without --push gets no NOT_GOVERNED. The CLI
+#   next_step for the OWNERS.yml example. config new without --push gets no NOT_VIA_PR. The CLI
 #   PR_MODE_PROJECT envelope fills error.project (KeboolaApiError.project). Version gate in
 #   gotchas.md.
 #   Creates gone from Keboola need no recovery. Reconcile pushes skip the guard (guard_apply=False).
@@ -1808,7 +1808,8 @@ kbagent sync pr-mode-status [--project ALIAS] [--directory DIR]
 #   --pr-mode / --no-pr-mode delete a leftover KBC.kbagent.codeFirst (result
 #   marker.legacy_marker), `sync doctor` project_marker WARNs while it exists. The log is
 #   .keboola/direct-writes.log (JSON key direct_writes, warning DIRECT_WRITE); the beta file
-#   break-glass.log is not read. Version gate lives in gotchas.md.
+#   break-glass.log is not read. NOT_GOVERNED is NOT_VIA_PR, not_governed is not_via_pr, the
+#   coverage class "Governed" is "Via pull request". Version gate lives in gotchas.md.
 kbagent sync drift [--project ALIAS] [--directory DIR] [--gap-minutes 60] [--open-pr] [--dry-run]
 # sync reconcile and sync drift-merge are CI-only (W20): hidden from `kbagent sync --help` and the
 #   manifest (CI_ONLY_COMMANDS in scripts/check_cli_spec.py), documented in `kbagent context sync`.

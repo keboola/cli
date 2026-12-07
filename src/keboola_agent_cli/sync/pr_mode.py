@@ -25,7 +25,7 @@ DIRECT_WRITES_LOG = "direct-writes.log"
 # The `warnings[]` code of a `--direct` write in a PR-mode tree.
 DIRECT_WRITE_CODE = "DIRECT_WRITE"
 # The `warnings[]` code of any other write command run inside a PR-mode tree.
-NOT_GOVERNED_CODE = "NOT_GOVERNED"
+NOT_VIA_PR_CODE = "NOT_VIA_PR"
 # A local write got --change-description, which the local files cannot keep.
 CHANGE_DESCRIPTION_IGNORED_CODE = "CHANGE_DESCRIPTION_IGNORED"
 # `change finish` pushed the branch, but no pull request was opened (no gh, or gh failed).
@@ -59,7 +59,7 @@ def current_dir() -> Path | None:
 # CLI's command class sets this for the run of one command; serve never does.
 _CLI_INVOCATION: ContextVar[bool] = ContextVar("kbagent_pr_mode_cli", default=False)
 # The trees looked up during one CLI command, by start directory: the
-# NOT_GOVERNED check and the sink share one manifest read per command.
+# NOT_VIA_PR check and the sink share one manifest read per command.
 _TREE_CACHE: ContextVar[dict[str, PrModeTree | None] | None] = ContextVar(
     "kbagent_pr_mode_trees", default=None
 )
@@ -102,7 +102,7 @@ def is_cli_invocation() -> bool:
 
 # A `kbagent serve` request (#1065 W17): no local tree governs it, but the
 # project marker does -- a PR-mode route refuses a PR-mode project, any other
-# write route gets a NOT_GOVERNED warning header. Set by the server's response
+# write route gets a NOT_VIA_PR warning header. Set by the server's response
 # middleware for each request; an SDK caller or a test calling a service has none.
 _SERVE_REQUEST: ContextVar[bool] = ContextVar("kbagent_pr_mode_serve", default=False)
 

@@ -2,7 +2,7 @@
 
 A server whose working directory is inside a PR-mode tree (with an open
 change, even) still writes a config update to the API: REST routes always use
-the remote sink and never add a NOT_GOVERNED warning.
+the remote sink and never add a NOT_VIA_PR warning.
 """
 
 from __future__ import annotations
@@ -51,5 +51,5 @@ def test_config_update_route_in_pr_mode_cwd_writes_to_api(
     assert res.status_code == 200, res.text
     api.update_config.assert_called_once()
     assert "production_unchanged" not in res.text
-    assert "NOT_GOVERNED" not in res.headers.get("Kbagent-Warnings", "")
+    assert "NOT_VIA_PR" not in res.headers.get("Kbagent-Warnings", "")
     assert (repo / FLOW_DIR / "_config.yml").read_bytes() == before

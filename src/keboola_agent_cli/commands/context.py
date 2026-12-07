@@ -2444,7 +2444,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
   On the base branch a PR-mode write is USAGE_ERROR naming `kbagent change create`: create a
   change, do not reach for --direct. `--direct --reason TEXT` is a direct write (writes to Keboola,
   logged in .keboola/direct-writes.log, DIRECT_WRITE warning): only on the user's explicit ask.
-  Every other write inside such a tree still writes to Keboola and adds a NOT_GOVERNED warning:
+  Every other write inside such a tree still writes to Keboola and adds a NOT_VIA_PR warning:
   tell the user it skipped review (not `config new` without --push: local files only). A dev-branch target (--branch, branch use) is outside PR mode.
   The config row-* commands are PR-mode commands too. PR mode is a guard rail, not a lock.
   Project marker (since vNEXT): `sync init --pr-mode` also writes Storage branch metadata
@@ -2452,7 +2452,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
   --adopt-existing --no-pr-mode` removes it. OUTSIDE the marked tree (another folder or machine)
   and over `kbagent serve`, a PR-mode write to production of that project is PR_MODE_PROJECT
   (exit 1, HTTP 409): clone the named repository and make a change there; do not reach for
-  --direct. Other writes get NOT_GOVERNED (REST: Kbagent-Warnings header). A failed marker read
+  --direct. Other writes get NOT_VIA_PR (REST: Kbagent-Warnings header). A failed marker read
   never blocks (PR_MODE_MARKER_UNKNOWN on a PR-mode write).
   (since vNEXT) The 1.5.0 betas called this mode code-first / gitops: `sync init --gitops`,
   `sync gitops-status` and `sync reconcile --from-pr` are refused (use --pr-mode,
@@ -2471,7 +2471,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
   Inside a PR-mode tree its project is the default --project of every command; a --project or
   KBAGENT_PROJECT naming another project refuses a WRITE with PROJECT_MISMATCH (exit 5): run that
   write outside the tree. A read of another project runs, with a PROJECT_OUTSIDE_TREE warning.
-  Coverage (state it, never say "enforced"): governed (reviewed before production, by
+  Coverage (state it, never say "enforced"): via pull request (reviewed before production, by
   convention) = configurations changed through a change; detected after the fact =
   configurations changed outside git (a Drift PR typically within an hour; GitHub runs
   schedules late and disables them after 60 days without repository activity); not covered = table data, jobs, tokens, triggers and notifications
@@ -2503,7 +2503,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     pull then writes READ-ONLY snapshots snapshots/table-triggers.json (production only),
     snapshots/notifications.json and snapshots/tokens.json -- no token value, a webhook URL is
     stored as url_scheme + url_host + url_sha256. Push never applies them; sync status /
-    sync diff list them under not_governed (only while syncSnapshots is on). Any failing source
+    sync diff list them under not_via_pr (only while syncSnapshots is on). Any failing source
     (a token without canManageTokens -- the API answers 200 with only itself --, a connection
     error, a payload that is not a list) keeps its old
     file and adds a SNAPSHOT_SKIPPED warning; pull --no-snapshots skips them for one run.

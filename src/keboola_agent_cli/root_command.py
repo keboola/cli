@@ -44,7 +44,7 @@ from typer.core import TyperCommand, TyperGroup
 
 from . import telemetry
 from .commands._helpers import removed_argument, removed_form
-from .commands._pr_mode import warn_not_governed
+from .commands._pr_mode import warn_not_via_pr
 from .commands._pr_mode_project import apply_tree_project
 from .commands._project_ref import ProjectRefGroup, add_project_ref_callbacks, use_active_project
 from .errors import ErrorCode
@@ -205,7 +205,7 @@ class LeafCommand(TyperCommand):
             use_active_project(ctx, self)
             if pr_mode:  # a write that bypasses the change is visible
                 with self._legacy_manifest_refused(formatter):
-                    warn_not_governed(
+                    warn_not_via_pr(
                         formatter,
                         config_store,
                         self.operation,

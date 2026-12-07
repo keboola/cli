@@ -349,7 +349,7 @@ class SinkChoice:
     sink: Any
     local: LocalTreeSink | None = None
     direct_writes: dict[str, Any] | None = None
-    not_governed: dict[str, Any] | None = None
+    not_via_pr: dict[str, Any] | None = None
     # The project marker could not be read (#1065 W17): the write went on.
     marker_unknown: str | None = None
     _hold: contextlib.ExitStack = field(default_factory=contextlib.ExitStack)
@@ -401,8 +401,8 @@ class SinkChoice:
                 for key, value in self.direct_writes.items()
                 if key in ("reason", "log", "user", "command", "outcome", "repo")
             }
-        elif self.not_governed is not None:
-            result["not_governed"] = self.not_governed
+        elif self.not_via_pr is not None:
+            result["not_via_pr"] = self.not_via_pr
         if self.marker_unknown is not None:
             result["pr_mode_marker_unknown"] = self.marker_unknown
         return result
@@ -474,10 +474,10 @@ def choose_sink(
             cli=cli,
         )
     if not _is_production(tree, branch_id):
-        # A dev-branch write is not reviewed either: say so (NOT_GOVERNED).
+        # A dev-branch write is not reviewed either: say so (NOT_VIA_PR).
         return SinkChoice(
             sink=client,
-            not_governed={"directory": str(tree.root), "branch_id": branch_id},
+            not_via_pr={"directory": str(tree.root), "branch_id": branch_id},
         )
     repo = git_change.toplevel(tree.root)
     if direct_reason is not None:

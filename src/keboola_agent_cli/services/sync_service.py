@@ -174,7 +174,7 @@ from ._sync_schedules import (
     prepare_schedule_sync,
     scheduler_factory,
 )
-from ._sync_snapshots import fetch_snapshots, with_not_governed
+from ._sync_snapshots import fetch_snapshots, with_not_via_pr
 from ._sync_stale import (
     apply_stale_sweep,
     find_stale_entries,
@@ -1349,7 +1349,7 @@ class SyncService(BaseService):
             DiffExtras(never_fetched, orphaned, diff_warnings, bad.errors),
         )
         mark_pending_adoptions(report, manifest, branch_id, remote_raw)
-        return with_not_governed(moves.report(report), project_root, manifest)
+        return with_not_via_pr(moves.report(report), project_root, manifest)
 
     # ------------------------------------------------------------------
     # push

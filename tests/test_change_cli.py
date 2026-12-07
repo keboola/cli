@@ -1,4 +1,4 @@
-"""CLI of PR mode (#1065): `change`, `sync init --pr-mode`, PR-mode writes and NOT_GOVERNED writes."""
+"""CLI of PR mode (#1065): `change`, `sync init --pr-mode`, PR-mode writes and writes that warn NOT_VIA_PR."""
 
 from __future__ import annotations
 
@@ -232,7 +232,7 @@ class TestPrModeCommands:
         assert json.loads(result.stdout)["error"]["code"] == "USAGE_ERROR"
 
 
-class TestNotGoverned:
+class TestNotViaPr:
     def _set_metadata(self, config_dir: Path) -> Any:
         service = MagicMock()
         service.set_config_metadata.return_value = {"key": "a", "value": "b"}
@@ -259,10 +259,10 @@ class TestNotGoverned:
     def test_other_write_in_pr_mode_tree_warns(self, repo: Path, config_dir: Path) -> None:
         result = self._set_metadata(config_dir)
         warnings = json.loads(result.stdout).get("warnings") or []
-        governed = [w for w in warnings if w["code"] == "NOT_GOVERNED"]
-        assert len(governed) == 1
-        assert governed[0]["operation"] == "config.set-metadata"
-        assert "config 555" in governed[0]["object"]
+        not_via_pr = [w for w in warnings if w["code"] == "NOT_VIA_PR"]
+        assert len(not_via_pr) == 1
+        assert not_via_pr[0]["operation"] == "config.set-metadata"
+        assert "config 555" in not_via_pr[0]["object"]
 
     def test_no_warning_without_pr_mode(
         self, tmp_path: Path, config_dir: Path, monkeypatch: pytest.MonkeyPatch
@@ -270,21 +270,21 @@ class TestNotGoverned:
         monkeypatch.chdir(make_repo(tmp_path / "plain", pr_mode=False))
         result = self._set_metadata(config_dir)
         warnings = json.loads(result.stdout).get("warnings") or []
-        assert not [w for w in warnings if w["code"] == "NOT_GOVERNED"]
+        assert not [w for w in warnings if w["code"] == "NOT_VIA_PR"]
 
     def test_read_command_does_not_warn(self, repo: Path, config_dir: Path) -> None:
         result = _run(config_dir, "--json", "change", "detail")
-        assert "NOT_GOVERNED" not in result.stdout
+        assert "NOT_VIA_PR" not in result.stdout
 
 
 class TestNewWarnings:
-    def test_http_write_is_not_governed(self, repo: Path, tmp_path: Path) -> None:
-        from keboola_agent_cli.commands._pr_mode import warn_not_governed
+    def test_http_write_is_not_via_pr(self, repo: Path, tmp_path: Path) -> None:
+        from keboola_agent_cli.commands._pr_mode import warn_not_via_pr
 
         formatter = MagicMock()
-        warn_not_governed(formatter, None, "http.patch", "write", {"path": "/configs/demo/x/1"})
+        warn_not_via_pr(formatter, None, "http.patch", "write", {"path": "/configs/demo/x/1"})
         kwargs = formatter.warning.call_args.kwargs
-        assert kwargs["code"] == "NOT_GOVERNED"
+        assert kwargs["code"] == "NOT_VIA_PR"
         assert kwargs["object"] == "/configs/demo/x/1"
 
     def test_change_description_on_a_local_write_warns(self) -> None:
@@ -308,15 +308,15 @@ class TestNewWarnings:
         assert git(repo, "rev-list", "--count", "main..HEAD") == "0"
 
 
-class TestNotGovernedRules:
-    """The rules of the NOT_GOVERNED check, without a command run."""
+class TestNotViaPrRules:
+    """The rules of the NOT_VIA_PR check, without a command run."""
 
     def _warnings(self, operation: str, params: dict[str, Any], tmp_path: Path) -> list[Any]:
-        from keboola_agent_cli.commands._pr_mode import warn_not_governed
+        from keboola_agent_cli.commands._pr_mode import warn_not_via_pr
 
         formatter = MagicMock()
         store = register_project(tmp_path / "cfg-rules")
-        warn_not_governed(formatter, store, operation, "write", params)
+        warn_not_via_pr(formatter, store, operation, "write", params)
         return formatter.warning.call_args_list
 
     def test_dry_run_and_runs_are_exempt(self, repo: Path, tmp_path: Path) -> None:
@@ -346,13 +346,13 @@ class TestNotGovernedRules:
             assert FLAG_ESCALATIONS[f"{operation} --direct"] == "destructive"
         assert OPERATION_REGISTRY["change.delete"] == "destructive"
 
-    def test_dev_branch_write_reports_not_governed(self) -> None:
+    def test_dev_branch_write_reports_not_via_pr(self) -> None:
         from keboola_agent_cli.commands._pr_mode import report_pr_mode
 
         formatter = MagicMock()
-        result = {"not_governed": {"directory": "/tree", "branch_id": 7}}
+        result = {"not_via_pr": {"directory": "/tree", "branch_id": 7}}
         assert report_pr_mode(formatter, result) is False
-        assert formatter.warning.call_args.kwargs["code"] == "NOT_GOVERNED"
+        assert formatter.warning.call_args.kwargs["code"] == "NOT_VIA_PR"
 
 
 class TestSyncInitPrMode:

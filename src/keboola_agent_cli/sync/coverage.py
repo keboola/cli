@@ -24,7 +24,7 @@ class CoverageClass:
 COVERAGE: tuple[CoverageClass, ...] = (
     CoverageClass(
         name="governed",
-        label="Governed (reviewed before production, by convention)",
+        label="Via pull request (reviewed before production, by convention)",
         what=(
             "component configurations and their rows (flows, schedules, transformations, "
             "extractors, writers) changed through a kbagent change in the PR-mode tree"
@@ -57,7 +57,7 @@ COVERAGE: tuple[CoverageClass, ...] = (
 
 # One line for report headers: auditable by convention, never "enforced".
 COVERAGE_LINE = (
-    "Coverage (auditable by convention, not enforced): governed (reviewed before production, "
+    "Coverage (auditable by convention, not enforced): via pull request (reviewed before production, "
     "by convention) = configurations changed through a kbagent change; detected after the "
     "fact = configurations changed outside git (a Drift PR, typically within an hour; "
     "scheduled workflows can run late and GitHub disables them after 60 days without "

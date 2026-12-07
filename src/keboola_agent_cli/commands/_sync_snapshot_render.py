@@ -2,7 +2,7 @@
 
 ``sync pull`` in a ``syncSnapshots`` tree writes read-only snapshots of table
 triggers, notification subscriptions and tokens; ``sync status`` and
-``sync diff`` list them as not governed. See ``services/_sync_snapshots.py``.
+``sync diff`` list them as not via PR. See ``services/_sync_snapshots.py``.
 """
 
 from __future__ import annotations
@@ -44,11 +44,11 @@ def print_snapshots_written(formatter: Any, result: dict[str, Any]) -> None:
         )
 
 
-def print_not_governed(formatter: Any, result: dict[str, Any]) -> None:
+def print_not_via_pr(formatter: Any, result: dict[str, Any]) -> None:
     """List the snapshot files ``sync status`` / ``sync diff`` found (human mode)."""
-    files = [item["path"] for item in result.get("not_governed") or []]
+    files = [item["path"] for item in result.get("not_via_pr") or []]
     if files:
         formatter.console.print(
-            f"[dim]Not governed (read-only snapshots, sync push never applies them): "
+            f"[dim]Not via PR (read-only snapshots, sync push never applies them): "
             f"{escape(', '.join(files))}[/dim]"
         )
