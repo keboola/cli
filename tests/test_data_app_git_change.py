@@ -661,15 +661,16 @@ MANAGED_WARNING = "The Keboola-managed repository will be deleted"
 
 
 class TestManagedRepositoryDeletionWarning:
-    def _switch(self, tmp_path, ds, **kwargs) -> dict:
-        defaults = {
-            "alias": "prod",
-            "app_id": "42",
-            "target": "external",
-            "repository": "https://github.com/acme/dash",
-        }
+    def _switch(
+        self,
+        tmp_path,
+        ds,
+        target: str = "external",
+        repository: str | None = "https://github.com/acme/dash",
+        dry_run: bool = False,
+    ) -> dict:
         return _service(_make_store(tmp_path), ds).change_data_app_git_repository(
-            **(defaults | kwargs)
+            alias="prod", app_id="42", target=target, repository=repository, dry_run=dry_run
         )
 
     def test_leaving_a_managed_repository_warns(self, tmp_path) -> None:
