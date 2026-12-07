@@ -132,7 +132,7 @@ These lists keep `error`, because their entries are not failed items with an err
 *(since vNEXT)*
 
 - **Make ANY Git-related change of an existing data app (repository, branch, entrypoint, Git auth) with `kbagent data-app git-change`, never by editing the Git section of its configuration (`config update`, `sync push`; `git-auth-set` calls the same endpoint).** The service checks the target and the branch, refuses a change while drafts are open, and revokes credentials of a managed repository the app left; a config edit does none of that.
-- **It changes the configuration only.** It never copies code and never deploys. Copy the code first (`git-credentials-create --permissions readOnly`, `git clone --mirror`, push all branches and tags to the new repository), then `git-change`, then `data-app deploy` (or `--deploy`). The branch must exist in the target (`branchNotFound` otherwise).
+- **It changes the configuration only.** It never copies code and never deploys. Copy the code first (`git-credentials-create --permissions readOnly`, `git clone --mirror`, then `git push <url> --all` and `git push <url> --tags` to the new repository, never `git push --mirror`; the HTTP token is the Git password, never part of the URL), then `git-change`, then `data-app deploy` (or `--deploy`). The branch must exist in the target (`branchNotFound` otherwise).
 - **`status: unchanged` (HTTP 204, exit 0) is not an error.** For an external target it means the URL is the very string that is stored and the app already left managed Git. A request with a password or an SSH key always applies.
 - **A 409 has a reason in `error.details.reason`**: `openDrafts` (publish or delete the drafts), `targetUnreachable`, `branchNotFound`, `appBusy` and `configurationChanged` (kbagent already repeated 3 times; run again), `configurationNotFound`, `managedRepositoryNotFound` (switch to external with `--git-repo`). A 403 means the Storage token is not an admin token or has a read-only role.
 - **`data-app deploy` and `git-credentials-create` repeat a 409 `appBusy` 3 times** (1 s, 2 s, 4 s) while a change of the same app runs. `data-app deploy` on a managed app whose configuration names another repository answers 409; run `git-change` to change the repository.
@@ -5630,9 +5630,9 @@ The end-to-end flow that is **verified to deploy and serve** (tic-tac-toe on
 2. `data-app git-credentials-create --type http_token --permissions readWrite`
    -> one-time secret (needs an admin storage token). This token authenticates
    **your** `git push` in step 3 -- nothing else.
-3. `git push https://<token>@<managed-host>/.../app-<id>.git <local>:main`
-   (token authenticates as the username, Gitea-style; or as the password with any
-   username).
+3. `git push https://x-access-token@<managed-host>/.../app-<id>.git <local>:main`
+   (Git asks for the password: the HTTP token; any username works. Keep the token
+   out of the URL).
 4. `data-app git-repo` introspects the repo immediately -- **unlike external
    repos, no prior deploy is needed** (managed resolves via `managedGitRepoId`,
    returns `is_managed_git_repo: true` + URLs).

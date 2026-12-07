@@ -389,9 +389,9 @@ kbagent --json data-app git-credentials-create \
 
 # 3. Read the managed repo URL and push your code to its default branch (main).
 kbagent --json data-app git-repo --project prod --app-id 12345678   # -> https_url
-#    The token from step 2 authenticates as the username (Gitea-style), or as
-#    the password with any username:
-git push "https://<token>@<managed-host>/keboola/app-12345678.git" HEAD:main
+#    The token from step 2 is the password; any username works. Git asks for it.
+#    Never put the token in the URL: it lands in .git/config and shell history.
+git push "https://x-access-token@<managed-host>/keboola/app-12345678.git" HEAD:main
 
 # 4. Deploy. The platform injects the clone credentials at deploy time, so no
 #    credential is wired into the config. Since 0.99.0 (CLI-15), this step also
@@ -441,8 +441,15 @@ repository, and an external app can move to a new managed one.
 kbagent --json data-app git-credentials-create \
   --project prod --app-id 12345678 --type http_token --permissions readOnly --yes
 kbagent --json data-app git-repo --project prod --app-id 12345678      # -> https_url
-git clone --mirror "https://<token>@<managed-host>/keboola/app-12345678.git" old.git
-cd old.git && git push --mirror https://github.com/acme/dashboard.git   # all branches and tags
+#    Git asks for the password: paste the HTTP token (any username works with the
+#    managed Git server). Never put the token in the URL: it lands in .git/config
+#    and in shell history.
+git clone --mirror "https://x-access-token@<managed-host>/keboola/app-12345678.git" old.git
+cd old.git
+git push https://github.com/acme/dashboard.git --all
+git push https://github.com/acme/dashboard.git --tags
+#    Do not use `git push --mirror`: it deletes branches in the target and pushes
+#    hidden refs that GitHub refuses.
 
 # 2. Switch the configuration (the branch must exist in the target; --dry-run shows the request).
 printf '%s' "$GH_TOKEN" | kbagent data-app git-change --project prod --app-id 12345678 \

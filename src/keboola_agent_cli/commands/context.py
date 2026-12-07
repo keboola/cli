@@ -905,7 +905,7 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     external Git repository (vNEXT): `--git-repo URL` (external) or `--managed`. Never copies code and
     never deploys (--deploy deploys the new config version afterwards). Copy
     the code first: git-credentials-create --permissions readOnly, git clone
-    --mirror, push branches and tags to the new repository. Omitted
+    --mirror, then git push URL --all and git push URL --tags (not --mirror). Omitted
     --git-branch / --entrypoint / auth keep the stored value. Secrets: --git-pat-file /
     --git-pat-env / --git-pat-stdin, --git-ssh-key-file / --git-ssh-key-stdin; never argv.
     status: changed | unchanged (nothing to change, exit 0) | dry_run. A 409
