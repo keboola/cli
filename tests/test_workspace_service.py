@@ -975,7 +975,9 @@ class TestDeleteWorkspace:
         assert "canManageBuckets" in err.message
         assert "The reach rule refuses this operation." in err.message
         assert err.details["creator_token_id"] == 555
+        assert err.details["workspace_id"] == 42
         assert err.details["api_error_code"] == "storage.tokens.customRoleReachRefused"
+        assert err.retryable is False
         mock_client.delete_config.assert_not_called()
 
     def test_delete_foreign_workspace_creator_unknown(self, tmp_config_dir: Path) -> None:
