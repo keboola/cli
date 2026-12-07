@@ -35,14 +35,6 @@ from ._all_projects import (
     fanout_projects,
     finish_fanout,
 )
-from ._code_first import (
-    DIRECT_HELP,
-    REASON_CALLBACK,
-    REASON_FILE_HELP,
-    REASON_HELP,
-    direct_reason,
-    report_code_first,
-)
 from ._config_variables_render import (
     format_variables_clear,
     format_variables_dry_run,
@@ -60,6 +52,14 @@ from ._helpers import (
     map_error_to_exit_code,
     resolve_project_alias,
     structured_input,
+)
+from ._pr_mode import (
+    DIRECT_HELP,
+    REASON_CALLBACK,
+    REASON_FILE_HELP,
+    REASON_HELP,
+    direct_reason,
+    report_pr_mode,
 )
 from ._project_ref import PROJECT_DEFAULT, PROJECT_HELP
 
@@ -681,7 +681,7 @@ def config_update(
 ) -> None:
     """Update a configuration's metadata and/or content.
 
-    In a code-first sync tree (manifest `gitops: true`) the update goes to the
+    In a PR-mode tree (manifest `prMode: true`) the update goes to the
     config's local files in the open change (`kbagent change create`), not to
     Keboola; --direct --reason writes to Keboola instead.
 
@@ -767,9 +767,7 @@ def config_update(
 
     # --- Output ---------------------------------------------------------------
     normalizations = result.get("normalizations") or []
-    if report_code_first(
-        formatter, result, change_description_given=change_description is not None
-    ):
+    if report_pr_mode(formatter, result, change_description_given=change_description is not None):
         if not formatter.json_mode:  # nothing may follow the JSON envelope
             _emit_normalizations_warning(formatter, normalizations)
         return
@@ -2078,7 +2076,7 @@ def config_row_create(
 ) -> None:
     """Create a new configuration row.
 
-    In a code-first sync tree (manifest `gitops: true`) the row goes to the
+    In a PR-mode tree (manifest `prMode: true`) the row goes to the
     local files of the open change (`kbagent change create`), not to Keboola;
     --direct --reason writes to Keboola instead.
 
@@ -2126,7 +2124,7 @@ def config_row_create(
     except (ConfigError, KeboolaApiError) as exc:
         _handle_config_service_error(formatter, exc)
 
-    if report_code_first(formatter, result):
+    if report_pr_mode(formatter, result):
         return
     if formatter.json_mode:
         formatter.output(result)
@@ -2235,7 +2233,7 @@ def config_row_update(
 ) -> None:
     """Update an existing configuration row.
 
-    In a code-first sync tree (manifest `gitops: true`) the row goes to the
+    In a PR-mode tree (manifest `prMode: true`) the row goes to the
     local files of the open change (`kbagent change create`), not to Keboola;
     --direct --reason writes to Keboola instead.
 
@@ -2333,9 +2331,7 @@ def config_row_update(
     except (ConfigError, KeboolaApiError) as exc:
         _handle_config_service_error(formatter, exc)
 
-    if report_code_first(
-        formatter, result, change_description_given=change_description is not None
-    ):
+    if report_pr_mode(formatter, result, change_description_given=change_description is not None):
         return
 
     if result.get("dry_run"):
@@ -2391,7 +2387,7 @@ def config_row_delete(
 ) -> None:
     """Delete a configuration row.
 
-    In a code-first sync tree (manifest `gitops: true`) the row's local
+    In a PR-mode tree (manifest `prMode: true`) the row's local
     directory is removed in the open change (`sync push --force` deletes the
     row in Keboola); --direct --reason deletes it in Keboola instead.
 
@@ -2420,7 +2416,7 @@ def config_row_delete(
     except (ConfigError, KeboolaApiError) as exc:
         _handle_config_service_error(formatter, exc)
 
-    if report_code_first(formatter, result):
+    if report_pr_mode(formatter, result):
         return
     if formatter.json_mode:
         formatter.output(result)

@@ -1,4 +1,4 @@
-"""The code-first tree's project is the default project of every command (#1065, W20).
+"""The PR-mode tree's project is the default project of every command (#1065, W20).
 
 CLI tests through `sync doctor` (whose service is replaced by a recorder, so no
 API call is made) and `config detail` (whose service is a mock), plus the
@@ -15,13 +15,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
-from code_first_repo import PROJECT_ID, STACK, make_repo, register_project
 from keboola_agent_cli.cli import app
 from keboola_agent_cli.config_store import ConfigStore
 from keboola_agent_cli.errors import ErrorCode
 from keboola_agent_cli.models import ProjectConfig
 from keboola_agent_cli.services.base import BaseService
-from keboola_agent_cli.sync.code_first import cli_invocation, set_tree_alias, tree_alias
+from keboola_agent_cli.sync.pr_mode import cli_invocation, set_tree_alias, tree_alias
+from pr_mode_repo import PROJECT_ID, STACK, make_repo, register_project
 
 runner = CliRunner()
 
@@ -120,7 +120,7 @@ class TestDefaultProject:
         assert result.exit_code == 0, result.output
         assert _Recorder.aliases == ["demo"]
         targets = json.loads(result.stdout).get("targets") or []
-        assert {t.get("project_source") for t in targets} <= {"code_first_tree"}
+        assert {t.get("project_source") for t in targets} <= {"pr_mode_tree"}
 
     def test_write_naming_another_project_is_refused(self, repo: Path, tmp_path: Path) -> None:
         config_dir = _store(tmp_path, ("other", 999, STACK))
@@ -154,8 +154,8 @@ class TestDefaultProject:
                 app, ["--config-dir", str(config_dir), "sync", "doctor", "--project", "other"]
             )
         assert result.exit_code == 0, result.output
-        assert "another project than the code-first tree" in result.stderr
-        assert "another project than the code-first tree" not in result.stdout
+        assert "another project than the PR-mode tree" in result.stderr
+        assert "another project than the PR-mode tree" not in result.stdout
 
     def test_write_for_the_tree_project_runs(self, repo: Path, tmp_path: Path) -> None:
         config_dir = _store(tmp_path, ("other", 999, STACK))
@@ -258,10 +258,10 @@ class TestDefaultProject:
         assert _doctor(config_dir, "--directory", str(repo)).exit_code == 0
         assert _Recorder.aliases == ["demo"]
 
-    def test_non_code_first_tree_is_left_alone(
+    def test_non_pr_mode_tree_is_left_alone(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        plain = make_repo(tmp_path, gitops=False)
+        plain = make_repo(tmp_path, pr_mode=False)
         monkeypatch.chdir(plain)
         config_dir = _store(tmp_path, ("other", 999, STACK))
         _activate(config_dir, "other")
@@ -331,5 +331,5 @@ class TestResolvePinnedAlias:
         assert service.resolve_pinned_alias() == ("other", "active_project")
         with cli_invocation():
             set_tree_alias("demo")
-            assert service.resolve_pinned_alias() == ("demo", "code_first_tree")
+            assert service.resolve_pinned_alias() == ("demo", "pr_mode_tree")
             assert service.resolve_pinned_alias("other") == ("other", "explicit")

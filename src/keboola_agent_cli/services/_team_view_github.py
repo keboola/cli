@@ -1,4 +1,4 @@
-"""GitHub reads of the code-first team view (#1065, D9): pull requests and workflow runs.
+"""GitHub reads of the PR-mode team view (#1065, D9): pull requests and workflow runs.
 
 Everything runs ``gh`` in the repository of the sync tree, through the same
 runner, timeout and environment as ``sync report`` (:func:`._sync_report_sources._run`).

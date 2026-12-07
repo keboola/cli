@@ -23,7 +23,7 @@ def resolve_sync_branch_id(
 ) -> int | None:
     """The branch id of a sync command; see ``SyncService._resolve_branch_id``.
 
-    ``unlinked_production``: in a code-first tree (``gitops: true``) a git
+    ``unlinked_production``: in a PR-mode tree (``prMode: true``) a git
     branch without a dev-branch link targets production, like a ``kbagent
     change`` branch. ``sync plan`` and ``sync validate`` pass it, so a pull
     request branch made with plain git (one that adds ``OWNERS.yml``, say) can
@@ -31,8 +31,8 @@ def resolve_sync_branch_id(
     """
     from ..effective_branch import record_branch, resolve_branch
     from ..sync.branch_mapping import load_branch_mapping
-    from ..sync.code_first import is_change_branch
     from ..sync.git_utils import get_current_branch
+    from ..sync.pr_mode import is_change_branch
 
     # CLI override beats every persisted source so a user can target a
     # dev branch from a clean git workspace without first running
@@ -44,11 +44,11 @@ def resolve_sync_branch_id(
         git_branch = get_current_branch(project_root)
         if git_branch:
             default_branch = manifest.git_branching.default_branch
-            # A `kbagent change` branch of a code-first tree without a
-            # dev-branch link works on production, like the governed writes.
+            # A `kbagent change` branch of a PR-mode tree without a
+            # dev-branch link works on production, like the PR-mode writes.
             is_default = (
                 git_branch == default_branch
-                or (unlinked_production and manifest.gitops)
+                or (unlinked_production and manifest.pr_mode)
                 or is_change_branch(manifest, project_root, git_branch)
             )
             try:
@@ -88,17 +88,17 @@ def unlinked_production_note(
 ) -> str:
     """Why ``sync plan`` / ``validate`` read production, when ``unlinked_production`` decided it.
 
-    Empty unless the tree is code-first with git-branching, no ``--branch`` was
+    Empty unless the tree is in PR mode with git-branching, no ``--branch`` was
     given, and the current git branch is neither the base branch, a change
     branch nor in ``branch-mapping.json``: exactly the case that used to be
     "not linked to a Keboola branch". The text goes into the result
     (``chosen_by`` / a warning) so the user sees the assumption.
     """
     from ..sync.branch_mapping import load_branch_mapping
-    from ..sync.code_first import is_change_branch
     from ..sync.git_utils import get_current_branch
+    from ..sync.pr_mode import is_change_branch
 
-    if branch_override is not None or not manifest.gitops or not manifest.git_branching.enabled:
+    if branch_override is not None or not manifest.pr_mode or not manifest.git_branching.enabled:
         return ""
     git_branch = get_current_branch(project_root)
     if not git_branch or git_branch == manifest.git_branching.default_branch:
@@ -110,4 +110,4 @@ def unlinked_production_note(
             return ""
     except FileNotFoundError:
         pass
-    return f"unlinked git branch '{git_branch}' in a code-first tree -> production"
+    return f"unlinked git branch '{git_branch}' in a PR-mode tree -> production"

@@ -1,18 +1,18 @@
-"""The code-first project marker over ``kbagent serve`` (#1065 W17).
+"""The PR-mode project marker over ``kbagent serve`` (#1065 W17).
 
 A REST route runs in no sync tree, so only the project marker (Storage
-branch metadata ``KBC.kbagent.codeFirst``, see
-:mod:`..services.code_first_marker`) tells the server that a project is
+branch metadata ``KBC.kbagent.prMode``, see
+:mod:`..services.pr_mode_marker`) tells the server that a project is
 reviewed in git:
 
-- a governed route (``config.update``, ``flow.schedule``, ...) of a marked
-  project refuses a production write with ``CODE_FIRST_PROJECT`` (HTTP 409).
+- a PR-mode route (``config.update``, ``flow.schedule``, ...) of a marked
+  project refuses a production write with ``PR_MODE_PROJECT`` (HTTP 409).
   The service decides that (``_config_sink.choose_sink``), where the target
   branch and ``dry_run`` are known. When the marker could not be read, this
-  module adds a ``CODE_FIRST_MARKER_UNKNOWN`` header warning to that route:
+  module adds a ``PR_MODE_MARKER_UNKNOWN`` header warning to that route:
   the write went through unchecked (fail open);
 - every other write or destructive route of a marked project gets a
-  ``NOT_GOVERNED`` entry in the ``Kbagent-Warnings`` header -- this module.
+  ``NOT_VIA_PR`` entry in the ``Kbagent-Warnings`` header -- this module.
 
 Which projects a route writes to: the ``{project}`` path parameter, the
 ``project`` query parameter (each one, when repeated), and the top-level ``project`` / ``target_project``
@@ -36,12 +36,12 @@ from typing import Any
 from fastapi import Depends, Request
 from starlette.concurrency import run_in_threadpool
 
-from ..commands._code_first import GOVERNED_OPERATIONS, is_exempt
+from ..commands._pr_mode import PR_MODE_OPERATIONS, is_exempt
 from ..constants import ENV_KBAGENT_PROJECT
 from ..permissions import OPERATION_REGISTRY
 from ..services.base import make_client_factory, resolve_implicit_alias
-from ..services.code_first_marker import MARKER_UNKNOWN_CODE, read_marker
-from ..sync.code_first import NOT_GOVERNED_CODE
+from ..services.pr_mode_marker import MARKER_UNKNOWN_CODE, read_marker
+from ..sync.pr_mode import NOT_VIA_PR_CODE
 from .dependencies import ServiceRegistry, flat_params, get_registry
 from .response_meta import add_warning
 from .route_permissions import resolve_route_operation
@@ -115,7 +115,7 @@ def _project_config(registry: Any, alias: str) -> Any:
     return matches[0] if len(matches) == 1 else None
 
 
-async def warn_code_first_project(
+async def warn_pr_mode_project(
     request: Request, registry: ServiceRegistry = Depends(get_registry)
 ) -> None:
     """App-level dependency: the marker warnings of a write route (module docstring)."""
@@ -126,8 +126,8 @@ async def warn_code_first_project(
     operation = resolve_route_operation(request.method, path)
     if operation is None or OPERATION_REGISTRY.get(operation) not in ("write", "destructive"):
         return
-    governed = operation in GOVERNED_OPERATIONS
-    if not governed and is_exempt(operation):
+    pr_mode_command = operation in PR_MODE_OPERATIONS
+    if not pr_mode_command and is_exempt(operation):
         return
     if getattr(registry, "config_store", None) is None:
         return  # a test registry without a configuration
@@ -140,10 +140,10 @@ async def warn_code_first_project(
             continue
         factory = make_client_factory(registry.config_store)
         lookup = await run_in_threadpool(read_marker, project, factory)
-        if governed:
+        if pr_mode_command:
             if not lookup.known:
                 add_warning(
-                    f"{request.method} {path}: the code-first marker of project '{alias}' "
+                    f"{request.method} {path}: the PR-mode marker of project '{alias}' "
                     "could not be read, so this write was not checked against it.",
                     code=MARKER_UNKNOWN_CODE,
                     operation=operation,
@@ -156,7 +156,7 @@ async def warn_code_first_project(
         add_warning(
             f"{request.method} {path} writes to Keboola directly: project '{alias}' is code "
             f"first ({marker.where()}), and this write is not reviewed in a pull request.",
-            code=NOT_GOVERNED_CODE,
+            code=NOT_VIA_PR_CODE,
             operation=operation,
             project=alias,
             repo=marker.repo,

@@ -31,14 +31,6 @@ from ._all_projects import (
     fanout_projects,
     finish_fanout,
 )
-from ._code_first import (
-    DIRECT_HELP,
-    REASON_CALLBACK,
-    REASON_FILE_HELP,
-    REASON_HELP,
-    direct_reason,
-    report_code_first,
-)
 from ._flow_definition import load_definition_or_exit
 from ._helpers import (
     BRANCH_ONE_PROJECT_MESSAGE,
@@ -50,6 +42,14 @@ from ._helpers import (
     get_service,
     map_error_to_exit_code,
     resolve_project_alias_or_none,
+)
+from ._pr_mode import (
+    DIRECT_HELP,
+    REASON_CALLBACK,
+    REASON_FILE_HELP,
+    REASON_HELP,
+    direct_reason,
+    report_pr_mode,
 )
 from ._project_ref import PROJECT_DEFAULT, PROJECT_HELP
 
@@ -736,7 +736,7 @@ def flow_update(
 ) -> None:
     """Update a flow's name, description, or phases/tasks.
 
-    In a code-first sync tree (manifest `gitops: true`) the update goes to the
+    In a PR-mode tree (manifest `prMode: true`) the update goes to the
     flow's local files in the open change (`kbagent change create`), not to
     Keboola; --direct --reason writes to Keboola instead.
 
@@ -785,7 +785,7 @@ def flow_update(
         emit_api_error(formatter, exc)
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
-    if report_code_first(formatter, result):
+    if report_pr_mode(formatter, result):
         return
     if formatter.json_mode:
         formatter.output(result)
@@ -901,7 +901,7 @@ def flow_schedule(
     trigger actually fires. If activation fails (e.g. the token cannot
     manage schedules), the config stays written and a warning is shown.
 
-    In a code-first sync tree (manifest `gitops: true`) the schedule goes to
+    In a PR-mode tree (manifest `prMode: true`) the schedule goes to
     the local files of the open change instead (a new one as a folder that
     `sync push` creates); nothing is activated until then. --direct --reason
     writes to Keboola instead.
@@ -935,7 +935,7 @@ def flow_schedule(
         emit_api_error(formatter, exc)
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
-    if report_code_first(formatter, result):
+    if report_pr_mode(formatter, result):
         return
     if formatter.json_mode:
         formatter.output(result)

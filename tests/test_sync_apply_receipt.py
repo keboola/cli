@@ -61,13 +61,13 @@ needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not i
 # --------------------------------------------------------------------------- #
 
 
-def _manifest(gitops: bool = True, extra: list[dict[str, Any]] | None = None) -> Manifest:
+def _manifest(pr_mode: bool = True, extra: list[dict[str, Any]] | None = None) -> Manifest:
     return Manifest.model_validate(
         {
             "version": 2,
             "project": {"id": PROJECT_ID, "apiHost": "connection.keboola.com"},
             "naming": {},
-            "gitops": gitops,
+            "prMode": pr_mode,
             "branches": [{"id": 1, "path": "main"}],
             "configurations": [
                 {"branchId": 1, "componentId": "keboola.ex-db", "id": "201", "path": ORDERS},
@@ -77,8 +77,8 @@ def _manifest(gitops: bool = True, extra: list[dict[str, Any]] | None = None) ->
     )
 
 
-def _tree(root: Path, gitops: bool = True) -> Path:
-    save_manifest(root, _manifest(gitops))
+def _tree(root: Path, pr_mode: bool = True) -> Path:
+    save_manifest(root, _manifest(pr_mode))
     for path in (ORDERS, NEW):
         (root / "main" / path).mkdir(parents=True, exist_ok=True)
         (root / "main" / path / "_config.yml").write_text("version: 2\nname: x\n", "utf-8")
@@ -197,8 +197,8 @@ def _request(root: Path, description: str | None = "PR #41 abc1234 by alice: x",
 
 
 class TestReceipt:
-    def test_tree_without_gitops_runs_the_push_untouched(self, tmp_path: Path) -> None:
-        root = _tree(tmp_path / "kbc", gitops=False)
+    def test_tree_without_pr_mode_runs_the_push_untouched(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path / "kbc", pr_mode=False)
         client = MagicMock()
         run, calls = _push(root)
         push_with_receipt(_svc(client), run, _request(root))
@@ -346,7 +346,7 @@ class TestReceipt:
         (item,) = data["configs"]
         assert item["config_id"] == "201" and item["version"] == 7
         assert item["error_code"] == "SYNC_CONFLICT" and item["error"]
-        # W15: in code-first mode a 412 names the Drift PR that brings the change.
+        # W15: in PR mode a 412 names the Drift PR that brings the change.
         assert result["errors"][0]["message"].startswith(CONFLICT_HINT)
         # A partial apply whose state reached git does not block the retry.
         assert recovery_need(client.record, load_manifest(root), None) is None
@@ -597,8 +597,8 @@ class TestRecover:
         result = _recover_service(tmp_path, FakeClient()).recover("prod", root)
         assert result["status"] == "nothing_to_recover" and result["items"] == []
 
-    def test_refuses_a_tree_without_gitops(self, tmp_path: Path) -> None:
-        root = _tree(tmp_path / "kbc", gitops=False)
+    def test_refuses_a_tree_without_pr_mode(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path / "kbc", pr_mode=False)
         with pytest.raises(ConfigError):
             _recover_service(tmp_path, FakeClient()).recover("prod", root)
 

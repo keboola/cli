@@ -1,4 +1,4 @@
-"""A code-first sync tree in a real temporary git repository (#1065 tests).
+"""A PR-mode tree in a real temporary git repository (#1065 tests).
 
 The tree has one tracked flow (``keboola.flow`` / ``555``), one SQL
 transformation (``keboola.snowflake-transformation`` / ``777``) and a bare
@@ -86,12 +86,12 @@ def git(repo: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def manifest(gitops: bool = True, project_id: int = PROJECT_ID) -> dict[str, Any]:
+def manifest(pr_mode: bool = True, project_id: int = PROJECT_ID) -> dict[str, Any]:
     return {
         "version": 3,
         "project": {"id": project_id, "apiHost": STACK.removeprefix("https://")},
         "gitBranching": {"enabled": True, "defaultBranch": "main"},
-        "gitops": gitops,
+        "prMode": pr_mode,
         "naming": {},
         "branches": [{"id": 1, "path": "main"}],
         "configurations": [
@@ -118,8 +118,8 @@ def manifest(gitops: bool = True, project_id: int = PROJECT_ID) -> dict[str, Any
     }
 
 
-def make_repo(tmp_path: Path, *, gitops: bool = True, project_id: int = PROJECT_ID) -> Path:
-    """A committed code-first tree with an ``origin`` bare remote; returns the repo root."""
+def make_repo(tmp_path: Path, *, pr_mode: bool = True, project_id: int = PROJECT_ID) -> Path:
+    """A committed PR-mode tree with an ``origin`` bare remote; returns the repo root."""
     origin = tmp_path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
     repo = tmp_path / "repo"
@@ -131,7 +131,7 @@ def make_repo(tmp_path: Path, *, gitops: bool = True, project_id: int = PROJECT_
     git(repo, "remote", "add", "origin", str(origin))
     (repo / ".keboola").mkdir()
     (repo / ".keboola" / "manifest.json").write_text(
-        json.dumps(manifest(gitops, project_id), indent=2), encoding="utf-8"
+        json.dumps(manifest(pr_mode, project_id), indent=2), encoding="utf-8"
     )
     for rel, body in (
         (FLOW_DIR, FLOW_YAML),

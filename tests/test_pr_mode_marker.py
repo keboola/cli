@@ -1,12 +1,12 @@
-"""The code-first project marker (#1065 W17): read, cache, write, and every write path.
+"""The PR-mode project marker (#1065 W17): read, cache, write, and every write path.
 
-The marker is Storage branch metadata ``KBC.kbagent.codeFirst`` on the default
-branch. These tests cover the marker module, the CLI (a governed command
+The marker is Storage branch metadata ``KBC.kbagent.prMode`` on the default
+branch. These tests cover the marker module, the CLI (a PR-mode command
 outside the tree refuses, any other write warns, reads never read it), the
-REST surface (409 for governed routes, a warning header otherwise) and
-``sync init --gitops`` / ``--no-gitops``.
+REST surface (409 for PR-mode routes, a warning header otherwise) and
+``sync init --pr-mode`` / ``--no-pr-mode``.
 
-The conftest fixture ``_no_code_first_marker`` stubs ``_fetch`` for every test;
+The conftest fixture ``_no_pr_mode_marker`` stubs ``_fetch`` for every test;
 the tests here replace it with :class:`FakeFetch`, which counts the reads.
 """
 
@@ -22,16 +22,16 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from code_first_repo import FLOW_DIR, PROJECT_ID, STACK, git, make_repo, register_project
 from keboola_agent_cli.cli import app
 from keboola_agent_cli.client import KeboolaClient
-from keboola_agent_cli.constants import CODE_FIRST_MARKER_KEY
+from keboola_agent_cli.constants import PR_MODE_MARKER_KEY
 from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
 from keboola_agent_cli.models import ProjectConfig, TokenVerifyResponse
 from keboola_agent_cli.permissions import FLAG_ESCALATIONS, OPERATION_REGISTRY
-from keboola_agent_cli.services import code_first_marker as cfm
+from keboola_agent_cli.services import pr_mode_marker as cfm
 from keboola_agent_cli.services._config_sink import choose_sink
-from keboola_agent_cli.services.code_first_marker import (
+from keboola_agent_cli.services.config_service import ConfigService
+from keboola_agent_cli.services.pr_mode_marker import (
     MarkerLookup,
     ProjectMarker,
     apply_marker,
@@ -41,10 +41,10 @@ from keboola_agent_cli.services.code_first_marker import (
     remove_marker,
     set_marker,
 )
-from keboola_agent_cli.services.config_service import ConfigService
 from keboola_agent_cli.services.sync_service import SyncService
-from keboola_agent_cli.sync.code_first import cli_invocation
 from keboola_agent_cli.sync.manifest import load_manifest
+from keboola_agent_cli.sync.pr_mode import cli_invocation
+from pr_mode_repo import FLOW_DIR, PROJECT_ID, STACK, git, make_repo, register_project
 
 # Captured at import, before the conftest fixture replaces the module attribute.
 REAL_FETCH = cfm._fetch
@@ -113,7 +113,7 @@ def _project() -> ProjectConfig:
 def _metadata(value: str | None) -> list[dict[str, Any]]:
     return [
         {"id": "1", "key": "KBC.projectDescription", "value": "x"},
-        {"id": "9", "key": CODE_FIRST_MARKER_KEY, "value": value},
+        {"id": "9", "key": PR_MODE_MARKER_KEY, "value": value},
     ]
 
 
@@ -164,7 +164,7 @@ class TestMarkerValue:
         with patch("keboola_agent_cli.cli.ConfigService", return_value=service):
             result = _run(config_dir, "--json", *SET_METADATA)
         assert "@everyone" not in result.stdout and "script" not in result.stdout
-        assert "NOT_GOVERNED" in result.stdout
+        assert "NOT_VIA_PR" in result.stdout
 
     def test_lookup_finds_the_key_and_its_id(self) -> None:
         client = MagicMock()
@@ -266,7 +266,7 @@ class TestCache:
         now = [1000.0]
         monkeypatch.setattr(cfm.time, "monotonic", lambda: now[0])
         read_marker(_project(), MagicMock())
-        now[0] += cfm.CODE_FIRST_MARKER_FAILURE_CACHE_SECONDS + 1
+        now[0] += cfm.PR_MODE_MARKER_FAILURE_CACHE_SECONDS + 1
         read_marker(_project(), MagicMock())
         assert unknown.calls == 2
 
@@ -276,7 +276,7 @@ class TestCache:
         now = [1000.0]
         monkeypatch.setattr(cfm.time, "monotonic", lambda: now[0])
         read_marker(_project(), MagicMock())
-        now[0] += cfm.CODE_FIRST_MARKER_FAILURE_CACHE_SECONDS + 1
+        now[0] += cfm.PR_MODE_MARKER_FAILURE_CACHE_SECONDS + 1
         read_marker(_project(), MagicMock())
         assert marked.calls == 1
 
@@ -317,7 +317,7 @@ class TestCache:
         now = [1000.0]
         monkeypatch.setattr(cfm.time, "monotonic", lambda: now[0])
         read_marker(_project(), MagicMock())
-        now[0] += cfm.CODE_FIRST_MARKER_CACHE_SECONDS + 1
+        now[0] += cfm.PR_MODE_MARKER_CACHE_SECONDS + 1
         read_marker(_project(), MagicMock())
         assert marked.calls == 2
 
@@ -339,7 +339,7 @@ class TestSetAndRemove:
         result = set_marker(client, MARKER)
         assert result["status"] == "written"
         key, value = client.set_branch_metadata.call_args.args[0][0]
-        assert key == CODE_FIRST_MARKER_KEY and json.loads(value)["repo"] == MARKER.repo
+        assert key == PR_MODE_MARKER_KEY and json.loads(value)["repo"] == MARKER.repo
 
     def test_same_tree_is_unchanged_and_keeps_enabled_at(self) -> None:
         client = self._client(_metadata(MARKER.to_json()))
@@ -403,7 +403,7 @@ class TestSetAndRemove:
 
 
 # ---------------------------------------------------------------------------
-# A governed command outside the tree (choose_sink)
+# A PR-mode command outside the tree (choose_sink)
 # ---------------------------------------------------------------------------
 
 
@@ -428,7 +428,7 @@ class TestChooseSinkOutsideTree:
         client = MagicMock()
         with pytest.raises(KeboolaApiError) as exc:
             self._choose(self._service(config_dir, client), client)
-        assert exc.value.error_code == ErrorCode.CODE_FIRST_PROJECT
+        assert exc.value.error_code == ErrorCode.PR_MODE_PROJECT
         assert MARKER.repo in exc.value.message and "--direct" in exc.value.message
         assert exc.value.details["marker"]["sync_dir"] == "keboola"
 
@@ -441,8 +441,8 @@ class TestChooseSinkOutsideTree:
         choice.close()
         assert not (outside / ".keboola").exists()
         annotated = choice.annotate({})
-        assert annotated["break_glass"]["log"] is None
-        assert annotated["break_glass"]["repo"] == MARKER.where()
+        assert annotated["direct_writes"]["log"] is None
+        assert annotated["direct_writes"]["repo"] == MARKER.where()
 
     def test_dry_run_never_reads_the_marker(
         self, config_dir: Path, outside: Path, marked: FakeFetch
@@ -457,7 +457,7 @@ class TestChooseSinkOutsideTree:
         client = MagicMock()
         choice = self._choose(self._service(config_dir, client), client)
         assert choice.sink is client
-        assert choice.annotate({})["code_first_marker_unknown"] == "connection refused"
+        assert choice.annotate({})["pr_mode_marker_unknown"] == "connection refused"
 
     def test_unmarked_project_writes_as_before(
         self, config_dir: Path, outside: Path, unmarked: FakeFetch
@@ -466,13 +466,13 @@ class TestChooseSinkOutsideTree:
         choice = self._choose(self._service(config_dir, client), client)
         assert choice.sink is client and choice.annotate({}) == {}
 
-    def test_dev_branch_write_is_not_refused_but_not_governed(
+    def test_dev_branch_write_is_not_refused_but_not_via_pr(
         self, config_dir: Path, outside: Path, marked: FakeFetch
     ) -> None:
         client = MagicMock()
         client.list_dev_branches.return_value = [{"id": 1, "isDefault": True}, {"id": 7}]
         choice = self._choose(self._service(config_dir, client), client, branch_id=7)
-        assert choice.annotate({})["not_governed"]["branch_id"] == 7
+        assert choice.annotate({})["not_via_pr"]["branch_id"] == 7
 
     def test_default_branch_id_counts_as_production(
         self, config_dir: Path, outside: Path, marked: FakeFetch
@@ -493,14 +493,14 @@ class TestChooseSinkOutsideTree:
         assert exc.value.error_code == ErrorCode.USAGE_ERROR
         assert marked.calls == 0
 
-    def test_non_gitops_tree_of_a_marked_project_is_outside(
+    def test_non_pr_mode_tree_of_a_marked_project_is_outside(
         self, tmp_path: Path, config_dir: Path, marked: FakeFetch, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.chdir(make_repo(tmp_path, gitops=False))
+        monkeypatch.chdir(make_repo(tmp_path, pr_mode=False))
         client = MagicMock()
         with pytest.raises(KeboolaApiError) as exc:
             self._choose(self._service(config_dir, client), client)
-        assert exc.value.error_code == ErrorCode.CODE_FIRST_PROJECT
+        assert exc.value.error_code == ErrorCode.PR_MODE_PROJECT
 
     def test_sdk_or_direct_service_call_is_not_checked(
         self, config_dir: Path, outside: Path, marked: FakeFetch
@@ -541,7 +541,7 @@ SET_METADATA = (
 
 
 class TestCli:
-    def test_governed_command_outside_the_tree_is_refused(
+    def test_pr_mode_command_outside_the_tree_is_refused(
         self, config_dir: Path, outside: Path, marked: FakeFetch
     ) -> None:
         client = _write_client()
@@ -549,13 +549,13 @@ class TestCli:
             result = _run(config_dir, "--json", *CONFIG_UPDATE)
         assert result.exit_code == 1, result.output
         error = json.loads(result.stdout)["error"]
-        assert error["code"] == "CODE_FIRST_PROJECT"
+        assert error["code"] == "PR_MODE_PROJECT"
         assert MARKER.repo in error["message"]
         # #1065 E2E O5: the envelope names the project, like the REST error body.
         assert error["project"] == "demo"
         client.update_config.assert_not_called()
 
-    def test_direct_reason_outside_the_tree_writes_with_break_glass(
+    def test_direct_reason_outside_the_tree_writes_with_direct_writes(
         self, config_dir: Path, outside: Path, marked: FakeFetch
     ) -> None:
         client = _write_client()
@@ -566,7 +566,7 @@ class TestCli:
         assert result.exit_code == 0, result.output
         client.update_config.assert_called_once()
         codes = [w["code"] for w in json.loads(result.stdout).get("warnings", [])]
-        assert "BREAK_GLASS_WRITE" in codes
+        assert "DIRECT_WRITE" in codes
 
     def test_unknown_marker_writes_and_says_so(
         self, config_dir: Path, outside: Path, unknown: FakeFetch
@@ -577,7 +577,7 @@ class TestCli:
         assert result.exit_code == 0, result.output
         client.update_config.assert_called_once()
         codes = [w["code"] for w in json.loads(result.stdout).get("warnings", [])]
-        assert codes.count("CODE_FIRST_MARKER_UNKNOWN") == 1
+        assert codes.count("PR_MODE_MARKER_UNKNOWN") == 1
 
     def test_other_write_outside_the_tree_warns_once_per_process(
         self, config_dir: Path, outside: Path, marked: FakeFetch
@@ -589,9 +589,9 @@ class TestCli:
         for result in results:
             assert result.exit_code == 0, result.output
             warnings = json.loads(result.stdout).get("warnings") or []
-            governed = [w for w in warnings if w["code"] == "NOT_GOVERNED"]
-            assert len(governed) == 1
-            assert governed[0]["repo"] == MARKER.repo
+            not_via_pr = [w for w in warnings if w["code"] == "NOT_VIA_PR"]
+            assert len(not_via_pr) == 1
+            assert not_via_pr[0]["repo"] == MARKER.repo
         assert marked.calls == 1
 
     def test_write_without_project_uses_the_active_project(
@@ -603,8 +603,8 @@ class TestCli:
         with patch("keboola_agent_cli.cli.ConfigService", return_value=service):
             result = _run(config_dir, "--json", *args)
         warnings = json.loads(result.stdout).get("warnings") or []
-        governed = [w for w in warnings if w["code"] == "NOT_GOVERNED"]
-        assert [w["project"] for w in governed] == ["demo"]
+        not_via_pr = [w for w in warnings if w["code"] == "NOT_VIA_PR"]
+        assert [w["project"] for w in not_via_pr] == ["demo"]
 
     def test_clone_into_a_marked_target_project_warns_for_it(
         self, config_dir: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
@@ -625,9 +625,7 @@ class TestCli:
                 "--target-project", "other",
             )  # fmt: skip
         warnings = [
-            w
-            for w in json.loads(result.stdout).get("warnings") or []
-            if w["code"] == "NOT_GOVERNED"
+            w for w in json.loads(result.stdout).get("warnings") or [] if w["code"] == "NOT_VIA_PR"
         ]
         assert [w["project"] for w in warnings] == ["other"]
 
@@ -639,7 +637,7 @@ class TestCli:
         with patch("keboola_agent_cli.cli.ConfigService", return_value=service):
             result = _run(config_dir, "--json", *SET_METADATA)
         assert result.exit_code == 0, result.output
-        assert "NOT_GOVERNED" not in result.stdout
+        assert "NOT_VIA_PR" not in result.stdout
         service.set_config_metadata.assert_called_once()
 
     def test_reads_never_read_the_marker(
@@ -666,7 +664,7 @@ class TestCli:
 
 
 # ---------------------------------------------------------------------------
-# sync init --gitops / --no-gitops and sync gitops-status
+# sync init --pr-mode / --no-pr-mode and sync pr-mode-status
 # ---------------------------------------------------------------------------
 
 
@@ -695,21 +693,21 @@ def _sync_service(client: MagicMock) -> Any:
 
 
 class TestSyncInit:
-    def test_gitops_writes_the_marker(self, tmp_path: Path, config_dir: Path) -> None:
-        repo = make_repo(tmp_path, gitops=False)
+    def test_pr_mode_writes_the_marker(self, tmp_path: Path, config_dir: Path) -> None:
+        repo = make_repo(tmp_path, pr_mode=False)
         client = _sync_client([])
         with _sync_service(client):
             result = _run(
                 config_dir, "--json", "sync", "init", "--project", "demo", "--directory",
-                str(repo), "--adopt-existing", "--gitops",
+                str(repo), "--adopt-existing", "--pr-mode",
             )  # fmt: skip
         assert result.exit_code == 0, result.output
         data = json.loads(result.stdout)["data"]
         assert data["marker"]["status"] == "written"
-        assert load_manifest(repo).gitops is True
+        assert load_manifest(repo).pr_mode is True
         client.set_branch_metadata.assert_called_once()
 
-    def test_no_gitops_turns_it_off_and_removes_the_marker(
+    def test_no_pr_mode_turns_it_off_and_removes_the_marker(
         self, tmp_path: Path, config_dir: Path
     ) -> None:
         repo = make_repo(tmp_path)
@@ -717,11 +715,11 @@ class TestSyncInit:
         with _sync_service(client):
             result = _run(
                 config_dir, "--json", "sync", "init", "--project", "demo", "--directory",
-                str(repo), "--adopt-existing", "--no-gitops",
+                str(repo), "--adopt-existing", "--no-pr-mode",
             )  # fmt: skip
         assert result.exit_code == 0, result.output
         assert json.loads(result.stdout)["data"]["marker"]["status"] == "removed"
-        assert load_manifest(repo).gitops is False
+        assert load_manifest(repo).pr_mode is False
         assert load_manifest(repo).git_branching.enabled is True
         client.delete_branch_metadata.assert_called_once_with("9", "default")
 
@@ -737,14 +735,14 @@ class TestSyncInit:
             )  # fmt: skip
         assert result.exit_code == 0, result.output
         assert "marker" not in json.loads(result.stdout)["data"]
-        assert load_manifest(repo).gitops is True
+        assert load_manifest(repo).pr_mode is True
         client.set_branch_metadata.assert_not_called()
         client.delete_branch_metadata.assert_not_called()
 
     def test_failed_marker_write_is_a_warning_not_a_failure(
         self, tmp_path: Path, config_dir: Path
     ) -> None:
-        repo = make_repo(tmp_path, gitops=False)
+        repo = make_repo(tmp_path, pr_mode=False)
         client = _sync_client([])
         client.set_branch_metadata.side_effect = KeboolaApiError(
             message="forbidden", status_code=403, error_code=ErrorCode.ACCESS_DENIED
@@ -752,15 +750,15 @@ class TestSyncInit:
         with _sync_service(client):
             result = _run(
                 config_dir, "--json", "sync", "init", "--project", "demo", "--directory",
-                str(repo), "--adopt-existing", "--gitops",
+                str(repo), "--adopt-existing", "--pr-mode",
             )  # fmt: skip
         assert result.exit_code == 0, result.output
         payload = json.loads(result.stdout)
         assert payload["data"]["marker"]["status"] == "failed"
-        assert "CODE_FIRST_MARKER_NOT_WRITTEN" in [w["code"] for w in payload["warnings"]]
-        assert load_manifest(repo).gitops is True
+        assert "PR_MODE_MARKER_NOT_WRITTEN" in [w["code"] for w in payload["warnings"]]
+        assert load_manifest(repo).pr_mode is True
 
-    def test_no_gitops_is_blocked_by_deny_destructive(
+    def test_no_pr_mode_is_blocked_by_deny_destructive(
         self, tmp_path: Path, config_dir: Path
     ) -> None:
         repo = make_repo(tmp_path)
@@ -768,19 +766,19 @@ class TestSyncInit:
         with _sync_service(client):
             result = _run(
                 config_dir, "--json", "--deny-destructive", "sync", "init", "--project",
-                "demo", "--directory", str(repo), "--adopt-existing", "--no-gitops",
+                "demo", "--directory", str(repo), "--adopt-existing", "--no-pr-mode",
             )  # fmt: skip
         assert result.exit_code == 6, result.output
         client.delete_branch_metadata.assert_not_called()
-        assert load_manifest(repo).gitops is True
+        assert load_manifest(repo).pr_mode is True
 
     def test_permission_classes(self) -> None:
-        assert OPERATION_REGISTRY["sync.gitops-status"] == "read"
-        assert FLAG_ESCALATIONS["sync.init --gitops"] == "write"
-        assert FLAG_ESCALATIONS["sync.init --no-gitops"] == "destructive"
+        assert OPERATION_REGISTRY["sync.pr-mode-status"] == "read"
+        assert FLAG_ESCALATIONS["sync.init --pr-mode"] == "write"
+        assert FLAG_ESCALATIONS["sync.init --no-pr-mode"] == "destructive"
 
 
-class TestGitopsStatus:
+class TestPrModeStatus:
     def test_marked_project_and_matching_tree(self, tmp_path: Path, config_dir: Path) -> None:
         repo = make_repo(tmp_path)
         git(repo, "remote", "set-url", "origin", "git@github.com:acme/kbc.git")
@@ -789,21 +787,21 @@ class TestGitopsStatus:
         client = _sync_client(_metadata(here.to_json()))
         with _sync_service(client):
             result = _run(
-                config_dir, "--json", "sync", "gitops-status", "--project", "demo",
+                config_dir, "--json", "sync", "pr-mode-status", "--project", "demo",
                 "--directory", str(repo),
             )  # fmt: skip
         assert result.exit_code == 0, result.output
         data = json.loads(result.stdout)["data"]
-        assert data["code_first"] is True
-        assert data["tree"]["gitops"] is True
+        assert data["pr_mode"] is True
+        assert data["tree"]["pr_mode"] is True
         assert data["tree"]["matches_marker"] is True
 
     def test_unmarked_project(self, tmp_path: Path, config_dir: Path, outside: Path) -> None:
         client = _sync_client([])
         with _sync_service(client):
-            result = _run(config_dir, "sync", "gitops-status", "--project", "demo")
+            result = _run(config_dir, "sync", "pr-mode-status", "--project", "demo")
         assert result.exit_code == 0, result.output
-        assert "is not code first" in result.stdout
+        assert "PR mode off" in result.stdout
 
     def test_read_failure_is_an_error(self, config_dir: Path, outside: Path) -> None:
         client = _sync_client([])
@@ -811,7 +809,7 @@ class TestGitopsStatus:
             message="down", status_code=503, error_code=ErrorCode.API_ERROR
         )
         with _sync_service(client):
-            result = _run(config_dir, "--json", "sync", "gitops-status", "--project", "demo")
+            result = _run(config_dir, "--json", "sync", "pr-mode-status", "--project", "demo")
         assert result.exit_code == 1
         assert json.loads(result.stdout)["error"]["code"] == "API_ERROR"
 
@@ -845,7 +843,7 @@ def _send(application: Any, method: str, path: str, **kwargs: Any) -> httpx.Resp
 
 @pytest.mark.skipif(importlib.util.find_spec("fastapi") is None, reason="needs the server extra")
 class TestServe:
-    def test_governed_route_answers_409(
+    def test_pr_mode_route_answers_409(
         self, config_dir: Path, outside: Path, marked: FakeFetch
     ) -> None:
         client = _write_client()
@@ -854,13 +852,13 @@ class TestServe:
             json={"name": "X"},
         )  # fmt: skip
         assert res.status_code == 409, res.text
-        assert res.json()["error"]["code"] == "CODE_FIRST_PROJECT"
+        assert res.json()["error"]["code"] == "PR_MODE_PROJECT"
         client.update_config.assert_not_called()
 
-    def test_governed_route_ignores_the_server_working_directory(
+    def test_pr_mode_route_ignores_the_server_working_directory(
         self, tmp_path: Path, config_dir: Path, marked: FakeFetch, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Even a server started inside the code-first tree never writes its files.
+        # Even a server started inside the PR-mode tree never writes its files.
         monkeypatch.chdir(make_repo(tmp_path))
         client = _write_client()
         res = _send(
@@ -903,9 +901,9 @@ class TestServe:
         )  # fmt: skip
         assert res.status_code == 200, res.text
         warnings = json.loads(res.headers.get(WARNINGS_HEADER, "[]"))
-        assert [w["code"] for w in warnings].count("NOT_GOVERNED") == 1
+        assert [w["code"] for w in warnings].count("NOT_VIA_PR") == 1
 
-    def test_unknown_marker_on_a_governed_route_says_so(
+    def test_unknown_marker_on_a_pr_mode_route_says_so(
         self, config_dir: Path, outside: Path, unknown: FakeFetch
     ) -> None:
         client = _write_client()
@@ -915,7 +913,7 @@ class TestServe:
         )  # fmt: skip
         assert res.status_code == 200, res.text
         codes = [w["code"] for w in json.loads(res.headers.get(WARNINGS_HEADER, "[]"))]
-        assert codes.count("CODE_FIRST_MARKER_UNKNOWN") == 1
+        assert codes.count("PR_MODE_MARKER_UNKNOWN") == 1
 
     def test_project_in_the_json_body_is_checked(
         self, config_dir: Path, outside: Path, marked: FakeFetch
@@ -925,7 +923,7 @@ class TestServe:
             json={"project": "demo", "config_data": {}},
         )  # fmt: skip
         warnings = json.loads(res.headers.get(WARNINGS_HEADER, "[]"))
-        assert [w["project"] for w in warnings if w["code"] == "NOT_GOVERNED"] == ["demo"]
+        assert [w["project"] for w in warnings if w["code"] == "NOT_VIA_PR"] == ["demo"]
 
     def test_clone_target_project_in_the_body_is_checked(
         self, config_dir: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
@@ -948,21 +946,21 @@ class TestServe:
         )  # fmt: skip
         assert res.status_code == 200, res.text
         warnings = json.loads(res.headers.get(WARNINGS_HEADER, "[]"))
-        assert [w["project"] for w in warnings if w["code"] == "NOT_GOVERNED"] == ["other"]
+        assert [w["project"] for w in warnings if w["code"] == "NOT_VIA_PR"] == ["other"]
         # A dry run in the body writes nothing: no warning.
         res = _send(
             application, "POST", "/configs/demo/keboola.flow/555/clone",
             json={"name": "Copy", "target_project": "other", "dry_run": True},
         )  # fmt: skip
         assert res.status_code == 200, res.text
-        assert "NOT_GOVERNED" not in res.headers.get(WARNINGS_HEADER, "")
+        assert "NOT_VIA_PR" not in res.headers.get(WARNINGS_HEADER, "")
 
     def test_route_without_a_project_uses_the_active_project(
         self, config_dir: Path, outside: Path, marked: FakeFetch
     ) -> None:
         res = _send(_serve(config_dir, MagicMock()), "POST", "/workspaces/gc")
         warnings = json.loads(res.headers.get(WARNINGS_HEADER, "[]"))
-        assert [w["project"] for w in warnings if w["code"] == "NOT_GOVERNED"] == ["demo"]
+        assert [w["project"] for w in warnings if w["code"] == "NOT_VIA_PR"] == ["demo"]
 
     def test_read_route_never_reads_the_marker(
         self, config_dir: Path, outside: Path, marked: FakeFetch

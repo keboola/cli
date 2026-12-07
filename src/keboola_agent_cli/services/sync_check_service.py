@@ -164,7 +164,7 @@ class SyncCheckService(BaseService):
         skipped = _skipped_checks(
             run, targets, local, skip_reason, pending if project is None else []
         )
-        if manifest.gitops:
+        if manifest.pr_mode:
             touched = {
                 f"{c.component_id}/{c.config_id}": c.path
                 for c in targets
@@ -278,7 +278,7 @@ class SyncCheckService(BaseService):
         touched: dict[str, str],
         diff: dict[str, Any],
     ) -> overlap_ops.OverlapFindings:
-        """W15 (code-first only): touched configs in an open Drift PR, or changed in Keboola."""
+        """W15 (PR mode only): touched configs in an open Drift PR, or changed in Keboola."""
         found = overlap_ops.drift_overlaps(project_root, manifest, touched, self._runner)
         found.errors += overlap_ops.remote_changed(diff, touched)
         return found
@@ -372,13 +372,13 @@ class SyncCheckService(BaseService):
         # The branch edits who must review (#1081 review NB-2): said in the plan.
         owner_files = (
             ownership_files_changed(project_root, manifest.git_branching.default_branch or "main")
-            if manifest.gitops
+            if manifest.pr_mode
             else None
         ) or []
         if owner_files:
             warnings.append(ownership_warning(owner_files))
         skipped_checks: list[dict[str, str]] = []
-        if manifest.gitops:
+        if manifest.pr_mode:
             touched = _touched(planned.changes + planned.skipped_deletions + conflicts)
             # A local edit of a config the diff calls remote_deleted is no
             # planned change: take every changed config of the tree too.

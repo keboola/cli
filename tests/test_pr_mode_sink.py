@@ -1,8 +1,8 @@
-"""Code-first sink (#1065): governed writes land in the local tree, not the API.
+"""PR-mode sink (#1065): PR-mode writes land in the local tree, not the API.
 
 Covers :mod:`services._config_sink` (the sink and its choice), the four
-governed services in a code-first tree, ``--direct`` break-glass, and the
-contract that a project without ``gitops`` behaves exactly as before.
+PR-mode services in a PR-mode tree, ``--direct`` (a direct write), and the
+contract that a project without ``pr_mode`` behaves exactly as before.
 """
 
 from __future__ import annotations
@@ -17,7 +17,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 import yaml
 
-from code_first_repo import (
+from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
+from keboola_agent_cli.services._config_sink import LocalTreeSink, choose_sink
+from keboola_agent_cli.services.config_service import ConfigService
+from keboola_agent_cli.services.flow_service import FlowSchemaFetch, FlowService
+from keboola_agent_cli.services.transformation_service import TransformationService
+from keboola_agent_cli.sync import git_change
+from keboola_agent_cli.sync.pr_mode import cli_invocation, find_pr_mode_tree
+from pr_mode_repo import (
     EXTRACTOR_DIR,
     FLOW_DIR,
     TRANSFORMATION_DIR,
@@ -26,13 +33,6 @@ from code_first_repo import (
     register_project,
     start_change,
 )
-from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
-from keboola_agent_cli.services._config_sink import LocalTreeSink, choose_sink
-from keboola_agent_cli.services.config_service import ConfigService
-from keboola_agent_cli.services.flow_service import FlowSchemaFetch, FlowService
-from keboola_agent_cli.services.transformation_service import TransformationService
-from keboola_agent_cli.sync import git_change
-from keboola_agent_cli.sync.code_first import cli_invocation, find_code_first_tree
 
 API_FLOW = {
     "id": "555",
@@ -44,7 +44,7 @@ API_FLOW = {
 
 @pytest.fixture(autouse=True)
 def _as_cli_command() -> Iterator[None]:
-    """These tests call the services the way a CLI command runs them (governed)."""
+    """These tests call the services the way a CLI command runs them (PR mode)."""
     with cli_invocation():
         yield
 
@@ -122,14 +122,14 @@ class TestChooseSink:
         assert choice.local is not None
         assert choice.local.change is not None and choice.local.change.title == "My change"
 
-    def test_dev_branch_target_stays_remote_and_is_not_governed(
+    def test_dev_branch_target_stays_remote_and_is_not_via_pr(
         self, repo: Path, store: Any, client: MagicMock
     ) -> None:
         start_change(repo)
         service = ConfigService(config_store=store, client_factory=lambda u, t: client)
         choice = choose_sink(service, "demo", client, 999, command="x")
         assert choice.sink is client
-        assert choice.annotate({})["not_governed"]["branch_id"] == 999
+        assert choice.annotate({})["not_via_pr"]["branch_id"] == 999
 
     def test_local_sink_holds_the_directory_lock_until_closed(
         self, repo: Path, store: Any, client: MagicMock
@@ -146,9 +146,9 @@ class TestChooseSink:
     def test_deleted_cwd_is_not_a_tree(
         self, store: Any, client: MagicMock, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from keboola_agent_cli.sync import code_first
+        from keboola_agent_cli.sync import pr_mode
 
-        monkeypatch.setattr(code_first, "Path", SimpleNamespace(cwd=_raise_file_not_found))
+        monkeypatch.setattr(pr_mode, "Path", SimpleNamespace(cwd=_raise_file_not_found))
         service = ConfigService(config_store=store, client_factory=lambda u, t: client)
         assert choose_sink(service, "demo", client, None, command="x").sink is client
 
@@ -159,10 +159,10 @@ class TestChooseSink:
         service = ConfigService(config_store=other, client_factory=lambda u, t: client)
         assert choose_sink(service, "demo", client, None, command="x").sink is client
 
-    def test_no_gitops_stays_remote(
+    def test_no_pr_mode_stays_remote(
         self, tmp_path: Path, store: Any, client: MagicMock, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        plain = make_repo(tmp_path / "plain", gitops=False)
+        plain = make_repo(tmp_path / "plain", pr_mode=False)
         monkeypatch.chdir(plain)
         service = ConfigService(config_store=store, client_factory=lambda u, t: client)
         assert choose_sink(service, "demo", client, None, command="x").sink is client
@@ -173,7 +173,7 @@ class TestChooseSink:
             service, "demo", client, None, command="config update", direct_reason="hotfix\tnow"
         )
         assert choice.sink is client
-        log = repo / ".keboola" / "break-glass.log"
+        log = repo / ".keboola" / "direct-writes.log"
         assert not log.exists()  # written after the write, with its outcome
         choice.close()
         entry = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
@@ -193,7 +193,7 @@ class TestChooseSink:
         with pytest.raises(KeboolaApiError):
             service.update_config("demo", "keboola.flow", "999", name="X", direct_reason="why")
         entry = json.loads(
-            (repo / ".keboola" / "break-glass.log").read_text("utf-8").splitlines()[-1]
+            (repo / ".keboola" / "direct-writes.log").read_text("utf-8").splitlines()[-1]
         )
         assert entry["outcome"] == "NOT_FOUND"
 
@@ -204,7 +204,7 @@ class TestChooseSink:
         with pytest.raises(KeboolaApiError) as exc:
             choose_sink(service, "demo", client, None, command="x", direct_reason="  ")
         assert exc.value.error_code == ErrorCode.USAGE_ERROR
-        assert not (repo / ".keboola" / "break-glass.log").exists()
+        assert not (repo / ".keboola" / "direct-writes.log").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -214,7 +214,7 @@ class TestChooseSink:
 
 class TestLocalTreeSink:
     def _sink(self, repo: Path) -> LocalTreeSink:
-        tree = find_code_first_tree(repo)
+        tree = find_pr_mode_tree(repo)
         assert tree is not None
         return LocalTreeSink(tree=tree, repo=git_change.toplevel(repo), change=None)
 
@@ -332,11 +332,11 @@ class TestLocalTreeSink:
 
 
 # ---------------------------------------------------------------------------
-# The four governed services
+# The four PR-mode services
 # ---------------------------------------------------------------------------
 
 
-class TestGovernedServices:
+class TestPrModeServices:
     def test_config_update_writes_local_file_not_api(
         self, repo: Path, store: Any, client: MagicMock
     ) -> None:
@@ -393,8 +393,8 @@ class TestGovernedServices:
             "demo", "keboola.flow", "555", name="X", direct_reason="incident 42"
         )
         client.update_config.assert_called_once()
-        assert result["break_glass"]["reason"] == "incident 42"
-        assert "incident 42" in (repo / ".keboola" / "break-glass.log").read_text("utf-8")
+        assert result["direct_writes"]["reason"] == "incident 42"
+        assert "incident 42" in (repo / ".keboola" / "direct-writes.log").read_text("utf-8")
 
     def test_flow_schedule_creates_local_scheduler_and_upserts(
         self, repo: Path, store: Any, client: MagicMock
@@ -464,7 +464,7 @@ class TestGovernedServices:
         _assert_api_untouched(client)
         assert not (repo / "main" / "other" / "keboola.scheduler").exists()
 
-    def test_governed_update_of_an_untracked_config_names_the_drift_pr(
+    def test_pr_mode_update_of_an_untracked_config_names_the_drift_pr(
         self, repo: Path, store: Any, client: MagicMock
     ) -> None:
         start_change(repo)
@@ -613,43 +613,43 @@ class TestTransformationShowReadsLocal:
 
 
 class TestNotACliInvocation:
-    """`kbagent serve` routes and SDK callers are never governed (D1)."""
+    """`kbagent serve` routes and SDK callers are never in PR mode (D1)."""
 
     def test_service_call_outside_a_cli_command_goes_to_api(
         self, repo: Path, store: Any, client: MagicMock
     ) -> None:
-        from keboola_agent_cli.sync import code_first
+        from keboola_agent_cli.sync import pr_mode
 
         start_change(repo)
-        token = code_first._CLI_INVOCATION.set(False)
+        token = pr_mode._CLI_INVOCATION.set(False)
         try:
             service = ConfigService(config_store=store, client_factory=lambda u, t: client)
             result = service.update_config("demo", "keboola.flow", "555", name="X")
         finally:
-            code_first._CLI_INVOCATION.reset(token)
+            pr_mode._CLI_INVOCATION.reset(token)
         client.update_config.assert_called_once()
         assert "sink" not in result
-        assert not (repo / ".keboola" / "break-glass.log").exists()
+        assert not (repo / ".keboola" / "direct-writes.log").exists()
 
-    def test_serve_is_not_a_governed_invocation(self) -> None:
-        from keboola_agent_cli.root_command import is_governed_invocation
+    def test_serve_is_not_a_pr_mode_invocation(self) -> None:
+        from keboola_agent_cli.root_command import is_pr_mode_invocation
 
-        assert is_governed_invocation("serve") is False
-        assert is_governed_invocation("config.update") is True
+        assert is_pr_mode_invocation("serve") is False
+        assert is_pr_mode_invocation("config.update") is True
 
 
-class TestWithoutGitops:
-    """Contract: a tree without `gitops` changes nothing for the governed commands."""
+class TestWithoutPrMode:
+    """Contract: a tree without `pr_mode` changes nothing for the PR-mode commands."""
 
     def test_config_update_goes_to_api(
         self, tmp_path: Path, store: Any, client: MagicMock, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.chdir(make_repo(tmp_path / "plain", gitops=False))
+        monkeypatch.chdir(make_repo(tmp_path / "plain", pr_mode=False))
         service = ConfigService(config_store=store, client_factory=lambda u, t: client)
         result = service.update_config("demo", "keboola.flow", "555", name="X")
         client.update_config.assert_called_once()
         assert "sink" not in result
-        assert "break_glass" not in result
+        assert "direct_writes" not in result
 
     def test_outside_any_tree(
         self, tmp_path: Path, store: Any, client: MagicMock, monkeypatch: pytest.MonkeyPatch

@@ -1,6 +1,6 @@
-"""``sync drift``, ``sync reconcile`` and ``sync drift-merge`` (#1065, code-first mode, D2).
+"""``sync drift``, ``sync reconcile`` and ``sync drift-merge`` (#1065, PR mode, D2).
 
-In code-first mode a change made in Keboola outside git is *drift*. These
+In PR mode a change made in Keboola outside git is *drift*. These
 commands bring it back to git as reviewed Drift PRs, or undo it:
 
 - ``drift`` compares production (the ``isDefault`` branch) with the base

@@ -1,4 +1,4 @@
-"""Code-first team view (#1065, owner decision D9): model, service, report and routes.
+"""PR-mode team view (#1065, owner decision D9): model, service, report and routes.
 
 The model rules are tested on plain inputs; the service with a fake ``gh`` /
 ``git`` runner and fake ``sync report`` / ``sync doctor`` services; the
@@ -16,7 +16,6 @@ from typing import Any
 
 import pytest
 
-from code_first_repo import make_repo
 from keboola_agent_cli.config_store import ConfigStore
 from keboola_agent_cli.errors import ConfigError
 from keboola_agent_cli.services import _team_view_model as model
@@ -30,6 +29,7 @@ from keboola_agent_cli.services.team_view_service import (
 )
 from keboola_agent_cli.sync.manifest import load_manifest
 from keboola_agent_cli.sync.owners import TreeConfigRef, parse_owners
+from pr_mode_repo import make_repo
 
 NOW = datetime(2026, 12, 3, 18, 0, tzinfo=UTC)
 REPO = "https://github.com/acme/data"
@@ -266,8 +266,8 @@ def test_keboola_record_needing_recovery_is_an_item() -> None:
     assert [i["kind"] for i in model.build_attention(inputs, [], [])] == ["apply_recovery_required"]
 
 
-def test_break_glass_follow_up_is_the_first_pr_opened_after_it() -> None:
-    report = {"break_glass": {"entries": [
+def test_direct_writes_follow_up_is_the_first_pr_opened_after_it() -> None:
+    report = {"direct_writes": {"entries": [
         {"time": _iso(timedelta(days=4)), "command": "flow update", "reason": "outage",
          "user": "Alice <alice@acme.com>", "outcome": "ok"},
         {"time": _iso(timedelta(hours=1)), "command": "config update", "reason": "hotfix",
@@ -280,11 +280,11 @@ def test_break_glass_follow_up_is_the_first_pr_opened_after_it() -> None:
         identities={"alice@acme.com": "alice"},
     )
     changes = model.build_changes(inputs)
-    glass = model.break_glass_entries(inputs, changes)
+    glass = model.direct_writes_entries(inputs, changes)
     assert glass[0]["follow_up_pr"] == 1 and glass[0]["login"] == "alice"
     assert glass[1]["follow_up_pr"] is None and glass[1]["login"] == "bob@acme.com"
     items = model.build_attention(inputs, changes, glass)
-    assert [i["kind"] for i in items] == ["break_glass_without_pr"]
+    assert [i["kind"] for i in items] == ["direct_writes_without_pr"]
     assert items[0]["people"] == ["bob@acme.com"]
 
 
@@ -392,7 +392,7 @@ def test_email_login_strips_invisible_characters() -> None:
 
 def _payload(inputs: model.TeamInputs) -> dict[str, Any]:
     changes = model.build_changes(inputs)
-    glass = model.break_glass_entries(inputs, changes)
+    glass = model.direct_writes_entries(inputs, changes)
     return {
         "as_of": NOW.isoformat(),
         "repository": "acme/data",
@@ -403,7 +403,7 @@ def _payload(inputs: model.TeamInputs) -> dict[str, Any]:
         "attention": model.build_attention(inputs, changes, glass),
         "people": model.build_people(inputs, changes, glass),
         "changes": changes,
-        "break_glass": glass,
+        "direct_writes": glass,
     }
 
 
@@ -423,13 +423,13 @@ def test_report_links_every_pr_and_says_unknown() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_find_trees_takes_code_first_trees_only(tmp_path: Path) -> None:
+def test_find_trees_takes_pr_mode_trees_only(tmp_path: Path) -> None:
     repo = make_repo(tmp_path / "a")
-    make_repo(tmp_path / "b", gitops=False)
+    make_repo(tmp_path / "b", pr_mode=False)
     assert find_trees(repo) == [repo]
     # make_repo puts the tree in <dir>/repo: one level below tmp_path / "a".
     assert find_trees(tmp_path / "a") == [repo]
-    assert find_trees(tmp_path / "b") == []  # gitops: false
+    assert find_trees(tmp_path / "b") == []  # pr_mode: false
     assert find_trees(tmp_path / "missing") == []
 
 
@@ -448,7 +448,7 @@ class _FakeReport:
     def build_report(self, options: Any) -> dict[str, Any]:
         self.calls += 1
         return {"activity": {"git_available": True, "commits": 2}, "failures": {"checked": False},
-                "break_glass": {"entries": []}, "warnings": []}  # fmt: skip
+                "direct_writes": {"entries": []}, "warnings": []}  # fmt: skip
 
 
 class _FakeDoctor:
@@ -550,13 +550,13 @@ def test_routes_are_read_only_and_validate_days(tmp_path: Path) -> None:
     app.state.registry.team_view = _FakeTeamView()
     auth = {"Authorization": "Bearer t"}
     with TestClient(app) as client:
-        res = client.get("/code-first/overview?days=7&refresh=true", headers=auth)
+        res = client.get("/pr-mode/overview?days=7&refresh=true", headers=auth)
         assert res.status_code == 200, res.text
         assert res.json() == {"available": True, "days": 7, "refresh": True}
-        assert client.get("/code-first/report?days=90", headers=auth).json()["markdown"] == "# 90"
-        assert client.get("/code-first/overview?days=0", headers=auth).status_code == 422
-        assert client.post("/code-first/overview", headers=auth).status_code == 405
-    for path in ("/code-first/overview", "/code-first/report"):
+        assert client.get("/pr-mode/report?days=90", headers=auth).json()["markdown"] == "# 90"
+        assert client.get("/pr-mode/overview?days=0", headers=auth).status_code == 422
+        assert client.post("/pr-mode/overview", headers=auth).status_code == 405
+    for path in ("/pr-mode/overview", "/pr-mode/report"):
         assert OPERATION_REGISTRY[ROUTE_OPERATIONS[("GET", path)]] == "read"
 
 
@@ -572,7 +572,7 @@ def test_routes_denied_by_a_deny_policy(tmp_path: Path) -> None:
     app = create_app(config_dir=str(tmp_path / "cfg"), auth_token="t", permission_engine=engine)
     app.state.registry.team_view = _FakeTeamView()
     with TestClient(app) as client:
-        res = client.get("/code-first/overview", headers={"Authorization": "Bearer t"})
+        res = client.get("/pr-mode/overview", headers={"Authorization": "Bearer t"})
     assert res.status_code == 403
 
 

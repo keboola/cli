@@ -49,7 +49,7 @@ class LabelSpec:
 
 
 _SPECS = {
-    CHANGE_LABEL: LabelSpec("0e8a16", "Code-first change to Keboola (kbagent change)"),
+    CHANGE_LABEL: LabelSpec("0e8a16", "PR-mode change to Keboola (kbagent change)"),
     DIGEST_LABEL: LabelSpec("5319e7", "kbagent weekly digest"),
     RISK_WRITE: LabelSpec("fbca04", "Merging writes to Keboola (create or update)"),
     RISK_DESTRUCTIVE: LabelSpec("b60205", "Merging deletes in Keboola (needs sync push --force)"),

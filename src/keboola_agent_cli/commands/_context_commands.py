@@ -141,8 +141,7 @@ Manage development branches
     "change": """\
 ### change
 
-Work on a code-first sync tree through reviewed changes (git branch + pull
-request).
+Work on a PR-mode tree through reviewed changes (git branch + pull request).
 
   kbagent change create TITLE [--directory PATH] [--with-dev-branch]
       [--project PROJECT] [--dry-run]
@@ -1443,20 +1442,16 @@ Sync project configurations with local filesystem
 
   kbagent sync doctor [--directory PATH] [--project PROJECT]
       [--environment ENVIRONMENT]
-    Check that a code-first repository is ready: GitHub settings, workflows,
+    Check that a PR-mode repository is ready: GitHub settings, workflows,
     project.
 
   kbagent sync drift [--project PROJECT] [--directory PATH] [--gap-minutes N]
       [--open-pr] [--dry-run]
     Find changes made in Keboola outside git and group them into Drift PRs.
 
-  kbagent sync gitops-status [--project PROJECT] [--directory PATH]
-    Show whether a project is code first: its marker, and whether this tree is
-    the one.
-
   kbagent sync init [--project PROJECT] [--directory PATH] [--git-branching]
       [--adopt-existing] [--with-workspaces/--no-with-workspaces]
-      [--with-snapshots/--no-with-snapshots] [--gitops/--no-gitops] [--ci]
+      [--with-snapshots/--no-with-snapshots] [--pr-mode/--no-pr-mode] [--ci]
     Initialize a sync working directory for a Keboola project.
 
   kbagent sync owners generate-codeowners [--directory PATH] [--dry-run]
@@ -1470,6 +1465,10 @@ Sync project configurations with local filesystem
   kbagent sync pr-labels --pr N [--project PROJECT] [--directory PATH]
       [--file PATH] [--dry-run]
     Label a pull request from its plan: kbagent-change, risk:*, area:*.
+
+  kbagent sync pr-mode-status [--project PROJECT] [--directory PATH]
+    Show whether a project is in PR mode: its marker, and whether this tree is
+    the one.
 
   kbagent sync preview --pr N [--project PROJECT] [--directory PATH]
       [--repo REPO] [--run-flows] [--timeout N] [--dry-run]

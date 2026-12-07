@@ -1,4 +1,4 @@
-"""The ``kbagent sync report`` command (#1065, code-first mode).
+"""The ``kbagent sync report`` command (#1065, PR mode).
 
 Lives in a private module because ``commands/sync.py`` is near the commands
 hard ceiling (CONTRIBUTING.md file-size budgets). Mounted flat onto
@@ -63,7 +63,7 @@ def render_markdown(report: dict[str, Any]) -> str:
     window = report["window"]
     activity = report["activity"]
     drift = report["drift"]
-    glass = report["break_glass"]
+    glass = report["direct_writes"]
     failures = report["failures"]
     unowned = report["unowned"]
     lines = [
@@ -120,9 +120,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         ]
     else:
         lines.append(f"- GitHub Drift PRs not counted: {_md(github.get('reason'))}")
-    lines += ["", "## Break-glass writes", ""]
+    lines += ["", "## Direct writes", ""]
     if not glass["log_present"]:
-        lines.append("No break-glass log in this tree.")
+        lines.append("No direct write log in this tree.")
     elif not glass["entries"]:
         lines.append("None in the window.")
     for entry in glass["entries"]:
@@ -209,8 +209,8 @@ def _print_text(formatter: Any, report: dict[str, Any]) -> None:
         f"{len(drift['merged_prs'])} merged Drift PR(s)"
         + (f", {github['open']} open on GitHub" if github["checked"] else "")
     )
-    glass = report["break_glass"]
-    console.print(f"\n[bold]Break-glass writes[/bold]  {glass['count']}")
+    glass = report["direct_writes"]
+    console.print(f"\n[bold]Direct writes[/bold]  {glass['count']}")
     for entry in glass["entries"][:TOP]:
         console.print(
             f"  {escape(entry['time'][:16])} {escape(str(entry.get('user') or '?'))}: "
@@ -292,7 +292,7 @@ def register(app: typer.Typer) -> None:
 
         Reads the git history of the sync directory (commits and merged PRs
         per author and folder, Drift PRs, flows nobody touched), the
-        break-glass log, and from Keboola the jobs that ended in error, each
+        direct write log, and from Keboola the jobs that ended in error, each
         joined to the PR that made the configuration version it ran. Commit
         counts are activity, not productivity. Read-only.
         """

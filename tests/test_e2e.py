@@ -5280,32 +5280,32 @@ class TestE2ESyncWorkflow:
         assert digest["data"]["published"] is False
         assert "GH_UNAVAILABLE" in {w["code"] for w in digest.get("warnings", [])}
 
-    def test_sync_gitops_marker(self) -> None:
-        """sync init --gitops writes the project marker, --no-gitops removes it (#1065 W17)."""
+    def test_sync_pr_mode_marker(self) -> None:
+        """sync init --pr-mode writes the project marker, --no-pr-mode removes it (#1065 W17)."""
         directory = str(self.project_dir)
         try:
-            _step(1, "sync init --gitops writes the marker")
+            _step(1, "sync init --pr-mode writes the marker")
             data = self._run_ok(
-                "sync", "init", "--project", self.alias, "--directory", directory, "--gitops"
+                "sync", "init", "--project", self.alias, "--directory", directory, "--pr-mode"
             )["data"]
             assert data["marker"]["status"] in ("written", "replaced", "unchanged"), data
             status = self._run_ok(
-                "sync", "gitops-status", "--project", self.alias, "--directory", directory
+                "sync", "pr-mode-status", "--project", self.alias, "--directory", directory
             )["data"]
-            assert status["code_first"] is True
+            assert status["pr_mode"] is True
             assert status["tree"]["matches_marker"] is True
         finally:
-            _step(2, "sync init --adopt-existing --no-gitops removes it")
+            _step(2, "sync init --adopt-existing --no-pr-mode removes it")
             data = self._run_ok(
                 "sync", "init", "--project", self.alias, "--directory", directory,
-                "--adopt-existing", "--no-gitops",
+                "--adopt-existing", "--no-pr-mode",
             )["data"]  # fmt: skip
         assert data["marker"]["status"] == "removed"
-        status = self._run_ok("sync", "gitops-status", "--project", self.alias)["data"]
-        assert status["code_first"] is False
+        status = self._run_ok("sync", "pr-mode-status", "--project", self.alias)["data"]
+        assert status["pr_mode"] is False
 
     def test_sync_ci_init(self) -> None:
-        """sync ci-init writes the code-first workflows into the git repo (#1065)."""
+        """sync ci-init writes the PR-mode workflows into the git repo (#1065)."""
         _step(1, "sync init")
         self._run_ok("sync", "init", "--project", self.alias, "--directory", str(self.project_dir))
 
@@ -5316,7 +5316,7 @@ class TestE2ESyncWorkflow:
             "--directory",
             str(self.project_dir),
             "--kbagent-version",
-            "1.4.0",
+            "1.5.0",
             "--dry-run",
         )["data"]
         assert {f["status"] for f in data["files"]} == {"would_create"}
@@ -5324,7 +5324,7 @@ class TestE2ESyncWorkflow:
         assert not (self.project_dir / ".github").exists()
 
         _step(3, "sync ci-init writes both workflows")
-        args = ("--directory", str(self.project_dir), "--kbagent-version", "1.4.0")
+        args = ("--directory", str(self.project_dir), "--kbagent-version", "1.5.0")
         data = self._run_ok("sync", "ci-init", *args)["data"]
         assert data["directory"] == "."
         for entry in data["files"]:
@@ -5335,23 +5335,23 @@ class TestE2ESyncWorkflow:
         data = self._run_ok("sync", "ci-init", *args)["data"]
         assert {f["status"] for f in data["files"]} == {"unchanged"}
         result = self._run(
-            "sync", "ci-init", "--directory", str(self.project_dir), "--kbagent-version", "1.4.1"
+            "sync", "ci-init", "--directory", str(self.project_dir), "--kbagent-version", "1.5.1"
         )
         assert result.exit_code == 1
         assert json.loads(result.output)["error"]["code"] == "ALREADY_EXISTS"
 
     def test_sync_doctor(self) -> None:
-        """sync doctor (#1065): readiness of a code-first repo; this one has no GitHub origin."""
+        """sync doctor (#1065): readiness of a PR-mode repo; this one has no GitHub origin."""
         directory = str(self.project_dir)
-        _step(1, "sync init --gitops")
-        self._run_ok("sync", "init", "--project", self.alias, "--directory", directory, "--gitops")
+        _step(1, "sync init --pr-mode")
+        self._run_ok("sync", "init", "--project", self.alias, "--directory", directory, "--pr-mode")
 
         _step(2, "sync doctor: token and marker read, workflows and GitHub missing")
         result = self._run("sync", "doctor", "--project", self.alias, "--directory", directory)
         assert result.exit_code == 1, result.output
         data = json.loads(result.output)["data"]
         checks = {c["check"]: c for c in data["checks"]}
-        assert checks["code_first"]["status"] == "pass"
+        assert checks["pr_mode"]["status"] == "pass"
         assert checks["project"]["status"] == "pass", checks["project"]
         assert checks["project_marker"]["status"] in ("pass", "warn")
         assert checks["git_repository"]["status"] == "fail"
@@ -5513,10 +5513,10 @@ class TestE2ESyncWorkflow:
     def test_sync_receipt_and_recover(self) -> None:
         """sync receipt prs / finalize and sync recover --dry-run (#1065, W14): no write."""
         directory = str(self.project_dir)
-        # The code-first base branch (gitBranching.defaultBranch) is `main`.
+        # The PR-mode base branch (gitBranching.defaultBranch) is `main`.
         _git(self.project_dir, "checkout", "-q", "-B", "main")
         self._run_ok(
-            "sync", "init", "--project", self.alias, "--directory", directory, "--gitops"
+            "sync", "init", "--project", self.alias, "--directory", directory, "--pr-mode"
         )  # fmt: skip
         _git(self.project_dir, "add", "-A")
         _git(self.project_dir, "commit", "-m", "Init tree (#7)")
@@ -15748,17 +15748,17 @@ class TestE2EMergeRequestLifecycle:
 
 
 # ---------------------------------------------------------------------------
-# Code-first change lifecycle (#1065)
+# PR-mode change lifecycle (#1065)
 # ---------------------------------------------------------------------------
 
 
 @skip_without_credentials
 @pytest.mark.e2e
-class TestE2ECodeFirstChange:
-    """`sync init --gitops`, `change create/detail/finish/delete` and the governed refusal.
+class TestE2EPrModeChange:
+    """`sync init --pr-mode`, `change create/detail/finish/delete` and the PR-mode refusal.
 
     Nothing is written to Keboola: the change is pushed to a local bare
-    `origin`, `finish` runs with --no-pr, and the governed `config update`
+    `origin`, `finish` runs with --no-pr, and the PR-mode `config update`
     on the base branch is refused before any API write.
     """
 
@@ -15767,7 +15767,7 @@ class TestE2ECodeFirstChange:
         token = os.environ[ENV_TOKEN]
         raw_url = os.environ.get(ENV_URL, "connection.keboola.com")
         url = raw_url if raw_url.startswith("https://") else f"https://{raw_url}"
-        self.alias = f"{RUN_ID}-gitops"
+        self.alias = f"{RUN_ID}-prmode"
         self.config_dir = tmp_path / "config"
         self.config_dir.mkdir()
         self.repo = tmp_path / "repo"
@@ -15789,13 +15789,13 @@ class TestE2ECodeFirstChange:
         return _json_ok(_invoke(self.config_dir, ["--json", *args]))["data"]
 
     def test_change_lifecycle(self) -> None:
-        _step(1, "sync init --gitops")
-        init = self._run_ok("sync", "init", "--project", self.alias, "--gitops")
-        assert init["gitops"] is True
+        _step(1, "sync init --pr-mode")
+        init = self._run_ok("sync", "init", "--project", self.alias, "--pr-mode")
+        assert init["pr_mode"] is True
         _git(self.repo, "add", "-A")
         _git(self.repo, "commit", "-q", "-m", "init")
 
-        _step(2, "governed write refused on the base branch")
+        _step(2, "PR-mode write refused on the base branch")
         refused = _invoke(
             self.config_dir,
             ["--json", "config", "update", "--project", self.alias,

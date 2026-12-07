@@ -2,11 +2,11 @@
 
 Sync lets you manage Keboola configurations as local files with full git integration.
 
-Code-first mode (changes only through reviewed PRs, Drift PRs, break-glass writes, and the
-`sync report` activity report) is in [code-first-workflow.md](code-first-workflow.md).
+PR mode (changes only through reviewed PRs, Drift PRs, direct writes, and the
+`sync report` activity report) is in [pr-mode-workflow.md](pr-mode-workflow.md).
 
-Code-first mode (changes reach Keboola only through a reviewed pull request, applied by CI;
-`sync ci-init` writes the GitHub Actions workflows): see `code-first-workflow.md`.
+PR mode (changes reach Keboola only through a reviewed pull request, applied by CI;
+`sync ci-init` writes the GitHub Actions workflows): see `pr-mode-workflow.md`.
 
 ## Variable values deployment
 
@@ -112,9 +112,9 @@ Related semantics (all since v0.72.0):
 - `sync status` is a LOCAL-only check (says so explicitly) -- use `sync diff`
   for a local-vs-production audit.
 
-In code-first mode, drift (changes made in Keboola outside git) is turned into reviewed Drift PRs
+In PR mode, drift (changes made in Keboola outside git) is turned into reviewed Drift PRs
 by `sync drift --open-pr` and rejected with `sync reconcile` -- see
-[code-first-workflow](code-first-workflow.md) "Drift" *(since vNEXT)*.
+[pr-mode-workflow](pr-mode-workflow.md) "Drift" *(since vNEXT)*.
 
 ## Per-invocation dev-branch override
 
@@ -331,7 +331,7 @@ kbagent --json sync push --project prod            # apply
 *(since vNEXT)*
 
 Two `sync push` options for a pipeline that applies a merged pull request
-(code-first mode, #1065):
+(PR mode, #1065):
 
 ```bash
 # Every config/row version this push writes carries the PR in its changeDescription,
@@ -392,7 +392,7 @@ kbagent --json sync push --project prod --activate-schedules --dry-run   # what 
   run, although every tracked schedule is re-applied. A tree pulled from a project
   holds every scheduler config, also ones nobody registered, so read the dry
   run before the first `--activate-schedules` push.
-- **Always explicit.** `gitops: true` in `.keboola/manifest.json` does not turn
+- **Always explicit.** `prMode: true` in `.keboola/manifest.json` does not turn
   it on (spec S8); the CI apply step passes `--activate-schedules`. `sync clone`
   never activates schedules. A permission policy that denies `flow.schedule`
   also blocks `--activate-schedules` (exit 6).
@@ -1005,7 +1005,7 @@ an existing tree; `--no-with-snapshots` turns it off) every `sync pull` writes r
 at the tree root, next to `storage/`. Without the key nothing changes.
 
 - Push never applies them; while `syncSnapshots` is on, `sync status` /
-  `sync diff` list them under `not_governed` (`summary.not_governed` in diff).
+  `sync diff` list them under `not_via_pr` (`summary.not_via_pr` in diff).
 - No token value, no webhook URL (scheme + host + `url_sha256` fingerprint
   instead); emails stay.
 - Byte-stable: volatile fields (`lastRun`, `lastUsed*`, `isExpired`) are left
@@ -1020,7 +1020,7 @@ at the tree root, next to `storage/`. Without the key nothing changes.
   `--json` envelope's `warnings[]`; the pull still exits 0. `--no-snapshots` skips
   the snapshots for one run.
 
-Full rules and the code-first context: `code-first-workflow.md` > "What git
+Full rules and the PR-mode context: `pr-mode-workflow.md` > "What git
 does not govern".
 
 ## `sync pull --force` is conflict-aware (since 0.53.0)

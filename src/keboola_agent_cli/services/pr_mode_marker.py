@@ -1,15 +1,15 @@
-"""The code-first project marker (#1065 W17, decision D5 = B).
+"""The PR-mode project marker (#1065 W17, decision D5 = B).
 
-``sync init --gitops`` writes a Storage branch metadata entry on the project's
-default branch, key :data:`~..constants.CODE_FIRST_MARKER_KEY`, whose value is
+``sync init --pr-mode`` writes a Storage branch metadata entry on the project's
+default branch, key :data:`~..constants.PR_MODE_MARKER_KEY`, whose value is
 JSON ``{"repo", "sync_dir", "enabled_at", "enabled_by"}``. Every kbagent write
-path reads it -- CLI commands run OUTSIDE the project's code-first tree and
+path reads it -- CLI commands run OUTSIDE the project's PR-mode tree and
 ``kbagent serve`` routes -- so a colleague on another machine, or a server,
 learns that the project is reviewed in git:
 
-- a governed command (``GOVERNED_OPERATIONS``) refuses with ``CODE_FIRST_PROJECT``
+- a PR-mode command (``PR_MODE_OPERATIONS``) refuses with ``PR_MODE_PROJECT``
   (HTTP 409 over REST), unless the CLI gets ``--direct --reason``;
-- any other write gets a ``NOT_GOVERNED`` warning (a ``Kbagent-Warnings``
+- any other write gets a ``NOT_VIA_PR`` warning (a ``Kbagent-Warnings``
   header over REST).
 
 The marker is a guard rail, not security (D1): a token can still write
@@ -17,7 +17,7 @@ through the Storage API, an older kbagent ignores it, and anyone with a write
 token can delete the entry.
 
 The read is one GET with a short timeout and no retry, cached per process
-(:data:`~..constants.CODE_FIRST_MARKER_CACHE_SECONDS`, which matters only for
+(:data:`~..constants.PR_MODE_MARKER_CACHE_SECONDS`, which matters only for
 ``kbagent serve``). A failed read never blocks: the lookup says ``unknown`` and
 the write goes on (fail open), because a guard rail that a Storage outage turns
 into an outage of every write is worse than one that is briefly silent.
@@ -38,19 +38,20 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..constants import (
-    CODE_FIRST_MARKER_CACHE_SECONDS,
-    CODE_FIRST_MARKER_FAILURE_CACHE_SECONDS,
-    CODE_FIRST_MARKER_KEY,
+    LEGACY_PR_MODE_MARKER_KEY,
+    PR_MODE_MARKER_CACHE_SECONDS,
+    PR_MODE_MARKER_FAILURE_CACHE_SECONDS,
+    PR_MODE_MARKER_KEY,
 )
 from ..models import ProjectConfig
 
-# A `--direct` write outside the tree of a marked project: no break-glass log
+# A `--direct` write outside the tree of a marked project: no direct write log
 # file exists there, so the warning says where the write will show up instead.
-MARKER_UNKNOWN_CODE = "CODE_FIRST_MARKER_UNKNOWN"
-# `sync init --gitops`: the marker could not be written (the tree is set up).
-MARKER_NOT_WRITTEN_CODE = "CODE_FIRST_MARKER_NOT_WRITTEN"
-# `sync init --gitops`: the project's marker named another repository or directory.
-MARKER_REPLACED_CODE = "CODE_FIRST_MARKER_REPLACED"
+MARKER_UNKNOWN_CODE = "PR_MODE_MARKER_UNKNOWN"
+# `sync init --pr-mode`: the marker could not be written (the tree is set up).
+MARKER_NOT_WRITTEN_CODE = "PR_MODE_MARKER_NOT_WRITTEN"
+# `sync init --pr-mode`: the project's marker named another repository or directory.
+MARKER_REPLACED_CODE = "PR_MODE_MARKER_REPLACED"
 
 # The marker value is untrusted input (any write token can set the key), so
 # every field must match a strict shape before kbagent shows or compares it.
@@ -102,7 +103,7 @@ def normalize_repo(url: str) -> str:
 
 @dataclass(frozen=True)
 class ProjectMarker:
-    """The marker value: where the project's code-first tree lives."""
+    """The marker value: where the project's PR-mode tree lives."""
 
     repo: str
     sync_dir: str
@@ -179,6 +180,9 @@ class MarkerLookup:
     marker: ProjectMarker | None
     error: str | None = None
     metadata_id: str | None = None
+    # The listing also holds the 1.5.0 beta key ``KBC.kbagent.codeFirst``
+    # (``sync doctor`` warns; nothing else reads it).
+    legacy_present: bool = False
 
     @property
     def known(self) -> bool:
@@ -198,13 +202,21 @@ def lookup_marker(client: Any) -> MarkerLookup:
 
 def find_marker(entries: list[Any]) -> MarkerLookup:
     """The marker entry of a branch metadata listing (an empty value is no marker)."""
+    legacy = any(
+        isinstance(entry, dict) and entry.get("key") == LEGACY_PR_MODE_MARKER_KEY
+        for entry in entries
+    )
     for entry in entries:
-        if isinstance(entry, dict) and entry.get("key") == CODE_FIRST_MARKER_KEY:
+        if isinstance(entry, dict) and entry.get("key") == PR_MODE_MARKER_KEY:
             value = entry.get("value")
             if value in (None, ""):
-                return MarkerLookup(marker=None)
-            return MarkerLookup(marker=ProjectMarker.parse(value), metadata_id=str(entry.get("id")))
-    return MarkerLookup(marker=None)
+                return MarkerLookup(marker=None, legacy_present=legacy)
+            return MarkerLookup(
+                marker=ProjectMarker.parse(value),
+                metadata_id=str(entry.get("id")),
+                legacy_present=legacy,
+            )
+    return MarkerLookup(marker=None, legacy_present=legacy)
 
 
 def _fetch(project: ProjectConfig, client_factory: Callable[[str, str], Any]) -> MarkerLookup:
@@ -236,17 +248,15 @@ def _cached(key: tuple[str, str]) -> MarkerLookup | None:
     hit = _CACHE.get(key)
     if hit is None:
         return None
-    ttl = (
-        CODE_FIRST_MARKER_CACHE_SECONDS if hit[1].known else CODE_FIRST_MARKER_FAILURE_CACHE_SECONDS
-    )
+    ttl = PR_MODE_MARKER_CACHE_SECONDS if hit[1].known else PR_MODE_MARKER_FAILURE_CACHE_SECONDS
     return hit[1] if time.monotonic() - hit[0] < ttl else None
 
 
 def read_marker(project: ProjectConfig, client_factory: Callable[[str, str], Any]) -> MarkerLookup:
     """The marker of *project*, read at most once per cache period in this process.
 
-    A read is kept :data:`CODE_FIRST_MARKER_CACHE_SECONDS`; a failed read only
-    :data:`CODE_FIRST_MARKER_FAILURE_CACHE_SECONDS`, so a Storage blip costs one
+    A read is kept :data:`PR_MODE_MARKER_CACHE_SECONDS`; a failed read only
+    :data:`PR_MODE_MARKER_FAILURE_CACHE_SECONDS`, so a Storage blip costs one
     bounded attempt per short period and a marker is not ignored for long. One
     read per project is in flight at a time (single flight).
     """
@@ -280,12 +290,12 @@ def clear_marker_cache() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Writing and removing it (`sync init --gitops` / `--no-gitops`)
+# Writing and removing it (`sync init --pr-mode` / `--no-pr-mode`)
 # ---------------------------------------------------------------------------
 
 
 def marker_for_tree(project_root: Path) -> ProjectMarker:
-    """The marker that describes the code-first tree at *project_root* (from git)."""
+    """The marker that describes the PR-mode tree at *project_root* (from git)."""
     from ..sync import git_change
 
     repo = git_change.toplevel(project_root)
@@ -319,7 +329,7 @@ def set_marker(client: Any, wanted: ProjectMarker) -> dict[str, Any]:
     if current.marker is not None and _same_place(current.marker, wanted):
         return {"status": "unchanged", "value": current.marker.to_dict()}
     try:
-        client.set_branch_metadata([(CODE_FIRST_MARKER_KEY, wanted.to_json())], "default")
+        client.set_branch_metadata([(PR_MODE_MARKER_KEY, wanted.to_json())], "default")
     except Exception as exc:
         return {"status": "failed", "value": None, "error": str(getattr(exc, "message", exc))}
     result: dict[str, Any] = {"status": "written", "value": wanted.to_dict()}
@@ -343,42 +353,71 @@ def remove_marker(client: Any) -> dict[str, Any]:
     return {"status": "removed", "value": None, "previous": current.marker.to_dict()}
 
 
+def remove_legacy_marker(client: Any) -> dict[str, Any]:
+    """Delete a leftover beta marker (``KBC.kbagent.codeFirst``) of the project.
+
+    Returns ``{"key", "status"}`` with ``status`` ``removed`` / ``absent`` /
+    ``failed`` (``error``). Never raises.
+    """
+    result: dict[str, Any] = {"key": LEGACY_PR_MODE_MARKER_KEY}
+    try:
+        entries = client.list_default_branch_metadata_once()
+        ids = [
+            str(entry.get("id"))
+            for entry in (entries if isinstance(entries, list) else [])
+            if isinstance(entry, dict) and entry.get("key") == LEGACY_PR_MODE_MARKER_KEY
+        ]
+        for metadata_id in ids:
+            client.delete_branch_metadata(metadata_id, "default")
+    except Exception as exc:
+        return {**result, "status": "failed", "error": str(getattr(exc, "message", exc))}
+    return {**result, "status": "removed" if ids else "absent"}
+
+
 def apply_marker(
     client_factory: Callable[[str, str], Any],
     project: ProjectConfig,
     project_root: Path,
-    gitops: bool,
+    pr_mode: bool,
 ) -> dict[str, Any]:
-    """``sync init --gitops`` writes the marker, ``--no-gitops`` removes it.
+    """``sync init --pr-mode`` writes the marker, ``--no-pr-mode`` removes it.
 
-    Runs after the manifest is saved; never raises (``status: failed`` with
-    ``error`` instead), so the local setup is reported even when the project
-    write fails.
+    Both also delete a leftover beta marker ``KBC.kbagent.codeFirst``; the
+    result's ``legacy_marker`` says what happened to it. Runs after the
+    manifest is saved; never raises (``status: failed`` with ``error``
+    instead), so the local setup is reported even when the project write fails.
     """
+    legacy: dict[str, Any] | None = None
     try:
-        wanted = marker_for_tree(project_root) if gitops else None
+        wanted = marker_for_tree(project_root) if pr_mode else None
         with client_factory(project.stack_url, project.token) as client:
             result = set_marker(client, wanted) if wanted is not None else remove_marker(client)
+            legacy = remove_legacy_marker(client)
     except Exception as exc:
         result = {"status": "failed", "value": None, "error": str(getattr(exc, "message", exc))}
+    result["legacy_marker"] = legacy or {
+        "key": LEGACY_PR_MODE_MARKER_KEY,
+        "status": "failed",
+        "error": result.get("error"),
+    }
     forget_marker(project)
     return result
 
 
-def gitops_status(
+def pr_mode_status(
     project: ProjectConfig,
     alias: str,
     client_factory: Callable[[str, str], Any],
     directory: Path | None,
 ) -> dict[str, Any]:
-    """``sync gitops-status``: the project marker, fresh, and the local tree at *directory*.
+    """``sync pr-mode-status``: the project marker, fresh, and the local tree at *directory*.
 
     Raises:
         KeboolaApiError: the metadata read failed (unlike a write's guard, a
             status read reports the failure).
     """
-    from ..sync.code_first import find_sync_root
     from ..sync.manifest import load_manifest
+    from ..sync.pr_mode import find_sync_root
 
     with client_factory(project.stack_url, project.token) as client:
         lookup = find_marker(client.list_branch_metadata("default"))
@@ -389,11 +428,11 @@ def gitops_status(
     if root is not None:
         try:
             manifest = load_manifest(root)
-            gitops = bool(manifest.gitops)
+            pr_mode = bool(manifest.pr_mode)
             same_project = manifest.project.id == project.project_id
         except (OSError, ValueError):
-            gitops, same_project = False, False
-        tree = {"directory": str(root), "gitops": gitops, "same_project": same_project}
+            pr_mode, same_project = False, False
+        tree = {"directory": str(root), "pr_mode": pr_mode, "same_project": same_project}
         if marker is not None:
             try:
                 here = marker_for_tree(root)
@@ -403,8 +442,8 @@ def gitops_status(
     return {
         "project_alias": alias,
         "project_id": project.project_id,
-        "marker_key": CODE_FIRST_MARKER_KEY,
-        "code_first": marker is not None,
+        "marker_key": PR_MODE_MARKER_KEY,
+        "pr_mode": marker is not None,
         "marker": marker.to_dict() if marker is not None else None,
         "tree": tree,
     }

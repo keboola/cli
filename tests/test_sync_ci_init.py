@@ -39,7 +39,7 @@ runner = CliRunner()
 PARAMS = CiTemplateParams(
     directory="keboola/prod",
     base_branch="develop",
-    kbagent_version="1.4.0",
+    kbagent_version="1.5.0",
     environment="keboola-production",
     project_id="4321",
 )
@@ -127,7 +127,7 @@ class TestWorkflowRegistry:
         assert job["env"]["KBAGENT_AUTO_UPDATE"] == "false"
         assert job["env"]["SYNC_DIR"] == "keboola/prod"
         install = next(s for s in job["steps"] if s.get("name") == "Install kbagent")
-        assert install["env"]["KBAGENT_VERSION"] == "1.4.0"
+        assert install["env"]["KBAGENT_VERSION"] == "1.5.0"
         uses = [s["uses"] for s in job["steps"] if "uses" in s]
         # The cleanup of a closed PR needs no tree (its merge ref may be gone).
         if template.name != "preview-cleanup":
@@ -293,7 +293,7 @@ class TestCheckWorkflow:
         assert "GH_TOKEN" not in summary["env"]
 
     def test_repository_root_has_no_paths_filter(self) -> None:
-        params = CiTemplateParams(".", "main", "1.4.0", "keboola-production", "1")
+        params = CiTemplateParams(".", "main", "1.5.0", "keboola-production", "1")
         assert _render("check", params)["on"]["pull_request"] in (None, {})
         assert _render("apply", params)["on"]["push"] == {"branches": ["main"]}
 
@@ -676,7 +676,7 @@ class TestDriftWorkflows:
         assert "${{" not in step["run"]
         args = step["run"].split()
         assert args[:3] == ["kbagent", "sync", "reconcile"]
-        assert args[args.index("--from-pr") + 1] == '"$PR_NUMBER"'
+        assert args[args.index("--pr") + 1] == '"$PR_NUMBER"'
         assert "--yes" in args
         assert args[args.index("--project") + 1] == "__env__"
         names = [s.get("name", "") for s in job["steps"]]
@@ -730,7 +730,7 @@ def _evaluate(condition: str, event: dict[str, Any]) -> bool:
 class TestCiInitService:
     def test_writes_every_workflow_into_the_git_root(self, repo: Path) -> None:
         tree = _sync_tree(repo / "proj", default_branch="develop", project_id=9)
-        result = ci_init(tree, kbagent_version="1.4.0")
+        result = ci_init(tree, kbagent_version="1.5.0")
         assert result.directory == "proj"
         assert result.base_branch == "develop"
         assert Path(result.git_root) == repo.resolve()
@@ -748,36 +748,36 @@ class TestCiInitService:
         )
 
     def test_base_branch_defaults_to_main(self, repo: Path) -> None:
-        result = ci_init(_sync_tree(repo / "proj"), kbagent_version="1.4.0")
+        result = ci_init(_sync_tree(repo / "proj"), kbagent_version="1.5.0")
         assert result.base_branch == "main"
 
     def test_sync_directory_at_the_repository_root(self, repo: Path) -> None:
-        result = ci_init(_sync_tree(repo), kbagent_version="1.4.0")
+        result = ci_init(_sync_tree(repo), kbagent_version="1.5.0")
         assert result.directory == "."
         check = yaml.safe_load((repo / ".github/workflows/kbagent-check.yml").read_text())
         assert check["jobs"]["check"]["env"]["SYNC_DIR"] == "."
 
     def test_files_use_lf_line_endings(self, repo: Path) -> None:
-        ci_init(_sync_tree(repo / "proj"), kbagent_version="1.4.0")
+        ci_init(_sync_tree(repo / "proj"), kbagent_version="1.5.0")
         data = (repo / ".github/workflows/kbagent-check.yml").read_bytes()
         assert b"\r\n" not in data
 
     def test_rerun_with_same_options_is_unchanged(self, repo: Path) -> None:
         tree = _sync_tree(repo / "proj")
-        ci_init(tree, kbagent_version="1.4.0")
-        again = ci_init(tree, kbagent_version="1.4.0")
+        ci_init(tree, kbagent_version="1.5.0")
+        again = ci_init(tree, kbagent_version="1.5.0")
         assert [f.status for f in again.files] == ["unchanged"] * N
 
     def test_crlf_checkout_of_the_same_content_is_unchanged(self, repo: Path) -> None:
         tree = _sync_tree(repo / "proj")
-        ci_init(tree, kbagent_version="1.4.0")
+        ci_init(tree, kbagent_version="1.5.0")
         target = repo / ".github/workflows/kbagent-check.yml"
         target.write_bytes(target.read_bytes().replace(b"\n", b"\r\n"))
-        again = ci_init(tree, kbagent_version="1.4.0")
+        again = ci_init(tree, kbagent_version="1.5.0")
         assert [f.status for f in again.files] == ["unchanged"] * N
 
     def test_plan_comment_option_lands_in_the_check(self, repo: Path) -> None:
-        result = ci_init(_sync_tree(repo / "proj"), kbagent_version="1.4.0", plan_comment=False)
+        result = ci_init(_sync_tree(repo / "proj"), kbagent_version="1.5.0", plan_comment=False)
         assert result.plan_comment is False
         check = yaml.safe_load((repo / ".github/workflows/kbagent-check.yml").read_text())
         assert "Post the plan comment" not in [s.get("name") for s in _steps(check)]
@@ -788,7 +788,7 @@ class TestCiInitService:
         workflows.mkdir(parents=True)
         (workflows / "kbagent-apply.yml").write_text("# mine\n", encoding="utf-8")
         with pytest.raises(KeboolaApiError) as exc_info:
-            ci_init(tree, kbagent_version="1.4.0")
+            ci_init(tree, kbagent_version="1.5.0")
         assert exc_info.value.error_code == ErrorCode.ALREADY_EXISTS
         assert exc_info.value.details == {"files": [".github/workflows/kbagent-apply.yml"]}
         # All or nothing: the missing files were not created either.
@@ -797,21 +797,21 @@ class TestCiInitService:
 
     def test_force_overwrites(self, repo: Path) -> None:
         tree = _sync_tree(repo / "proj")
-        ci_init(tree, kbagent_version="1.4.0")
-        result = ci_init(tree, kbagent_version="1.4.1", force=True)
+        ci_init(tree, kbagent_version="1.5.0")
+        result = ci_init(tree, kbagent_version="1.5.1", force=True)
         assert [f.status for f in result.files] == ["overwritten"] * N
         check = yaml.safe_load((repo / ".github/workflows/kbagent-check.yml").read_text())
         install = next(
             s for s in check["jobs"]["check"]["steps"] if s.get("name") == "Install kbagent"
         )
-        assert install["env"]["KBAGENT_VERSION"] == "1.4.1"
+        assert install["env"]["KBAGENT_VERSION"] == "1.5.1"
 
     def test_unwritable_target_is_a_config_error(self, repo: Path) -> None:
         tree = _sync_tree(repo / "proj")
         # A directory where the workflow file should be: --force cannot replace it.
         (repo / ".github/workflows/kbagent-check.yml").mkdir(parents=True)
         with pytest.raises(ConfigError, match="Cannot write"):
-            ci_init(tree, kbagent_version="1.4.0", force=True)
+            ci_init(tree, kbagent_version="1.5.0", force=True)
 
     @pytest.mark.parametrize("link", [".github", ".github/workflows", "target"])
     def test_symbolic_links_are_refused(self, repo: Path, tmp_path: Path, link: str) -> None:
@@ -832,7 +832,7 @@ class TestCiInitService:
             pytest.skip("symbolic links are not available")
         for dry_run in (True, False):
             with pytest.raises(ConfigError, match="symbolic link"):
-                ci_init(tree, kbagent_version="1.4.0", force=True, dry_run=dry_run)
+                ci_init(tree, kbagent_version="1.5.0", force=True, dry_run=dry_run)
         # Nothing was written through the link.
         assert sorted(os.listdir(outside)) == ([] if link != "target" else ["x.yml"])
         if link == "target":
@@ -840,7 +840,7 @@ class TestCiInitService:
 
     def test_dry_run_writes_nothing_and_reports_conflicts(self, repo: Path) -> None:
         tree = _sync_tree(repo / "proj")
-        ci_init(tree, kbagent_version="1.4.0")
+        ci_init(tree, kbagent_version="1.5.1")
         before = (repo / ".github/workflows/kbagent-check.yml").read_bytes()
         result = ci_init(tree, kbagent_version="1.5.0", dry_run=True)
         assert [f.status for f in result.files] == ["conflict"] * N
@@ -851,28 +851,28 @@ class TestCiInitService:
         assert forced.conflicts == []
 
     def test_dry_run_on_a_fresh_repository(self, repo: Path) -> None:
-        result = ci_init(_sync_tree(repo / "proj"), kbagent_version="1.4.0", dry_run=True)
+        result = ci_init(_sync_tree(repo / "proj"), kbagent_version="1.5.0", dry_run=True)
         assert [f.status for f in result.files] == ["would_create"] * N
         assert not (repo / ".github").exists()
 
     def test_no_git_repository_is_refused(self, tmp_path: Path) -> None:
         tree = _sync_tree(tmp_path / "plain")
         with pytest.raises(ConfigError, match="git init"):
-            ci_init(tree, kbagent_version="1.4.0")
+            ci_init(tree, kbagent_version="1.5.0")
 
     def test_no_manifest_is_not_initialized(self, repo: Path) -> None:
         with pytest.raises(FileNotFoundError):
-            ci_init(repo, kbagent_version="1.4.0")
+            ci_init(repo, kbagent_version="1.5.0")
 
     def test_unusable_base_branch_in_manifest(self, repo: Path) -> None:
         tree = _sync_tree(repo / "proj", default_branch="main; rm -rf /")
         with pytest.raises(ConfigError, match="defaultBranch"):
-            ci_init(tree, kbagent_version="1.4.0")
+            ci_init(tree, kbagent_version="1.5.0")
 
     def test_unquotable_sync_directory(self, repo: Path) -> None:
         tree = _sync_tree(repo / "my proj")
         with pytest.raises(ConfigError, match="cannot quote"):
-            ci_init(tree, kbagent_version="1.4.0")
+            ci_init(tree, kbagent_version="1.5.0")
 
     @pytest.mark.parametrize("version", ["1.4", "latest", "1.4.0; echo", "1.4.0.dev0+g1"])
     def test_bad_version_is_invalid_argument(self, repo: Path, version: str) -> None:
@@ -883,8 +883,8 @@ class TestCiInitService:
 
     def test_prerelease_and_post_versions_are_accepted(self, repo: Path) -> None:
         tree = _sync_tree(repo / "proj")
-        assert ci_init(tree, kbagent_version="1.5.0b1", dry_run=True).kbagent_version == "1.5.0b1"
-        assert ci_init(tree, kbagent_version="1.4.0.post1", dry_run=True).files
+        assert ci_init(tree, kbagent_version="1.5.0b3", dry_run=True).kbagent_version == "1.5.0b3"
+        assert ci_init(tree, kbagent_version="1.5.0.post1", dry_run=True).files
 
     def test_default_version_is_the_running_one(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
@@ -903,11 +903,11 @@ class TestCiInitService:
     @pytest.mark.parametrize("environment", ["", "prod env", "prod'x", "a" * 256])
     def test_bad_environment_is_invalid_argument(self, repo: Path, environment: str) -> None:
         with pytest.raises(KeboolaApiError) as exc_info:
-            ci_init(_sync_tree(repo / "proj"), kbagent_version="1.4.0", environment=environment)
+            ci_init(_sync_tree(repo / "proj"), kbagent_version="1.5.0", environment=environment)
         assert exc_info.value.details == {"option": "--environment"}
 
     def test_custom_environment_lands_in_both_apply_workflows(self, repo: Path) -> None:
-        ci_init(_sync_tree(repo / "proj"), kbagent_version="1.4.0", environment="prod-gate")
+        ci_init(_sync_tree(repo / "proj"), kbagent_version="1.5.0", environment="prod-gate")
         for name in ("kbagent-apply.yml", "kbagent-apply-deletions.yml"):
             wf = yaml.safe_load((repo / ".github/workflows" / name).read_text())
             assert wf["jobs"]["apply"]["environment"] == "prod-gate"
@@ -931,7 +931,7 @@ class TestCiInitCli:
     def test_json_success(self, tmp_path: Path, repo: Path) -> None:
         tree = _sync_tree(repo / "proj")
         result = _invoke(
-            tmp_path, "--json", "sync", "ci-init", "-d", str(tree), "--kbagent-version", "1.4.0"
+            tmp_path, "--json", "sync", "ci-init", "-d", str(tree), "--kbagent-version", "1.5.0"
         )
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)["data"]
@@ -949,7 +949,7 @@ class TestCiInitCli:
             "-d",
             str(tree),
             "--kbagent-version",
-            "1.4.0",
+            "1.5.0",
             "--no-plan-comment",
         )
         assert result.exit_code == 0, result.output
@@ -961,7 +961,7 @@ class TestCiInitCli:
     def test_human_dry_run(self, tmp_path: Path, repo: Path) -> None:
         tree = _sync_tree(repo / "proj")
         result = _invoke(
-            tmp_path, "sync", "ci-init", "-d", str(tree), "--kbagent-version", "1.4.0", "--dry-run"
+            tmp_path, "sync", "ci-init", "-d", str(tree), "--kbagent-version", "1.5.0", "--dry-run"
         )
         assert result.exit_code == 0, result.output
         assert not (repo / ".github").exists()
@@ -976,9 +976,9 @@ class TestCiInitCli:
 
     def test_existing_files_exit_1(self, tmp_path: Path, repo: Path) -> None:
         tree = _sync_tree(repo / "proj")
-        _invoke(tmp_path, "sync", "ci-init", "-d", str(tree), "--kbagent-version", "1.4.0")
+        _invoke(tmp_path, "sync", "ci-init", "-d", str(tree), "--kbagent-version", "1.5.0")
         result = _invoke(
-            tmp_path, "--json", "sync", "ci-init", "-d", str(tree), "--kbagent-version", "1.4.1"
+            tmp_path, "--json", "sync", "ci-init", "-d", str(tree), "--kbagent-version", "1.5.1"
         )
         assert result.exit_code == 1
         error = json.loads(result.output)["error"]
@@ -996,14 +996,14 @@ class TestCiInitCli:
     def test_no_git_exit_5(self, tmp_path: Path) -> None:
         tree = _sync_tree(tmp_path / "plain")
         result = _invoke(
-            tmp_path, "--json", "sync", "ci-init", "-d", str(tree), "--kbagent-version", "1.4.0"
+            tmp_path, "--json", "sync", "ci-init", "-d", str(tree), "--kbagent-version", "1.5.0"
         )
         assert result.exit_code == 5
         assert json.loads(result.output)["error"]["code"] == "CONFIG_ERROR"
 
     def test_no_manifest_exit_1(self, tmp_path: Path, repo: Path) -> None:
         result = _invoke(
-            tmp_path, "--json", "sync", "ci-init", "-d", str(repo), "--kbagent-version", "1.4.0"
+            tmp_path, "--json", "sync", "ci-init", "-d", str(repo), "--kbagent-version", "1.5.0"
         )
         assert result.exit_code == 1
         assert json.loads(result.output)["error"]["code"] == "NOT_INITIALIZED"

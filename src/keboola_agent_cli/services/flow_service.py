@@ -241,7 +241,7 @@ def _refuse_untracked_production_schedules(client: Any, config_id: str) -> None:
         raise KeboolaApiError(
             message=(
                 f"Production already has schedule(s) {', '.join(ids)} for flow {config_id}, "
-                "and the code-first tree does not track them, so a new one would be a second "
+                "and the PR-mode tree does not track them, so a new one would be a second "
                 "schedule after the merge. Merge the open Drift PR that brings them, or run "
                 "'kbagent sync pull' on the base branch, then run this command again."
             ),
@@ -649,7 +649,7 @@ class FlowService(BaseService):
         body (the unspecified side is fetched from the current config) so a
         half-config is never validated.
 
-        In a code-first tree (#1065) the current config is read from, and the
+        In a PR-mode tree (#1065) the current config is read from, and the
         result written to, the local ``_config.yml`` of the open change;
         ``direct_reason`` (``--direct --reason``) writes to the API instead
         (:func:`._config_sink.choose_sink`).
@@ -1061,9 +1061,9 @@ class FlowService(BaseService):
             enabled: Whether the schedule is active.
             schedule_name: Optional scheduler config name.
             branch_id: Dev branch override.
-            direct_reason: ``--direct --reason`` in a code-first tree (#1065).
+            direct_reason: ``--direct --reason`` in a PR-mode tree (#1065).
 
-        In a code-first tree the schedule is written to the local tree of the
+        In a PR-mode tree the schedule is written to the local tree of the
         open change (a new one as a folder without an id, which ``sync push``
         creates) and nothing is activated: ``sync push`` does that.
         """
@@ -1080,7 +1080,7 @@ class FlowService(BaseService):
             )  # fmt: skip
             sink = choice.sink
             if choice.local is not None:
-                # Code-first: the flow must be in the tree (NOT_FOUND names
+                # PR mode: the flow must be in the tree (NOT_FOUND names
                 # the open Drift PR / `sync pull`); never scaffold from a
                 # remote-only flow.
                 detail = sink.get_config_detail(FLOW_COMPONENT_ID, config_id)

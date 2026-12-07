@@ -1,4 +1,4 @@
-"""Git plumbing of ``kbagent change`` (code-first mode, #1065).
+"""Git plumbing of ``kbagent change`` (PR mode, #1065).
 
 A *change* is a git branch started by ``kbagent change create``. Its title and
 the commit it started from live in the branch's own git config
@@ -123,7 +123,7 @@ def toplevel(path: Path) -> Path:
     if result.returncode != 0:
         raise refused(
             f"{path} is not inside a git repository. Run 'git init' there first "
-            "(code-first mode keeps the sync tree in git)."
+            "(PR mode keeps the sync tree in git)."
         )
     return Path(result.stdout.strip()).resolve()
 
@@ -241,7 +241,7 @@ def changed_since(repo: Path, base: str, pathspecs: list[str]) -> list[str]:
 
 
 def user_name(repo: Path) -> str:
-    """The git identity for the break-glass log: ``name <email>``, either part may be missing."""
+    """The git identity for the direct write log: ``name <email>``, either part may be missing."""
     name = run(repo, "config", "user.name", check=False).stdout.strip()
     email = run(repo, "config", "user.email", check=False).stdout.strip()
     if name and email:

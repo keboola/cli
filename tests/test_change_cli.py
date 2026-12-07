@@ -1,4 +1,4 @@
-"""CLI of code-first mode (#1065): `change`, `sync init --gitops`, governed and ungoverned writes."""
+"""CLI of PR mode (#1065): `change`, `sync init --pr-mode`, PR-mode writes and writes that warn NOT_VIA_PR."""
 
 from __future__ import annotations
 
@@ -11,13 +11,13 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from code_first_repo import FLOW_DIR, PROJECT_ID, git, make_repo, register_project, start_change
 from keboola_agent_cli.cli import app
 from keboola_agent_cli.models import TokenVerifyResponse
 from keboola_agent_cli.services import change_service as change_module
 from keboola_agent_cli.services.config_service import ConfigService
 from keboola_agent_cli.services.sync_service import SyncService
 from keboola_agent_cli.sync.manifest import load_manifest
+from pr_mode_repo import FLOW_DIR, PROJECT_ID, git, make_repo, register_project, start_change
 
 runner = CliRunner()
 
@@ -96,7 +96,7 @@ class TestChangeCommands:
         assert result.exit_code == 1
         assert json.loads(result.stdout)["error"]["code"] == "CHANGE_REFUSED"
 
-    def test_outside_code_first_tree_is_config_error(
+    def test_outside_pr_mode_tree_is_config_error(
         self, tmp_path: Path, config_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.chdir(tmp_path)
@@ -114,7 +114,7 @@ def _config_service(client: MagicMock) -> Any:
     return patch("keboola_agent_cli.cli.ConfigService", side_effect=build)
 
 
-class TestGovernedCommands:
+class TestPrModeCommands:
     def test_config_update_on_base_branch_is_usage_error(
         self, repo: Path, config_dir: Path
     ) -> None:
@@ -195,7 +195,7 @@ class TestGovernedCommands:
         assert "--reason-file" in error["message"]
 
     def test_reason_file_is_read(self, tmp_path: Path) -> None:
-        from keboola_agent_cli.commands._code_first import direct_reason
+        from keboola_agent_cli.commands._pr_mode import direct_reason
 
         note = tmp_path / "why.txt"
         note.write_text("incident 42\n", encoding="utf-8")
@@ -203,7 +203,7 @@ class TestGovernedCommands:
         assert "incident 42" in (direct_reason(ctx, "config.update", True, None, note) or "")
 
     def test_reason_and_reason_file_together_is_invalid(self, tmp_path: Path) -> None:
-        from keboola_agent_cli.commands._code_first import direct_reason
+        from keboola_agent_cli.commands._pr_mode import direct_reason
         from keboola_agent_cli.errors import KeboolaApiError
 
         note = tmp_path / "why.txt"
@@ -232,7 +232,7 @@ class TestGovernedCommands:
         assert json.loads(result.stdout)["error"]["code"] == "USAGE_ERROR"
 
 
-class TestNotGoverned:
+class TestNotViaPr:
     def _set_metadata(self, config_dir: Path) -> Any:
         service = MagicMock()
         service.set_config_metadata.return_value = {"key": "a", "value": "b"}
@@ -256,44 +256,44 @@ class TestNotGoverned:
                 "0",
             )
 
-    def test_other_write_in_code_first_tree_warns(self, repo: Path, config_dir: Path) -> None:
+    def test_other_write_in_pr_mode_tree_warns(self, repo: Path, config_dir: Path) -> None:
         result = self._set_metadata(config_dir)
         warnings = json.loads(result.stdout).get("warnings") or []
-        governed = [w for w in warnings if w["code"] == "NOT_GOVERNED"]
-        assert len(governed) == 1
-        assert governed[0]["operation"] == "config.set-metadata"
-        assert "config 555" in governed[0]["object"]
+        not_via_pr = [w for w in warnings if w["code"] == "NOT_VIA_PR"]
+        assert len(not_via_pr) == 1
+        assert not_via_pr[0]["operation"] == "config.set-metadata"
+        assert "config 555" in not_via_pr[0]["object"]
 
-    def test_no_warning_without_gitops(
+    def test_no_warning_without_pr_mode(
         self, tmp_path: Path, config_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.chdir(make_repo(tmp_path / "plain", gitops=False))
+        monkeypatch.chdir(make_repo(tmp_path / "plain", pr_mode=False))
         result = self._set_metadata(config_dir)
         warnings = json.loads(result.stdout).get("warnings") or []
-        assert not [w for w in warnings if w["code"] == "NOT_GOVERNED"]
+        assert not [w for w in warnings if w["code"] == "NOT_VIA_PR"]
 
     def test_read_command_does_not_warn(self, repo: Path, config_dir: Path) -> None:
         result = _run(config_dir, "--json", "change", "detail")
-        assert "NOT_GOVERNED" not in result.stdout
+        assert "NOT_VIA_PR" not in result.stdout
 
 
 class TestNewWarnings:
-    def test_http_write_is_not_governed(self, repo: Path, tmp_path: Path) -> None:
-        from keboola_agent_cli.commands._code_first import warn_not_governed
+    def test_http_write_is_not_via_pr(self, repo: Path, tmp_path: Path) -> None:
+        from keboola_agent_cli.commands._pr_mode import warn_not_via_pr
 
         formatter = MagicMock()
-        warn_not_governed(formatter, None, "http.patch", "write", {"path": "/configs/demo/x/1"})
+        warn_not_via_pr(formatter, None, "http.patch", "write", {"path": "/configs/demo/x/1"})
         kwargs = formatter.warning.call_args.kwargs
-        assert kwargs["code"] == "NOT_GOVERNED"
+        assert kwargs["code"] == "NOT_VIA_PR"
         assert kwargs["object"] == "/configs/demo/x/1"
 
     def test_change_description_on_a_local_write_warns(self) -> None:
-        from keboola_agent_cli.commands._code_first import report_code_first
+        from keboola_agent_cli.commands._pr_mode import report_pr_mode
 
         formatter = MagicMock()
         formatter.json_mode = True
         result = {"sink": "local", "message": "m", "files_changed": []}
-        assert report_code_first(formatter, result, change_description_given=True)
+        assert report_pr_mode(formatter, result, change_description_given=True)
         assert formatter.warning.call_args.kwargs["code"] == "CHANGE_DESCRIPTION_IGNORED"
 
     def test_finish_dry_run_human_plan(self, repo: Path, config_dir: Path) -> None:
@@ -308,15 +308,15 @@ class TestNewWarnings:
         assert git(repo, "rev-list", "--count", "main..HEAD") == "0"
 
 
-class TestNotGovernedRules:
-    """The rules of the NOT_GOVERNED check, without a command run."""
+class TestNotViaPrRules:
+    """The rules of the NOT_VIA_PR check, without a command run."""
 
     def _warnings(self, operation: str, params: dict[str, Any], tmp_path: Path) -> list[Any]:
-        from keboola_agent_cli.commands._code_first import warn_not_governed
+        from keboola_agent_cli.commands._pr_mode import warn_not_via_pr
 
         formatter = MagicMock()
         store = register_project(tmp_path / "cfg-rules")
-        warn_not_governed(formatter, store, operation, "write", params)
+        warn_not_via_pr(formatter, store, operation, "write", params)
         return formatter.warning.call_args_list
 
     def test_dry_run_and_runs_are_exempt(self, repo: Path, tmp_path: Path) -> None:
@@ -334,9 +334,9 @@ class TestNotGovernedRules:
     def test_deleted_cwd_does_not_crash(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from keboola_agent_cli.commands import _code_first
+        from keboola_agent_cli.commands import _pr_mode
 
-        monkeypatch.setattr(_code_first, "current_dir", lambda: None)
+        monkeypatch.setattr(_pr_mode, "current_dir", lambda: None)
         assert self._warnings("config.delete", {"project": "demo"}, tmp_path) == []
 
     def test_direct_is_destructive_class(self) -> None:
@@ -346,16 +346,16 @@ class TestNotGovernedRules:
             assert FLAG_ESCALATIONS[f"{operation} --direct"] == "destructive"
         assert OPERATION_REGISTRY["change.delete"] == "destructive"
 
-    def test_dev_branch_write_reports_not_governed(self) -> None:
-        from keboola_agent_cli.commands._code_first import report_code_first
+    def test_dev_branch_write_reports_not_via_pr(self) -> None:
+        from keboola_agent_cli.commands._pr_mode import report_pr_mode
 
         formatter = MagicMock()
-        result = {"not_governed": {"directory": "/tree", "branch_id": 7}}
-        assert report_code_first(formatter, result) is False
-        assert formatter.warning.call_args.kwargs["code"] == "NOT_GOVERNED"
+        result = {"not_via_pr": {"directory": "/tree", "branch_id": 7}}
+        assert report_pr_mode(formatter, result) is False
+        assert formatter.warning.call_args.kwargs["code"] == "NOT_VIA_PR"
 
 
-class TestSyncInitGitops:
+class TestSyncInitPrMode:
     def _service(self, config_dir: Path) -> SyncService:
         from keboola_agent_cli.config_store import ConfigStore
 
@@ -375,34 +375,34 @@ class TestSyncInitGitops:
             client_factory=lambda url, token: client,
         )
 
-    def test_init_gitops_enables_git_branching(self, tmp_path: Path, config_dir: Path) -> None:
+    def test_init_pr_mode_enables_git_branching(self, tmp_path: Path, config_dir: Path) -> None:
         root = tmp_path / "fresh"
         root.mkdir()
         git(root, "init", "-q", "-b", "main")
-        result = self._service(config_dir).init_sync("demo", root, gitops=True)
+        result = self._service(config_dir).init_sync("demo", root, pr_mode=True)
         manifest = load_manifest(root)
-        assert result["gitops"] is True
-        assert manifest.gitops is True
+        assert result["pr_mode"] is True
+        assert manifest.pr_mode is True
         assert manifest.git_branching.enabled is True
 
-    def test_adopt_existing_turns_gitops_on(self, tmp_path: Path, config_dir: Path) -> None:
-        root = make_repo(tmp_path, gitops=False)
-        self._service(config_dir).init_sync("demo", root, adopt_existing=True, gitops=True)
-        assert load_manifest(root).gitops is True
+    def test_adopt_existing_turns_pr_mode_on(self, tmp_path: Path, config_dir: Path) -> None:
+        root = make_repo(tmp_path, pr_mode=False)
+        self._service(config_dir).init_sync("demo", root, adopt_existing=True, pr_mode=True)
+        assert load_manifest(root).pr_mode is True
 
-    def test_manifest_without_gitops_keeps_no_key(self, tmp_path: Path, config_dir: Path) -> None:
-        root = make_repo(tmp_path, gitops=False)
+    def test_manifest_without_pr_mode_keeps_no_key(self, tmp_path: Path, config_dir: Path) -> None:
+        root = make_repo(tmp_path, pr_mode=False)
         self._service(config_dir).init_sync("demo", root, adopt_existing=True)
         raw = json.loads((root / ".keboola" / "manifest.json").read_text("utf-8"))
-        assert "gitops" not in raw
-        # No OWNERS.yml example without code-first mode (W25).
+        assert "prMode" not in raw
+        # No OWNERS.yml example without PR mode (W25).
         assert not (root / "OWNERS.yml").exists()
 
-    def test_init_gitops_writes_the_owners_example(self, tmp_path: Path, config_dir: Path) -> None:
+    def test_init_pr_mode_writes_the_owners_example(self, tmp_path: Path, config_dir: Path) -> None:
         root = tmp_path / "fresh"
         root.mkdir()
         git(root, "init", "-q", "-b", "main")
-        result = self._service(config_dir).init_sync("demo", root, gitops=True)
+        result = self._service(config_dir).init_sync("demo", root, pr_mode=True)
         owners = root / "OWNERS.yml"
         assert str(owners) in result["files_created"]
         # All comments: a valid, empty owners file until someone fills it in.
@@ -410,12 +410,14 @@ class TestSyncInitGitops:
         # #1065 E2E D1: the caller is told the new file has to reach git.
         assert "Commit OWNERS.yml" in result["next_step"]
 
-    def test_adopt_gitops_keeps_an_existing_owners_file(
+    def test_adopt_pr_mode_keeps_an_existing_owners_file(
         self, tmp_path: Path, config_dir: Path
     ) -> None:
-        root = make_repo(tmp_path, gitops=False)
+        root = make_repo(tmp_path, pr_mode=False)
         (root / "OWNERS.yml").write_text("version: 1\nrules: []\n", encoding="utf-8")
-        result = self._service(config_dir).init_sync("demo", root, adopt_existing=True, gitops=True)
+        result = self._service(config_dir).init_sync(
+            "demo", root, adopt_existing=True, pr_mode=True
+        )
         assert result["files_created"] == []
         assert "next_step" not in result
         assert (root / "OWNERS.yml").read_text("utf-8") == "version: 1\nrules: []\n"

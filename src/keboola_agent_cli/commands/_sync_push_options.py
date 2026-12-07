@@ -1,4 +1,4 @@
-"""Options of ``sync push`` for code-first mode (#1065).
+"""Options of ``sync push`` for PR mode (#1065).
 
 Split out of ``commands/sync.py``, which is at its size ceiling.
 """
@@ -63,7 +63,7 @@ INCLUDED_PR_OPTION = typer.Option(
     min=1,
     help=(
         "A pull request this push applies (repeat for each). Recorded in the apply "
-        "receipt a code-first tree writes; `sync receipt prs` lists them."
+        "receipt a PR-mode tree writes; `sync receipt prs` lists them."
     ),
 )
 

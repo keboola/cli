@@ -1,7 +1,7 @@
-"""Overlap checks of a code-first change (#1065, W15): ``sync plan`` and ``sync validate``.
+"""Overlap checks of a PR-mode change (#1065, W15): ``sync plan`` and ``sync validate``.
 
-Two errors stop a pull request before review, in a code-first tree only
-(``gitops: true``; any other tree sees no change):
+Two errors stop a pull request before review, in a PR-mode tree only
+(``prMode: true``; any other tree sees no change):
 
 - ``OVERLAPS_OPEN_DRIFT``: a config the change touches is also held by an
   open Drift PR of the same project and sync directory. Merging both would

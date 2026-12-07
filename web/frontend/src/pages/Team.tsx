@@ -22,8 +22,8 @@ import {
 import { ChangesTab, ExtLink, PeopleTab, Pill } from "./TeamTabs";
 
 /**
- * Code-first team view (keboola/cli#1065, owner decision D9): the Head of
- * Data's command center for a code-first sync tree -- who works on what and
+ * PR-mode team view (keboola/cli#1065, owner decision D9): the Head of
+ * Data's command center for a PR-mode tree -- who works on what and
  * how it turned out. Read-only: every action is a link to GitHub or Keboola.
  *
  * `?sel=` holds the tab (`attention`, `people`, `changes`, `report`), and on
@@ -45,22 +45,22 @@ export function TeamPage() {
   const go = (next: Partial<{ tab: string; person: string | null; days: number }>) =>
     setSel(buildTeamSel({ tab, person, days, ...next }));
   const q = useQuery<TeamOverview>({
-    queryKey: ["code-first", "overview", days],
-    queryFn: () => api.get("/code-first/overview", { query: { days } }),
+    queryKey: ["pr-mode", "overview", days],
+    queryFn: () => api.get("/pr-mode/overview", { query: { days } }),
     staleTime: 60_000,
   });
 
   const refresh = async () => {
-    const fresh = await api.get<TeamOverview>("/code-first/overview", { query: { days, refresh: true } });
-    qc.setQueryData(["code-first", "overview", days], fresh);
-    qc.invalidateQueries({ queryKey: ["code-first", "report", days] });
+    const fresh = await api.get<TeamOverview>("/pr-mode/overview", { query: { days, refresh: true } });
+    qc.setQueryData(["pr-mode", "overview", days], fresh);
+    qc.invalidateQueries({ queryKey: ["pr-mode", "report", days] });
   };
 
   const d = q.data;
   return (
     <div className="space-y-4">
       <PageTitle
-        title="Code first: team"
+        title="PR mode: team"
         description="Who works on what and how it turned out. No effort is measured and nobody is ranked; a failed job after a change is a possible link, not blame."
         actions={
           <>
@@ -84,7 +84,7 @@ export function TeamPage() {
       />
       {q.isLoading ? <Loading label="reading GitHub, git and Keboola (a few seconds)" /> : null}
       {q.error ? <ErrorBox message={(q.error as Error).message} /> : null}
-      {d && !d.available ? <Empty title="No code-first tree here" hint={d.reason} /> : null}
+      {d && !d.available ? <Empty title="No PR-mode tree here" hint={d.reason} /> : null}
       {d && d.available ? (
         <>
           <Header data={d} />
@@ -248,8 +248,8 @@ function ReportTab({ days }: { days: number }) {
     if (timer.current) clearTimeout(timer.current);
   }, []);
   const q = useQuery<TeamReport>({
-    queryKey: ["code-first", "report", days],
-    queryFn: () => api.get("/code-first/report", { query: { days } }),
+    queryKey: ["pr-mode", "report", days],
+    queryFn: () => api.get("/pr-mode/report", { query: { days } }),
     staleTime: 60_000,
   });
   if (q.isLoading) return <Loading />;
@@ -281,7 +281,7 @@ function ReportTab({ days }: { days: number }) {
     const url = URL.createObjectURL(new Blob([md], { type: "text/markdown" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = `code-first-report-${days}d-${(q.data?.as_of ?? "").slice(0, 10)}.md`;
+    a.download = `pr-mode-report-${days}d-${(q.data?.as_of ?? "").slice(0, 10)}.md`;
     a.click();
     URL.revokeObjectURL(url);
   };

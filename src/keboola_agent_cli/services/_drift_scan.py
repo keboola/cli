@@ -16,7 +16,7 @@ from ._drift_model import DriftChange, parse_time, split_key
 if TYPE_CHECKING:
     from ._sync_apply_record import AppliedVersions
 
-# Change descriptions of the versions the code-first workflows write (`sync ci-init`
+# Change descriptions of the versions the PR-mode workflows write (`sync ci-init`
 # templates, sync/ci_templates.py, #1067): the apply workflow sends
 # `PR #N <sha> by <login>: <title>` (`sync push --change-description`, #1069) and the
 # manual deletions workflow `deletions approved by <actor> in run <url>`. Such a
@@ -35,7 +35,7 @@ _LOCAL_CHANGES = frozenset({"modified", "added", "deleted", "conflict"})
 
 
 def git_originated(description: Any, legacy: bool = True) -> bool:
-    """True for a change description a code-first workflow writes (not drift).
+    """True for a change description a PR-mode workflow writes (not drift).
 
     With *legacy* off (a tree with apply receipts, W14) the apply form
     ``PR #N ...`` no longer counts: anyone can type it in the UI, and the
@@ -147,7 +147,7 @@ def pick_versions(
     """Versions newer than the open PR's ``recorded`` one, else than git's last commit ``since``.
 
     With neither cutoff only the newest version is considered. Versions a
-    code-first workflow wrote are never drift: with apply receipts
+    PR-mode workflow wrote are never drift: with apply receipts
     (*applied* active) exactly the ``(key, version)`` pairs they record (NB-7),
     without them the legacy ``PR #N`` change description.
     """

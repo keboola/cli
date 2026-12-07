@@ -1,4 +1,4 @@
-"""GitHub Actions workflows that ``kbagent sync ci-init`` writes (#1065, code-first mode).
+"""GitHub Actions workflows that ``kbagent sync ci-init`` writes (#1065, PR mode).
 
 Pure rendering: every function here takes :class:`CiTemplateParams` and
 returns the text of one workflow file. Nothing reads or writes the disk.
@@ -43,10 +43,10 @@ creates configurations twice.
   (same repository, drift label and branch prefix checked) means "keep git";
   a plain close changes nothing, and so does the label added after the close
   (one event, one run: reopen and close again to reject a closed PR).
-  The ``preview`` job posts ``sync reconcile --from-pr N --dry-run`` (configs
+  The ``preview`` job posts ``sync reconcile --pr N --dry-run`` (configs
   and versions) as a PR comment with the read-only token; the ``apply`` job then
   waits for the production environment's approval and runs ``sync reconcile
-  --from-pr N --yes`` with the write token, and commits back like the apply.
+  --pr N --yes`` with the write token, and commits back like the apply.
   The reject workflow has NO workflow-level concurrency: GitHub admits a run
   into a group before any job ``if:`` is evaluated, so a group shared with
   the apply would let every PR ``closed`` event replace a
@@ -899,7 +899,7 @@ def _reject_preview_job(params: CiTemplateParams) -> str:
     """Post the ``reconcile --dry-run`` plan (configs and versions) on the Drift PR."""
     script = (
         "set +e\n"
-        'kbagent --json sync reconcile --from-pr "$PR_NUMBER" --dry-run --project __env__ '
+        'kbagent --json sync reconcile --pr "$PR_NUMBER" --dry-run --project __env__ '
         '--directory "$SYNC_DIR" > "$RUNNER_TEMP/preview.json"\n'
         "status=$?\n"
         "set -e\n"
@@ -986,7 +986,7 @@ def _render_drift_reject(params: CiTemplateParams) -> str:
             f"# add the label `{DRIFT_REJECT_LABEL}` FIRST, then close it without merging\n"
             "# (only the close runs it; a label added later does nothing). A plain\n"
             "# close changes nothing in Keboola. The preview job posts the plan; after\n"
-            "# the environment approval `sync reconcile --from-pr` writes the git state\n"
+            "# the environment approval `sync reconcile --pr` writes the git state\n"
             "# back to Keboola, then the state it rewrote is committed back.\n",
             pre_jobs=_reject_preview_job(params),
             needs="preview",
@@ -1005,7 +1005,7 @@ def _render_drift_reject(params: CiTemplateParams) -> str:
         "          # reconcile reads the Drift PR (its block names the configs).\n"
         "          GH_TOKEN: ${{ github.token }}\n"
         "        run: |\n"
-        '          kbagent sync reconcile --from-pr "$PR_NUMBER" --yes --project __env__ '
+        '          kbagent sync reconcile --pr "$PR_NUMBER" --yes --project __env__ '
         '--directory "$SYNC_DIR"\n'
         f"{_commit_back_steps()}"
     )

@@ -101,7 +101,7 @@ def register(app: typer.Typer) -> None:
         valid cron expression, timezone and an existing target; no '#' key
         holds a plaintext secret; SQL statements the transformation runtime
         would skip (SELECT) are warnings. Writes nothing. Exits 1 when any
-        error is found -- meant as the CI check of a code-first pull request.
+        error is found -- meant as the CI check of a PR-mode pull request.
         """
         formatter = get_formatter(ctx)
         service = get_service(ctx, "sync_check_service")

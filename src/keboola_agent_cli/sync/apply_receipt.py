@@ -1,6 +1,6 @@
-"""Apply receipts of a code-first sync tree (#1065, W14): the local files.
+"""Apply receipts of a PR-mode tree (#1065, W14): the local files.
 
-Every production ``sync push --change-description`` in a code-first tree (the
+Every production ``sync push --change-description`` in a PR-mode tree (the
 apply workflow's push) writes one receipt,
 ``.keboola/receipts/<UTC time>-<source sha>.json``. It records what the push
 did: the source commit, the pull requests it includes, one item per config

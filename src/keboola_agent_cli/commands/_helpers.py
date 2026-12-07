@@ -1179,6 +1179,32 @@ DEPRECATIONS: dict[str, Deprecation] = {
             ("encrypt values", "--input", "--values", "JSON"),
         )
     },
+    # #1065: the 1.5.0 betas named PR mode "code-first" / "gitops". The
+    # renamed forms are refused (no alias), and the error names the new form.
+    "sync init --gitops": Deprecation(
+        message="sync init --gitops was renamed in 1.5.0. Use --pr-mode (PR mode).",
+        hint="--pr-mode",
+        replacement="--pr-mode",
+        removed_in="1.5.0",
+    ),
+    "sync init --no-gitops": Deprecation(
+        message="sync init --no-gitops was renamed in 1.5.0. Use --no-pr-mode.",
+        hint="--no-pr-mode",
+        replacement="--no-pr-mode",
+        removed_in="1.5.0",
+    ),
+    "sync gitops-status": Deprecation(
+        message="sync gitops-status was renamed in 1.5.0. Use 'kbagent sync pr-mode-status'.",
+        hint="sync pr-mode-status",
+        replacement="sync pr-mode-status",
+        removed_in="1.5.0",
+    ),
+    "sync reconcile --from-pr": Deprecation(
+        message="sync reconcile --from-pr was renamed in 1.5.0. Use --pr N.",
+        hint="--pr",
+        replacement="--pr",
+        removed_in="1.5.0",
+    ),
     "data-app secrets-set --secrets-file": Deprecation(
         message="--secrets-file was removed in 1.0.0. Use --secret-file PATH (- reads stdin).",
         hint="--secret-file",

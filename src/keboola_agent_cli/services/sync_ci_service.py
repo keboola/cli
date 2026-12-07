@@ -1,4 +1,4 @@
-"""``kbagent sync ci-init``: write the code-first GitHub Actions workflows (#1065).
+"""``kbagent sync ci-init``: write the PR-mode GitHub Actions workflows (#1065).
 
 Filesystem-local: reads the sync manifest, finds the git repository that holds
 the sync directory, renders the workflows of :mod:`sync.ci_templates` and
@@ -32,6 +32,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from packaging.version import InvalidVersion, Version
 from pydantic import ValidationError
 
 from .. import __version__
@@ -62,6 +63,21 @@ DEFAULT_ENVIRONMENT = "keboola-production"
 # A released kbagent version (PEP 440 final, pre-release or post-release).
 # A local or dev build ("1.4.0.dev0+g1234") has no release asset to install.
 _VERSION_RE = re.compile(r"^\d+\.\d+\.\d+((a|b|rc)\d+|\.post\d+)?$")
+# The first kbagent that runs what the templates call after the PR-mode rename
+# (#1065): `sync reconcile --pr`. 1.5.0b1 / 1.5.0b2 had the beta names, so a
+# pin below this one writes workflows that fail in CI. The beta number is a
+# guess until the release PR that ships PR mode confirms it.
+PR_MODE_TEMPLATES_MIN_VERSION = "1.5.0b3"
+
+
+def supports_pr_mode_templates(version: str) -> bool:
+    """Whether kbagent *version* runs the workflows ``sync ci-init`` writes now."""
+    try:
+        return Version(version) >= Version(PR_MODE_TEMPLATES_MIN_VERSION)
+    except InvalidVersion:
+        return False
+
+
 # GitHub Environment names; also safe inside single quotes in YAML.
 _ENVIRONMENT_RE = re.compile(r"^[A-Za-z0-9._-]{1,255}$")
 # A git branch name without characters that YAML or a shell would read.
@@ -122,7 +138,15 @@ def _check_options(kbagent_version: str | None, environment: str) -> str:
             )
         raise _invalid(
             f"--kbagent-version {version!r} is not a kbagent release version "
-            "(for example 1.4.0 or 1.5.0b1).",
+            "(for example 1.5.0 or 1.5.0b3).",
+            "--kbagent-version",
+        )
+    if kbagent_version is not None and not supports_pr_mode_templates(version):
+        raise _invalid(
+            f"--kbagent-version {version} is older than {PR_MODE_TEMPLATES_MIN_VERSION}, the "
+            "first kbagent that runs the commands these workflows call (sync reconcile --pr). "
+            f"Pin {PR_MODE_TEMPLATES_MIN_VERSION} or later, or leave the option out to pin "
+            "the running version.",
             "--kbagent-version",
         )
     if not _ENVIRONMENT_RE.match(environment):
@@ -199,7 +223,7 @@ def ci_init(
     dry_run: bool = False,
     plan_comment: bool = True,
 ) -> CiInitResult:
-    """Write (or with ``dry_run`` only plan) the code-first workflows.
+    """Write (or with ``dry_run`` only plan) the PR-mode workflows.
 
     Raises:
         FileNotFoundError: The directory has no ``.keboola/manifest.json``.

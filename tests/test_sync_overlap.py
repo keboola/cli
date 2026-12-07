@@ -1,8 +1,8 @@
-"""Overlap blocking of a code-first change (#1065, W15): plan/validate and Drift PR approvals.
+"""Overlap blocking of a PR-mode change (#1065, W15): plan/validate and Drift PR approvals.
 
 ``sync plan`` and ``sync validate`` fail when a config the change touches is
 in an open Drift PR (``OVERLAPS_OPEN_DRIFT``) or changed in Keboola since the
-tree's baseline (``REMOTE_CHANGED_SINCE_BASE``); a tree without ``gitops``
+tree's baseline (``REMOTE_CHANGED_SINCE_BASE``); a tree without ``pr_mode``
 sees no change. A Drift PR whose content a drift run changed loses its
 approvals. git is real; ``gh`` and Keboola are fakes.
 """
@@ -87,10 +87,10 @@ def _drift_pr(number: int, project_id: int, configs: list[str], branch: str = ""
     }
 
 
-def _code_first(tree: Tree) -> int:
-    """gitops: true, and the tree is a git repository on main."""
+def _pr_mode(tree: Tree) -> int:
+    """prMode: true, and the tree is a git repository on main."""
     manifest = load_manifest(tree.root)
-    manifest.gitops = True
+    manifest.pr_mode = True
     save_manifest(tree.root, manifest)
     for args in (
         ["init", "-q", "-b", "main"],
@@ -114,7 +114,7 @@ class TestPlan:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         tree = Tree(tmp_path)
-        project_id = _code_first(tree)
+        project_id = _pr_mode(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
         gh = FakeGh(prs=[_drift_pr(7, project_id, [KEY]), _drift_pr(8, 999, [KEY])])
 
@@ -130,7 +130,7 @@ class TestPlan:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         tree = Tree(tmp_path)
-        project_id = _code_first(tree)
+        project_id = _pr_mode(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
         monkeypatch.setenv("GITHUB_REF", "refs/pull/7/merge")
         gh = FakeGh(prs=[_drift_pr(7, project_id, [KEY])])
@@ -142,7 +142,7 @@ class TestPlan:
     ) -> None:
         # NB-5: the PR under check is #9; its head branch name says nothing.
         tree = Tree(tmp_path)
-        project_id = _code_first(tree)
+        project_id = _pr_mode(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
         monkeypatch.setenv("GITHUB_REF", "refs/pull/9/merge")
         monkeypatch.setenv("GITHUB_HEAD_REF", "kbagent-drift/2026-12-03-7")
@@ -162,7 +162,7 @@ class TestPlan:
 
     def test_a_cross_repository_pr_is_never_a_drift_pr(self, tmp_path: Path) -> None:
         tree = Tree(tmp_path)
-        project_id = _code_first(tree)
+        project_id = _pr_mode(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
         fork = {**_drift_pr(7, project_id, [KEY]), "isCrossRepository": True}
 
@@ -171,7 +171,7 @@ class TestPlan:
     def test_every_page_of_open_prs_is_read(self, tmp_path: Path) -> None:
         # NB-3: 250 open Drift PRs (three REST pages); the overlap is in the last one.
         tree = Tree(tmp_path)
-        project_id = _code_first(tree)
+        project_id = _pr_mode(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
         prs = [_drift_pr(n, project_id, [f"other/{n}"]) for n in range(1, 250)]
         prs.append(_drift_pr(250, project_id, [KEY]))
@@ -189,7 +189,7 @@ class TestPlan:
             return subprocess.CompletedProcess(args, 0, '{"number": 1}\nnot json\n', "")
 
         tree = Tree(tmp_path)
-        _code_first(tree)
+        _pr_mode(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
         checker = tree.checker()
         checker._runner = broken
@@ -204,7 +204,7 @@ class TestPlan:
         # NB-4: a required check must not pass because its token cannot read PRs.
         monkeypatch.setenv("GITHUB_ACTIONS", "true")
         tree = Tree(tmp_path)
-        _code_first(tree)
+        _pr_mode(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
 
         result = _checker(tree, FakeGh(fail=("all",))).plan("prod", tree.root)
@@ -217,7 +217,7 @@ class TestPlan:
     def test_an_edit_of_a_config_deleted_in_keboola_fails(self, tmp_path: Path) -> None:
         # Devin 4786819068: plan used to report no blocking error for it.
         tree = Tree(tmp_path)
-        _code_first(tree)
+        _pr_mode(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "local"}))
         del tree.components[0]["configurations"][0]
 
@@ -229,7 +229,7 @@ class TestPlan:
 
     def test_concurrent_ui_edit_fails_with_remote_changed(self, tmp_path: Path) -> None:
         tree = Tree(tmp_path)
-        _code_first(tree)
+        _pr_mode(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "local"}))
         tree.components[0]["configurations"][0]["configuration"]["parameters"]["db"] = "remote"
 
@@ -240,7 +240,7 @@ class TestPlan:
         assert error["config_id"] == "cfg-1"
         assert "Drift PR" in error["message"]
 
-    def test_tree_without_gitops_is_unchanged(self, tmp_path: Path) -> None:
+    def test_tree_without_pr_mode_is_unchanged(self, tmp_path: Path) -> None:
         tree = Tree(tmp_path)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "local"}))
         tree.components[0]["configurations"][0]["configuration"]["parameters"]["db"] = "remote"
@@ -253,7 +253,7 @@ class TestPlan:
 
     def test_gh_unavailable_is_a_skipped_check(self, tmp_path: Path) -> None:
         tree = Tree(tmp_path)
-        _code_first(tree)
+        _pr_mode(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
 
         result = _checker(tree, FakeGh(fail=("all",))).plan("prod", tree.root)
@@ -269,7 +269,7 @@ class TestValidate:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         tree = Tree(tmp_path)
-        project_id = _code_first(tree)
+        project_id = _pr_mode(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
         gh = FakeGh(prs=[_drift_pr(7, project_id, [KEY])])
 
@@ -280,7 +280,7 @@ class TestValidate:
 
     def test_offline_notes_both_checks(self, tmp_path: Path) -> None:
         tree = Tree(tmp_path)
-        _code_first(tree)
+        _pr_mode(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
         gh = FakeGh()
 
@@ -297,7 +297,7 @@ class TestValidateDegrades:
     def test_a_failed_remote_read_is_a_note_not_a_crash(self, tmp_path: Path) -> None:
         # NB-6: validate used to raise on a transient API error of the diff.
         tree = Tree(tmp_path)
-        _code_first(tree)
+        _pr_mode(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
         checker = _checker(tree, FakeGh())
 
@@ -315,7 +315,7 @@ class TestValidateDegrades:
     ) -> None:
         monkeypatch.setenv("GITHUB_ACTIONS", "true")
         tree = Tree(tmp_path)
-        _code_first(tree)
+        _pr_mode(tree)
         tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
         checker = _checker(tree, FakeGh())
 

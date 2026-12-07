@@ -104,11 +104,11 @@ class SyncReceiptService(BaseService):
     ) -> str | None:
         """``source_sha`` of Keboola's record of this tree when the last apply was ``ok``.
 
-        Read only in a code-first tree whose project resolves (CI: ``__env__``);
+        Read only in a PR-mode tree whose project resolves (CI: ``__env__``);
         without one the receipt files alone decide, silently. A record that
         cannot be read is a ``RECEIPT_RECORD_UNREAD`` warning, never an error.
         """
-        if not manifest.gitops:
+        if not manifest.pr_mode:
             return None
         try:
             alias = self.resolve_pinned_alias()[0]
@@ -144,9 +144,9 @@ class SyncReceiptService(BaseService):
     def recover(self, alias: str, project_root: Path, dry_run: bool = False) -> dict[str, Any]:
         """Let the next push adopt what the last apply created, instead of creating it again."""
         manifest = load_manifest(project_root)
-        if not manifest.gitops:
+        if not manifest.pr_mode:
             raise ConfigError(
-                f"{project_root} is not a code-first sync tree (no `gitops: true` in "
+                f"{project_root} is not a PR-mode tree (no `prMode: true` in "
                 ".keboola/manifest.json); there are no apply receipts to recover."
             )
         sync = self._sync_service()

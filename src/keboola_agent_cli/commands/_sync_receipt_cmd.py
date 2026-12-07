@@ -32,7 +32,7 @@ DIRECTORY_HELP = "Sync directory (must contain .keboola/)"
 
 receipt_app = typer.Typer(
     name="receipt",
-    help="Apply receipts of a code-first sync tree (used by the apply workflow).",
+    help="Apply receipts of a PR-mode tree (used by the apply workflow).",
     no_args_is_help=True,
 )
 

@@ -1,12 +1,12 @@
-"""The code-first team view behind ``kbagent serve --ui`` (#1065, owner decision D9).
+"""The PR-mode team view behind ``kbagent serve --ui`` (#1065, owner decision D9).
 
 A read-only "command center" for a Head of Data: who works on what in a
-code-first sync tree and how it turned out. It adds no new data source; it
-joins the ones code-first mode already has:
+PR-mode tree and how it turned out. It adds no new data source; it
+joins the ones PR mode already has:
 
 - GitHub through ``gh`` (pull requests with authors, reviews, labels and
   checks; runs of the apply and drift workflows) -- :mod:`._team_view_github`;
-- ``sync report`` (git history, Drift PR counts, break-glass log, failed
+- ``sync report`` (git history, Drift PR counts, direct write log, failed
   Keboola jobs joined to the PR that made the version they ran);
 - ``sync doctor`` (control health: required reviewers, branch protection,
   tokens, workflows, marker);
@@ -16,8 +16,8 @@ joins the ones code-first mode already has:
 
 The tree is the one ``kbagent serve`` runs in: its working directory, or a
 directory one level below it, holding ``.keboola/manifest.json`` with
-``gitops: true``. Nothing is written anywhere; GitHub and Keboola reads are
-cached for :data:`~..constants.CODE_FIRST_TEAM_VIEW_CACHE_SECONDS`.
+``prMode: true``. Nothing is written anywhere; GitHub and Keboola reads are
+cached for :data:`~..constants.PR_MODE_TEAM_VIEW_CACHE_SECONDS`.
 """
 
 from __future__ import annotations
@@ -35,12 +35,12 @@ from pathlib import Path
 from typing import Any
 
 from ..config_store import ConfigStore
-from ..constants import CODE_FIRST_TEAM_VIEW_CACHE_SECONDS, KEBOOLA_DIR_NAME
+from ..constants import KEBOOLA_DIR_NAME, PR_MODE_TEAM_VIEW_CACHE_SECONDS
 from ..errors import ConfigError, KeboolaApiError
 from ..sync import apply_receipt as receipts
 from ..sync.coverage import COVERAGE_LINE
 from ..sync.git_utils import get_git_root
-from ..sync.manifest import Manifest, load_manifest
+from ..sync.manifest import LegacyPrModeManifestError, Manifest, load_manifest
 from ..sync.owners import load_owners
 from . import _team_view_github as github
 from . import _team_view_model as model
@@ -59,27 +59,48 @@ MANIFEST = Path(KEBOOLA_DIR_NAME) / "manifest.json"
 _STALE_DAYS = 90
 _CRON = re.compile(r"cron:\s*['\"]?(\S+)\s+(\S+)")
 _READ_ERRORS = (KeboolaApiError, ConfigError, OSError, ValueError)
+# A tree below the serve directory with a 1.5.0 beta manifest (key `gitops`).
+LEGACY_TREE_CODE = "LEGACY_PR_MODE_MANIFEST"
 
 
 def _reason(exc: Exception) -> str:
     return getattr(exc, "message", None) or str(exc) or type(exc).__name__
 
 
-def _is_code_first(root: Path) -> bool:
+def _is_pr_mode(root: Path, legacy: list[Path] | None = None) -> bool:
+    """Whether *root* is a PR-mode tree; a 1.5.0 beta manifest goes to *legacy* instead."""
     try:
-        return bool(load_manifest(root).gitops)
+        return bool(load_manifest(root).pr_mode)
+    except LegacyPrModeManifestError:
+        if legacy is not None:
+            legacy.append(root)
+        return False
     except (OSError, ValueError):
         return False
 
 
-def find_trees(start: Path) -> list[Path]:
-    """Code-first sync trees at ``start`` or one directory below it, sorted by path."""
+def find_trees(start: Path, legacy: list[Path] | None = None) -> list[Path]:
+    """PR-mode sync trees at ``start`` or one directory below it, sorted by path.
+
+    A tree whose manifest still has the 1.5.0 beta key ``gitops`` is skipped
+    like an unreadable one and appended to *legacy*, so the caller can name it.
+    """
     candidates = [start]
     with contextlib.suppress(OSError):
         candidates += sorted(
             p for p in start.iterdir() if p.is_dir() and not p.name.startswith(".")
         )
-    return [p for p in candidates if (p / MANIFEST).is_file() and _is_code_first(p)]
+    return [p for p in candidates if (p / MANIFEST).is_file() and _is_pr_mode(p, legacy)]
+
+
+def _legacy_repair(roots: list[Path]) -> str:
+    """The message that names beta trees and the command that turns PR mode on again."""
+    dirs = ", ".join(str(r) for r in roots)
+    return (
+        f"Skipped {dirs}: the manifest has the 1.5.0 beta key 'gitops'. Run 'kbagent sync "
+        "init --project ALIAS --directory DIR --adopt-existing --pr-mode' there to turn PR "
+        "mode on again."
+    )
 
 
 @dataclass(frozen=True)
@@ -121,25 +142,30 @@ class TeamViewService(BaseService):
     def overview(self, days: int, refresh: bool = False) -> dict[str, Any]:
         """The team view for the last ``days`` days (cached; ``refresh`` reads again)."""
         start = self._start_dir()
-        trees = find_trees(start)
+        legacy: list[Path] = []
+        trees = find_trees(start, legacy)
         if not trees:
+            reason = (
+                f"No PR-mode tree (.keboola/manifest.json with prMode: true) "
+                f"in {start} or a directory below it. Start 'kbagent serve' in the repository "
+                "of the tree."
+            )
             return {
                 "available": False,
-                "reason": f"No code-first sync tree (.keboola/manifest.json with gitops: true) "
-                f"in {start} or a directory below it. Start 'kbagent serve' in the repository "
-                "of the tree.",
+                "reason": f"{reason} {_legacy_repair(legacy)}" if legacy else reason,
                 "directory": str(start),
             }
         key = (str(trees[0]), days)
         with self._lock:
             hit = self._cache.get(key)
-            if (
-                hit
-                and not refresh
-                and time.monotonic() - hit[0] < CODE_FIRST_TEAM_VIEW_CACHE_SECONDS
-            ):
+            if hit and not refresh and time.monotonic() - hit[0] < PR_MODE_TEAM_VIEW_CACHE_SECONDS:
                 return {**hit[1], "cached": True}
         data = self._build(trees, days)
+        if legacy:
+            data["warnings"] = [
+                *data.get("warnings", []),
+                {"code": LEGACY_TREE_CODE, "message": _legacy_repair(legacy)},
+            ]
         with self._lock:
             self._cache[key] = (time.monotonic(), data)
         return {**data, "cached": False}
@@ -232,7 +258,7 @@ class TeamViewService(BaseService):
         warnings += (inputs.report or {}).get("warnings") or []
 
         changes = model.build_changes(inputs)
-        glass = model.break_glass_entries(inputs, changes)
+        glass = model.direct_writes_entries(inputs, changes)
         repository = (inputs.doctor or {}).get("repository")
         return {
             "available": True,
@@ -249,7 +275,7 @@ class TeamViewService(BaseService):
             "attention": model.build_attention(inputs, changes, glass),
             "people": model.build_people(inputs, changes, glass),
             "changes": changes,
-            "break_glass": glass,
+            "direct_writes": glass,
             "unowned_configs": model.unowned_configs(inputs),
             "warnings": warnings,
         }

@@ -1,4 +1,4 @@
-"""Change commands - create, detail, finish and delete a code-first change (#1065).
+"""Change commands - create, detail, finish and delete a PR-mode change (#1065).
 
 Thin CLI layer: parses arguments, calls ChangeService, formats output.
 """
@@ -22,10 +22,10 @@ from ._helpers import (
 )
 
 change_app = typer.Typer(
-    help="Work on a code-first sync tree through reviewed changes (git branch + pull request)."
+    help="Work on a PR-mode tree through reviewed changes (git branch + pull request)."
 )
 
-DIRECTORY_HELP = "A directory inside the code-first sync tree (default: the current one)."
+DIRECTORY_HELP = "A directory inside the PR-mode tree (default: the current one)."
 
 
 @change_app.callback(invoke_without_command=True)
@@ -290,7 +290,7 @@ def change_delete(
 
     The change's own commits and the sync-tree files it changed are discarded.
     Refused when files outside the sync tree are uncommitted, or when a file
-    that was already uncommitted at 'change create' still is. The break-glass
+    that was already uncommitted at 'change create' still is. The direct write
     log is kept. A branch that was already pushed stays on the remote (and so
     does its pull request).
     """

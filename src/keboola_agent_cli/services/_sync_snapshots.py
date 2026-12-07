@@ -15,7 +15,7 @@ under ``snapshots/`` at the tree root, next to the ``storage/`` export:
 
 The files are a snapshot, not a desired state. ``sync push`` never reads
 them; while the manifest sets ``syncSnapshots``, ``sync status`` and
-``sync diff`` list them under ``not_governed`` with status
+``sync diff`` list them under ``not_via_pr`` with status
 ``read_only_snapshot``. Their value is the git diff between two pulls.
 
 Each file must be byte-identical when nothing changed, or every pull is a
@@ -66,12 +66,12 @@ TOKENS_FILE = "tokens.json"
 STATE_FILES = (TRIGGERS_FILE, NOTIFICATIONS_FILE, TOKENS_FILE)
 
 SNAPSHOT_SKIPPED = "SNAPSHOT_SKIPPED"
-NOT_GOVERNED = "read_only_snapshot"
+NOT_VIA_PR = "read_only_snapshot"
 _FINGERPRINT_HEX = 12
 
 _NOTE = (
     "Read-only snapshot written by `kbagent sync pull` (manifest syncSnapshots). "
-    "Not governed by sync: `sync push` never applies it; change these objects "
+    "Not applied via a pull request: `sync push` never applies it; change these objects "
     "with their own commands or in the Keboola UI."
 )
 _TRIGGERS_NOTE = (
@@ -398,7 +398,7 @@ def fetch_snapshots(client: KeboolaClient, manifest: Manifest, *, skip: bool) ->
     return snapshots
 
 
-def not_governed(project_root: Path, manifest: Manifest) -> list[dict[str, str]]:
+def not_via_pr(project_root: Path, manifest: Manifest) -> list[dict[str, str]]:
     """The snapshot files of a ``syncSnapshots`` tree (``sync status`` / ``sync diff``).
 
     Empty while the manifest does not set ``syncSnapshots``: files left from an
@@ -407,25 +407,25 @@ def not_governed(project_root: Path, manifest: Manifest) -> list[dict[str, str]]
     if not manifest.sync_snapshots:
         return []
     return [
-        {"path": _rel(name), "status": NOT_GOVERNED}
+        {"path": _rel(name), "status": NOT_VIA_PR}
         for name in STATE_FILES
         if (project_root / SNAPSHOTS_DIR_NAME / name).is_file()
     ]
 
 
-def not_governed_keys(project_root: Path, manifest: Manifest) -> dict[str, Any]:
-    """``{"not_governed": [...]}`` when there are files to list, else ``{}``."""
-    files = not_governed(project_root, manifest)
-    return {"not_governed": files} if files else {}
+def not_via_pr_keys(project_root: Path, manifest: Manifest) -> dict[str, Any]:
+    """``{"not_via_pr": [...]}`` when there are files to list, else ``{}``."""
+    files = not_via_pr(project_root, manifest)
+    return {"not_via_pr": files} if files else {}
 
 
-def with_not_governed(
+def with_not_via_pr(
     result: dict[str, Any], project_root: Path, manifest: Manifest
 ) -> dict[str, Any]:
-    """Add ``not_governed`` and ``summary.not_governed`` to a ``sync diff`` result."""
-    keys = not_governed_keys(project_root, manifest)
+    """Add ``not_via_pr`` and ``summary.not_via_pr`` to a ``sync diff`` result."""
+    keys = not_via_pr_keys(project_root, manifest)
     if keys:
         result.update(keys)
         if isinstance(result.get("summary"), dict):
-            result["summary"]["not_governed"] = len(keys["not_governed"])
+            result["summary"]["not_via_pr"] = len(keys["not_via_pr"])
     return result

@@ -1180,7 +1180,7 @@ FOLDER_METADATA_KEY: str = "KBC.configuration.folderName"
 
 
 # ---------------------------------------------------------------------------
-# Code-first Drift PRs (`sync drift` / `reconcile` / `drift-merge`, #1065)
+# PR-mode Drift PRs (`sync drift` / `reconcile` / `drift-merge`, #1065)
 # ---------------------------------------------------------------------------
 
 # GitHub label, branch prefix and commit prefix of a Drift PR; `sync report`
@@ -1228,19 +1228,23 @@ APPLY_RECOVER_CLOCK_MARGIN_SECONDS: int = 600
 # `sync push` treat a file that still holds it as invalid (SYNC_LOCAL_FILE_INVALID).
 DRIFT_MASK_PLACEHOLDER: str = "***PLAINTEXT-SECRET-MASKED-BY-KBAGENT-DRIFT***"
 
-# --- Code-first project marker (#1065 W17) ---
-# Storage branch metadata key (default branch) that `sync init --gitops` writes:
-# it tells every kbagent write path, wherever it runs, that the project is code first.
-CODE_FIRST_MARKER_KEY: str = "KBC.kbagent.codeFirst"
+# --- PR-mode project marker (#1065 W17) ---
+# Storage branch metadata key (default branch) that `sync init --pr-mode` writes:
+# it tells every kbagent write path, wherever it runs, that the project is in PR mode.
+PR_MODE_MARKER_KEY: str = "KBC.kbagent.prMode"
+# The marker key of the 1.5.0 betas, before the rename to PR mode. Nothing reads
+# it: `sync init --pr-mode` / `--no-pr-mode` delete a leftover entry, and
+# `sync doctor` warns while it is there.
+LEGACY_PR_MODE_MARKER_KEY: str = "KBC.kbagent.codeFirst"
 # The marker read is one GET with this budget and no retry: a slow or failing
 # read never holds up a write (or a `kbagent serve` request) for long.
-CODE_FIRST_MARKER_TIMEOUT: httpx.Timeout = httpx.Timeout(connect=3.0, read=5.0, write=5.0, pool=3.0)
+PR_MODE_MARKER_TIMEOUT: httpx.Timeout = httpx.Timeout(connect=3.0, read=5.0, write=5.0, pool=3.0)
 # How long a process keeps a marker read (a CLI command reads it at most once;
 # `kbagent serve` re-reads it after this many seconds, so turning it off is seen).
-CODE_FIRST_MARKER_CACHE_SECONDS: float = 300.0
+PR_MODE_MARKER_CACHE_SECONDS: float = 300.0
 # A FAILED read is kept only this long: a Storage blip must not switch the
 # guard off for five minutes.
-CODE_FIRST_MARKER_FAILURE_CACHE_SECONDS: float = 30.0
+PR_MODE_MARKER_FAILURE_CACHE_SECONDS: float = 30.0
 # `sync preview` (#1065 W24): a pull request's tree run in a Keboola dev branch.
 # The dev branch of PR N is named PREVIEW_BRANCH_PREFIX + N.
 PREVIEW_BRANCH_PREFIX: str = "kbagent-pr-"
@@ -1263,8 +1267,8 @@ PREVIEW_MAX_JOBS: int = 20
 # stamp for that PR is ever deleted.
 PREVIEW_BRANCH_STAMP: str = "kbagent-preview"
 
-# How long `kbagent serve` keeps one read of the code-first team view
-# (`GET /code-first/overview`, #1065 D9): its GitHub and Keboola reads take
+# How long `kbagent serve` keeps one read of the PR-mode team view
+# (`GET /pr-mode/overview`, #1065 D9): its GitHub and Keboola reads take
 # several seconds, so a page switch must not repeat them. `?refresh=true`
 # reads again; the payload's `as_of` says how old the data is.
-CODE_FIRST_TEAM_VIEW_CACHE_SECONDS: float = 300.0
+PR_MODE_TEAM_VIEW_CACHE_SECONDS: float = 300.0

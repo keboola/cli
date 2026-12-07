@@ -9,9 +9,9 @@ description: >
   flows/schedules, invitations,
   feature flags, OTLP data streams, scoped Storage tokens, semantic
   layer, RLS/CLS, Developer Portal,
-  first-time setup, logout.
+  first-time setup.
   Triggers: kbagent, Keboola, keboola
-  config, keboola job, keboola lineage, keboola sync, gitops, dev branch,
+  config, keboola job, keboola lineage, keboola sync, gitops, pr mode, dev branch,
   merge request,
   data app, python-js app, semantic layer, sl, dev-portal,
   data stream, OTLP, scoped token, encrypt secrets,
@@ -284,7 +284,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Garbage-collect orphaned workspaces | `kbagent workspace gc --project PROJECT` |
 | Create a workspace from a transformation config | `kbagent workspace from-transformation --project PROJECT --component-id COMPONENT-ID --config-id CONFIG-ID` |
 | Write GitHub Actions workflows that check pull requests and apply merges | `kbagent sync ci-init --project PROJECT` |
-| Show whether a project is code first: its marker, and whether this tree is the one | `kbagent sync gitops-status --project PROJECT` |
+| Show whether a project is in PR mode: its marker, and whether this tree is the one | `kbagent sync pr-mode-status --project PROJECT` |
 | Initialize a sync working directory for a Keboola project | `kbagent sync init --project PROJECT` |
 | Download configurations from a Keboola project to local files | `kbagent sync pull --project PROJECT` |
 | Show which local configurations have been modified, added, or deleted | `kbagent sync status` |
@@ -301,7 +301,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Write the base branch version of configs over production (rejects drift) | `kbagent sync reconcile --project PROJECT` |
 | Combine Drift PRs into the first one and close the others | `kbagent sync drift-merge --pr PR` |
 | Let the next apply adopt what an unfinished apply created (APPLY_RECOVERY_REQUIRED) | `kbagent sync recover --project PROJECT` |
-| Check that a code-first repository is ready: GitHub settings, workflows, project | `kbagent sync doctor --project PROJECT` |
+| Check that a PR-mode repository is ready: GitHub settings, workflows, project | `kbagent sync doctor --project PROJECT` |
 | Label a pull request from its plan: kbagent-change, risk:*, area:* | `kbagent sync pr-labels --pr PR --project PROJECT` |
 | Create or update the pinned 'kbagent weekly digest' issue from a report | `kbagent sync digest-publish --file FILE` |
 | Run a pull request's changed transformations in a Keboola dev branch | `kbagent sync preview --pr PR --project PROJECT` |
@@ -504,12 +504,12 @@ For detailed response parsing rules and common pitfalls, see [gotchas](reference
 | Encrypting secrets before a config write | [encrypt-workflow](references/encrypt-workflow.md) |
 | **Authorizing an OAuth component** (`config oauth-url`; no browser under `--json`, always echo the URL in a fenced block, verify by the config `version` bump) | [oauth-workflow](references/oauth-workflow.md) |
 | Sync & Git-branching (GitOps) | [sync-workflow](references/sync-workflow.md) |
-| Code-first mode: what git does not govern, read-only `snapshots/` files of triggers, notifications, tokens (`syncSnapshots`) | [code-first-workflow](references/code-first-workflow.md) |
-| **Code-first PR checks** (`sync validate --changed` + `sync plan --format markdown` in CI; plan is read-class, `push --dry-run` is not) | [code-first-workflow](references/code-first-workflow.md) |
-| **Code-first mode** (changes through reviewed PRs; `sync report`: activity, drift, break-glass writes, failures traced to a PR, unowned flows) | [code-first-workflow](references/code-first-workflow.md) |
-| **Code-first changes** (`gitops: true`; `change create` -> governed writes go to files -> `change finish` opens the PR; `NOT_GOVERNED`, `--direct --reason`) | [code-first-workflow](references/code-first-workflow.md) |
-| **Code-first mode: Drift PRs** (`sync drift`: UI changes grouped into reviewed PRs; `sync reconcile` rejects them by overwriting production; `sync drift-merge`) | [code-first-workflow](references/code-first-workflow.md) |
-| **Code-first mode** (end-to-end setup: `sync ci-init`, secrets, environment reviewers; the change loop; Drift PRs: merge = accept, close = reject; deletions only by a reviewed manual run) | [code-first-workflow](references/code-first-workflow.md) |
+| PR mode: what git does not govern, read-only `snapshots/` files of triggers, notifications, tokens (`syncSnapshots`) | [pr-mode-workflow](references/pr-mode-workflow.md) |
+| **PR-mode PR checks** (`sync validate --changed` + `sync plan --format markdown` in CI; plan is read-class, `push --dry-run` is not) | [pr-mode-workflow](references/pr-mode-workflow.md) |
+| **PR mode** (changes through reviewed PRs; `sync report`: activity, drift, direct writes, failures traced to a PR, unowned flows) | [pr-mode-workflow](references/pr-mode-workflow.md) |
+| **PR-mode changes** (`prMode: true`; `change create` -> PR-mode writes go to files -> `change finish` opens the PR; `NOT_VIA_PR`, `--direct --reason`) | [pr-mode-workflow](references/pr-mode-workflow.md) |
+| **PR mode: Drift PRs** (`sync drift`: UI changes grouped into reviewed PRs; `sync reconcile` rejects them by overwriting production; `sync drift-merge`) | [pr-mode-workflow](references/pr-mode-workflow.md) |
+| **PR mode** (end-to-end setup: `sync ci-init`, secrets, environment reviewers; the change loop; Drift PRs: merge = accept, close = reject; deletions only by a reviewed manual run) | [pr-mode-workflow](references/pr-mode-workflow.md) |
 | Sync row-level internals (manifest v3, hoist, encryption) | [sync-rows-workflow](references/sync-rows-workflow.md) |
 | **GitOps / CI/CD deploy pipeline** (headless `__env__`, `--branch` everywhere, pinned version, reading results, per-version pitfalls and workarounds) | [gitops-cicd-workflow](references/gitops-cicd-workflow.md) |
 | **Promote configs source -> destination project** (from-scratch GitHub Actions pull -> validate -> push pipeline built on `sync`; PR-gated, cross-project dry-run diff) -- a **separate skill**, not a reference doc | [kbagent-promotion-pipeline](../kbagent-promotion-pipeline/SKILL.md) |

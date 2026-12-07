@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any
 from ..errors import KeboolaApiError
 from ..sync import git_change
 from ..sync.branch_scope import branch_tree_path, entry_tree, promoted_from
-from ..sync.code_first import OWNERSHIP_FILES_CHANGED_CODE, OWNERSHIP_LINE
 from ..sync.manifest import Manifest
 from ..sync.owners import (
     OWNERS_FILENAME,
@@ -41,6 +40,7 @@ from ..sync.owners import (
     write_example_owners,
     write_text_safely,
 )
+from ..sync.pr_mode import OWNERSHIP_FILES_CHANGED_CODE, OWNERSHIP_LINE
 
 if TYPE_CHECKING:
     from .sync_service import SyncService
@@ -67,7 +67,7 @@ OWNERS_COMMIT_STEP = (
 
 
 def write_example_owners_file(root: Path) -> list[str]:
-    """``[path]`` of the example ``OWNERS.yml`` written by ``sync init --gitops``; [] if kept."""
+    """``[path]`` of the example ``OWNERS.yml`` written by ``sync init --pr-mode``; [] if kept."""
     written = write_example_owners(root)
     return [str(written)] if written else []
 
@@ -286,7 +286,7 @@ def generate_codeowners(
     if owners is None:
         raise owners_error(
             root / OWNERS_FILENAME,
-            "not found. Write it first (`kbagent sync init --gitops` writes a commented example).",
+            "not found. Write it first (`kbagent sync init --pr-mode` writes a commented example).",
         )
     repo = git_change.toplevel(root)
     directory = root.resolve().relative_to(repo).as_posix() if root.resolve() != repo else "."

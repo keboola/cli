@@ -174,7 +174,7 @@ from ._sync_schedules import (
     prepare_schedule_sync,
     scheduler_factory,
 )
-from ._sync_snapshots import fetch_snapshots, with_not_governed
+from ._sync_snapshots import fetch_snapshots, with_not_via_pr
 from ._sync_stale import (
     apply_stale_sweep,
     find_stale_entries,
@@ -200,11 +200,11 @@ from ._sync_untracked import (
 )
 from ._sync_writeback import reconcile_promote_links
 from .base import BaseService, ClientFactory, find_default_branch_id
-from .code_first_marker import apply_marker, gitops_status
 from .data_app_service import (
     DataScienceClientFactory,
     make_default_ds_client_factory,
 )
+from .pr_mode_marker import apply_marker, pr_mode_status
 
 logger = logging.getLogger(__name__)
 
@@ -285,7 +285,7 @@ class SyncService(BaseService):
         adopt_existing: bool = False,
         sync_workspaces: bool | None = None,
         sync_snapshots: bool | None = None,
-        gitops: bool | None = None,
+        pr_mode: bool | None = None,
     ) -> dict[str, Any]:
         """Initialize a sync working directory for a project.
 
@@ -305,10 +305,10 @@ class SyncService(BaseService):
                 then writes read-only snapshots under ``snapshots/``.
             For both, on ``adopt_existing`` ``None`` keeps the manifest's value
             and ``True`` / ``False`` turn the key on / off (spec A7).
-            gitops: Set the manifest key ``gitops`` (code-first mode, #1065)
-                and enable git-branching; ``False`` turns gitops off (git-branching
+            pr_mode: Set the manifest key ``pr_mode`` (PR mode, #1065)
+                and enable git-branching; ``False`` turns PR mode off (git-branching
                 stays). ``True`` also writes the project marker (Storage branch
-                metadata ``KBC.kbagent.codeFirst``) and ``False`` removes it
+                metadata ``KBC.kbagent.prMode``) and ``False`` removes it
                 (#1065 W17); the result's ``marker`` says what happened.
 
         Returns:
@@ -329,9 +329,9 @@ class SyncService(BaseService):
         if manifest_path.exists():
             if adopt_existing:
                 adopted = adopt_existing_manifest(
-                    self, alias, project_root, project, sync_workspaces, sync_snapshots, gitops
+                    self, alias, project_root, project, sync_workspaces, sync_snapshots, pr_mode
                 )
-                return self._with_marker(adopted, project, project_root, gitops)
+                return self._with_marker(adopted, project, project_root, pr_mode)
             raise FileExistsError(
                 f"Manifest already exists at {manifest_path}. "
                 "Use 'sync pull' to update, 'sync init --adopt-existing' to adopt a "
@@ -351,8 +351,8 @@ class SyncService(BaseService):
         default_branch_id = find_default_branch_id(branches)
         default_branch_name = "main"
 
-        # Git branching setup (code-first mode needs it)
-        git_branching = git_branching or bool(gitops)
+        # Git branching setup (PR mode needs it)
+        git_branching = git_branching or bool(pr_mode)
         git_branching_config = ManifestGitBranching(enabled=False)
         if git_branching:
             if not is_git_repo(project_root):
@@ -372,7 +372,7 @@ class SyncService(BaseService):
             naming=ManifestNaming(),
             syncWorkspaces=bool(sync_workspaces),
             syncSnapshots=bool(sync_snapshots),
-            gitops=bool(gitops),
+            prMode=bool(pr_mode),
             branches=[
                 ManifestBranch(
                     id=default_branch_id,
@@ -406,7 +406,7 @@ class SyncService(BaseService):
                 encoding="utf-8",
             )
             created_files.append(str(mapping_path))
-        if gitops:
+        if pr_mode:
             created_files += write_example_owners_file(project_root)
 
         result = {
@@ -418,23 +418,23 @@ class SyncService(BaseService):
             "default_branch": default_branch_name,
             "sync_workspaces": bool(sync_workspaces),
             "sync_snapshots": bool(sync_snapshots),
-            "gitops": bool(gitops),
+            "pr_mode": bool(pr_mode),
             "files_created": created_files,
         }
         owners_next_step(result, created_files)
-        return self._with_marker(result, project, project_root, gitops)
+        return self._with_marker(result, project, project_root, pr_mode)
 
-    def gitops_status(self, alias: str, directory: Path | None) -> dict[str, Any]:
-        """``sync gitops-status``: the project's code-first marker and the local tree (#1065)."""
+    def pr_mode_status(self, alias: str, directory: Path | None) -> dict[str, Any]:
+        """``sync pr-mode-status``: the project's PR-mode marker and the local tree (#1065)."""
         project = self.resolve_projects([alias])[alias]
-        return gitops_status(project, alias, self._client_factory, directory)
+        return pr_mode_status(project, alias, self._client_factory, directory)
 
     def _with_marker(
-        self, result: dict[str, Any], project: Any, project_root: Path, gitops: bool | None
+        self, result: dict[str, Any], project: Any, project_root: Path, pr_mode: bool | None
     ) -> dict[str, Any]:
-        """Write or remove the code-first project marker after init (#1065 W17)."""
-        if gitops is not None:
-            result["marker"] = apply_marker(self._client_factory, project, project_root, gitops)
+        """Write or remove the PR-mode project marker after init (#1065 W17)."""
+        if pr_mode is not None:
+            result["marker"] = apply_marker(self._client_factory, project, project_root, pr_mode)
         return result
 
     # ------------------------------------------------------------------
@@ -1349,7 +1349,7 @@ class SyncService(BaseService):
             DiffExtras(never_fetched, orphaned, diff_warnings, bad.errors),
         )
         mark_pending_adoptions(report, manifest, branch_id, remote_raw)
-        return with_not_governed(moves.report(report), project_root, manifest)
+        return with_not_via_pr(moves.report(report), project_root, manifest)
 
     # ------------------------------------------------------------------
     # push
@@ -1373,7 +1373,7 @@ class SyncService(BaseService):
     ) -> dict[str, Any]:
         """Push local changes to Keboola (see :meth:`_push`).
 
-        A production push in a code-first tree first passes the apply recovery
+        A production push in a PR-mode tree first passes the apply recovery
         guard (``guard_apply=False``: `sync reconcile`, which creates nothing);
         with ``change_description`` it also writes an apply receipt naming
         ``included_prs`` (:mod:`._sync_apply_receipt`, #1065 W14).
@@ -1441,7 +1441,7 @@ class SyncService(BaseService):
                 fixed texts; see :mod:`._sync_change_note`).
             activate_schedules: Activate the tree's schedules with the
                 Scheduler service after the writes (see :mod:`._sync_schedules`).
-                Always explicit: the manifest's ``gitops`` flag does not set it.
+                Always explicit: the manifest's ``pr_mode`` flag does not set it.
 
         Returns:
             Dict with push results (created, updated, deleted, errors).
@@ -1995,7 +1995,7 @@ class SyncService(BaseService):
         guarantees there is always a recovery path when the mapping file is
         lost (issue #267, Bug E).
 
-        ``unlinked_production`` (``sync plan`` / ``validate``): in a code-first
+        ``unlinked_production`` (``sync plan`` / ``validate``): in a PR-mode
         tree an unlinked git branch targets production too, like a change branch.
         """
         return resolve_sync_branch_id(

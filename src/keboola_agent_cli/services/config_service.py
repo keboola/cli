@@ -701,9 +701,9 @@ class ConfigService(BaseService):
             allow_plaintext_fallback: If True, write ``#``-secrets as plaintext
                 when the Encryption API fails instead of raising. DANGEROUS --
                 see :meth:`_encrypt_secrets_before_write`.
-            direct_reason: ``--direct --reason``: in a code-first tree, write
+            direct_reason: ``--direct --reason``: in a PR-mode tree, write
                 to the API anyway and log it (:func:`._config_sink.choose_sink`).
-                In a code-first tree without it, the update is written to the
+                In a PR-mode tree without it, the update is written to the
                 local ``_config.yml`` of the open change instead.
 
         Returns:
@@ -791,7 +791,7 @@ class ConfigService(BaseService):
             # Encrypt #-prefixed secrets before they reach Storage (issue #378).
             # Only on a real write -- dry-run keeps plaintext so the diff stays
             # readable and deterministic (ciphertext is non-deterministic).
-            # A code-first write keeps them plaintext until `change finish`.
+            # A PR-mode write keeps them plaintext until `change finish`.
             if final_config is not None and choice.local is None:
                 final_config = self._encrypt_secrets_before_write(
                     client,

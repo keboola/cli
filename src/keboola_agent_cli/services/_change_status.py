@@ -251,7 +251,7 @@ def next_step(result: dict[str, Any]) -> str:
         )
     if pr is None:
         if not result.get("files_changed"):
-            return "Change the configurations with the governed commands (flow schedule, config update, ...)."
+            return "Change the configurations with the PR-mode commands (flow schedule, config update, ...)."
         return "Run 'kbagent change finish' to check, commit, push and open the pull request."
     state = pr.get("state")
     if state == "MERGED":

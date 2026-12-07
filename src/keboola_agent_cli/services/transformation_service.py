@@ -209,7 +209,7 @@ class TransformationService(BaseService):
             with synthetic positional IDs ``b{i}`` / ``b{i}.c{j}``) and
             ``storage``.
 
-        In a code-first tree (#1065) the transformation is read from the local
+        In a PR-mode tree (#1065) the transformation is read from the local
         files, so the block ids match what ``edit`` then applies there;
         ``source`` is ``"local"`` then.
         """
@@ -281,8 +281,8 @@ class TransformationService(BaseService):
             storage: Full replacement for ``configuration.storage``.
             branch_id: Optional dev-branch ID.
             dry_run: When True, compute and return the result without PUT.
-            direct_reason: ``--direct --reason`` in a code-first tree (#1065).
-                Without it, a code-first tree reads the transformation from,
+            direct_reason: ``--direct --reason`` in a PR-mode tree (#1065).
+                Without it, a PR-mode tree reads the transformation from,
                 and writes it to, the local files of the open change
                 (:func:`._config_sink.choose_sink`).
 
