@@ -3338,7 +3338,7 @@ class TestFullE2E:
             self.alias,
             "--component-id",
             TEST_COMPONENT_ID,
-            "--input",
+            "--values",
             input_json,
         )
         encrypted = data["data"]
@@ -3468,7 +3468,7 @@ class TestFullE2E:
                 "description-set",
                 "--project",
                 self.alias,
-                "--text",
+                "--description",
                 marker,
             )
             assert "updated" in data["data"]["message"].lower()
@@ -3516,7 +3516,7 @@ class TestFullE2E:
                 self.alias,
                 "--key",
                 custom_key,
-                "--text",
+                "--value",
                 "e2e-value",
                 "--branch",
                 "default",
@@ -3566,7 +3566,7 @@ class TestFullE2E:
                 "description-set",
                 "--project",
                 self.alias,
-                "--text",
+                "--description",
                 original_desc,
             )
 
@@ -4279,7 +4279,7 @@ class TestFullE2E:
             self.alias,
             "--bucket-id",
             bucket_id,
-            "--text",
+            "--description",
             "E2E bucket description",
         )
         assert data["data"]["bucket_id"] == bucket_id
@@ -4298,7 +4298,7 @@ class TestFullE2E:
             self.alias,
             "--table-id",
             table_id,
-            "--text",
+            "--description",
             "E2E table description",
         )
         assert data["data"]["table_id"] == table_id
@@ -7492,8 +7492,14 @@ class TestE2EFlowOperations:
 
         cf_file = self._write_cf(tmp_path)
 
-        _step(2, "flow validate (semantic-only, no --project) -- structural skipped note")
-        result = self._run("flow", "validate", "--definition-file", str(cf_file))
+        _step(2, "flow validate (semantic-only, no project registered) -- structural skipped note")
+        # With --project omitted, validate uses the active/sole project (T1 chain, #905) and
+        # fetches the live schema; only a config dir without projects stays semantic-only.
+        empty_config = tmp_path / "no-projects"
+        empty_config.mkdir()
+        result = _invoke(
+            empty_config, ["--json", "flow", "validate", "--definition-file", str(cf_file)]
+        )
         assert result.exit_code == 0, result.output
         payload = json.loads(result.output)["data"]
         assert payload["valid"] is True
@@ -11767,8 +11773,14 @@ class TestE2EMcpParityCommands:
     def test_search_returns_results_or_feature_gate_error(self) -> None:
         """Either the project has `global-search` and we get results, or we get
         a clean FEATURE_NOT_ENABLED per-project error -- never a raw 404."""
-        result = self._run_ok("search", "data", "--project", self.alias, "--limit", "5")
-        data = result["data"]
+        # A project without the feature is a failed project: exit 1 after the full
+        # payload (fan-out reads, CLI-45 #881), with the error in data.errors.
+        result = self._run("search", "data", "--project", self.alias, "--limit", "5")
+        assert result.exit_code in (0, 1), result.output
+        envelope = json.loads(result.output)
+        assert envelope["status"] == "ok", envelope
+        data = envelope["data"]
+        assert (result.exit_code == 1) == bool(data["errors"]), envelope
         assert "results" in data
         assert "errors" in data
         assert "stats" in data
@@ -11783,8 +11795,14 @@ class TestE2EMcpParityCommands:
     def test_search_regex_returns_results_or_feature_gate_error(self) -> None:
         """`--regex` (mode=regex) obeys the same feature-gate-aware contract:
         results OR a clean FEATURE_NOT_ENABLED error -- never a raw 4xx."""
-        result = self._run_ok("search", ".*", "--regex", "--project", self.alias, "--limit", "5")
-        data = result["data"]
+        # A project without the feature is a failed project: exit 1 after the full
+        # payload (fan-out reads, CLI-45 #881), with the error in data.errors.
+        result = self._run("search", ".*", "--regex", "--project", self.alias, "--limit", "5")
+        assert result.exit_code in (0, 1), result.output
+        envelope = json.loads(result.output)
+        assert envelope["status"] == "ok", envelope
+        data = envelope["data"]
+        assert (result.exit_code == 1) == bool(data["errors"]), envelope
         assert "results" in data
         assert "errors" in data
         assert "stats" in data
@@ -12631,7 +12649,7 @@ class TestE2ESemanticLayerLifecycle:
             )
             data = self._run_ok(
                 "semantic-layer", "import", "--project", self.alias, "--model", shared_name,
-                "--file", str(snapshot), "--yes",
+                "--file", str(snapshot),
             )  # fmt: skip
             assert data["data"]["imported"]["glossary"]["created"] == 1, data
             with _metastore() as mc:
@@ -12650,7 +12668,7 @@ class TestE2ESemanticLayerLifecycle:
             )
             self._run_ok(
                 "semantic-layer", "import", "--project", self.alias, "--model", shared_name,
-                "--file", str(snapshot), "--scope", "project", "--yes",
+                "--file", str(snapshot), "--scope", "project",
             )  # fmt: skip
             with _metastore() as mc:
                 private = next(

@@ -329,8 +329,8 @@ def test_get_export(http_session: dict[str, Any]) -> None:
 
 
 def test_put_items_edit_metric(http_session: dict[str, Any]) -> None:
-    """PUT /semantic-layer/items/metric/{name} — rename + assert cascade."""
-    res = http_session["client"].put(
+    """PATCH /semantic-layer/items/metric/{name} — rename + assert cascade (PUT removed in 1.0.0)."""
+    res = http_session["client"].patch(
         f"/semantic-layer/items/metric/{http_session['tag']}_m_rev",
         headers=_auth(),
         json={
