@@ -452,6 +452,8 @@ git push https://github.com/acme/dashboard.git --tags
 #    hidden refs that GitHub refuses.
 
 # 2. Switch the configuration (the branch must exist in the target; --dry-run shows the request).
+#    After the switch the Keboola-managed repository will be deleted. Update every
+#    reference to it (local clones, remotes, CI, scripts) to the new repository.
 printf '%s' "$GH_TOKEN" | kbagent data-app git-change --project prod --app-id 12345678 \
   --git-repo https://github.com/acme/dashboard --git-branch main \
   --git-username bot --git-pat-stdin --yes
@@ -464,6 +466,8 @@ kbagent data-app deploy --project prod --app-id 12345678 --wait
 # External -> managed (a new EMPTY managed repository; the first push creates its branch):
 kbagent data-app git-change --project prod --app-id 12345678 --managed --yes
 ```
+
+After the switch the Keboola-managed repository will be deleted. Update every reference to it (local clones, remotes, CI, scripts) to the new repository.
 
 `status: unchanged` (HTTP 204) means there was nothing to change. A 409 carries
 `details.reason`: `openDrafts` (publish or delete the drafts first),

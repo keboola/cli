@@ -128,7 +128,9 @@ def data_app_git_change(
     Writes the new repository into the app's configuration after the service
     checked that the branch is readable. It never copies code (clone the old
     repository with `git clone --mirror` and push it first) and does not deploy
-    unless you pass --deploy. Omitted --git-branch / --entrypoint / auth keep
+    unless you pass --deploy. After a switch away from the Keboola-managed
+    repository, that repository will be deleted: update every reference to it
+    (local clones, remotes, CI, scripts) to the new repository. Omitted --git-branch / --entrypoint / auth keep
     the stored values. Needs an admin Storage token. The password and SSH key
     are read from a file, stdin or an environment variable, never from argv.
     """
@@ -160,7 +162,9 @@ def data_app_git_change(
             formatter,
             yes,
             f"Switch the Git repository of data app {app_id} in '{project}' to {destination}? "
-            "No code is copied.",
+            "No code is copied. If the app uses the Keboola-managed repository, it will be "
+            "deleted: update every reference to it (local clones, remotes, CI, scripts) to "
+            "the new repository.",
         )
     service = get_service(ctx, "data_app_git_service")
     try:

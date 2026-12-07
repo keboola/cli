@@ -1071,7 +1071,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Switch a data app between a Keboola-managed and an external Git repository.\n\nWrites the new repository into the app's configuration after the service\nchecked that the branch is readable. It never copies code (clone the old\nrepository with `git clone --mirror` and push it first) and does not deploy\nunless you pass --deploy. Omitted --git-branch / --entrypoint / auth keep\nthe stored values. Needs an admin Storage token. The password and SSH key\nare read from a file, stdin or an environment variable, never from argv.",
+      "help": "Switch a data app between a Keboola-managed and an external Git repository.\n\nWrites the new repository into the app's configuration after the service\nchecked that the branch is readable. It never copies code (clone the old\nrepository with `git clone --mirror` and push it first) and does not deploy\nunless you pass --deploy. After a switch away from the Keboola-managed\nrepository, that repository will be deleted: update every reference to it\n(local clones, remotes, CI, scripts) to the new repository. Omitted --git-branch / --entrypoint / auth keep\nthe stored values. Needs an admin Storage token. The password and SSH key\nare read from a file, stdin or an environment variable, never from argv.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "app_id", "opts": ["--app-id"], "type": "text", "required": true, "default": null, "help": "Data Science numeric app id"},
