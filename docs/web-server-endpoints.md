@@ -428,9 +428,9 @@ Model, validate, import/export, diff, promote, and build semantic layer artifact
 | `PUT` | `/semantic-layer/scope/{context_id}/elevation-request` | Request scope elevation |
 | `DELETE` | `/semantic-layer/scope/{context_id}/elevation-request` | Withdraw scope elevation request |
 
-### `rls` (10 operations)
+### `rls` (11 operations)
 
-Row-level security policies (metastore-backed `rls-policy` objects), authored at `targeted` scope unless `organization` is asked for -- never `project` scope. Mirrors `kbagent rls list|detail|schema|create|update|delete|bind|unbind|bindings|bindings-sweep` (`rls setup`'s interactive picker has no endpoint of its own, same carve-out as `auth register-projects`).
+Row-level security policies (metastore-backed `rls-policy` objects), authored at `targeted` scope unless `organization` is asked for -- never `project` scope. Mirrors `kbagent rls list|detail|schema|create|update|delete|bind|unbind|bindings|bindings-sweep|subject` (`rls setup`'s interactive picker has no endpoint of its own, same carve-out as `auth register-projects`).
 
 | Method | Path | Summary |
 |---|---|---|
@@ -438,6 +438,7 @@ Row-level security policies (metastore-backed `rls-policy` objects), authored at
 | `POST` | `/rls/{project}/bindings/sweep` | Find (and delete) orphaned policy bindings |
 | `PUT` | `/rls/{project}/bindings/{workspace_id}` | Bind policies to a governed workspace |
 | `DELETE` | `/rls/{project}/bindings/{workspace_id}` | Delete the policy binding of a workspace |
+| `GET` | `/rls/{project}/subject` | Show the caller's own RLS subject |
 | `GET` | `/rls/{project}` | List RLS policies |
 | `POST` | `/rls/{project}` | Create a RLS policy |
 | `GET` | `/rls/{project}/schema` | Fetch the live rls-policy JSON Schema |
