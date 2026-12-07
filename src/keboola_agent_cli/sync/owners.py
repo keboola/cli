@@ -1,4 +1,4 @@
-"""Ownership as code for a sync tree: ``OWNERS.yml`` (#1065, code-first mode, W25).
+"""Ownership as code for a sync tree: ``OWNERS.yml`` (#1065, PR mode, W25).
 
 ``OWNERS.yml`` sits at the root of the sync directory, next to ``.keboola/``,
 and maps configurations to a team, a business service and GitHub handles::
@@ -65,7 +65,7 @@ _RULE_KEYS = frozenset({"path", "component", "team", "service", "github"})
 _TOP_KEYS = ("version", "teams", "rules", "meta_owners")
 
 EXAMPLE_OWNERS = """\
-# Ownership of this sync tree (kbagent, code-first mode). Read by `kbagent sync
+# Ownership of this sync tree (kbagent, PR mode). Read by `kbagent sync
 # plan` (owners per change, cross-team impact), `kbagent sync report` (activity
 # and failures per team) and `kbagent sync owners generate-codeowners` (writes
 # the GitHub CODEOWNERS block, so the owning team is asked to review).

@@ -1,4 +1,4 @@
-"""Apply receipts and the recovery guard of a code-first ``sync push`` (#1065, W14).
+"""Apply receipts and the recovery guard of a PR-mode ``sync push`` (#1065, W14).
 
 The apply workflow pushes the base branch to production, then commits back
 what the push rewrote (new IDs, ciphertext, manifest). When that commit-back
@@ -12,7 +12,7 @@ would create them a second time. Two records prevent that:
   ``KBC.kbagent.applyReceipt`` on the default branch. It survives a lost
   commit-back, which is the whole point: the next run reads it.
 
-Before its first write, every production push in a code-first tree (not a
+Before its first write, every production push in a PR-mode tree (not a
 ``--dry-run``) reads the record. When the last apply did not finish (status
 ``started``: killed or crashed) or created configs or rows the tree does not
 track (by id, or by a ``pending_creates`` record that ``sync recover`` wrote),
@@ -89,12 +89,12 @@ def push_with_receipt(
 ) -> dict[str, Any]:
     """Run *run* (the real push) behind the recovery guard, recording a receipt.
 
-    Outside a code-first tree, for a dev-branch target, or with ``guard`` off,
+    Outside a PR-mode tree, for a dev-branch target, or with ``guard`` off,
     *run* runs as before.
     """
     root = request.project_root
     manifest = load_manifest(root)
-    if not manifest.gitops or not request.guard:
+    if not manifest.pr_mode or not request.guard:
         return run()
     branch_id = service._resolve_branch_id(
         request.alias, manifest, root, branch_override=request.branch_override
@@ -420,7 +420,7 @@ def unknown_creates(result: dict[str, Any], created: list[dict[str, Any]]) -> li
 
 
 def _annotate_conflicts(result: dict[str, Any]) -> None:
-    """In code-first mode a 412 means: changed in Keboola after review (W15)."""
+    """In PR mode a 412 means: changed in Keboola after review (W15)."""
     for error in result.get("errors") or []:
         if str(error.get("error_code") or "") == ErrorCode.SYNC_CONFLICT.value:
             message = str(error.get("message") or "")

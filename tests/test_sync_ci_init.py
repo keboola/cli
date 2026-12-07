@@ -676,7 +676,7 @@ class TestDriftWorkflows:
         assert "${{" not in step["run"]
         args = step["run"].split()
         assert args[:3] == ["kbagent", "sync", "reconcile"]
-        assert args[args.index("--from-pr") + 1] == '"$PR_NUMBER"'
+        assert args[args.index("--pr") + 1] == '"$PR_NUMBER"'
         assert "--yes" in args
         assert args[args.index("--project") + 1] == "__env__"
         names = [s.get("name", "") for s in job["steps"]]

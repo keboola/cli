@@ -88,9 +88,9 @@ SERVE_COMMAND_MAP: dict[tuple[str, str], str] = {
     ("GET", "/dev-portal/apps"): "dev-portal list",
     ("GET", "/dev-portal/apps/{app}"): "dev-portal get",
     ("GET", "/doctor"): "doctor",
-    # Serve-only: the code-first team view of the web UI (#1065 D9).
-    ("GET", "/code-first/overview"): "",
-    ("GET", "/code-first/report"): "",
+    # Serve-only: the PR-mode team view of the web UI (#1065 D9).
+    ("GET", "/pr-mode/overview"): "",
+    ("GET", "/pr-mode/report"): "",
     ("GET", "/feature/{project}/list"): "feature list",
     ("GET", "/feature/{project}/project-show"): "feature project-show",
     ("GET", "/feature/{project}/user-show"): "feature user-show",

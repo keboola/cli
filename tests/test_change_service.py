@@ -1,4 +1,4 @@
-"""ChangeService: the code-first change lifecycle in a real temporary git repo (#1065)."""
+"""ChangeService: the PR-mode change lifecycle in a real temporary git repo (#1065)."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ from unittest.mock import MagicMock
 import pytest
 import yaml
 
-from code_first_repo import FLOW_DIR, PROJECT_ID, git, make_repo, register_project
 from keboola_agent_cli.errors import ConfigError, ErrorCode, KeboolaApiError
 from keboola_agent_cli.services import change_service as change_module
 from keboola_agent_cli.services.change_service import ChangeService, compare_url
 from keboola_agent_cli.sync import git_change
+from pr_mode_repo import FLOW_DIR, PROJECT_ID, git, make_repo, register_project
 
 
 @pytest.fixture
@@ -135,9 +135,9 @@ class TestStart:
             service.create(repo, "   ")
         assert exc.value.error_code == ErrorCode.INVALID_ARGUMENT
 
-    def test_not_a_code_first_tree(self, tmp_path: Path, service: ChangeService) -> None:
-        plain = make_repo(tmp_path / "plain", gitops=False)
-        with pytest.raises(ConfigError, match="sync init --gitops"):
+    def test_not_a_pr_mode_tree(self, tmp_path: Path, service: ChangeService) -> None:
+        plain = make_repo(tmp_path / "plain", pr_mode=False)
+        with pytest.raises(ConfigError, match="sync init --pr-mode"):
             service.create(plain, "X")
 
     def test_dev_branch_failure_is_a_warning_not_a_lost_change(
@@ -186,7 +186,7 @@ class TestFinish:
     def test_owners_and_codeowners_are_part_of_the_change(
         self, service: ChangeService, repo: Path
     ) -> None:
-        """#1065 E2E D1: `sync init --gitops` writes OWNERS.yml; a change carries and commits it."""
+        """#1065 E2E D1: `sync init --pr-mode` writes OWNERS.yml; a change carries and commits it."""
         from keboola_agent_cli.sync.owners import EXAMPLE_OWNERS
 
         (repo / "OWNERS.yml").write_text(EXAMPLE_OWNERS, encoding="utf-8")
@@ -466,14 +466,14 @@ class TestAbort:
         assert exc.value.details["paths"] == [f"{FLOW_DIR}/_config.yml"]
         assert "Edited before" in (repo / FLOW_DIR / "_config.yml").read_text("utf-8")
 
-    def test_keeps_break_glass_log(self, service: ChangeService, repo: Path) -> None:
+    def test_keeps_direct_writes_log(self, service: ChangeService, repo: Path) -> None:
         service.create(repo, "Throw away")
-        log = repo / ".keboola" / "break-glass.log"
+        log = repo / ".keboola" / "direct-writes.log"
         log.write_text("2026-12-03T00:00:00Z\tconfig update\tincident\tTester\n", "utf-8")
         _edit_flow(repo)
         result = service.delete(repo)
         assert log.read_text("utf-8").startswith("2026-12-03")
-        assert ".keboola/break-glass.log" not in result["files_discarded"]
+        assert ".keboola/direct-writes.log" not in result["files_discarded"]
 
     def test_dry_run_changes_nothing(self, service: ChangeService, repo: Path) -> None:
         service.create(repo, "Throw away")

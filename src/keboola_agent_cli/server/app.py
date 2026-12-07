@@ -39,7 +39,6 @@ from ..permissions import PermissionEngine, apply_firewall_flags
 from ._serve_command_map import SERVE_COMMAND_MAP
 from .agents_store import AgentStore
 from .auth import PUBLIC_PATHS, AuthSettings, install_auth
-from .code_first_guard import warn_code_first_project
 from .dependencies import (
     ServiceRegistry,
     install_permission_engine,
@@ -47,6 +46,7 @@ from .dependencies import (
     reject_undeclared_dry_run,
     translate_project_refs,
 )
+from .pr_mode_guard import warn_pr_mode_project
 from .response_meta import (
     TARGETS_HEADER,
     WARNINGS_HEADER,
@@ -63,7 +63,6 @@ from .routers import (
     billing,
     branches,
     cls,
-    code_first,
     components,
     configs,
     data_apps,
@@ -80,6 +79,7 @@ from .routers import (
     merge_requests,
     notifications,
     org,
+    pr_mode,
     projects,
     rls,
     rls_bindings,
@@ -330,11 +330,11 @@ OPENAPI_TAGS: list[dict[str, str]] = [
         ),
     },
     {
-        "name": "code-first",
+        "name": "pr-mode",
         "description": (
             "**Read-only.** "
-            "Team view of the code-first sync tree the server runs in "
-            "(#1065): who works on what, apply outcomes, drift, break-glass writes "
+            "Team view of the PR-mode tree the server runs in "
+            "(#1065): who works on what, apply outcomes, drift, direct writes "
             "and control health, plus a Markdown leadership report. Built from "
             "`sync report`, `sync doctor`, apply receipts and GitHub (`gh`). "
             "No CLI equivalent."
@@ -889,8 +889,8 @@ def create_app(
             Depends(enforce_route_permission),
             Depends(reject_undeclared_dry_run),
             Depends(translate_project_refs("project")),
-            # A write to a code-first project gets NOT_GOVERNED (#1065 W17).
-            Depends(warn_code_first_project),
+            # A write to a PR-mode project gets NOT_GOVERNED (#1065 W17).
+            Depends(warn_pr_mode_project),
         ],
         title="kbagent serve",
         description=APP_DESCRIPTION,
@@ -1052,7 +1052,7 @@ def create_app(
     app.include_router(jobs.router)
     app.include_router(branches.router)
     app.include_router(merge_requests.router)
-    app.include_router(code_first.router)
+    app.include_router(pr_mode.router)
     app.include_router(workspaces.router)
     app.include_router(flows.router)
     app.include_router(schedules.router)

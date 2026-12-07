@@ -19,7 +19,7 @@ import {
   type TeamOverview,
 } from "../teamView";
 
-/** People and Changes tabs of the code-first team view (see `Team.tsx`). */
+/** People and Changes tabs of the PR-mode team view (see `Team.tsx`). */
 
 const TONE_CLASS: Record<PillTone, string> = {
   default: "nerd-pill",
@@ -171,11 +171,11 @@ export function PeopleTab({
             ),
           },
           {
-            header: "Drift / break-glass",
+            header: "Drift / direct write",
             cell: (p) => (
               <div className="text-xs space-y-1">
                 <PrLinks refs={p.drift} empty="no drift" />
-                {p.break_glass.length ? <Pill tone="amber">break-glass: {p.break_glass.length}</Pill> : null}
+                {p.direct_writes.length ? <Pill tone="amber">direct write: {p.direct_writes.length}</Pill> : null}
               </div>
             ),
           },

@@ -1,4 +1,4 @@
-"""``kbagent sync init --gitops --ci`` (#1065, W20): set a code-first repository up in one go.
+"""``kbagent sync init --pr-mode --ci`` (#1065, W20): set a PR-mode repository up in one go.
 
 After ``sync init`` this runs, in order and with their own permission keys,
 ``sync pull`` (the tree's files), ``sync ci-init`` (the workflows, default
@@ -81,7 +81,7 @@ def _print_steps(
 ) -> None:
     console = formatter.console
     console.print(
-        f"Initialized code-first sync for project '{escape(init['project_alias'])}' "
+        f"Initialized PR-mode sync for project '{escape(init['project_alias'])}' "
         f"(ID: {init['project_id']}) in {escape(str(root))}"
     )
     console.print(

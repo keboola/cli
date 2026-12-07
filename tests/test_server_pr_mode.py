@@ -1,6 +1,6 @@
-"""`kbagent serve` is never governed by code-first mode (#1065, D1).
+"""`kbagent serve` is never in PR mode (#1065, D1).
 
-A server whose working directory is inside a code-first tree (with an open
+A server whose working directory is inside a PR-mode tree (with an open
 change, even) still writes a config update to the API: REST routes always use
 the remote sink and never add a NOT_GOVERNED warning.
 """
@@ -20,14 +20,14 @@ if importlib.util.find_spec("fastapi") is None:  # pragma: no cover
 
 from fastapi.testclient import TestClient
 
-from code_first_repo import FLOW_DIR, make_repo, register_project, start_change
 from keboola_agent_cli.server import create_app
 from keboola_agent_cli.services.config_service import ConfigService
+from pr_mode_repo import FLOW_DIR, make_repo, register_project, start_change
 
 AUTH = {"Authorization": "Bearer test-token"}
 
 
-def test_config_update_route_in_code_first_cwd_writes_to_api(
+def test_config_update_route_in_pr_mode_cwd_writes_to_api(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = make_repo(tmp_path)

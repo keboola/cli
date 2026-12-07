@@ -1,7 +1,7 @@
-"""Sync branch resolution in a code-first tree (#1065).
+"""Sync branch resolution in a PR-mode tree (#1065).
 
 A `kbagent change` branch without a dev-branch link works on production (the
-governed writes do), so `sync` commands resolve it to production instead of
+PR-mode writes do), so `sync` commands resolve it to production instead of
 refusing it as an unlinked git branch. Production branch id ``0``, which a
 git-branching pull writes, is no unknown branch and logs no warning.
 """
@@ -15,11 +15,11 @@ from typing import Any
 
 import pytest
 
-from code_first_repo import git, make_repo, register_project, start_change
 from keboola_agent_cli.errors import ConfigError
 from keboola_agent_cli.services.sync_service import SyncService
 from keboola_agent_cli.sync.branch_scope import branch_tree_path
 from keboola_agent_cli.sync.manifest import load_manifest
+from pr_mode_repo import git, make_repo, register_project, start_change
 
 
 def _service(tmp_path: Path) -> SyncService:
@@ -50,8 +50,8 @@ def test_plain_unlinked_branch_still_refused(tmp_path: Path) -> None:
         _service(tmp_path)._resolve_branch_id("demo", load_manifest(repo), repo)
 
 
-def test_change_record_without_gitops_still_refused(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path, gitops=False)
+def test_change_record_without_pr_mode_still_refused(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path, pr_mode=False)
     start_change(repo)
     with pytest.raises(ConfigError, match="is not linked to a Keboola branch"):
         _service(tmp_path)._resolve_branch_id("demo", load_manifest(repo), repo)
@@ -76,9 +76,9 @@ def test_unknown_dev_branch_id_still_warns(
     assert "Branch ID 4242 not found in manifest" in caplog.text
 
 
-# v5 E2E O4: `sync plan` / `sync validate` on a plain git branch of a code-first
+# v5 E2E O4: `sync plan` / `sync validate` on a plain git branch of a PR-mode
 # tree (a PR made without `kbagent change`, e.g. one adding OWNERS.yml) target
-# production; pull and push keep refusing it, and so does a non-gitops tree.
+# production; pull and push keep refusing it, and so does a non-PR-mode tree.
 
 
 def test_plain_branch_is_production_for_plan_and_validate(tmp_path: Path) -> None:
@@ -91,8 +91,8 @@ def test_plain_branch_is_production_for_plan_and_validate(tmp_path: Path) -> Non
         service._resolve_branch_id("demo", manifest, repo)
 
 
-def test_plain_branch_without_gitops_stays_refused_for_plan(tmp_path: Path) -> None:
-    repo = make_repo(tmp_path, gitops=False)
+def test_plain_branch_without_pr_mode_stays_refused_for_plan(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path, pr_mode=False)
     git(repo, "checkout", "-q", "-b", "feature")
     with pytest.raises(ConfigError, match="is not linked to a Keboola branch"):
         _service(tmp_path)._resolve_branch_id(
@@ -113,14 +113,14 @@ def test_plain_branch_with_a_dev_link_keeps_its_link(tmp_path: Path) -> None:
     assert resolved == 4242
 
 
-def _plan_tree(tmp_path: Path, *, gitops: bool) -> Any:
+def _plan_tree(tmp_path: Path, *, pr_mode: bool) -> Any:
     from keboola_agent_cli.sync.manifest import save_manifest
 
     from .test_sync_check import Tree
 
     tree = Tree(tmp_path)
     manifest = load_manifest(tree.root)
-    manifest.gitops = gitops
+    manifest.pr_mode = pr_mode
     manifest.git_branching.enabled = True
     save_manifest(tree.root, manifest)
     git(tree.root, "init", "-q", "-b", "main")
@@ -140,36 +140,36 @@ def _checker(tree: Any) -> Any:
     return checker
 
 
-def test_sync_plan_on_a_plain_branch_of_a_gitops_tree(tmp_path: Path) -> None:
-    tree = _plan_tree(tmp_path, gitops=True)
+def test_sync_plan_on_a_plain_branch_of_a_pr_mode_tree(tmp_path: Path) -> None:
+    tree = _plan_tree(tmp_path, pr_mode=True)
     result = _checker(tree).plan("prod", tree.root)
     assert result["changes"] == []
     assert tree.client.list_components_with_configs.call_args.kwargs["branch_id"] is None
     # Review NB-3: the assumption is stated, not silent.
     warning = next(w for w in result["warnings"] if w["code"] == "UNLINKED_BRANCH_PRODUCTION")
     assert (
-        "unlinked git branch 'e2e-v5-owners' in a code-first tree -> production"
+        "unlinked git branch 'e2e-v5-owners' in a PR-mode tree -> production"
         in (warning["message"])
     )
 
 
 def test_sync_plan_on_the_base_branch_has_no_unlinked_warning(tmp_path: Path) -> None:
-    tree = _plan_tree(tmp_path, gitops=True)
+    tree = _plan_tree(tmp_path, pr_mode=True)
     git(tree.root, "checkout", "-q", "main")
     result = _checker(tree).plan("prod", tree.root)
     assert all(w.get("code") != "UNLINKED_BRANCH_PRODUCTION" for w in result["warnings"])
 
 
-def test_sync_validate_on_a_plain_branch_of_a_gitops_tree(tmp_path: Path) -> None:
-    tree = _plan_tree(tmp_path, gitops=True)
+def test_sync_validate_on_a_plain_branch_of_a_pr_mode_tree(tmp_path: Path) -> None:
+    tree = _plan_tree(tmp_path, pr_mode=True)
     # Without the fix this raises "not linked to a Keboola branch".
     result = _checker(tree).validate(tree.root, alias="prod")
     assert result["tree"]["chosen_by"] == (
-        "project 'prod', unlinked git branch 'e2e-v5-owners' in a code-first tree -> production"
+        "project 'prod', unlinked git branch 'e2e-v5-owners' in a PR-mode tree -> production"
     )
 
 
-def test_sync_plan_on_a_plain_branch_without_gitops_is_refused(tmp_path: Path) -> None:
-    tree = _plan_tree(tmp_path, gitops=False)
+def test_sync_plan_on_a_plain_branch_without_pr_mode_is_refused(tmp_path: Path) -> None:
+    tree = _plan_tree(tmp_path, pr_mode=False)
     with pytest.raises(ConfigError, match="is not linked to a Keboola branch"):
         _checker(tree).plan("prod", tree.root)

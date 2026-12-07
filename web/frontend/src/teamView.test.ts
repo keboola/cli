@@ -57,7 +57,7 @@ function person(login: string, over: Partial<Person> = {}): Person {
     reviews: [],
     drift: [],
     merged_for_others: [],
-    break_glass: [],
+    direct_writes: [],
     job_failures: [],
     outcomes: {},
     areas: [],
@@ -131,12 +131,12 @@ describe("personTimeline", () => {
     const p = person("alice", {
       shipped: [{ number: 1, title: "A", url: "u1", merged_at: "2026-12-02T10:00:00Z", apply_status: "ok" } as never],
       reviews: [{ pr: 2, url: "u2", state: "APPROVED", submitted_at: "2026-12-03T10:00:00Z", title: "B" }],
-      break_glass: [
+      direct_writes: [
         { time: "2026-12-01T10:00:00+00:00", command: "flow update", reason: "outage", user: null, outcome: "ok", login: "alice", follow_up_pr: null, follow_up_url: null },
       ],
     });
     const events = personTimeline(p);
-    expect(events.map((e) => e.tag)).toEqual(["review", "merged", "break-glass"]);
+    expect(events.map((e) => e.tag)).toEqual(["review", "merged", "direct write"]);
     expect(events[1].what).toContain("(applied)");
     expect(events[2].tone).toBe("amber");
   });

@@ -135,7 +135,7 @@ LOCAL_ONLY_COMMANDS: dict[str, str] = {
 # N4: hidden alias path -> canonical path. No hidden leaf exists yet.
 COMMAND_ALIASES: dict[str, str] = {}
 
-# Hidden commands that are no alias: CI-only steps of code-first mode (#1065),
+# Hidden commands that are no alias: CI-only steps of PR mode (#1065),
 # kept out of the default help and documented in `kbagent context sync`.
 # Reviewed list: one reason per command.
 CI_ONLY_COMMANDS: dict[str, str] = {

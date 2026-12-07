@@ -1,16 +1,16 @@
-"""A governed write outside the project's code-first tree (#1065 W17).
+"""A PR-mode write outside the project's PR-mode tree (#1065 W17).
 
 :func:`._config_sink.choose_sink` calls :func:`outside_tree_choice` when the
-command does not run inside a code-first tree of its project: a CLI command
+command does not run inside a PR-mode tree of its project: a CLI command
 started elsewhere, or any ``kbagent serve`` route. The project marker
-(:mod:`.code_first_marker`) decides:
+(:mod:`.pr_mode_marker`) decides:
 
 - no marker, or a dry run: the API, as before;
 - the marker could not be read: the API, with ``marker_unknown`` (fail open);
 - a dev-branch target: the API, with ``not_governed`` (CLI only);
-- ``--direct --reason`` (CLI only): the API, as a break-glass write that has no
+- ``--direct --reason`` (CLI only): the API, as a direct write that has no
   log file here (the version comes back as a Drift PR);
-- otherwise ``CODE_FIRST_PROJECT`` (exit 1, HTTP 409 over REST), naming the
+- otherwise ``PR_MODE_PROJECT`` (exit 1, HTTP 409 over REST), naming the
   repository and the sync directory.
 """
 
@@ -20,30 +20,30 @@ from typing import TYPE_CHECKING, Any
 
 from ..errors import ErrorCode, KeboolaApiError
 from .base import find_default_branch_id
-from .code_first_marker import ProjectMarker, read_marker
+from .pr_mode_marker import ProjectMarker, read_marker
 
 if TYPE_CHECKING:
     from ._config_sink import SinkChoice
     from .base import BaseService
 
 
-def code_first_project_error(
+def pr_mode_project_error(
     alias: str, command: str, marker: ProjectMarker, *, cli: bool
 ) -> KeboolaApiError:
-    """``CODE_FIRST_PROJECT``: the project is code first and this is not its tree."""
+    """``PR_MODE_PROJECT``: the project is in PR mode and this is not its tree."""
     bypass = (
         " For an incident, pass --direct --reason TEXT to write to production without review."
         if cli
-        else " The REST API has no break-glass form; use the CLI's --direct --reason TEXT."
+        else " The REST API has no direct write form; use the CLI's --direct --reason TEXT."
     )
     return KeboolaApiError(
         message=(
-            f"Project '{alias}' is code first: '{command}' is reviewed in git "
+            f"Project '{alias}' is in PR mode: '{command}' is reviewed in git "
             f"({marker.where()}). Clone that repository, run 'kbagent change create "
             f'"<title>"\' in its sync directory and run the command there.{bypass}'
         ),
         status_code=409,
-        error_code=ErrorCode.CODE_FIRST_PROJECT,
+        error_code=ErrorCode.PR_MODE_PROJECT,
         retryable=False,
         details={"marker": marker.to_dict(), "operation": command},
         project=alias,
@@ -71,10 +71,10 @@ def outside_tree_choice(
     dry_run: bool,
     cli: bool,
 ) -> SinkChoice:
-    """The sink of a governed command outside its code-first tree (module docstring).
+    """The sink of a PR-mode command outside its PR-mode tree (module docstring).
 
     Raises:
-        KeboolaApiError: ``CODE_FIRST_PROJECT`` for a production write of a
+        KeboolaApiError: ``PR_MODE_PROJECT`` for a production write of a
             marked project without ``--direct``.
     """
     from ._config_sink import SinkChoice
@@ -101,7 +101,7 @@ def outside_tree_choice(
     if cli and direct_reason is not None:
         return SinkChoice(
             sink=client,
-            break_glass={
+            direct_writes={
                 "reason": direct_reason.strip(),
                 "log": None,
                 "root": None,
@@ -110,4 +110,4 @@ def outside_tree_choice(
                 "repo": marker.where(),
             },
         )
-    raise code_first_project_error(alias, command, marker, cli=cli)
+    raise pr_mode_project_error(alias, command, marker, cli=cli)

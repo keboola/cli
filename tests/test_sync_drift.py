@@ -1,4 +1,4 @@
-"""Tests for ``sync drift`` / ``sync reconcile`` / ``sync drift-merge`` (#1065, code-first D2).
+"""Tests for ``sync drift`` / ``sync reconcile`` / ``sync drift-merge`` (#1065, PR-mode D2).
 
 git is real (a temporary repository with a bare ``origin``); ``gh`` and the
 Keboola client are fakes; ``sync diff`` / ``pull`` / ``push`` are replaced by a
@@ -1156,7 +1156,7 @@ class TestReconcile:
         return _service(tmp_path, client or _client(), sync or FakeSync(), gh)
 
     def _plan(self, repo: Path, service: SyncDriftService, **kw: Any) -> Any:
-        kw.setdefault("from_pr", 42)
+        kw.setdefault("pr", 42)
         return service.plan_reconcile(
             ReconcileOptions(project_root=repo / "kbc", alias="prod", **kw)
         )
@@ -1176,7 +1176,7 @@ class TestReconcile:
     def test_unknown_version_is_refused(self, repo: Path, tmp_path: Path) -> None:
         client = _client()
         client.list_components_with_configs.return_value = _listing(version=None)
-        plan = self._plan(repo, self._service(tmp_path, client=client), from_pr=None, configs=(TR,))
+        plan = self._plan(repo, self._service(tmp_path, client=client), pr=None, configs=(TR,))
         assert plan.ready == [] and plan.errors[0]["error_code"] == "SYNC_CONFLICT"
 
     def test_deleted_row_is_refused(self, repo: Path, tmp_path: Path) -> None:
@@ -1244,7 +1244,7 @@ class TestReconcile:
 
     def test_nothing_named_is_invalid(self, repo: Path, tmp_path: Path) -> None:
         with pytest.raises(KeboolaApiError) as exc:
-            self._plan(repo, self._service(tmp_path), from_pr=None)
+            self._plan(repo, self._service(tmp_path), pr=None)
         assert exc.value.error_code == ErrorCode.INVALID_ARGUMENT
 
     def test_outside_a_git_repository_is_refused(self, tmp_path: Path) -> None:
@@ -1508,7 +1508,7 @@ class TestCli:
             "prod",
             "-d",
             str(repo / "kbc"),
-            "--from-pr",
+            "--pr",
             "42",
         )
         assert result.exit_code == 2
@@ -1520,7 +1520,7 @@ class TestCli:
         sync = FakeSync()
         service = self._reconcile_service(tmp_path, _block({TR: 8}), sync)
         self._patch(monkeypatch, service)
-        base = ["sync", "reconcile", "-p", "prod", "-d", str(repo / "kbc"), "--from-pr", "42"]
+        base = ["sync", "reconcile", "-p", "prod", "-d", str(repo / "kbc"), "--pr", "42"]
         dry = self._invoke(service._config_store, "--json", *base, "--dry-run")
         assert dry.exit_code == 0, dry.output
         data = json.loads(dry.stdout)["data"]
@@ -1538,7 +1538,7 @@ class TestCli:
         self._patch(monkeypatch, service)
         # A "[" in git's message: the --json warning must not carry Rich's escape (NIT-1).
         _git(repo, "remote", "set-url", "origin", str(tmp_path / "unreachable[1].git"))
-        base = ["sync", "reconcile", "-p", "prod", "-d", str(repo / "kbc"), "--from-pr", "42"]
+        base = ["sync", "reconcile", "-p", "prod", "-d", str(repo / "kbc"), "--pr", "42"]
         result = self._invoke(service._config_store, "--json", *base, "--dry-run")
         assert result.exit_code == 0, result.output
         envelope = json.loads(result.stdout)
@@ -1565,7 +1565,7 @@ class TestCli:
             "prod",
             "-d",
             str(repo / "kbc"),
-            "--from-pr",
+            "--pr",
             "42",
         )
         assert result.exit_code == 1
@@ -1673,7 +1673,7 @@ class TestReviewFixes:
         gh = FakeGh(views={42: _pr_view(42, _block({TR: 8}))})
         service = _service(tmp_path, _client(), sync, gh)
         plan = service.plan_reconcile(
-            ReconcileOptions(project_root=repo / "kbc", alias="prod", from_pr=42)
+            ReconcileOptions(project_root=repo / "kbc", alias="prod", pr=42)
         )
         result = service.apply_reconcile(plan)
         assert result["status"] == "unchanged"
@@ -1684,7 +1684,7 @@ class TestReviewFixes:
         gh = FakeGh(views={42: _pr_view(42, _block({TR: 8}))})
         service = _service(tmp_path, _client(), FakeSync(), gh)
         plan = service.plan_reconcile(
-            ReconcileOptions(project_root=repo / "kbc", alias="prod", from_pr=42)
+            ReconcileOptions(project_root=repo / "kbc", alias="prod", pr=42)
         )
         result = service.apply_reconcile(plan)
         assert result["status"] == "reconciled"
@@ -1781,7 +1781,7 @@ class TestLiveE2EFixes:
         gh = FakeGh(views={42: _pr_view(42, _block({TR: 8}))})
         service = _service(tmp_path, _client(), FakeSync(), gh)
         plan = service.plan_reconcile(
-            ReconcileOptions(project_root=repo / "kbc", alias="prod", from_pr=42)
+            ReconcileOptions(project_root=repo / "kbc", alias="prod", pr=42)
         )
         result = service.apply_reconcile(plan)
         assert result["change_description"] == "Drift rejected: PR #42 (kbagent sync reconcile)"

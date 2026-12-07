@@ -1,11 +1,11 @@
-"""Where a governed write lands: the API or the code-first tree (#1065).
+"""Where a PR-mode write lands: the API or the PR-mode tree (#1065).
 
-Four commands are *governed* in a code-first sync tree (``gitops: true``):
+Four commands are *PR-mode commands* in a PR-mode tree (``prMode: true``):
 ``flow schedule``, ``flow update``, ``config update`` and ``transformation
 edit``. Their services read and write configurations through a *sink*:
 
 - the remote sink is the :class:`~..client.KeboolaClient` itself, exactly as
-  before -- nothing changes for a project that is not code-first;
+  before -- nothing changes for a project that is not in PR mode;
 - :class:`LocalTreeSink` has the same four methods (``get_config_detail``,
   ``list_component_configs``, ``update_config``, ``create_config``) but reads
   and writes ``_config.yml`` (and its companion files) in the production tree
@@ -14,12 +14,12 @@ edit``. Their services read and write configurations through a *sink*:
   reviewed pull request and ``sync push``.
 
 :func:`choose_sink` makes the choice once per command. Only a CLI invocation
-(:func:`..sync.code_first.cli_invocation`, set by the CLI's command class) is
-governed: a ``kbagent serve`` route always gets the remote sink. Then the working directory
-must be inside a code-first tree of the command's project and the target
+(:func:`..sync.pr_mode.cli_invocation`, set by the CLI's command class) is
+in PR mode: a ``kbagent serve`` route always gets the remote sink. Then the working directory
+must be inside a PR-mode tree of the command's project and the target
 branch must be production. Inside such a tree a write needs an open change
 (``kbagent change create``); ``--direct --reason`` writes to the API instead
-and appends a line to ``.keboola/break-glass.log``.
+and appends a line to ``.keboola/direct-writes.log``.
 """
 
 from __future__ import annotations
@@ -44,20 +44,20 @@ from ..sync.code_extraction import (
     owned_companions,
     render_code_files,
 )
-from ..sync.code_first import (
-    CodeFirstTree,
-    append_break_glass,
-    break_glass_log,
-    cached_code_first_tree,
-    current_dir,
-    is_cli_invocation,
-    is_serve_request,
-    tree_matches_project,
-)
 from ..sync.config_format import api_config_to_local, dump_config_yaml, local_config_to_api
 from ..sync.dir_lock import REFUSE, sync_dir_lock
 from ..sync.manifest import ManifestConfiguration
 from ..sync.naming import config_path
+from ..sync.pr_mode import (
+    PrModeTree,
+    append_direct_writes,
+    cached_pr_mode_tree,
+    current_dir,
+    direct_writes_log,
+    is_cli_invocation,
+    is_serve_request,
+    tree_matches_project,
+)
 from ..sync.pyproject_identity import refresh_pyproject
 from ._config_sink_marker import outside_tree_choice
 from ._config_sink_rows import LocalRowsMixin
@@ -74,7 +74,7 @@ MASK = "***"
 
 @dataclass
 class LocalTreeSink(LocalRowsMixin):
-    """Reads and writes configurations in the production tree of a code-first sync dir.
+    """Reads and writes configurations in the production tree of a PR-mode sync dir.
 
     A config is found through its manifest entry (production) or, for a
     config this change created, its ``local:<path>`` id -- never by a file
@@ -83,7 +83,7 @@ class LocalTreeSink(LocalRowsMixin):
     cannot interleave with another kbagent run in the tree.
     """
 
-    tree: CodeFirstTree
+    tree: PrModeTree
     repo: Path
     change: git_change.OpenChange | None
     files_changed: list[str] = field(default_factory=list)
@@ -92,7 +92,7 @@ class LocalTreeSink(LocalRowsMixin):
     def tree_dir(self) -> Path:
         return self.tree.root / branch_tree_path(self.tree.manifest, None)
 
-    # ---- the client interface the governed services use -------------
+    # ---- the client interface the PR-mode services use -------------
 
     def get_config_detail(
         self, component_id: str, config_id: str, branch_id: int | None = None
@@ -268,7 +268,7 @@ class LocalTreeSink(LocalRowsMixin):
         raise KeboolaApiError(
             message=(
                 f"Configuration '{config_id}' of {component_id} is not tracked in the "
-                f"code-first tree {self.tree_dir}, so this change cannot edit it. If an open "
+                f"PR-mode tree {self.tree_dir}, so this change cannot edit it. If an open "
                 "Drift PR brings it, merge that PR first; else run 'kbagent sync pull' on the "
                 "base branch. Or check the id."
             ),
@@ -341,14 +341,14 @@ def _masked(detail: dict[str, Any]) -> dict[str, Any]:
 
 @dataclass
 class SinkChoice:
-    """The sink of one governed command and what the result must say about it.
+    """The sink of one PR-mode command and what the result must say about it.
 
     :meth:`close` releases the sync directory lock a local sink holds.
     """
 
     sink: Any
     local: LocalTreeSink | None = None
-    break_glass: dict[str, Any] | None = None
+    direct_writes: dict[str, Any] | None = None
     not_governed: dict[str, Any] | None = None
     # The project marker could not be read (#1065 W17): the write went on.
     marker_unknown: str | None = None
@@ -363,14 +363,14 @@ class SinkChoice:
         write is recorded as such, never as done.
         """
         self._hold.close()
-        glass = self.break_glass
+        glass = self.direct_writes
         if glass is None or glass.get("logged") or not glass.get("root"):
             return  # no tree outside it (#1065 W17): the write comes back as drift
         failure = sys.exc_info()[1]
         outcome = "ok"
         if failure is not None:
             outcome = str(getattr(failure, "error_code", "") or type(failure).__name__)
-        append_break_glass(
+        append_direct_writes(
             Path(glass["root"]),
             command=glass["command"],
             reason=glass["reason"],
@@ -381,7 +381,7 @@ class SinkChoice:
         glass["outcome"] = outcome
 
     def annotate(self, result: dict[str, Any]) -> dict[str, Any]:
-        """Add the code-first keys to *result*; a remote write outside a tree gets none."""
+        """Add the PR-mode keys to *result*; a remote write outside a tree gets none."""
         if self.local is not None:
             change = self.local.change
             count = len(self.local.files_changed)
@@ -393,18 +393,18 @@ class SinkChoice:
             result["message"] = (
                 f"production unchanged; {count} file(s) changed in change '{title}'"
                 if change
-                else "production unchanged; dry run read the code-first tree"
+                else "production unchanged; dry run read the PR-mode tree"
             )
-        elif self.break_glass is not None:
-            result["break_glass"] = {
+        elif self.direct_writes is not None:
+            result["direct_writes"] = {
                 key: value
-                for key, value in self.break_glass.items()
+                for key, value in self.direct_writes.items()
                 if key in ("reason", "log", "user", "command", "outcome", "repo")
             }
         elif self.not_governed is not None:
             result["not_governed"] = self.not_governed
         if self.marker_unknown is not None:
-            result["code_first_marker_unknown"] = self.marker_unknown
+            result["pr_mode_marker_unknown"] = self.marker_unknown
         return result
 
 
@@ -414,11 +414,11 @@ def close_sink(choice: SinkChoice | None) -> None:
         choice.close()
 
 
-def _is_production(tree: CodeFirstTree, branch_id: int | None) -> bool:
+def _is_production(tree: PrModeTree, branch_id: int | None) -> bool:
     return branch_id in (None, 0) or is_production(tree.manifest, branch_id)
 
 
-def _same_project(service: BaseService, alias: str, tree: CodeFirstTree) -> bool:
+def _same_project(service: BaseService, alias: str, tree: PrModeTree) -> bool:
     project = service.resolve_projects([alias])[alias]
     matches = tree_matches_project(tree, project)
     if matches is None:  # no stored project id: ask the token
@@ -438,13 +438,13 @@ def choose_sink(
     dry_run: bool = False,
     start: Path | None = None,
 ) -> SinkChoice:
-    """Pick the sink of a governed command (see the module docstring).
+    """Pick the sink of a PR-mode command (see the module docstring).
 
     The caller must :func:`close_sink` the result (it holds the sync
     directory lock while a local sink reads and writes).
 
     Raises:
-        KeboolaApiError: ``USAGE_ERROR`` when the tree is code-first but no
+        KeboolaApiError: ``USAGE_ERROR`` when the tree is in PR mode but no
             change is open (base branch, detached HEAD, a plain branch), or
             ``--direct`` came without a reason.
     """
@@ -456,12 +456,12 @@ def choose_sink(
         )
     cli = is_cli_invocation()
     if not cli and not is_serve_request():
-        # An SDK caller (or a service called directly) is not governed: the API.
+        # An SDK caller (or a service called directly) is not in PR mode: the API.
         return SinkChoice(sink=client)
     where = (start or current_dir()) if cli else None
-    tree = cached_code_first_tree(where) if where is not None else None
+    tree = cached_pr_mode_tree(where) if where is not None else None
     if tree is None or not _same_project(service, alias, tree):
-        # Outside the project's code-first tree (or a `kbagent serve` route):
+        # Outside the project's PR-mode tree (or a `kbagent serve` route):
         # the project marker decides (#1065 W17).
         return outside_tree_choice(
             service,
@@ -486,9 +486,9 @@ def choose_sink(
         # Logged by SinkChoice.close, after the write, with its outcome.
         return SinkChoice(
             sink=client,
-            break_glass={
+            direct_writes={
                 "reason": direct_reason.strip(),
-                "log": str(break_glass_log(tree.root)),
+                "log": str(direct_writes_log(tree.root)),
                 "root": str(tree.root),
                 "user": git_change.user_name(repo),
                 "command": command,
@@ -498,7 +498,7 @@ def choose_sink(
     if change is None and not dry_run:
         raise KeboolaApiError(
             message=(
-                f"{tree.root} is a code-first tree: '{command}' writes the files of an "
+                f"{tree.root} is a PR-mode tree: '{command}' writes the files of an "
                 "open change, and none is open here. Create one with "
                 "'kbagent change create \"<title>\"', or pass --direct --reason TEXT to "
                 "write to production without review."

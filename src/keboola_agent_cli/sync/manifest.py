@@ -17,6 +17,25 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from ..constants import KEBOOLA_DIR_NAME, MANIFEST_FILENAME, MANIFEST_VERSION
+from ..errors import ConfigError
+
+# The manifest key of PR mode in the 1.5.0 betas, before the rename to
+# ``prMode`` (#1065). Only the betas wrote it; a manifest that still has it is
+# refused, never read silently.
+LEGACY_PR_MODE_KEY = "gitops"
+
+
+class LegacyPrModeManifestError(ConfigError):
+    """A ``.keboola/manifest.json`` that still has the beta key ``gitops`` (#1065)."""
+
+    def __init__(self, manifest_path: Path) -> None:
+        super().__init__(
+            f"{manifest_path} has the key '{LEGACY_PR_MODE_KEY}', which kbagent 1.5.0 betas "
+            "wrote for PR mode. The key is now 'prMode'. Turn PR mode on again with "
+            "'kbagent sync init --pr-mode --adopt-existing' in this directory (it rewrites "
+            f"the manifest), or remove the '{LEGACY_PR_MODE_KEY}' key by hand."
+        )
+
 
 # ---------------------------------------------------------------------------
 # Sub-models
@@ -245,10 +264,10 @@ class Manifest(BaseModel):
     # triggers, notification subscriptions and tokens under ``snapshots/``.
     # Written only while true, like ``syncWorkspaces``.
     sync_snapshots: bool = Field(default=False, alias="syncSnapshots")
-    # Code-first mode switch (#1065), kbagent-only like ``syncWorkspaces`` and
+    # PR mode switch (#1065), kbagent-only like ``syncWorkspaces`` and
     # written only while true. It changes no ``sync push`` default (spec S8):
     # ``--activate-schedules`` is always explicit.
-    gitops: bool = False
+    pr_mode: bool = Field(default=False, alias="prMode")
     branches: list[ManifestBranch] = Field(default_factory=list)
     configurations: list[ManifestConfiguration] = Field(default_factory=list)
     # kbagent-only (#827): directories a pull has not finished deleting.
@@ -303,12 +322,18 @@ def under_pending(path: str, pending: PendingPaths) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def load_manifest(project_root: Path) -> Manifest:
+def load_manifest(project_root: Path, *, drop_legacy_pr_mode: bool = False) -> Manifest:
     """Load .keboola/manifest.json from *project_root*.
+
+    ``drop_legacy_pr_mode`` reads a manifest with the beta key ``gitops`` as
+    if the key were absent; only ``sync init --adopt-existing --pr-mode`` /
+    ``--no-pr-mode`` pass it, because they rewrite the manifest.
 
     Raises:
         FileNotFoundError: if the manifest file does not exist.
         ValueError: if the JSON cannot be parsed into a valid Manifest.
+        LegacyPrModeManifestError: if the manifest still has the beta key
+            ``gitops`` (a ``ConfigError``, exit 5).
     """
     manifest_path = project_root / KEBOOLA_DIR_NAME / MANIFEST_FILENAME
     if not manifest_path.exists():
@@ -317,6 +342,10 @@ def load_manifest(project_root: Path) -> Manifest:
         )
 
     raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if isinstance(raw, dict) and LEGACY_PR_MODE_KEY in raw:
+        if not drop_legacy_pr_mode:
+            raise LegacyPrModeManifestError(manifest_path)
+        raw.pop(LEGACY_PR_MODE_KEY)
     return Manifest.model_validate(raw)
 
 
@@ -339,8 +368,8 @@ def save_manifest(project_root: Path, manifest: Manifest) -> None:
         payload.pop("syncSnapshots", None)
     if not manifest.pending_removals:
         payload.pop("pendingRemovals", None)
-    if not manifest.gitops:
-        payload.pop("gitops", None)
+    if not manifest.pr_mode:
+        payload.pop("prMode", None)
     data = (json.dumps(payload, indent=4, ensure_ascii=False) + "\n").encode("utf-8")
     # Atomic: a temp file in the same directory, flushed to disk, then renamed
     # over the manifest. ``sync push`` saves after every create (a crash must

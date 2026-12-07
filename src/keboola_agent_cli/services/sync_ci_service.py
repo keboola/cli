@@ -1,4 +1,4 @@
-"""``kbagent sync ci-init``: write the code-first GitHub Actions workflows (#1065).
+"""``kbagent sync ci-init``: write the PR-mode GitHub Actions workflows (#1065).
 
 Filesystem-local: reads the sync manifest, finds the git repository that holds
 the sync directory, renders the workflows of :mod:`sync.ci_templates` and
@@ -199,7 +199,7 @@ def ci_init(
     dry_run: bool = False,
     plan_comment: bool = True,
 ) -> CiInitResult:
-    """Write (or with ``dry_run`` only plan) the code-first workflows.
+    """Write (or with ``dry_run`` only plan) the PR-mode workflows.
 
     Raises:
         FileNotFoundError: The directory has no ``.keboola/manifest.json``.

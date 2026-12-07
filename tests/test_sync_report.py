@@ -1,4 +1,4 @@
-"""Tests for ``kbagent sync report`` (#1065, code-first mode).
+"""Tests for ``kbagent sync report`` (#1065, PR mode).
 
 The git sections run against a real temporary repository with crafted
 history (dates, authors, merge and squash commits); Keboola is a mocked
@@ -25,7 +25,7 @@ from keboola_agent_cli.config_store import ConfigStore
 from keboola_agent_cli.errors import ConfigError, ErrorCode, KeboolaApiError
 from keboola_agent_cli.models import ProjectConfig
 from keboola_agent_cli.services._sync_report_sources import (
-    read_break_glass,
+    read_direct_writes,
     read_drift_prs,
     read_git_history,
 )
@@ -380,9 +380,9 @@ class TestDriftPrs:
         assert (counts.merged_in_window, counts.closed_unmerged_in_window) == (1, 1)
 
 
-class TestBreakGlass:
+class TestDirectWrites:
     def test_missing_log_is_empty(self, tmp_path: Path) -> None:
-        log = read_break_glass(tmp_path, NOW)
+        log = read_direct_writes(tmp_path, NOW)
         assert (log.present, log.entries, log.invalid_lines) == (False, [], 0)
 
     def test_window_and_invalid_lines(self, tmp_path: Path) -> None:
@@ -412,23 +412,23 @@ class TestBreakGlass:
             json.dumps({"command": "no time"}),
             "",
         ]
-        (tmp_path / ".keboola" / "break-glass.log").write_text("\n".join(lines))
-        log = read_break_glass(tmp_path, NOW - timedelta(days=7))
+        (tmp_path / ".keboola" / "direct-writes.log").write_text("\n".join(lines))
+        log = read_direct_writes(tmp_path, NOW - timedelta(days=7))
         assert [e["user"] for e in log.entries] == ["ann", "bo"]
         assert [e["outcome"] for e in log.entries] == ["ok", None]
         assert log.invalid_lines == 2
 
     def test_unreadable_log_is_a_warning(self, repo: Path, tmp_path: Path) -> None:
-        (repo / ".keboola" / "break-glass.log").mkdir()  # opening a directory fails
+        (repo / ".keboola" / "direct-writes.log").mkdir()  # opening a directory fails
         report = _service(_store(tmp_path), _client()).build_report(_options(repo))
-        assert "BREAK_GLASS_LOG_UNREADABLE" in {w["code"] for w in report["warnings"]}
-        assert report["break_glass"]["entries"] == []
+        assert "DIRECT_WRITES_LOG_UNREADABLE" in {w["code"] for w in report["warnings"]}
+        assert report["direct_writes"]["entries"] == []
 
     def test_invalid_lines_warn_in_report(self, repo: Path, tmp_path: Path) -> None:
-        (repo / ".keboola" / "break-glass.log").write_text("{broken\n")
+        (repo / ".keboola" / "direct-writes.log").write_text("{broken\n")
         report = _service(_store(tmp_path), _client()).build_report(_options(repo))
-        assert "BREAK_GLASS_LOG_INVALID_LINES" in {w["code"] for w in report["warnings"]}
-        assert report["break_glass"]["log_present"] is True
+        assert "DIRECT_WRITES_LOG_INVALID_LINES" in {w["code"] for w in report["warnings"]}
+        assert report["direct_writes"]["log_present"] is True
 
 
 def _job(

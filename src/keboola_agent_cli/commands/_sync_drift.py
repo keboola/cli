@@ -1,4 +1,4 @@
-"""``kbagent sync drift``, ``sync reconcile`` and ``sync drift-merge`` (#1065, code-first mode).
+"""``kbagent sync drift``, ``sync reconcile`` and ``sync drift-merge`` (#1065, PR mode).
 
 Lives in a private module because ``commands/sync.py`` is near the commands
 hard ceiling. Mounted flat onto ``sync_app`` via :func:`register`, so the
@@ -175,16 +175,16 @@ def register(app: typer.Typer) -> None:
             None,
             "--component-id",
             help="Component of the one config to write back (with --config-id); "
-            "default: every config of --from-pr",
+            "default: every config of --pr",
         ),
         config_id: str | None = typer.Option(
             None,
             "--config-id",
             help="ID of the one config to write back (with --component-id)",
         ),
-        from_pr: int | None = typer.Option(
+        pr: int | None = typer.Option(
             None,
-            "--from-pr",
+            "--pr",
             min=1,
             help="Drift PR whose block names the configs and the versions they must still have",
         ),
@@ -196,7 +196,7 @@ def register(app: typer.Typer) -> None:
         """Write the base branch version of configs over production (rejects drift).
 
         A config is overwritten only while production still holds the version
-        the Drift PR was built from (--from-pr); a newer version stops that
+        the Drift PR was built from (--pr); a newer version stops that
         config with SYNC_CONFLICT. The write is `sync push --force` limited to
         these configs (encryption, rows, If-Match). Configs added or deleted
         in Keboola are not deleted or restored. Overwrites production.
@@ -214,7 +214,7 @@ def register(app: typer.Typer) -> None:
             project_root=directory.resolve(),
             alias=alias,
             configs=(f"{component_id}/{config_id}",) if component_id and config_id else (),
-            from_pr=from_pr,
+            pr=pr,
             dry_run=dry_run,
         )
         with sync_errors(formatter):

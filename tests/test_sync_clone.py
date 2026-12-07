@@ -875,16 +875,16 @@ class TestCloneProjectOrchestration:
         assert load_manifest(target_dir).project.id == 4242
         push_mock.assert_called_once()
 
-    def test_clone_never_activates_schedules_even_from_a_gitops_tree(
+    def test_clone_never_activates_schedules_even_from_a_pr_mode_tree(
         self, tmp_path: Path, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A reference tree with ``gitops: true`` must not activate schedules in the target (#1065)."""
+        """A reference tree with ``prMode: true`` must not activate schedules in the target (#1065)."""
         from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
 
         source = tmp_path / "golden"
         _golden_source(source)
         manifest = load_manifest(source)
-        manifest.gitops = True
+        manifest.pr_mode = True
         save_manifest(source, manifest)
 
         svc = _service(tmp_config_dir, MagicMock())

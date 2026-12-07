@@ -1,10 +1,10 @@
-"""Command-side pieces of code-first mode (#1065).
+"""Command-side pieces of PR mode (#1065).
 
-- the ``--direct`` / ``--reason`` options of the four governed commands
+- the ``--direct`` / ``--reason`` options of the four PR-mode commands
   (``flow schedule``, ``flow update``, ``config update``, ``transformation
   edit``) and the output of a write that landed in the local tree;
 - the ``NOT_GOVERNED`` warning every other write command gets when it runs
-  inside a code-first tree: it still writes to the API, and the warning makes
+  inside a PR-mode tree: it still writes to the API, and the warning makes
   that visible.
 """
 
@@ -15,20 +15,20 @@ from typing import Any
 from rich.markup import escape
 
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
-from ..services.code_first_marker import MARKER_UNKNOWN_CODE
-from ..sync.code_first import (
-    BREAK_GLASS_CODE,
+from ..services.pr_mode_marker import MARKER_UNKNOWN_CODE
+from ..sync.pr_mode import (
     CHANGE_DESCRIPTION_IGNORED_CODE,
+    DIRECT_WRITE_CODE,
     NOT_GOVERNED_CODE,
-    cached_code_first_tree,
+    cached_pr_mode_tree,
     current_dir,
     tree_matches_project,
 )
 from ._helpers import RefuseAtFile, text_input
 
 DIRECT_HELP = (
-    "In a code-first sync tree: write to the API now instead of the open change's "
-    "files (break-glass). Needs --reason; logged to .keboola/break-glass.log."
+    "In a PR-mode tree: write to the API now instead of the open change's "
+    "files. Needs --reason. Logged to .keboola/direct-writes.log."
 )
 REASON_HELP = "Why this write skips review (with --direct)."
 
@@ -37,10 +37,10 @@ REASON_FILE_HELP = "Read the reason from a file (- for stdin), instead of --reas
 # names --reason-file (spec I3).
 REASON_CALLBACK = RefuseAtFile("--reason-file").callback
 
-# The commands that write the tree in code-first mode, and the groups and
+# The commands that write the tree in PR mode, and the groups and
 # commands whose writes are not Keboola project changes (kbagent's own
 # configuration, the sync tree itself, local git).
-GOVERNED_OPERATIONS = frozenset(
+PR_MODE_OPERATIONS = frozenset(
     {
         "flow.schedule",
         "flow.update",
@@ -85,7 +85,7 @@ _UNGOVERNED_EXEMPT = frozenset(
 def direct_reason(
     ctx: Any, operation: str, direct: bool, reason: str | None, reason_file: Any = None
 ) -> str | None:
-    """The ``direct_reason`` a governed service takes: ``None`` unless ``--direct``.
+    """The ``direct_reason`` a PR-mode service takes: ``None`` unless ``--direct``.
 
     ``--direct`` bypasses review, so it is destructive-class
     (``<operation> --direct`` in ``FLAG_ESCALATIONS``) and checked against
@@ -115,12 +115,12 @@ def direct_reason(
     return reason or ""
 
 
-def report_code_first(
+def report_pr_mode(
     formatter: Any, result: dict[str, Any], *, change_description_given: bool = False
 ) -> bool:
-    """Output a governed command's code-first result; ``False`` when the caller renders it.
+    """Output a PR-mode command's PR-mode result; ``False`` when the caller renders it.
 
-    A break-glass write adds its ``BREAK_GLASS_WRITE`` warning and returns
+    A direct write adds its ``DIRECT_WRITE`` warning and returns
     ``False``: the API result is rendered as usual, and so is a dry run. A
     local write is rendered here: the message ("production unchanged; N file(s) changed ...") and
     the changed files.
@@ -128,9 +128,9 @@ def report_code_first(
     ungoverned = result.get("not_governed")
     if ungoverned:
         where = (
-            f"{escape(ungoverned['directory'])} is a code-first tree"
+            f"{escape(ungoverned['directory'])} is a PR-mode tree"
             if ungoverned.get("directory")
-            else f"the project is code first ({escape(str(ungoverned.get('repo')))})"
+            else f"the project is in PR mode ({escape(str(ungoverned.get('repo')))})"
         )
         formatter.warning(
             f"Wrote to dev branch {ungoverned.get('branch_id')} directly: "
@@ -139,24 +139,24 @@ def report_code_first(
             directory=ungoverned.get("directory"),
             branch_id=ungoverned.get("branch_id"),
         )
-    glass = result.get("break_glass")
+    glass = result.get("direct_writes")
     if glass:
         logged = (
             f"Logged to {escape(glass['log'])}."
             if glass.get("log")
-            else "Not logged: no code-first tree here; the change comes back as a Drift PR "
+            else "Not logged: no PR-mode tree here; the change comes back as a Drift PR "
             f"in {escape(str(glass.get('repo')))}."
         )
         formatter.warning(
-            f"Wrote to production directly (break-glass): {escape(glass['reason'])}. {logged}",
-            code=BREAK_GLASS_CODE,
+            f"Wrote to production directly: {escape(glass['reason'])}. {logged}",
+            code=DIRECT_WRITE_CODE,
             log=glass.get("log"),
         )
-    unknown = result.get("code_first_marker_unknown")
+    unknown = result.get("pr_mode_marker_unknown")
     if unknown:
         formatter.warning(
-            "Could not read the project's code-first marker, so this write went to Keboola "
-            f"without the code-first check: {escape(str(unknown))}",
+            "Could not read the project's PR-mode marker, so this write went to Keboola "
+            f"without the PR-mode check: {escape(str(unknown))}",
             code=MARKER_UNKNOWN_CODE,
         )
     if result.get("sink") != "local" or result.get("dry_run"):
@@ -180,9 +180,9 @@ def report_code_first(
 
 
 def is_exempt(operation: str) -> bool:
-    """True for a governed command and for writes that are not Keboola project changes."""
+    """True for a PR-mode command and for writes that are not Keboola project changes."""
     return (
-        operation in GOVERNED_OPERATIONS
+        operation in PR_MODE_OPERATIONS
         or operation in _UNGOVERNED_EXEMPT
         or operation.startswith(_UNGOVERNED_EXEMPT_PREFIXES)
     )
@@ -202,7 +202,7 @@ def _object_label(params: dict[str, Any]) -> str:
 def warn_not_governed(
     formatter: Any, config_store: Any, operation: str, category: str, params: dict[str, Any]
 ) -> None:
-    """Add ``NOT_GOVERNED`` when a write runs inside a code-first tree of its project.
+    """Add ``NOT_GOVERNED`` when a write runs inside a PR-mode tree of its project.
 
     Only for write and destructive commands, not for a ``--dry-run``; the tree
     lookup is cached for the command, so the sink does not read it again.
@@ -218,7 +218,7 @@ def warn_not_governed(
     if flag is not None and not params.get(flag):
         return  # only local files (`config new` without --push, #1065 E2E O2)
     cwd = current_dir()
-    tree = cached_code_first_tree(cwd) if cwd is not None else None
+    tree = cached_pr_mode_tree(cwd) if cwd is not None else None
     alias = params.get("project")
     project = None
     if isinstance(alias, str) and alias and config_store is not None:
@@ -235,14 +235,14 @@ def warn_not_governed(
             formatter, config_store, operation, params, target_alias, target_project
         )
     if tree is None or (project is not None and tree_matches_project(tree, project) is False):
-        # Outside the project's code-first tree: the project marker (#1065 W17).
+        # Outside the project's PR-mode tree: the project marker (#1065 W17).
         _warn_marked_project(formatter, config_store, operation, params, alias, project)
         return
     command = operation.replace(".", " ")
     target = _object_label(params)
     formatter.warning(
         f"'kbagent {escape(command)}'{' on ' + escape(target) if target else ''} writes "
-        f"to Keboola directly: {escape(str(tree.root))} is a code-first tree, and this "
+        f"to Keboola directly: {escape(str(tree.root))} is a PR-mode tree, and this "
         "write is not reviewed in a pull request.",
         code=NOT_GOVERNED_CODE,
         operation=operation,
@@ -266,7 +266,7 @@ def _warn_marked_project(
     alias: Any,
     project: Any,
 ) -> None:
-    """``NOT_GOVERNED`` for a write to a project whose code-first marker is set.
+    """``NOT_GOVERNED`` for a write to a project whose PR-mode marker is set.
 
     One marker read per process (cached); a failed read adds nothing, so it
     never blocks the write or slows it beyond one bounded attempt. A command
@@ -277,7 +277,7 @@ def _warn_marked_project(
     if project is None or config_store is None:
         return
     from ..services.base import make_client_factory
-    from ..services.code_first_marker import read_marker
+    from ..services.pr_mode_marker import read_marker
 
     marker = read_marker(project, make_client_factory(config_store)).marker
     if marker is None:

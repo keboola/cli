@@ -394,7 +394,7 @@
       "path": "change",
       "kind": "group",
       "hidden": false,
-      "help": "Work on a code-first sync tree through reviewed changes (git branch + pull request)."
+      "help": "Work on a PR-mode tree through reviewed changes (git branch + pull request)."
     },
     {
       "path": "change create",
@@ -404,7 +404,7 @@
       "help": "Create a change: a git branch from the base branch, checked out.\n\nThe branch is named after the title and starts at the base branch\n(gitBranching.defaultBranch of the manifest, default main). Uncommitted\nfiles of the sync tree come along ('change delete' never discards them).\nRefused on a detached HEAD, inside another change, or with uncommitted\nfiles outside the sync tree.\n\n\b\nExamples:\n  kbagent change create \"Run the orders flow hourly\"\n  kbagent change create \"New SQL filter\" --with-dev-branch --project prod",
       "params": [
         {"kind": "argument", "name": "title", "opts": ["title"], "type": "text", "required": true, "default": null, "help": "Title of the change (also the commit and PR title)."},
-        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "A directory inside the code-first sync tree (default: the current one)."},
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "A directory inside the PR-mode tree (default: the current one)."},
         {"kind": "option", "name": "with_dev_branch", "opts": ["--with-dev-branch"], "type": "boolean", "is_flag": true, "default": false, "help": "Also link a Keboola dev branch to the change branch (like 'sync branch-link')."},
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID; used only with --with-dev-branch (default: the registered project of the sync tree, then KBAGENT_PROJECT and the active project)."},
         {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Show the branch it would create; change nothing."}
@@ -415,9 +415,9 @@
       "kind": "command",
       "hidden": false,
       "category": "destructive",
-      "help": "Abort the open change: return to the base branch and delete the change branch.\n\nThe change's own commits and the sync-tree files it changed are discarded.\nRefused when files outside the sync tree are uncommitted, or when a file\nthat was already uncommitted at 'change create' still is. The break-glass\nlog is kept. A branch that was already pushed stays on the remote (and so\ndoes its pull request).",
+      "help": "Abort the open change: return to the base branch and delete the change branch.\n\nThe change's own commits and the sync-tree files it changed are discarded.\nRefused when files outside the sync tree are uncommitted, or when a file\nthat was already uncommitted at 'change create' still is. The direct write\nlog is kept. A branch that was already pushed stays on the remote (and so\ndoes its pull request).",
       "params": [
-        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "A directory inside the code-first sync tree (default: the current one)."},
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "A directory inside the PR-mode tree (default: the current one)."},
         {"kind": "option", "name": "yes", "opts": ["--yes", "-y"], "type": "boolean", "is_flag": true, "default": false, "help": "Skip the confirmation prompt."},
         {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Show what it would discard; change nothing."}
       ]
@@ -429,7 +429,7 @@
       "category": "read",
       "help": "Show the open change: its files, last checks, pull request, Drift PRs and next step.\n\nLocal: title, branch, base and the files changed under the sync tree, and\nthe result of the checks the last 'change finish' ran. Through gh (when\ninstalled; a failure is a warning): the pull request with its state and\nchecks, open Drift PRs that hold a configuration of the change, and\nafter the merge the apply receipt that names the pull request. Ends with\nthe next step.",
       "params": [
-        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "A directory inside the code-first sync tree (default: the current one)."}
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "A directory inside the PR-mode tree (default: the current one)."}
       ]
     },
     {
@@ -439,7 +439,7 @@
       "category": "write",
       "help": "Finish the change: check, encrypt secrets, commit the sync tree, push, open the PR.\n\nFirst runs 'sync validate --changed' and 'sync plan' on the tree: a\nvalidate error refuses the finish (--skip-checks skips both), and the\nplan goes into the body of the new pull request. Every plaintext '#'\nvalue in a changed _config.yml is encrypted first and written back, so\nplaintext is never committed. Only files under the sync tree are\ncommitted (refused when other files are uncommitted). The pull request\ngoes to the base branch through 'gh'; without gh the command prints the\ncompare URL. Safe to re-run: an existing commit, pushed branch or open\npull request is reused. --return-to-base then checks out the base branch.",
       "params": [
-        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "A directory inside the code-first sync tree (default: the current one)."},
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "A directory inside the PR-mode tree (default: the current one)."},
         {"kind": "option", "name": "draft", "opts": ["--draft"], "type": "boolean", "is_flag": true, "default": false, "help": "Open the pull request as a draft."},
         {"kind": "option", "name": "no_pr", "opts": ["--no-pr"], "type": "boolean", "is_flag": true, "default": false, "help": "Commit and push only; open no PR."},
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID; used only to encrypt plaintext secrets (default: the registered project of the sync tree, then KBAGENT_PROJECT and the active project)."},
@@ -786,7 +786,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Create a new configuration row.\n\nIn a code-first sync tree (manifest `gitops: true`) the row goes to the\nlocal files of the open change (`kbagent change create`), not to Keboola;\n--direct --reason writes to Keboola instead.\n\n\b\nExamples:\n  # Create a row with a name only (empty configuration)\n  kbagent config row-create --project P --component-id C --config-id ID --name \"Row 1\"\n\n  # Create a row with configuration content\n  kbagent config row-create --project P --component-id C --config-id ID \\\n    --name \"Row 1\" --configuration '{\"parameters\": {\"table\": \"orders\"}}'\n\n  # Create from a JSON file\n  kbagent config row-create --project P --component-id C --config-id ID \\\n    --name \"Row 1\" --configuration-file row.json\n\n  # Create a disabled row\n  kbagent config row-create --project P --component-id C --config-id ID \\\n    --name \"Row 1\" --is-disabled",
+      "help": "Create a new configuration row.\n\nIn a PR-mode tree (manifest `prMode: true`) the row goes to the\nlocal files of the open change (`kbagent change create`), not to Keboola;\n--direct --reason writes to Keboola instead.\n\n\b\nExamples:\n  # Create a row with a name only (empty configuration)\n  kbagent config row-create --project P --component-id C --config-id ID --name \"Row 1\"\n\n  # Create a row with configuration content\n  kbagent config row-create --project P --component-id C --config-id ID \\\n    --name \"Row 1\" --configuration '{\"parameters\": {\"table\": \"orders\"}}'\n\n  # Create from a JSON file\n  kbagent config row-create --project P --component-id C --config-id ID \\\n    --name \"Row 1\" --configuration-file row.json\n\n  # Create a disabled row\n  kbagent config row-create --project P --component-id C --config-id ID \\\n    --name \"Row 1\" --is-disabled",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "component_id", "opts": ["--component-id"], "type": "text", "required": true, "default": null, "help": "Component ID (e.g. keboola.python-transformation-v2)"},
@@ -798,7 +798,7 @@
         {"kind": "option", "name": "is_disabled", "opts": ["--is-disabled"], "type": "boolean", "is_flag": true, "default": false, "help": "Create the row in disabled state (excluded from job runs)"},
         {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Create in a specific dev branch ID (defaults to active branch)"},
         {"kind": "option", "name": "allow_plaintext", "opts": ["--allow-plaintext-on-encrypt-failure"], "type": "boolean", "is_flag": true, "default": false, "help": "Allow write even if secret encryption fails (DANGEROUS: secrets stored as plaintext)"},
-        {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a code-first sync tree: write to the API now instead of the open change's files (break-glass). Needs --reason; logged to .keboola/break-glass.log."},
+        {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a PR-mode tree: write to the API now instead of the open change's files. Needs --reason. Logged to .keboola/direct-writes.log."},
         {"kind": "option", "name": "reason", "opts": ["--reason"], "type": "text", "default": null, "help": "Why this write skips review (with --direct)."},
         {"kind": "option", "name": "reason_file", "opts": ["--reason-file"], "type": "path", "default": null, "help": "Read the reason from a file (- for stdin), instead of --reason."}
       ]
@@ -808,7 +808,7 @@
       "kind": "command",
       "hidden": false,
       "category": "destructive",
-      "help": "Delete a configuration row.\n\nIn a code-first sync tree (manifest `gitops: true`) the row's local\ndirectory is removed in the open change (`sync push --force` deletes the\nrow in Keboola); --direct --reason deletes it in Keboola instead.\n\n\b\nExamples:\n  kbagent config row-delete --project P --component-id C --config-id ID --row-id ROW\n  kbagent config row-delete --project P --component-id C --config-id ID --row-id ROW --yes",
+      "help": "Delete a configuration row.\n\nIn a PR-mode tree (manifest `prMode: true`) the row's local\ndirectory is removed in the open change (`sync push --force` deletes the\nrow in Keboola); --direct --reason deletes it in Keboola instead.\n\n\b\nExamples:\n  kbagent config row-delete --project P --component-id C --config-id ID --row-id ROW\n  kbagent config row-delete --project P --component-id C --config-id ID --row-id ROW --yes",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "component_id", "opts": ["--component-id"], "type": "text", "required": true, "default": null, "help": "Component ID"},
@@ -816,7 +816,7 @@
         {"kind": "option", "name": "row_id", "opts": ["--row-id"], "type": "text", "required": true, "default": null, "help": "Row ID to delete"},
         {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Delete from a specific dev branch ID (defaults to active branch)"},
         {"kind": "option", "name": "yes", "opts": ["--yes", "-y"], "type": "boolean", "is_flag": true, "default": false, "help": "Skip confirmation prompt"},
-        {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a code-first sync tree: write to the API now instead of the open change's files (break-glass). Needs --reason; logged to .keboola/break-glass.log."},
+        {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a PR-mode tree: write to the API now instead of the open change's files. Needs --reason. Logged to .keboola/direct-writes.log."},
         {"kind": "option", "name": "reason", "opts": ["--reason"], "type": "text", "default": null, "help": "Why this write skips review (with --direct)."},
         {"kind": "option", "name": "reason_file", "opts": ["--reason-file"], "type": "path", "default": null, "help": "Read the reason from a file (- for stdin), instead of --reason."}
       ]
@@ -826,7 +826,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Update an existing configuration row.\n\nIn a code-first sync tree (manifest `gitops: true`) the row goes to the\nlocal files of the open change (`kbagent change create`), not to Keboola;\n--direct --reason writes to Keboola instead.\n\n\b\nContent options modify the row configuration JSON:\n  --configuration / --configuration-file : a full JSON blob (inline, or a file; - for stdin)\n  --set PATH=VALUE : set a single nested key (repeatable)\n  --merge : deep-merge into existing row config (preserves sibling keys)\n  --dry-run : preview changes without applying\n\n\b\nExamples:\n  # Update just the name\n  kbagent config row-update --project P --component-id C --config-id ID --row-id R --name \"New name\"\n\n  # Replace row configuration from a file\n  kbagent config row-update --project P --component-id C --config-id ID --row-id R \\\n    --configuration-file row.json\n\n  # Set a single nested value (merge implied)\n  kbagent config row-update --project P --component-id C --config-id ID --row-id R \\\n    --set 'parameters.table=new_table'\n\n  # Preview changes without applying\n  kbagent config row-update --project P --component-id C --config-id ID --row-id R \\\n    --set 'parameters.table=new_table' --dry-run\n\n  # Disable a row (excludes it from job runs)\n  kbagent config row-update --project P --component-id C --config-id ID --row-id R --is-disabled\n\n  # Set a meaningful version changeDescription for the audit trail\n  kbagent config row-update --project P --component-id C --config-id ID --row-id R \\\n    --set 'parameters.table=new_table' --change-description \"AI-1234: repoint row\"",
+      "help": "Update an existing configuration row.\n\nIn a PR-mode tree (manifest `prMode: true`) the row goes to the\nlocal files of the open change (`kbagent change create`), not to Keboola;\n--direct --reason writes to Keboola instead.\n\n\b\nContent options modify the row configuration JSON:\n  --configuration / --configuration-file : a full JSON blob (inline, or a file; - for stdin)\n  --set PATH=VALUE : set a single nested key (repeatable)\n  --merge : deep-merge into existing row config (preserves sibling keys)\n  --dry-run : preview changes without applying\n\n\b\nExamples:\n  # Update just the name\n  kbagent config row-update --project P --component-id C --config-id ID --row-id R --name \"New name\"\n\n  # Replace row configuration from a file\n  kbagent config row-update --project P --component-id C --config-id ID --row-id R \\\n    --configuration-file row.json\n\n  # Set a single nested value (merge implied)\n  kbagent config row-update --project P --component-id C --config-id ID --row-id R \\\n    --set 'parameters.table=new_table'\n\n  # Preview changes without applying\n  kbagent config row-update --project P --component-id C --config-id ID --row-id R \\\n    --set 'parameters.table=new_table' --dry-run\n\n  # Disable a row (excludes it from job runs)\n  kbagent config row-update --project P --component-id C --config-id ID --row-id R --is-disabled\n\n  # Set a meaningful version changeDescription for the audit trail\n  kbagent config row-update --project P --component-id C --config-id ID --row-id R \\\n    --set 'parameters.table=new_table' --change-description \"AI-1234: repoint row\"",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "component_id", "opts": ["--component-id"], "type": "text", "required": true, "default": null, "help": "Component ID"},
@@ -844,7 +844,7 @@
         {"kind": "option", "name": "is_enabled", "opts": ["--is-enabled"], "type": "boolean", "is_flag": true, "default": false, "help": "Enable the row (mutually exclusive with --is-disabled)"},
         {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Update in a specific dev branch ID (defaults to active branch)"},
         {"kind": "option", "name": "allow_plaintext", "opts": ["--allow-plaintext-on-encrypt-failure"], "type": "boolean", "is_flag": true, "default": false, "help": "Allow write even if secret encryption fails (DANGEROUS: secrets stored as plaintext)"},
-        {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a code-first sync tree: write to the API now instead of the open change's files (break-glass). Needs --reason; logged to .keboola/break-glass.log."},
+        {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a PR-mode tree: write to the API now instead of the open change's files. Needs --reason. Logged to .keboola/direct-writes.log."},
         {"kind": "option", "name": "reason", "opts": ["--reason"], "type": "text", "default": null, "help": "Why this write skips review (with --direct)."},
         {"kind": "option", "name": "reason_file", "opts": ["--reason-file"], "type": "path", "default": null, "help": "Read the reason from a file (- for stdin), instead of --reason."}
       ]
@@ -960,7 +960,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Update a configuration's metadata and/or content.\n\nIn a code-first sync tree (manifest `gitops: true`) the update goes to the\nconfig's local files in the open change (`kbagent change create`), not to\nKeboola; --direct --reason writes to Keboola instead.\n\n\b\nMetadata options (--name, --description) update display info.\nContent options modify the configuration JSON itself:\n  --configuration / --configuration-file : provide a full JSON blob\n  --set PATH=VALUE : set a single nested key (repeatable)\n  --merge : deep-merge into existing config (preserves sibling keys)\n  --dry-run : preview changes without applying\n\n\b\nExamples:\n  # Update just the name\n  kbagent config update --project P --component-id C --config-id ID --name \"New name\"\n\n  # Replace entire configuration from a file\n  kbagent config update --project P --component-id C --config-id ID --configuration-file config.json\n\n  # Deep-merge a partial update (preserves sibling keys!)\n  kbagent config update --project P --component-id C --config-id ID \\\n    --configuration '{\"parameters\": {\"tables\": {\"new\": \"data\"}}}' --merge\n\n  # Set a single nested value\n  kbagent config update --project P --component-id C --config-id ID \\\n    --set 'parameters.db.host=new-host.example.com'\n\n  # Preview changes without applying\n  kbagent config update --project P --component-id C --config-id ID \\\n    --set 'parameters.db.host=new-host' --dry-run\n\n  # Set a meaningful version changeDescription for the audit trail\n  kbagent config update --project P --component-id C --config-id ID \\\n    --set 'parameters.db.host=new-host' --change-description \"AI-1234: point at new DB host\"",
+      "help": "Update a configuration's metadata and/or content.\n\nIn a PR-mode tree (manifest `prMode: true`) the update goes to the\nconfig's local files in the open change (`kbagent change create`), not to\nKeboola; --direct --reason writes to Keboola instead.\n\n\b\nMetadata options (--name, --description) update display info.\nContent options modify the configuration JSON itself:\n  --configuration / --configuration-file : provide a full JSON blob\n  --set PATH=VALUE : set a single nested key (repeatable)\n  --merge : deep-merge into existing config (preserves sibling keys)\n  --dry-run : preview changes without applying\n\n\b\nExamples:\n  # Update just the name\n  kbagent config update --project P --component-id C --config-id ID --name \"New name\"\n\n  # Replace entire configuration from a file\n  kbagent config update --project P --component-id C --config-id ID --configuration-file config.json\n\n  # Deep-merge a partial update (preserves sibling keys!)\n  kbagent config update --project P --component-id C --config-id ID \\\n    --configuration '{\"parameters\": {\"tables\": {\"new\": \"data\"}}}' --merge\n\n  # Set a single nested value\n  kbagent config update --project P --component-id C --config-id ID \\\n    --set 'parameters.db.host=new-host.example.com'\n\n  # Preview changes without applying\n  kbagent config update --project P --component-id C --config-id ID \\\n    --set 'parameters.db.host=new-host' --dry-run\n\n  # Set a meaningful version changeDescription for the audit trail\n  kbagent config update --project P --component-id C --config-id ID \\\n    --set 'parameters.db.host=new-host' --change-description \"AI-1234: point at new DB host\"",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "component_id", "opts": ["--component-id"], "type": "text", "required": true, "default": null, "help": "Component ID (e.g. keboola.python-transformation-v2)"},
@@ -975,7 +975,7 @@
         {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Show what would change without applying"},
         {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Update in a specific dev branch ID (defaults to active branch)"},
         {"kind": "option", "name": "allow_plaintext", "opts": ["--allow-plaintext-on-encrypt-failure"], "type": "boolean", "is_flag": true, "default": false, "help": "Allow write even if secret encryption fails (DANGEROUS: secrets stored as plaintext)"},
-        {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a code-first sync tree: write to the API now instead of the open change's files (break-glass). Needs --reason; logged to .keboola/break-glass.log."},
+        {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a PR-mode tree: write to the API now instead of the open change's files. Needs --reason. Logged to .keboola/direct-writes.log."},
         {"kind": "option", "name": "reason", "opts": ["--reason"], "type": "text", "default": null, "help": "Why this write skips review (with --direct)."},
         {"kind": "option", "name": "reason_file", "opts": ["--reason-file"], "type": "path", "default": null, "help": "Read the reason from a file (- for stdin), instead of --reason."}
       ]
@@ -1738,7 +1738,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Bind a cron schedule to a flow (upsert: creates or updates).\n\nIf no schedule exists for this flow a new keboola.scheduler config is\ncreated. If one already exists it is updated in-place — calling this\ncommand a second time will not create duplicates.\n\nThe schedule is also activated on the Scheduler Service so the cron\ntrigger actually fires. If activation fails (e.g. the token cannot\nmanage schedules), the config stays written and a warning is shown.\n\nIn a code-first sync tree (manifest `gitops: true`) the schedule goes to\nthe local files of the open change instead (a new one as a folder that\n`sync push` creates); nothing is activated until then. --direct --reason\nwrites to Keboola instead.\n\n\b\nExamples:\n  # Run daily at 6am UTC\n  kbagent flow schedule --project prod --flow-id 123 --cron \"0 6 * * *\"\n\n  # Run hourly, disabled by default\n  kbagent flow schedule --project prod --flow-id 123 --cron \"0 * * * *\" --disabled",
+      "help": "Bind a cron schedule to a flow (upsert: creates or updates).\n\nIf no schedule exists for this flow a new keboola.scheduler config is\ncreated. If one already exists it is updated in-place — calling this\ncommand a second time will not create duplicates.\n\nThe schedule is also activated on the Scheduler Service so the cron\ntrigger actually fires. If activation fails (e.g. the token cannot\nmanage schedules), the config stays written and a warning is shown.\n\nIn a PR-mode tree (manifest `prMode: true`) the schedule goes to\nthe local files of the open change instead (a new one as a folder that\n`sync push` creates); nothing is activated until then. --direct --reason\nwrites to Keboola instead.\n\n\b\nExamples:\n  # Run daily at 6am UTC\n  kbagent flow schedule --project prod --flow-id 123 --cron \"0 6 * * *\"\n\n  # Run hourly, disabled by default\n  kbagent flow schedule --project prod --flow-id 123 --cron \"0 * * * *\" --disabled",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "flow_id", "opts": ["--flow-id"], "type": "text", "required": true, "default": null, "help": "Flow configuration ID"},
@@ -1747,7 +1747,7 @@
         {"kind": "option", "name": "enabled", "opts": ["--enabled"], "secondary_opts": ["--disabled"], "type": "boolean", "is_flag": true, "default": true, "help": "Enable the schedule"},
         {"kind": "option", "name": "schedule_name", "opts": ["--name", "-n"], "type": "text", "default": null, "help": "Name for the scheduler config (auto-generated if omitted)"},
         {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Dev branch ID"},
-        {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a code-first sync tree: write to the API now instead of the open change's files (break-glass). Needs --reason; logged to .keboola/break-glass.log."},
+        {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a PR-mode tree: write to the API now instead of the open change's files. Needs --reason. Logged to .keboola/direct-writes.log."},
         {"kind": "option", "name": "reason", "opts": ["--reason"], "type": "text", "default": null, "help": "Why this write skips review (with --direct)."},
         {"kind": "option", "name": "reason_file", "opts": ["--reason-file"], "type": "path", "default": null, "help": "Read the reason from a file (- for stdin), instead of --reason."}
       ]
@@ -1794,7 +1794,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Update a flow's name, description, or phases/tasks.\n\nIn a code-first sync tree (manifest `gitops: true`) the update goes to the\nflow's local files in the open change (`kbagent change create`), not to\nKeboola; --direct --reason writes to Keboola instead.\n\n\b\nExamples:\n  # Rename only\n  kbagent flow update --project prod --flow-id 123 --name \"New Name\"\n\n  # Replace phases + tasks from file\n  kbagent flow update --project prod --flow-id 123 --definition-file flow.yaml",
+      "help": "Update a flow's name, description, or phases/tasks.\n\nIn a PR-mode tree (manifest `prMode: true`) the update goes to the\nflow's local files in the open change (`kbagent change create`), not to\nKeboola; --direct --reason writes to Keboola instead.\n\n\b\nExamples:\n  # Rename only\n  kbagent flow update --project prod --flow-id 123 --name \"New Name\"\n\n  # Replace phases + tasks from file\n  kbagent flow update --project prod --flow-id 123 --definition-file flow.yaml",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "flow_id", "opts": ["--flow-id"], "type": "text", "required": true, "default": null, "help": "Flow configuration ID"},
@@ -1803,7 +1803,7 @@
         {"kind": "option", "name": "definition", "opts": ["--definition"], "type": "text", "default": null, "help": "YAML/JSON flow definition to replace phases + tasks, inline"},
         {"kind": "option", "name": "definition_file", "opts": ["--definition-file"], "type": "path", "default": null, "help": "Read the YAML/JSON flow definition from a file (- for stdin)."},
         {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Dev branch ID"},
-        {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a code-first sync tree: write to the API now instead of the open change's files (break-glass). Needs --reason; logged to .keboola/break-glass.log."},
+        {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a PR-mode tree: write to the API now instead of the open change's files. Needs --reason. Logged to .keboola/direct-writes.log."},
         {"kind": "option", "name": "reason", "opts": ["--reason"], "type": "text", "default": null, "help": "Why this write skips review (with --direct)."},
         {"kind": "option", "name": "reason_file", "opts": ["--reason-file"], "type": "path", "default": null, "help": "Read the reason from a file (- for stdin), instead of --reason."}
       ]
@@ -4219,7 +4219,7 @@
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "Write GitHub Actions workflows that check pull requests and apply merges.\n\nWrites .github/workflows/kbagent-check.yml (pull requests: sync validate\n--changed and sync plan with a read-only token, posted as one PR comment or,\nwith --no-plan-comment, the job summary; a fork PR gets offline validation\nonly) and kbagent-apply.yml (push to the base branch from\ngitBranching.defaultBranch: sync push --activate-schedules in a GitHub\nEnvironment, never deleting; then commits back the state the push rewrote)\nand kbagent-apply-deletions.yml (run by hand: sync push --force, approved\nby the environment's reviewers) into the git repository that holds the sync\ndirectory. Also kbagent-drift.yml (hourly: sync drift --open-pr with the\nread-only token) and kbagent-drift-reject.yml (a Drift PR closed without\nmerging: sync reconcile --from-pr N --yes, then commit back). Only local\nfiles are written. Existing files with other content need --force.\n--verify then runs 'sync doctor' on the result.",
+      "help": "Write GitHub Actions workflows that check pull requests and apply merges.\n\nWrites .github/workflows/kbagent-check.yml (pull requests: sync validate\n--changed and sync plan with a read-only token, posted as one PR comment or,\nwith --no-plan-comment, the job summary; a fork PR gets offline validation\nonly) and kbagent-apply.yml (push to the base branch from\ngitBranching.defaultBranch: sync push --activate-schedules in a GitHub\nEnvironment, never deleting; then commits back the state the push rewrote)\nand kbagent-apply-deletions.yml (run by hand: sync push --force, approved\nby the environment's reviewers) into the git repository that holds the sync\ndirectory. Also kbagent-drift.yml (hourly: sync drift --open-pr with the\nread-only token) and kbagent-drift-reject.yml (a Drift PR closed without\nmerging: sync reconcile --pr N --yes, then commit back). Only local\nfiles are written. Existing files with other content need --force.\n--verify then runs 'sync doctor' on the result.",
       "params": [
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/) inside a git repository"},
         {"kind": "option", "name": "kbagent_version", "opts": ["--kbagent-version"], "type": "text", "default": null, "help": "kbagent version the workflows install (default: the running version)"},
@@ -4267,7 +4267,7 @@
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "Create or update the pinned 'kbagent weekly digest' issue from a report.\n\nOne issue per sync directory, labelled kbagent-digest and pinned. Its\nbody is replaced by this week's digest; the previous week's body is\nfirst kept as a comment (once). Two runs in one week only replace the\nbody. The digest holds commit authors, merged PRs, configuration\npaths, break-glass writes and failed jobs, so a PUBLIC repository is\nrefused (CONFIG_ERROR) unless --allow-public. Prints a one-line\nsummary (counts and the issue link) for a Slack post. Without a\nsigned-in gh it warns and changes nothing. Writes no Keboola object.",
+      "help": "Create or update the pinned 'kbagent weekly digest' issue from a report.\n\nOne issue per sync directory, labelled kbagent-digest and pinned. Its\nbody is replaced by this week's digest; the previous week's body is\nfirst kept as a comment (once). Two runs in one week only replace the\nbody. The digest holds commit authors, merged PRs, configuration\npaths, direct writes and failed jobs, so a PUBLIC repository is\nrefused (CONFIG_ERROR) unless --allow-public. Prints a one-line\nsummary (counts and the issue link) for a Slack post. Without a\nsigned-in gh it warns and changes nothing. Writes no Keboola object.",
       "params": [
         {"kind": "option", "name": "file", "opts": ["--file"], "type": "path", "required": true, "default": null, "help": "The output of 'kbagent --json sync report --project ALIAS --days 7 --format markdown'; '-' reads stdin"},
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/)"},
@@ -4280,7 +4280,7 @@
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "Check that a code-first repository is ready: GitHub settings, workflows, project.\n\nEach check is PASS, WARN, FAIL or SKIP with the exact command that fixes\nit: secrets KBC_TOKEN and KBC_TOKEN_READONLY (names only, through gh),\nthe recommended KBAGENT_PUSH_TOKEN, variable KBC_STORAGE_API_URL, the\nGitHub Environment and its required reviewers, \"Allow GitHub Actions to\ncreate and approve pull requests\", branch protection of the base branch\nand whether the github-actions bot can push, the workflow files against\n'sync ci-init' and the kbagent version they pin, the token's project\nagainst the manifest, and the project marker. Writes nothing. Exits 1\nwhen a check fails.",
+      "help": "Check that a PR-mode repository is ready: GitHub settings, workflows, project.\n\nEach check is PASS, WARN, FAIL or SKIP with the exact command that fixes\nit: secrets KBC_TOKEN and KBC_TOKEN_READONLY (names only, through gh),\nthe recommended KBAGENT_PUSH_TOKEN, variable KBC_STORAGE_API_URL, the\nGitHub Environment and its required reviewers, \"Allow GitHub Actions to\ncreate and approve pull requests\", branch protection of the base branch\nand whether the github-actions bot can push, the workflow files against\n'sync ci-init' and the kbagent version they pin, the token's project\nagainst the manifest, and the project marker. Writes nothing. Exits 1\nwhen a check fails.",
       "params": [
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (contains .keboola/)"},
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project). Without a project the token and marker checks are skipped"},
@@ -4314,22 +4314,11 @@
       ]
     },
     {
-      "path": "sync gitops-status",
-      "kind": "command",
-      "hidden": false,
-      "category": "read",
-      "help": "Show whether a project is code first: its marker, and whether this tree is the one.\n\nThe marker (Storage branch metadata KBC.kbagent.codeFirst on the default\nbranch) is written by 'sync init --gitops' and removed by\n'sync init --adopt-existing --no-gitops'. Every kbagent write outside the\nmarked tree reads it: governed commands refuse (CODE_FIRST_PROJECT), other\nwrites get a NOT_GOVERNED warning. A guard rail, not security.",
-      "params": [
-        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
-        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory to compare with the marker (default: the current folder)"}
-      ]
-    },
-    {
       "path": "sync init",
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "Initialize a sync working directory for a Keboola project.\n\nCreates the .keboola/ directory with manifest.json containing\nproject metadata and naming conventions. Optionally enables\ngit-branching mode for branch-to-branch mapping.\n\nUse --adopt-existing to register a directory that was already initialised\nby the official kbc CLI without overwriting the manifest.\n\nUse --with-workspaces to set syncWorkspaces in the manifest: pull, diff,\npush and clone then also handle shared SQL workspaces. With --adopt-existing\nit turns the key on in an existing manifest, --no-with-workspaces turns it\noff, and leaving both out keeps it.\n\nUse --with-snapshots to set syncSnapshots in the manifest: every pull\nthen writes read-only JSON snapshots of table triggers (production only),\nnotification subscriptions and Storage tokens under snapshots/, so a\nchange made outside git shows up as a git diff. Push never applies them.\nWith --adopt-existing, --with-snapshots / --no-with-snapshots turn the key\non or off; leaving both out keeps it.\n\nUse --gitops for code-first mode: the governed write commands then write\nthis tree inside a 'kbagent change', and Keboola gets the change through\na reviewed pull request and 'sync push'. With --adopt-existing it turns\ngitops (and git-branching) on in an existing manifest. --gitops also\nwrites the project marker (Storage branch metadata KBC.kbagent.codeFirst:\nrepository, sync directory, who and when), which every kbagent write\noutside this tree reads; --no-gitops turns code-first mode off and\nremoves the marker. --gitops --ci then also pulls, writes the GitHub\nworkflows and runs 'sync doctor'.",
+      "help": "Initialize a sync working directory for a Keboola project.\n\nCreates the .keboola/ directory with manifest.json containing\nproject metadata and naming conventions. Optionally enables\ngit-branching mode for branch-to-branch mapping.\n\nUse --adopt-existing to register a directory that was already initialised\nby the official kbc CLI without overwriting the manifest.\n\nUse --with-workspaces to set syncWorkspaces in the manifest: pull, diff,\npush and clone then also handle shared SQL workspaces. With --adopt-existing\nit turns the key on in an existing manifest, --no-with-workspaces turns it\noff, and leaving both out keeps it.\n\nUse --with-snapshots to set syncSnapshots in the manifest: every pull\nthen writes read-only JSON snapshots of table triggers (production only),\nnotification subscriptions and Storage tokens under snapshots/, so a\nchange made outside git shows up as a git diff. Push never applies them.\nWith --adopt-existing, --with-snapshots / --no-with-snapshots turn the key\non or off; leaving both out keeps it.\n\nUse --pr-mode to turn PR mode on: the PR-mode write commands then write\nthis tree inside a 'kbagent change', and Keboola gets the change through\na reviewed pull request and 'sync push'. With --adopt-existing it turns\nPR mode (and git-branching) on in an existing manifest. --pr-mode also\nwrites the project marker (Storage branch metadata KBC.kbagent.prMode:\nrepository, sync directory, who and when), which every kbagent write\noutside this tree reads; --no-pr-mode turns PR mode off and\nremoves the marker. Both delete a leftover KBC.kbagent.codeFirst marker of\na 1.5.0 beta. --pr-mode --ci then also pulls, writes the GitHub workflows\nand runs 'sync doctor'.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Target directory for the project files"},
@@ -4337,8 +4326,8 @@
         {"kind": "option", "name": "adopt_existing", "opts": ["--adopt-existing"], "type": "boolean", "is_flag": true, "default": false, "help": "Adopt an existing .keboola/manifest.json (e.g. written by kbc) instead of failing. Validates the manifest's project_id against the alias and normalises the file. Idempotent."},
         {"kind": "option", "name": "with_workspaces", "opts": ["--with-workspaces"], "secondary_opts": ["--no-with-workspaces"], "type": "boolean", "is_flag": true, "default": null, "help": "Also sync shared SQL workspaces (keboola.sandboxes). Omitted with --adopt-existing: keep the manifest's value."},
         {"kind": "option", "name": "with_snapshots", "opts": ["--with-snapshots"], "secondary_opts": ["--no-with-snapshots"], "type": "boolean", "is_flag": true, "default": null, "help": "Pull also writes read-only snapshots of table triggers, notifications and tokens under snapshots/ (never pushed). Omitted with --adopt-existing: keep the manifest's value."},
-        {"kind": "option", "name": "gitops", "opts": ["--gitops"], "secondary_opts": ["--no-gitops"], "type": "boolean", "is_flag": true, "default": null, "help": "Code-first mode: writes go through 'kbagent change' (implies --git-branching) and the project gets the code-first marker. --no-gitops turns it off and removes the marker."},
-        {"kind": "option", "name": "ci", "opts": ["--ci"], "type": "boolean", "is_flag": true, "default": false, "help": "With --gitops: then pull, write the GitHub workflows (sync ci-init) and run sync doctor"}
+        {"kind": "option", "name": "pr_mode", "opts": ["--pr-mode"], "secondary_opts": ["--no-pr-mode"], "type": "boolean", "is_flag": true, "default": null, "help": "PR mode: writes go through 'kbagent change' (implies --git-branching) and the project gets the PR-mode marker. --no-pr-mode turns it off and removes the marker."},
+        {"kind": "option", "name": "ci", "opts": ["--ci"], "type": "boolean", "is_flag": true, "default": false, "help": "With --pr-mode: then pull, write the GitHub workflows (sync ci-init) and run sync doctor"}
       ]
     },
     {
@@ -4384,6 +4373,17 @@
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/)"},
         {"kind": "option", "name": "plan_file", "opts": ["--file"], "type": "path", "default": null, "help": "The output of 'kbagent --json sync plan' ('-' = stdin; no Keboola call, no --project)"},
         {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Compute the labels; change nothing on GitHub"}
+      ]
+    },
+    {
+      "path": "sync pr-mode-status",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "Show whether a project is in PR mode: its marker, and whether this tree is the one.\n\nThe marker (Storage branch metadata KBC.kbagent.prMode on the default\nbranch) is written by 'sync init --pr-mode' and removed by\n'sync init --adopt-existing --no-pr-mode'. Every kbagent write outside the\nmarked tree reads it: PR-mode commands refuse (PR_MODE_PROJECT), other\nwrites get a NOT_GOVERNED warning. A guard rail, not security.",
+      "params": [
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
+        {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory to compare with the marker (default: the current folder)"}
       ]
     },
     {
@@ -4459,14 +4459,14 @@
         {"kind": "option", "name": "change_description", "opts": ["--change-description"], "type": "text", "default": null, "help": "Version changeDescription of every config and row this push creates or updates (e.g. 'PR #42 abc1234: Move revenue to 06:00'). Longer than 65535 bytes is cut, keeping the start. Default: the fixed kbagent texts."},
         {"kind": "option", "name": "change_description_file", "opts": ["--change-description-file"], "type": "path", "default": null, "help": "Read the --change-description text from a UTF-8 file (- for stdin)."},
         {"kind": "option", "name": "activate_schedules", "opts": ["--activate-schedules"], "type": "boolean", "is_flag": true, "default": false, "help": "After the push, activate every keboola.scheduler config of the tree with the Scheduler service (a disabled one stays registered, paused), also when nothing changed. A schedule not registered before is listed as new: an enabled one starts to run. Production branch only. Needs the flow.schedule permission."},
-        {"kind": "option", "name": "included_prs", "opts": ["--included-pr"], "type": "integer", "multiple": true, "default": null, "help": "A pull request this push applies (repeat for each). Recorded in the apply receipt a code-first tree writes; `sync receipt prs` lists them."}
+        {"kind": "option", "name": "included_prs", "opts": ["--included-pr"], "type": "integer", "multiple": true, "default": null, "help": "A pull request this push applies (repeat for each). Recorded in the apply receipt a PR-mode tree writes; `sync receipt prs` lists them."}
       ]
     },
     {
       "path": "sync receipt",
       "kind": "group",
       "hidden": true,
-      "help": "Apply receipts of a code-first sync tree (used by the apply workflow)."
+      "help": "Apply receipts of a PR-mode tree (used by the apply workflow)."
     },
     {
       "path": "sync receipt finalize",
@@ -4496,13 +4496,13 @@
       "kind": "command",
       "hidden": true,
       "category": "destructive",
-      "help": "Write the base branch version of configs over production (rejects drift).\n\nA config is overwritten only while production still holds the version\nthe Drift PR was built from (--from-pr); a newer version stops that\nconfig with SYNC_CONFLICT. The write is `sync push --force` limited to\nthese configs (encryption, rows, If-Match). Configs added or deleted\nin Keboola are not deleted or restored. Overwrites production.",
+      "help": "Write the base branch version of configs over production (rejects drift).\n\nA config is overwritten only while production still holds the version\nthe Drift PR was built from (--pr); a newer version stops that\nconfig with SYNC_CONFLICT. The write is `sync push --force` limited to\nthese configs (encryption, rows, If-Match). Configs added or deleted\nin Keboola are not deleted or restored. Overwrites production.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/); a checkout of the base branch"},
-        {"kind": "option", "name": "component_id", "opts": ["--component-id"], "type": "text", "default": null, "help": "Component of the one config to write back (with --config-id); default: every config of --from-pr"},
+        {"kind": "option", "name": "component_id", "opts": ["--component-id"], "type": "text", "default": null, "help": "Component of the one config to write back (with --config-id); default: every config of --pr"},
         {"kind": "option", "name": "config_id", "opts": ["--config-id"], "type": "text", "default": null, "help": "ID of the one config to write back (with --component-id)"},
-        {"kind": "option", "name": "from_pr", "opts": ["--from-pr"], "type": "integer", "default": null, "help": "Drift PR whose block names the configs and the versions they must still have"},
+        {"kind": "option", "name": "pr", "opts": ["--pr"], "type": "integer", "default": null, "help": "Drift PR whose block names the configs and the versions they must still have"},
         {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Check the versions and print the plan, write nothing"},
         {"kind": "option", "name": "yes", "opts": ["--yes", "-y"], "type": "boolean", "is_flag": true, "default": false, "help": "Skip the confirmation prompt"}
       ]
@@ -4524,7 +4524,7 @@
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "Report who changes what, how often, and what breaks in a sync tree.\n\nReads the git history of the sync directory (commits and merged PRs\nper author and folder, Drift PRs, flows nobody touched), the\nbreak-glass log, and from Keboola the jobs that ended in error, each\njoined to the PR that made the configuration version it ran. Commit\ncounts are activity, not productivity. Read-only.",
+      "help": "Report who changes what, how often, and what breaks in a sync tree.\n\nReads the git history of the sync directory (commits and merged PRs\nper author and folder, Drift PRs, flows nobody touched), the\ndirect write log, and from Keboola the jobs that ended in error, each\njoined to the PR that made the configuration version it ran. Commit\ncounts are activity, not productivity. Read-only.",
       "params": [
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/)"},
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project). Without any project, only the git sections run."},
@@ -4548,7 +4548,7 @@
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "Validate the local files of a synced tree before they are pushed.\n\nRuns the checks the write commands run, on every config of the tree\n(or, with --changed, the changed ones): each _config.yml is a valid\nsync file; a keboola.flow definition passes the flow checks; the body\nmatches its component's JSON schema; a keboola.scheduler config has a\nvalid cron expression, timezone and an existing target; no '#' key\nholds a plaintext secret; SQL statements the transformation runtime\nwould skip (SELECT) are warnings. Writes nothing. Exits 1 when any\nerror is found -- meant as the CI check of a code-first pull request.",
+      "help": "Validate the local files of a synced tree before they are pushed.\n\nRuns the checks the write commands run, on every config of the tree\n(or, with --changed, the changed ones): each _config.yml is a valid\nsync file; a keboola.flow definition passes the flow checks; the body\nmatches its component's JSON schema; a keboola.scheduler config has a\nvalid cron expression, timezone and an existing target; no '#' key\nholds a plaintext secret; SQL statements the transformation runtime\nwould skip (SELECT) are warnings. Writes nothing. Exits 1 when any\nerror is found -- meant as the CI check of a PR-mode pull request.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project). Without any project, validate runs offline"},
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Project root directory (must contain .keboola/)"},
@@ -4645,7 +4645,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Edit a SQL transformation's blocks/codes with positional operations.\n\nOperations apply sequentially against the structure as fetched: IDs\n(b0, b0.c0, ...) refer to positions at the start of the batch, and\nelements added within the batch are not addressable until the next\ninvocation. Run 'kbagent transformation show' first to get IDs.\n\nIn a code-first sync tree (manifest `gitops: true`) the edit is applied to\nthe transformation's local files in the open change (`kbagent change\nstart`), not to Keboola; --direct --reason writes to Keboola instead.\n\n\b\nExamples:\n  kbagent transformation edit --project prod --config-id 123 \\\n      --change-description \"Filter active\" \\\n      --op '{\"op\": \"str_replace\", \"search_for\": \"orders\", \"replace_with\": \"orders_active\"}'\n  kbagent transformation edit --project prod --config-id 123 \\\n      --change-description \"Restructure\" --op-file ops.json --dry-run",
+      "help": "Edit a SQL transformation's blocks/codes with positional operations.\n\nOperations apply sequentially against the structure as fetched: IDs\n(b0, b0.c0, ...) refer to positions at the start of the batch, and\nelements added within the batch are not addressable until the next\ninvocation. Run 'kbagent transformation show' first to get IDs.\n\nIn a PR-mode tree (manifest `prMode: true`) the edit is applied to\nthe transformation's local files in the open change (`kbagent change\nstart`), not to Keboola; --direct --reason writes to Keboola instead.\n\n\b\nExamples:\n  kbagent transformation edit --project prod --config-id 123 \\\n      --change-description \"Filter active\" \\\n      --op '{\"op\": \"str_replace\", \"search_for\": \"orders\", \"replace_with\": \"orders_active\"}'\n  kbagent transformation edit --project prod --config-id 123 \\\n      --change-description \"Restructure\" --op-file ops.json --dry-run",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "config_id", "opts": ["--config-id"], "type": "text", "required": true, "default": null, "help": "Configuration ID"},
@@ -4657,7 +4657,7 @@
         {"kind": "option", "name": "storage", "opts": ["--storage"], "type": "text", "default": null, "help": "FULL REPLACEMENT of configuration.storage (inline JSON). Include every input/output mapping you want to keep -- the existing storage block is overwritten wholesale."},
         {"kind": "option", "name": "storage_file", "opts": ["--storage-file"], "type": "path", "default": null, "help": "Read the FULL REPLACEMENT of configuration.storage from a JSON file (- for stdin)."},
         {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Apply ops locally and print the resulting tree without writing"},
-        {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a code-first sync tree: write to the API now instead of the open change's files (break-glass). Needs --reason; logged to .keboola/break-glass.log."},
+        {"kind": "option", "name": "direct", "opts": ["--direct"], "type": "boolean", "is_flag": true, "default": false, "help": "In a PR-mode tree: write to the API now instead of the open change's files. Needs --reason. Logged to .keboola/direct-writes.log."},
         {"kind": "option", "name": "reason", "opts": ["--reason"], "type": "text", "default": null, "help": "Why this write skips review (with --direct)."},
         {"kind": "option", "name": "reason_file", "opts": ["--reason-file"], "type": "path", "default": null, "help": "Read the reason from a file (- for stdin), instead of --reason."}
       ]

@@ -48,10 +48,10 @@ export const SECTIONS: NavSection[] = [
     items: [{ id: "dashboard", label: "Dashboard", icon: LayoutDashboard }],
   },
   {
-    // Code-first mode (keboola/cli#1065): the read-only team view of the
+    // PR mode (keboola/cli#1065): the read-only team view of the
     // sync tree `kbagent serve` runs in. Not project-scoped: the tree names
     // its project.
-    title: "Code first",
+    title: "PR mode",
     items: [{ id: "team", label: "Team", icon: Users }],
   },
   {

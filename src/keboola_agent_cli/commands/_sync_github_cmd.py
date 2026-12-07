@@ -1,6 +1,6 @@
 """``sync pr-labels``, ``sync digest-publish`` and ``sync owners generate-codeowners`` (#1065).
 
-Leadership visibility (W21) and ownership as code (W25) for a code-first
+Leadership visibility (W21) and ownership as code (W25) for a PR-mode
 tree. They change GitHub (labels, the digest issue) or a local file
 (CODEOWNERS), never Keboola. Lives in a private module because
 ``commands/sync.py`` is near the commands hard ceiling; mounted onto
@@ -189,7 +189,7 @@ def register(app: typer.Typer) -> None:
         body is replaced by this week's digest; the previous week's body is
         first kept as a comment (once). Two runs in one week only replace the
         body. The digest holds commit authors, merged PRs, configuration
-        paths, break-glass writes and failed jobs, so a PUBLIC repository is
+        paths, direct writes and failed jobs, so a PUBLIC repository is
         refused (CONFIG_ERROR) unless --allow-public. Prints a one-line
         summary (counts and the issue link) for a Slack post. Without a
         signed-in gh it warns and changes nothing. Writes no Keboola object.

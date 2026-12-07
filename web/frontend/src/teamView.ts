@@ -1,5 +1,5 @@
 /**
- * Types and pure helpers of the code-first team view (`GET /code-first/overview`,
+ * Types and pure helpers of the PR-mode team view (`GET /pr-mode/overview`,
  * keboola/cli#1065, owner decision D9). React-free so the rules are unit tested
  * (`teamView.test.ts`).
  *
@@ -133,7 +133,7 @@ export interface ChangeRef {
   roles?: string[];
 }
 
-export interface BreakGlass {
+export interface DirectWrite {
   time: string;
   command: string | null;
   reason: string | null;
@@ -155,7 +155,7 @@ export interface Person {
   drift: ChangeRef[];
   /** PRs this person merged for someone else: a role, not shipping. */
   merged_for_others: ChangeRef[];
-  break_glass: BreakGlass[];
+  direct_writes: DirectWrite[];
   job_failures: JobAfter[];
   outcomes: Record<string, number>;
   areas: string[];
@@ -179,7 +179,7 @@ export interface TeamOverview {
   attention: AttentionItem[];
   people: Person[];
   changes: Change[];
-  break_glass: BreakGlass[];
+  direct_writes: DirectWrite[];
   unowned_configs: { component_id: string; path: string }[] | null;
   warnings: { code: string; message: string }[];
 }
@@ -316,8 +316,8 @@ export function personTimeline(person: Person): TimelineEvent[] {
   for (const c of person.merged_for_others) {
     events.push({ at: c.merged_at ?? "", what: `#${c.number} ${c.title} (merged for someone else)`, url: c.url, tone: "default", tag: "merged for" });
   }
-  for (const g of person.break_glass) {
-    events.push({ at: g.time, what: `${g.command}: ${g.reason}`, url: g.follow_up_url, tone: g.follow_up_pr ? "default" : "amber", tag: "break-glass" });
+  for (const g of person.direct_writes) {
+    events.push({ at: g.time, what: `${g.command}: ${g.reason}`, url: g.follow_up_url, tone: g.follow_up_pr ? "default" : "amber", tag: "direct write" });
   }
   for (const j of person.job_failures) {
     events.push({ at: j.created ?? "", what: `job ${j.job_id} failed after #${j.pr} (possible link)`, url: j.url, tone: "amber", tag: "job" });

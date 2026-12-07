@@ -521,14 +521,14 @@ Developer Portal app discovery -- list a vendor's apps, get one app's full entry
 | `GET` | `/dev-portal/apps` | List Developer Portal apps for a vendor |
 | `GET` | `/dev-portal/apps/{app}` | Get one Developer Portal app |
 
-### `code-first` (2 operations)
+### `pr-mode` (2 operations)
 
-Team view of the code-first sync tree the server runs in (#1065): who works on what, apply outcomes, drift, break-glass writes and control health, plus a Markdown leadership report. Built from `sync report`, `sync doctor`, apply receipts and GitHub (`gh`). No CLI equivalent.
+Team view of the PR-mode tree the server runs in (#1065): who works on what, apply outcomes, drift, direct writes and control health, plus a Markdown leadership report. Built from `sync report`, `sync doctor`, apply receipts and GitHub (`gh`). No CLI equivalent.
 
 | Method | Path | Summary |
 |---|---|---|
-| `GET` | `/code-first/overview` | Team view of the code-first tree |
-| `GET` | `/code-first/report` | Leadership report of the code-first tree (Markdown) |
+| `GET` | `/pr-mode/overview` | Team view of the PR-mode tree |
+| `GET` | `/pr-mode/report` | Leadership report of the PR-mode tree (Markdown) |
 
 ## System
 

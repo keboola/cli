@@ -1,4 +1,4 @@
-"""Drift PRs of the code-first mode (#1065, D2): changes, cascades and the PR block.
+"""Drift PRs of the PR mode (#1065, D2): changes, cascades and the PR block.
 
 Pure logic, no I/O: what ``sync drift`` groups, how a Drift PR is titled,
 and the machine-readable block every Drift PR body carries.
@@ -17,7 +17,7 @@ and the machine-readable block every Drift PR body carries.
 
 The block (``<!-- kbagent-drift {...} -->``) is the source of truth of a Drift
 PR: its configs, the remote version of each the PR was built from (what
-``sync reconcile --from-pr`` requires before it overwrites production), the
+``sync reconcile --pr`` requires before it overwrites production), the
 time of the last change and the change rows the body table is rendered from.
 """
 
@@ -484,7 +484,7 @@ def render_body(block: DriftBlock) -> str:
             f"`{DRIFT_REJECT_LABEL}`, then close the PR without a merge (a label added after "
             "the close does nothing; reopen and close again): the reject workflow "
             "(when installed) posts a preview, then, after the production environment's "
-            "approval, runs `kbagent sync reconcile --from-pr`, which writes the base branch "
+            "approval, runs `kbagent sync reconcile --pr`, which writes the base branch "
             "version back over production. A plain close changes nothing in Keboola."
         ),
         "",

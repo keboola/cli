@@ -58,7 +58,7 @@ def _sched_cfg(config_id: str, name: str, state: str | None) -> dict[str, Any]:
 def _manifest(
     entries: list[tuple[str, str, str, int]],
     *,
-    gitops: bool = False,
+    pr_mode: bool = False,
     ignored: list[str] | None = None,
     branches: list[dict[str, Any]] | None = None,
 ) -> Manifest:
@@ -67,7 +67,7 @@ def _manifest(
         {
             "project": {"id": 258, "apiHost": "connection.keboola.com"},
             "naming": {},
-            "gitops": gitops,
+            "prMode": pr_mode,
             "ignoredComponents": ignored or [],
             "branches": branches
             or [{"id": PROD_ID, "path": "main"}, {"id": DEV_ID, "path": "feature"}],
@@ -123,10 +123,10 @@ class TestPrepare:
         env = _Env(tmp_config_dir)
         assert prepare_schedule_sync(env.service, "prod", _manifest([]), PROD_ID, False) is None
 
-    def test_gitops_does_not_turn_it_on(self, tmp_config_dir: Path) -> None:
-        """Spec S8: a wider effect is explicit; ``gitops: true`` changes no push default."""
+    def test_pr_mode_does_not_turn_it_on(self, tmp_config_dir: Path) -> None:
+        """Spec S8: a wider effect is explicit; ``prMode: true`` changes no push default."""
         env = _Env(tmp_config_dir)
-        manifest = _manifest([], gitops=True)
+        manifest = _manifest([], pr_mode=True)
         assert prepare_schedule_sync(env.service, "prod", manifest, None, False) is None
         assert env.storage_built == 0
 
@@ -561,7 +561,7 @@ SCHED_COMPONENTS = [
 ]
 
 
-def _pulled_tree(tmp_config_dir: Path, project_root: Path, *, gitops: bool = False) -> Any:
+def _pulled_tree(tmp_config_dir: Path, project_root: Path, *, pr_mode: bool = False) -> Any:
     store = setup_single_project(tmp_config_dir)
     init_client = _ctx_mock()
     init_client.verify_token.return_value = VERIFY
@@ -576,9 +576,9 @@ def _pulled_tree(tmp_config_dir: Path, project_root: Path, *, gitops: bool = Fal
     SyncService(config_store=store, client_factory=lambda u, t: pull_client).pull(
         alias="prod", project_root=project_root
     )
-    if gitops:
+    if pr_mode:
         manifest = load_manifest(project_root)
-        manifest.gitops = True
+        manifest.pr_mode = True
         save_manifest(project_root, manifest)
     return store
 
@@ -673,13 +673,13 @@ class TestPushWiring:
 
         assert built == []
         assert "schedules_activated" not in result
-        assert "gitops" not in (root / ".keboola" / "manifest.json").read_text(encoding="utf-8")
+        assert "prMode" not in (root / ".keboola" / "manifest.json").read_text(encoding="utf-8")
 
-    def test_gitops_manifest_does_not_activate(self, tmp_config_dir: Path, tmp_path: Path) -> None:
-        """Owner decision 1 (spec S8): only the flag activates, never ``gitops: true``."""
+    def test_pr_mode_manifest_does_not_activate(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        """Owner decision 1 (spec S8): only the flag activates, never ``prMode: true``."""
         root = tmp_path / "project"
         root.mkdir()
-        store = _pulled_tree(tmp_config_dir, root, gitops=True)
+        store = _pulled_tree(tmp_config_dir, root, pr_mode=True)
         svc, _storage, scheduler, built = _push_service(store)
 
         result = svc.push(alias="prod", project_root=root)
@@ -741,15 +741,15 @@ class TestPushWiring:
         assert any(c.id == "sch-2" for c in load_manifest(root).configurations)
 
 
-def test_manifest_gitops_round_trips_and_is_written_only_while_true(tmp_path: Path) -> None:
-    manifest = _manifest([], gitops=True)
+def test_manifest_pr_mode_round_trips_and_is_written_only_while_true(tmp_path: Path) -> None:
+    manifest = _manifest([], pr_mode=True)
     save_manifest(tmp_path, manifest)
-    assert '"gitops": true' in (tmp_path / ".keboola" / "manifest.json").read_text("utf-8")
-    assert load_manifest(tmp_path).gitops is True
-    manifest.gitops = False
+    assert '"prMode": true' in (tmp_path / ".keboola" / "manifest.json").read_text("utf-8")
+    assert load_manifest(tmp_path).pr_mode is True
+    manifest.pr_mode = False
     save_manifest(tmp_path, manifest)
-    assert "gitops" not in (tmp_path / ".keboola" / "manifest.json").read_text("utf-8")
-    assert load_manifest(tmp_path).gitops is False
+    assert "prMode" not in (tmp_path / ".keboola" / "manifest.json").read_text("utf-8")
+    assert load_manifest(tmp_path).pr_mode is False
 
 
 # ---------------------------------------------------------------------------

@@ -35,7 +35,7 @@ from ..effective_branch import open_request_record, recorded_targets
 from ..errors import ErrorCode, classify_error_code
 from ..output import TARGET_FROM_ACTIVE_CHOICE_CODE, WARNING_CODE
 from ..permissions import FLAG_ESCALATIONS, OPERATION_REGISTRY
-from ..sync.code_first import mark_serve_request
+from ..sync.pr_mode import mark_serve_request
 
 TARGETS_HEADER = "Kbagent-Targets"
 WARNINGS_HEADER = "Kbagent-Warnings"
@@ -237,7 +237,7 @@ class ResponseMetaMiddleware:
             return
         open_request_record()
         _REQUEST_META.set(_RequestMeta())
-        # The code-first project marker applies to serve requests too (#1065 W17).
+        # The PR-mode project marker applies to serve requests too (#1065 W17).
         mark_serve_request()
 
         async def _send(message: Any) -> None:

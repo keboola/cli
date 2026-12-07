@@ -1,6 +1,6 @@
 """`change finish` runs the checks first; `change detail` follows the PR (#1065, W20).
 
-Real git repositories (``code_first_repo``); no project is registered, so
+Real git repositories (``pr_mode_repo``); no project is registered, so
 ``sync validate --changed`` runs offline and no API is called. ``gh`` is
 replaced by fakes.
 """
@@ -15,7 +15,6 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from code_first_repo import FLOW_DIR, git, make_repo, start_change
 from keboola_agent_cli.cli import app
 from keboola_agent_cli.commands._change_checks import ChangeChecks
 from keboola_agent_cli.config_store import ConfigStore
@@ -33,6 +32,7 @@ from keboola_agent_cli.services._change_status import (
 )
 from keboola_agent_cli.services._drift_model import DriftBlock, OpenDriftPr
 from keboola_agent_cli.services.change_service import ChangeService
+from pr_mode_repo import FLOW_DIR, git, make_repo, start_change
 
 runner = CliRunner()
 
@@ -356,7 +356,7 @@ class TestReceipt:
     ) -> None:
         from unittest.mock import MagicMock
 
-        from code_first_repo import register_project
+        from pr_mode_repo import register_project
 
         repo = make_repo(tmp_path)
         start_change(repo)
@@ -380,7 +380,7 @@ class TestReceipt:
     ) -> None:
         from unittest.mock import MagicMock
 
-        from code_first_repo import register_project
+        from pr_mode_repo import register_project
 
         repo = make_repo(tmp_path)
         start_change(repo)

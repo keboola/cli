@@ -191,21 +191,21 @@ def human_formatter() -> OutputFormatter:
 
 
 @pytest.fixture(autouse=True)
-def _no_code_first_marker(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """No test reads a real code-first project marker (#1065 W17).
+def _no_pr_mode_marker(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No test reads a real PR-mode project marker (#1065 W17).
 
-    Every write command outside a code-first tree (and every ``kbagent serve``
+    Every write command outside a PR-mode tree (and every ``kbagent serve``
     write route) reads the project's Storage branch metadata. Without this, a
     CLI test of a write command would send that GET to the fake stack of its
     registered project. The marker tests replace ``_fetch`` themselves.
     """
-    from keboola_agent_cli.services import code_first_marker
+    from keboola_agent_cli.services import pr_mode_marker
 
-    code_first_marker.clear_marker_cache()
+    pr_mode_marker.clear_marker_cache()
     monkeypatch.setattr(
-        code_first_marker,
+        pr_mode_marker,
         "_fetch",
-        lambda project, client_factory: code_first_marker.MarkerLookup(marker=None),
+        lambda project, client_factory: pr_mode_marker.MarkerLookup(marker=None),
     )
     yield
-    code_first_marker.clear_marker_cache()
+    pr_mode_marker.clear_marker_cache()

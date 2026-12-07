@@ -326,7 +326,7 @@ class TestCodeowners:
         tree = _tree(repo / "kbc", owners=None)
         with pytest.raises(KeboolaApiError) as exc:
             generate_codeowners(tree, load_manifest(tree))
-        assert "sync init --gitops" in exc.value.message
+        assert "sync init --pr-mode" in exc.value.message
 
     def test_tree_configs_are_tree_relative(self, tmp_path: Path) -> None:
         tree = _tree(tmp_path)

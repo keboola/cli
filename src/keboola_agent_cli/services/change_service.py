@@ -1,12 +1,12 @@
-"""``kbagent change``: the lifecycle of one reviewed change in code-first mode (#1065).
+"""``kbagent change``: the lifecycle of one reviewed change in PR mode (#1065).
 
-A change is a git branch of the repository that holds a code-first sync tree
-(manifest ``gitops: true``):
+A change is a git branch of the repository that holds a PR-mode tree
+(manifest ``prMode: true``):
 
 - ``create`` creates and checks out a branch from the base branch
   (``gitBranching.defaultBranch``) named after the title, and records the
   title and the base commit in the branch's git config;
-- the governed write commands then write the tree's files
+- the PR-mode write commands then write the tree's files
   (:mod:`._config_sink`);
 - ``finish`` encrypts every plaintext ``#`` value in the changed
   ``_config.yml`` files, commits ONLY the sync tree, pushes and opens the pull
@@ -34,18 +34,18 @@ import yaml
 from ..constants import CONFIG_FILENAME, KEBOOLA_DIR_NAME
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..sync import git_change
-from ..sync.code_first import (
-    BREAK_GLASS_LOG,
-    DEV_BRANCH_NOT_LINKED_CODE,
-    GH_PR_NOT_OPENED_CODE,
-    OWNERSHIP_LINE,
-    CodeFirstTree,
-    find_code_first_tree,
-    tree_matches_project,
-)
 from ..sync.config_format import dump_config_yaml
 from ..sync.dir_lock import REFUSE, sync_dir_lock
 from ..sync.owners import OWNERS_FILENAME
+from ..sync.pr_mode import (
+    DEV_BRANCH_NOT_LINKED_CODE,
+    DIRECT_WRITES_LOG,
+    GH_PR_NOT_OPENED_CODE,
+    OWNERSHIP_LINE,
+    PrModeTree,
+    find_pr_mode_tree,
+    tree_matches_project,
+)
 from . import _change_status as change_status
 from ._encryption import collect_secrets, encrypt_secrets_in_config
 from ._gh_labels import CHANGE_LABEL, apply_labels, areas, label_update
@@ -66,9 +66,9 @@ _GITHUB_REMOTE = re.compile(r"github\.com[:/](?P<repo>[^/\s]+/[^/\s]+?)(?:\.git)
 
 @dataclass(frozen=True)
 class ChangeContext:
-    """Where a change lives: the code-first tree, its git repo and the sync dir inside it."""
+    """Where a change lives: the PR-mode tree, its git repo and the sync dir inside it."""
 
-    tree: CodeFirstTree
+    tree: PrModeTree
     repo: Path
     sync_rel: str  # the tree root relative to the repo, "" when they are the same
     base_branch: str
@@ -82,7 +82,7 @@ class ChangeContext:
     def pathspecs(self) -> list[str]:
         """What a change holds: ``.keboola/`` (receipts included), the branch trees
         of the manifest and :attr:`ownership_pathspecs` (#1065 E2E D1:
-        ``sync init --gitops`` creates ``OWNERS.yml``, and a change that could
+        ``sync init --pr-mode`` creates ``OWNERS.yml``, and a change that could
         not carry it refused to start).
 
         Not the whole tree root: a repository whose root is the sync tree also
@@ -130,7 +130,7 @@ def compare_url(remote_url: str, base: str, branch: str) -> str | None:
 
 
 class ChangeService(BaseService):
-    """Create, inspect, finish and delete a code-first change (local git only)."""
+    """Create, inspect, finish and delete a PR-mode change (local git only)."""
 
     # ---- create ----------------------------------------------------------
 
@@ -149,7 +149,7 @@ class ChangeService(BaseService):
         and changes nothing.
 
         Raises:
-            ConfigError: *directory* is not in a code-first tree.
+            ConfigError: *directory* is not in a PR-mode tree.
             KeboolaApiError: ``CHANGE_REFUSED`` (detached HEAD, already inside
                 a change, uncommitted files outside the sync tree, no base
                 branch), ``INVALID_ARGUMENT`` (empty title) or
@@ -722,7 +722,7 @@ class ChangeService(BaseService):
         Only the change's own work goes: its commits and the sync-tree files it
         changed. Refused when files outside the sync tree are uncommitted, or
         when a file that was already uncommitted at `change create` is still
-        uncommitted (it is not the change's to discard). The break-glass log
+        uncommitted (it is not the change's to discard). The direct write log
         is always kept as it is on disk.
         """
         ctx = self._context(directory)
@@ -740,7 +740,7 @@ class ChangeService(BaseService):
                 "Commit or stash them first; 'change delete' discards only the change's own work.",
                 paths=kept,
             )
-        log = ctx.tree.root / KEBOOLA_DIR_NAME / BREAK_GLASS_LOG
+        log = ctx.tree.root / KEBOOLA_DIR_NAME / DIRECT_WRITES_LOG
         log_rel = log.resolve().relative_to(repo).as_posix() if log.exists() else None
         result: dict[str, Any] = {
             "status": "dry_run" if dry_run else "deleted",
@@ -778,11 +778,11 @@ class ChangeService(BaseService):
     # ---- helpers ---------------------------------------------------------
 
     def _context(self, directory: Path) -> ChangeContext:
-        tree = find_code_first_tree(directory)
+        tree = find_pr_mode_tree(directory)
         if tree is None:
             raise ConfigError(
-                f"{directory.resolve()} is not inside a code-first sync tree. Turn it on "
-                "with 'kbagent sync init --gitops' (or 'sync init --adopt-existing --gitops')."
+                f"{directory.resolve()} is not inside a PR-mode tree. Turn it on "
+                "with 'kbagent sync init --pr-mode' (or 'sync init --adopt-existing --pr-mode')."
             )
         repo = git_change.toplevel(tree.root)
         try:
@@ -825,7 +825,7 @@ class ChangeService(BaseService):
                 paths=outside,
             )
 
-    def _alias_for(self, tree: CodeFirstTree, alias: str | None) -> str:
+    def _alias_for(self, tree: PrModeTree, alias: str | None) -> str:
         """*alias*, else the one registered project of the tree, else the T1 chain."""
         if alias:
             return alias

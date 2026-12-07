@@ -20,14 +20,6 @@ from ..config_store import ConfigStore
 from ..effective_branch import resolve_branch
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..services.transformation_service import TransformationService
-from ._code_first import (
-    DIRECT_HELP,
-    REASON_CALLBACK,
-    REASON_FILE_HELP,
-    REASON_HELP,
-    direct_reason,
-    report_code_first,
-)
 from ._helpers import (
     RefuseAtFile,
     check_cli_permission,
@@ -39,6 +31,14 @@ from ._helpers import (
     read_text_arg,
     resolve_project_alias,
     structured_input,
+)
+from ._pr_mode import (
+    DIRECT_HELP,
+    REASON_CALLBACK,
+    REASON_FILE_HELP,
+    REASON_HELP,
+    direct_reason,
+    report_pr_mode,
 )
 from ._project_ref import PROJECT_HELP
 
@@ -348,7 +348,7 @@ def transformation_edit(
     elements added within the batch are not addressable until the next
     invocation. Run 'kbagent transformation show' first to get IDs.
 
-    In a code-first sync tree (manifest `gitops: true`) the edit is applied to
+    In a PR-mode tree (manifest `prMode: true`) the edit is applied to
     the transformation's local files in the open change (`kbagent change
     start`), not to Keboola; --direct --reason writes to Keboola instead.
 
@@ -417,7 +417,7 @@ def transformation_edit(
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
     emit_result_warnings(formatter, result)
-    if report_code_first(formatter, result, change_description_given=True):
+    if report_pr_mode(formatter, result, change_description_given=True):
         return
 
     def _human(console: Console, data: dict[str, Any]) -> None:

@@ -1,9 +1,9 @@
-"""What code-first mode covers (#1065, W19): the coverage matrix in one place.
+"""What PR mode covers (#1065, W19): the coverage matrix in one place.
 
-Code-first mode is a guard rail, not a lock (D1): it makes changes
+PR mode is a guard rail, not a lock (D1): it makes changes
 auditable by convention, it does not enforce them. The same three classes
 are stated by ``sync report`` (its header line), ``sync doctor``, ``kbagent
-context`` and ``code-first-workflow.md``, so they cannot drift apart.
+context`` and ``pr-mode-workflow.md``, so they cannot drift apart.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ COVERAGE: tuple[CoverageClass, ...] = (
         label="Governed (reviewed before production, by convention)",
         what=(
             "component configurations and their rows (flows, schedules, transformations, "
-            "extractors, writers) changed through a kbagent change in the code-first tree"
+            "extractors, writers) changed through a kbagent change in the PR-mode tree"
         ),
         how="a pull request, reviewed when the repository requires review (branch "
         "protection), then the apply workflow (sync push) after the Environment approval",
@@ -37,7 +37,7 @@ COVERAGE: tuple[CoverageClass, ...] = (
         label="Detected after the fact",
         what=(
             "configurations changed in Keboola outside git: the UI, the API, another token, "
-            "kbagent serve, a write outside the tree, a break-glass --direct write"
+            "kbagent serve, a write outside the tree, a --direct write"
         ),
         how="sync drift opens a Drift PR at the next hourly drift run, typically within an "
         "hour; scheduled workflows can run late and GitHub disables them after 60 days without "
@@ -51,7 +51,7 @@ COVERAGE: tuple[CoverageClass, ...] = (
             "triggers and notification subscriptions (read-only snapshots only), and any "
             "write through kbagent serve or another token before the next drift run"
         ),
-        how="their own commands and the Keboola audit log; code-first mode does not see them",
+        how="their own commands and the Keboola audit log; PR mode does not see them",
     ),
 )
 

@@ -63,7 +63,7 @@ class ErrorCode(StrEnum):
 
     # Configuration
     CONFIG_ERROR = "CONFIG_ERROR"
-    # A command run inside a code-first sync tree named another project (#1065).
+    # A command run inside a PR-mode tree named another project (#1065).
     PROJECT_MISMATCH = "PROJECT_MISMATCH"
     NOT_INITIALIZED = "NOT_INITIALIZED"
     INIT_ERROR = "INIT_ERROR"
@@ -142,15 +142,15 @@ class ErrorCode(StrEnum):
     CHANGE_REFUSED = "CHANGE_REFUSED"
     # A git or gh command that `kbagent change` ran failed (#1065).
     GIT_COMMAND_FAILED = "GIT_COMMAND_FAILED"
-    # A governed write outside the code-first tree of a project whose marker
-    # (`sync init --gitops`) says it is code first (#1065 W17).
-    CODE_FIRST_PROJECT = "CODE_FIRST_PROJECT"
+    # A PR-mode write outside the PR-mode tree of a project whose marker
+    # (`sync init --pr-mode`) says it is in PR mode (#1065 W17).
+    PR_MODE_PROJECT = "PR_MODE_PROJECT"
     # `sync drift` / `reconcile` / `drift-merge` (#1065): the GitHub CLI is missing or
     # not signed in (a failed git / gh command is GIT_COMMAND_FAILED above).
     GH_UNAVAILABLE = "GH_UNAVAILABLE"
     # A new keboola.scheduler config for a flow the project already schedules.
     DUPLICATE_SCHEDULE = "DUPLICATE_SCHEDULE"
-    # Code-first apply integrity (#1065, W14/W15): the last apply's state did not
+    # PR-mode apply integrity (#1065, W14/W15): the last apply's state did not
     # reach git; a change touches a config an open Drift PR holds; a touched
     # config changed in Keboola since the tree's baseline.
     APPLY_RECOVERY_REQUIRED = "APPLY_RECOVERY_REQUIRED"
@@ -336,7 +336,7 @@ class FeatureNotEnabledError(ConfigError):
 
 
 class ProjectMismatchError(ConfigError):
-    """A command run inside a code-first sync tree targets another project (#1065).
+    """A command run inside a PR-mode tree targets another project (#1065).
 
     Inside such a tree the tree's project is the default of every command, and
     a ``--project`` (or ``KBAGENT_PROJECT``) naming another project is refused
@@ -582,7 +582,7 @@ ERROR_CODE_TABLE: dict[str, ErrorClass] = {
     ErrorCode.SCHEMA_UNAVAILABLE: ErrorClass("validation", 1),
     ErrorCode.CHANGE_REFUSED: ErrorClass("conflict", 1),
     ErrorCode.GIT_COMMAND_FAILED: ErrorClass("api", 1),
-    ErrorCode.CODE_FIRST_PROJECT: ErrorClass("conflict", 1),
+    ErrorCode.PR_MODE_PROJECT: ErrorClass("conflict", 1),
     ErrorCode.GH_UNAVAILABLE: ErrorClass("configuration", 5),
     ErrorCode.DUPLICATE_SCHEDULE: ErrorClass("validation", 1),
     ErrorCode.APPLY_RECOVERY_REQUIRED: ErrorClass("conflict", 1),

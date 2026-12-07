@@ -43,14 +43,15 @@ import typer
 from typer.core import TyperCommand, TyperGroup
 
 from . import telemetry
-from .commands._code_first import warn_not_governed
-from .commands._code_first_project import apply_tree_project
 from .commands._helpers import removed_argument, removed_form
+from .commands._pr_mode import warn_not_governed
+from .commands._pr_mode_project import apply_tree_project
 from .commands._project_ref import ProjectRefGroup, add_project_ref_callbacks, use_active_project
 from .errors import ErrorCode
 from .output import OutputFormatter
 from .permissions import OPERATION_REGISTRY
-from .sync.code_first import cli_invocation
+from .sync.manifest import LegacyPrModeManifestError
+from .sync.pr_mode import cli_invocation
 
 # The vendored Click of Typer >= 0.25 (`typer._click`), else the `click` package.
 _click: Any = getattr(typer.core, "_click", None) or getattr(typer.core, "click")  # noqa: B009
@@ -138,11 +139,11 @@ def protected_args(ctx: Any) -> list[str]:
     return list(ctx.protected_args)
 
 
-def is_governed_invocation(operation: str) -> bool:
-    """Whether code-first mode governs the run of *operation* (#1065).
+def is_pr_mode_invocation(operation: str) -> bool:
+    """Whether PR mode governs the run of *operation* (#1065).
 
     Every CLI command but ``serve``: the server runs its routes inside the
-    ``serve`` command, and REST routes are never governed (D1) -- they write
+    ``serve`` command, and REST routes are never in PR mode (D1) -- they write
     to the API whatever the server's working directory is.
     """
     return operation != "serve"
@@ -185,30 +186,48 @@ class LeafCommand(TyperCommand):
             ) from None
 
     def invoke(self, ctx: Any) -> Any:
-        # Code-first mode (#1065) governs every CLI command but `serve` (D1).
-        if not is_governed_invocation(self.operation):
-            return self._invoke(ctx, governed=False)
+        # PR mode (#1065) governs every CLI command but `serve` (D1).
+        if not is_pr_mode_invocation(self.operation):
+            return self._invoke(ctx, pr_mode=False)
         with cli_invocation():
-            return self._invoke(ctx, governed=True)
+            return self._invoke(ctx, pr_mode=True)
 
-    def _invoke(self, ctx: Any, *, governed: bool) -> Any:
+    def _invoke(self, ctx: Any, *, pr_mode: bool) -> Any:
         # The formatter needs the category for the T12 warning in --json.
         root_obj = ctx.find_root().obj
         formatter = root_obj.get("formatter") if isinstance(root_obj, dict) else None
         if formatter is not None:
             formatter.command_category = OPERATION_REGISTRY.get(self.operation, "write")
-            if governed:  # inside a code-first tree its project is the default (#1065)
-                apply_tree_project(ctx, self, formatter, root_obj.get("config_store"))
+            config_store = root_obj.get("config_store")
+            if pr_mode:  # inside a PR-mode tree its project is the default (#1065)
+                with self._legacy_manifest_refused(formatter):
+                    apply_tree_project(ctx, self, formatter, config_store)
             use_active_project(ctx, self)
-            if governed:  # a write that bypasses the change is visible
-                warn_not_governed(
-                    formatter,
-                    root_obj.get("config_store"),
-                    self.operation,
-                    formatter.command_category,
-                    ctx.params,
-                )
+            if pr_mode:  # a write that bypasses the change is visible
+                with self._legacy_manifest_refused(formatter):
+                    warn_not_governed(
+                        formatter,
+                        config_store,
+                        self.operation,
+                        formatter.command_category,
+                        ctx.params,
+                    )
         return super().invoke(ctx)
+
+    @contextlib.contextmanager
+    def _legacy_manifest_refused(self, formatter: OutputFormatter) -> Any:
+        """A manifest with the beta key ``gitops`` is CONFIG_ERROR, exit 5 (#1065).
+
+        ``sync init`` is the fix (``--adopt-existing --pr-mode`` rewrites the
+        manifest), so it skips the PR-mode hook and decides itself.
+        """
+        try:
+            yield
+        except LegacyPrModeManifestError as exc:
+            if self.operation == "sync.init":
+                return
+            formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
+            raise typer.Exit(code=5) from None
 
 
 class CommandGroup(TyperGroup):

@@ -1,4 +1,4 @@
-"""``kbagent sync ci-init`` (#1065, code-first mode): write the GitHub Actions workflows.
+"""``kbagent sync ci-init`` (#1065, PR mode): write the GitHub Actions workflows.
 
 Declared here (file-size budget of ``commands/sync.py``) and mounted onto the
 ``sync`` group by :func:`register`, so it shares the group's permission
@@ -84,7 +84,7 @@ def sync_ci_init(
     by the environment's reviewers) into the git repository that holds the sync
     directory. Also kbagent-drift.yml (hourly: sync drift --open-pr with the
     read-only token) and kbagent-drift-reject.yml (a Drift PR closed without
-    merging: sync reconcile --from-pr N --yes, then commit back). Only local
+    merging: sync reconcile --pr N --yes, then commit back). Only local
     files are written. Existing files with other content need --force.
     --verify then runs 'sync doctor' on the result.
     """

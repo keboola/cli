@@ -175,7 +175,7 @@ def _report_file(
         "activity": {"commits": 4, "merged_prs": [{"number": 1}]},
         "drift": {"github": {"checked": True, "open": 2}},
         "failures": {"checked": True, "jobs": [{}]},
-        "break_glass": {"count": 0},
+        "direct_writes": {"count": 0},
     }
     return {"status": "ok", "data": data}
 
@@ -361,7 +361,7 @@ class TestDigestPublish:
         assert gh.pinned == {100}
         assert result["summary"] == (
             "kbagent weekly digest 2026-W50 (kbc): 4 commit(s), 1 merged PR(s), "
-            "2 open Drift PR(s), 1 failed job(s), 0 break-glass write(s)."
+            "2 open Drift PR(s), 1 failed job(s), 0 direct write(s)."
         )
 
     def test_two_digests_in_one_week_replace_the_body_only(

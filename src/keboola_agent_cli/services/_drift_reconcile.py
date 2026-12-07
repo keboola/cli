@@ -1,10 +1,10 @@
-"""``sync reconcile`` and ``sync drift-merge`` (#1065, code-first mode, D2).
+"""``sync reconcile`` and ``sync drift-merge`` (#1065, PR mode, D2).
 
 Reconcile writes the BASE BRANCH version of configs over production. The base
 branch is read from a fresh ``origin/<base>`` in a temporary worktree, never
 from whatever the user's working tree holds. A config is overwritten only at
 a known production version: the one the Drift PR was built from
-(``--from-pr``) or the one read now (``--config``), checked again on the
+(``--pr``) or the one read now (``--config``), checked again on the
 listing the push reads and sent as ``If-Match``.
 
 drift-merge folds Drift PRs into the first one; every PR must be a branch of
@@ -160,7 +160,7 @@ class ReconcileOptions:
         project_root: The sync directory (its repository and base branch).
         alias: Project alias.
         configs: ``component_id/config_id`` keys (``--config``).
-        from_pr: Closed Drift PR whose block names the configs and base versions.
+        pr: Closed Drift PR whose block names the configs and base versions.
         dry_run: A preview: only then may a failed fetch fall back to the local
             ``origin/<base>`` (see :func:`fresh_base_sha`).
     """
@@ -168,7 +168,7 @@ class ReconcileOptions:
     project_root: Path
     alias: str
     configs: tuple[str, ...] = ()
-    from_pr: int | None = None
+    pr: int | None = None
     dry_run: bool = False
 
 
@@ -218,7 +218,7 @@ class ReconcilePlan:
         """The plan as the ``--json`` payload: a dry run, or a real run that wrote nothing."""
         return {
             "status": "dry_run" if dry_run else "unchanged",
-            "from_pr": self.options.from_pr,
+            "pr": self.options.pr,
             "source": f"origin/{self.repo.base}@{self.source_sha[:12]}",
             "configs": self.items,
             "errors": self.errors,
@@ -319,7 +319,7 @@ def _closed_unmerged(number: int, data: dict[str, Any]) -> None:
     state = str(data.get("state") or "").upper()
     if state != "CLOSED" or data.get("mergedAt"):
         raise invalid(
-            f"PR #{number} is {state.lower() or 'in an unknown state'}: reconcile --from-pr only "
+            f"PR #{number} is {state.lower() or 'in an unknown state'}: reconcile --pr only "
             "rejects a Drift PR that was closed without a merge."
         )
 
@@ -346,26 +346,26 @@ def _request(
             split_key(key)
         except ValueError as exc:
             raise invalid(f"--config {exc}") from None
-    if options.from_pr is None:
+    if options.pr is None:
         if not keys:
-            raise invalid("Name the configs with --config COMPONENT_ID/CONFIG_ID or --from-pr N.")
+            raise invalid("Name the configs with --config COMPONENT_ID/CONFIG_ID or --pr N.")
         return _Request(keys)
     gh.check_gh()
-    data = gh.pr(options.from_pr)
-    _closed_unmerged(options.from_pr, data)
-    block = drift_pr_block(repo, scope, options.from_pr, data)
+    data = gh.pr(options.pr)
+    _closed_unmerged(options.pr, data)
+    block = drift_pr_block(repo, scope, options.pr, data)
     if DRIFT_REJECT_LABEL not in _labels(data):
         # D6 = B (#1065 W16): a plain close (duplicate, superseded, abandoned)
         # changes nothing in production; only an explicit rejection does.
         raise invalid(
-            f"PR #{options.from_pr} was closed without the label {DRIFT_REJECT_LABEL}: a plain "
+            f"PR #{options.pr} was closed without the label {DRIFT_REJECT_LABEL}: a plain "
             "close changes nothing in Keboola. Add the label to reject it (the reject "
             "workflow then reconciles after the environment approval)."
         )
     outside = [k for k in keys if k not in block.configs]
     if outside:
         raise invalid(
-            f"Not in Drift PR #{options.from_pr}: {', '.join(outside)}. "
+            f"Not in Drift PR #{options.pr}: {', '.join(outside)}. "
             "Leave out --config to reconcile every config of the PR."
         )
     keys = keys or list(block.configs)
@@ -425,7 +425,7 @@ def _check(
     ref = split_key(key)
     tracked = find_branch_entry(manifest, ref.component_id, ref.config_id, None) is not None
     remote = current.get(key)
-    want = request.expected.get(key) if plan.options.from_pr is not None else remote
+    want = request.expected.get(key) if plan.options.pr is not None else remote
     item: dict[str, Any] = {
         "config": key,
         "remote_version": remote,
@@ -433,7 +433,7 @@ def _check(
         "action": "refused",
     }
     plan.items.append(item)
-    pr = plan.options.from_pr
+    pr = plan.options.pr
     if not tracked:
         plan.refuse(
             key,
@@ -504,10 +504,10 @@ def _removed_rows(
             item["rows_deleted"] = plan.removed_rows[item["config"]]
 
 
-def reconcile_note(from_pr: int | None) -> str:
+def reconcile_note(pr: int | None) -> str:
     """The changeDescription of a reconcile write (``_drift_scan.git_originated`` knows it)."""
-    if from_pr is not None:
-        return f"Drift rejected: PR #{from_pr} (kbagent sync reconcile)"
+    if pr is not None:
+        return f"Drift rejected: PR #{pr} (kbagent sync reconcile)"
     return "kbagent sync reconcile"
 
 
@@ -521,7 +521,7 @@ def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str,
         )
     pushed: dict[str, Any] = {}
     errors = list(plan.errors)
-    note = reconcile_note(plan.options.from_pr)
+    note = reconcile_note(plan.options.pr)
     if plan.ready:
 
         def guarded(stack_url: str, token: str) -> Any:
@@ -566,7 +566,7 @@ def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str,
 
     return {
         "status": "reconciled" if done else "unchanged",
-        "from_pr": plan.options.from_pr,
+        "pr": plan.options.pr,
         "source": f"origin/{plan.repo.base}@{plan.source_sha[:12]}",
         "change_description": note,
         "configs": [{**item, "action": action(item)} for item in plan.items],

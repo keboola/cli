@@ -1,9 +1,9 @@
-"""``kbagent sync doctor``: is this repository ready for code-first mode? (#1065, W18).
+"""``kbagent sync doctor``: is this repository ready for PR mode? (#1065, W18).
 
 Read-only. Checks, each PASS / WARN / FAIL / SKIP with the exact command
 that fixes it:
 
-- the manifest is code-first (``gitops: true``) and the tree is in a git
+- the manifest is in PR mode (``prMode: true``) and the tree is in a git
   repository whose ``origin`` is on GitHub;
 - through ``gh`` (names only, never a value): the secrets ``KBC_TOKEN`` and
   ``KBC_TOKEN_READONLY`` (repository, organization or, for ``KBC_TOKEN``, the
@@ -13,9 +13,9 @@ that fixes it:
   create and approve pull requests" (or the push token), branch protection of
   the base branch and whether ``github-actions[bot]`` can push the state commit;
 - the workflow files: present, and equal to what ``sync ci-init`` writes for
-  the version they pin; that version supports code-first mode;
+  the version they pin; that version supports PR mode;
 - with a registered project: the token's project is the manifest's project,
-  and the project marker (branch metadata ``KBC.kbagent.codeFirst`` on the
+  and the project marker (branch metadata ``KBC.kbagent.prMode`` on the
   default branch) names this repository and sync directory. A missing marker
   is a warning: the marker is optional (guard rail, not security).
 
@@ -36,7 +36,7 @@ from packaging.version import InvalidVersion, Version
 from pydantic import ValidationError
 
 from .. import __version__
-from ..constants import CODE_FIRST_MARKER_KEY
+from ..constants import LEGACY_PR_MODE_MARKER_KEY, PR_MODE_MARKER_KEY
 from ..errors import ConfigError, KeboolaApiError
 from ..sync.ci_templates import (
     APPLY_FILENAME,
@@ -65,17 +65,17 @@ from ._doctor_github import (
     host,
 )
 from .base import BaseService, ClientFactory
-from .code_first_marker import lookup_marker, marker_for_tree
+from .pr_mode_marker import lookup_marker, marker_for_tree
 from .sync_ci_service import DEFAULT_ENVIRONMENT, _lf, _relative_directory
 
-# The first kbagent release with the code-first commands the workflows run
+# The first kbagent release with the PR-mode commands the workflows run
 # (sync validate / plan / drift / reconcile, push --activate-schedules).
-# vNEXT: UNCONFIRMED until the release PR that ships code-first mode sets it to
+# vNEXT: UNCONFIRMED until the release PR that ships PR mode sets it to
 # the real version (CONTRIBUTING.md "Releasing a new version"). While it is a
 # guess, a pin below it is only a warning, never a failure.
-CODE_FIRST_MIN_VERSION = "1.5.0"
+PR_MODE_MIN_VERSION = "1.5.0"
 # The branch metadata key of the project marker (#1065, D5).
-MARKER_KEY = CODE_FIRST_MARKER_KEY
+MARKER_KEY = PR_MODE_MARKER_KEY
 
 _PINNED_VERSION = re.compile(r'KBAGENT_VERSION: "([^"]+)"')
 _ENVIRONMENT = re.compile(r"^\s*environment: '([^']+)'", re.MULTILINE)
@@ -89,7 +89,7 @@ def _version(text: str) -> Version | None:
 
 
 class SyncDoctorService(BaseService):
-    """Checks a code-first repository; reads git, ``gh`` and (with a project) Keboola."""
+    """Checks a PR-mode repository; reads git, ``gh`` and (with a project) Keboola."""
 
     def __init__(
         self,
@@ -157,14 +157,14 @@ class SyncDoctorService(BaseService):
 
     @staticmethod
     def _check_manifest(report: DoctorReport, manifest: Manifest, root: Path) -> None:
-        if manifest.gitops:
-            report.add("code_first", PASS, "The manifest has gitops: true (code-first mode).")
+        if manifest.pr_mode:
+            report.add("pr_mode", PASS, "The manifest has prMode: true (PR mode).")
             return
         report.add(
-            "code_first",
+            "pr_mode",
             FAIL,
-            "The manifest does not have gitops: true, so writes go straight to Keboola.",
-            f"kbagent sync init --directory {root} --adopt-existing --gitops",
+            "The manifest does not have prMode: true, so writes go straight to Keboola.",
+            f"kbagent sync init --directory {root} --adopt-existing --pr-mode",
         )
 
     @staticmethod
@@ -299,23 +299,33 @@ class SyncDoctorService(BaseService):
 
     @staticmethod
     def _check_marker(report: DoctorReport, client: Any, root: Path, alias: str) -> None:
-        """The project marker as ``sync init --gitops`` writes it (``services.code_first_marker``).
+        """The project marker as ``sync init --pr-mode`` writes it (``services.pr_mode_marker``).
 
         A marker whose value is not exactly the expected shape is invalid: none of
         its fields is shown or compared. The expected place is the normalized
         ``host/owner/repo`` of ``origin`` and the sync directory of this tree.
         """
-        fix = f"kbagent sync init --project {alias} --directory {root} --adopt-existing --gitops"
+        fix = f"kbagent sync init --project {alias} --directory {root} --adopt-existing --pr-mode"
         lookup = lookup_marker(client)
         if not lookup.known:
             report.add("project_marker", WARN, f"Cannot read the project marker: {lookup.error}")
+            return
+        if _has_legacy_marker(client):
+            report.add(
+                "project_marker",
+                WARN,
+                f"The project still has the 1.5.0 beta marker {LEGACY_PR_MODE_MARKER_KEY}, which "
+                f"kbagent no longer reads (the marker is {MARKER_KEY} now). Run sync init again: "
+                "it writes the new marker and deletes the old one.",
+                fix,
+            )
             return
         marker = lookup.marker
         if marker is None:
             report.add(
                 "project_marker",
                 WARN,
-                f"The project has no code-first marker ({MARKER_KEY}): kbagent writes from "
+                f"The project has no PR-mode marker ({MARKER_KEY}): kbagent writes from "
                 "outside this tree (and kbagent serve) are not refused or flagged.",
                 fix,
             )
@@ -325,7 +335,7 @@ class SyncDoctorService(BaseService):
                 "project_marker",
                 WARN,
                 f"The project's {MARKER_KEY} value is not a valid marker; kbagent still treats "
-                "the project as code first. Write it again.",
+                "the project as PR mode. Write it again.",
                 fix,
             )
             return
@@ -335,7 +345,7 @@ class SyncDoctorService(BaseService):
             report.add(
                 "project_marker",
                 WARN,
-                f"The project is marked code first ({marker.where()}), but this tree's git "
+                f"The project is marked PR mode ({marker.where()}), but this tree's git "
                 f"place could not be read ({exc.message}).",
             )
             return
@@ -344,14 +354,14 @@ class SyncDoctorService(BaseService):
                 "project_marker",
                 WARN,
                 f"The marker names {marker.where()}, this tree is {expected.where()}: the "
-                "project's code-first tree is elsewhere, or the marker is stale.",
+                "project's PR-mode tree is elsewhere, or the marker is stale.",
                 fix,
             )
             return
         by = f" by {marker.enabled_by}" if marker.enabled_by else ""
         at = f" at {marker.enabled_at}" if marker.enabled_at else ""
         report.add(
-            "project_marker", PASS, f"The project is marked code first ({marker.where()}){by}{at}."
+            "project_marker", PASS, f"The project is marked PR mode ({marker.where()}){by}{at}."
         )
 
     # ---- workflows ----------------------------------------------------------
@@ -455,9 +465,9 @@ def _check_last_apply(
 
 
 def _supported(pin: str) -> bool:
-    """A pin at or above CODE_FIRST_MIN_VERSION; a pre-release of it counts."""
+    """A pin at or above PR_MODE_MIN_VERSION; a pre-release of it counts."""
     version = _version(pin)
-    return version is not None and Version(version.base_version) >= Version(CODE_FIRST_MIN_VERSION)
+    return version is not None and Version(version.base_version) >= Version(PR_MODE_MIN_VERSION)
 
 
 def _check_pinned(report: DoctorReport, pinned: list[str], directory: str) -> None:
@@ -471,8 +481,8 @@ def _check_pinned(report: DoctorReport, pinned: list[str], directory: str) -> No
         report.add(
             "kbagent_version",
             WARN,
-            f"The workflows pin kbagent {', '.join(old)}; code-first mode is expected from "
-            f"{CODE_FIRST_MIN_VERSION} (the first release with it; unconfirmed until it ships)"
+            f"The workflows pin kbagent {', '.join(old)}; PR mode is expected from "
+            f"{PR_MODE_MIN_VERSION} (the first release with it; unconfirmed until it ships)"
             + (
                 f". They also pin {', '.join(p for p in pinned if p not in old)}."
                 if len(old) < len(pinned)
@@ -521,3 +531,19 @@ def _environment_of(workflows: dict[str, str | None]) -> str | None:
             match = _ENVIRONMENT.search(workflows[template.name] or "")
             return match.group(1) if match else None
     return None
+
+
+def _has_legacy_marker(client: Any) -> bool:
+    """Whether the default branch still has the beta marker ``KBC.kbagent.codeFirst``.
+
+    A failed read counts as no: the new marker was just read, so the project
+    is reachable, and this is only a clean-up hint.
+    """
+    try:
+        entries = client.list_default_branch_metadata_once()
+    except Exception:
+        return False
+    return isinstance(entries, list) and any(
+        isinstance(entry, dict) and entry.get("key") == LEGACY_PR_MODE_MARKER_KEY
+        for entry in entries
+    )

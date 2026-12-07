@@ -3,7 +3,7 @@
 Answers a leadership question from two sources:
 
 - the git history of a sync tree (activity per author and folder, Drift PRs,
-  break-glass writes, flows nobody has touched), read locally by
+  direct writes, flows nobody has touched), read locally by
   :mod:`._sync_report_sources`;
 - Keboola (failed jobs joined to the configuration version that ran, flows
   without a schedule or trigger), read with the project token.
@@ -44,7 +44,7 @@ from ._sync_report_sources import (
     is_shallow,
     last_commit_dates,
     parse_time,
-    read_break_glass,
+    read_direct_writes,
     read_drift_prs,
     read_git_history,
 )
@@ -148,20 +148,20 @@ class SyncReportService(BaseService):
                     "the drift section counts git commits only.",
                 }
             )
-        break_glass = read_break_glass(root, since)
-        if break_glass.unreadable_reason:
+        direct_writes = read_direct_writes(root, since)
+        if direct_writes.unreadable_reason:
             warnings.append(
                 {
-                    "code": "BREAK_GLASS_LOG_UNREADABLE",
-                    "message": ".keboola/break-glass.log could not be read "
-                    f"({break_glass.unreadable_reason}); break-glass writes are not reported.",
+                    "code": "DIRECT_WRITES_LOG_UNREADABLE",
+                    "message": ".keboola/direct-writes.log could not be read "
+                    f"({direct_writes.unreadable_reason}); direct writes are not reported.",
                 }
             )
-        if break_glass.invalid_lines:
+        if direct_writes.invalid_lines:
             warnings.append(
                 {
-                    "code": "BREAK_GLASS_LOG_INVALID_LINES",
-                    "message": f"{break_glass.invalid_lines} line(s) of .keboola/break-glass.log "
+                    "code": "DIRECT_WRITES_LOG_INVALID_LINES",
+                    "message": f"{direct_writes.invalid_lines} line(s) of .keboola/direct-writes.log "
                     "are not a JSON object with a readable time; they were skipped.",
                 }
             )
@@ -170,7 +170,7 @@ class SyncReportService(BaseService):
             "directory": str(root),
             "project_alias": options.alias,
             "project_id": manifest.project.id,
-            # What code-first mode covers (W19): auditable by convention, not enforced.
+            # What PR mode covers (W19): auditable by convention, not enforced.
             "coverage": COVERAGE_LINE,
             "window": {
                 "days": options.days,
@@ -179,10 +179,10 @@ class SyncReportService(BaseService):
             },
             "activity": _activity(manifest, history.commits, history.merges),
             "drift": _drift(history.commits, history.merges, drift_prs),
-            "break_glass": {
-                "log_present": break_glass.present,
-                "count": len(break_glass.entries),
-                "entries": break_glass.entries,
+            "direct_writes": {
+                "log_present": direct_writes.present,
+                "count": len(direct_writes.entries),
+                "entries": direct_writes.entries,
             },
         }
         report["activity"]["git_available"] = history.unavailable_reason is None

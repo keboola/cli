@@ -102,12 +102,12 @@ def adopt_existing_manifest(
     project: Any,
     sync_workspaces: bool | None = None,
     sync_snapshots: bool | None = None,
-    gitops: bool | None = None,
+    pr_mode: bool | None = None,
 ) -> dict[str, Any]:
     """Validate and normalise an existing manifest written by kbc or kbagent.
 
-    ``gitops`` ``True`` turns code-first mode on (#1065), with git-branching,
-    which it needs; ``False`` turns code-first mode off (git-branching stays);
+    ``pr_mode`` ``True`` turns PR mode on (#1065), with git-branching,
+    which it needs; ``False`` turns PR mode off (git-branching stays);
     ``None`` keeps it (spec A7).
 
     Idempotent: loads the manifest, confirms project_id matches the alias,
@@ -118,7 +118,9 @@ def adopt_existing_manifest(
     Raises:
         ConfigError: If the manifest's project_id doesn't match the alias.
     """
-    existing = load_manifest(project_root)
+    # --pr-mode / --no-pr-mode rewrite the manifest, so they may drop the
+    # beta key ``gitops`` (#1065); without either the key is refused.
+    existing = load_manifest(project_root, drop_legacy_pr_mode=pr_mode is not None)
 
     client = service._client_factory(project.stack_url, project.token)
     with client:
@@ -137,13 +139,13 @@ def adopt_existing_manifest(
         existing.sync_workspaces = sync_workspaces
     if sync_snapshots is not None:
         existing.sync_snapshots = sync_snapshots
-    if gitops:
-        enable_gitops(existing, project_root)
-    elif gitops is False:
-        existing.gitops = False
+    if pr_mode:
+        enable_pr_mode(existing, project_root)
+    elif pr_mode is False:
+        existing.pr_mode = False
     save_manifest(project_root, existing)
-    # Code-first trees get a commented OWNERS.yml example (W25); never overwritten.
-    files_created = write_example_owners_file(project_root) if gitops else []
+    # PR-mode trees get a commented OWNERS.yml example (W25); never overwritten.
+    files_created = write_example_owners_file(project_root) if pr_mode else []
 
     result = {
         "status": "adopted",
@@ -154,14 +156,14 @@ def adopt_existing_manifest(
         "default_branch": existing.git_branching.default_branch,
         "sync_workspaces": existing.sync_workspaces,
         "sync_snapshots": existing.sync_snapshots,
-        "gitops": existing.gitops,
+        "pr_mode": existing.pr_mode,
         "files_created": files_created,
     }
     return owners_next_step(result, files_created)
 
 
-def enable_gitops(manifest: Any, project_root: Path) -> None:
-    """Turn on ``gitops`` and git-branching in *manifest* (a git repo is required)."""
+def enable_pr_mode(manifest: Any, project_root: Path) -> None:
+    """Turn on ``pr_mode`` and git-branching in *manifest* (a git repo is required)."""
     from ..sync.git_utils import get_default_branch, is_git_repo
 
     if not manifest.git_branching.enabled:
@@ -169,7 +171,7 @@ def enable_gitops(manifest: Any, project_root: Path) -> None:
             raise ConfigError("Git repository not found. Initialize git first: git init")
         manifest.git_branching.enabled = True
         manifest.git_branching.default_branch = get_default_branch(project_root)
-    manifest.gitops = True
+    manifest.pr_mode = True
 
 
 def init_missing_tree(service: SyncService, alias: str, project_root: Path) -> None:

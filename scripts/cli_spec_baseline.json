@@ -555,7 +555,7 @@
       "sync digest-publish": "terminal-only: works on a local directory tree of the caller (filesystem-local, like sync init/pull/push)",
       "sync drift": "terminal-only: works on a local directory tree of the caller",
       "sync drift-merge": "terminal-only: works on a local directory tree of the caller",
-      "sync gitops-status": "terminal-only: compares the project marker with the caller's local directory tree",
+      "sync pr-mode-status": "terminal-only: compares the project marker with the caller's local directory tree",
       "sync init": "terminal-only: works on a local directory tree of the caller",
       "sync owners generate-codeowners": "terminal-only: writes CODEOWNERS into the caller's local git repository (filesystem-local, like sync init/pull/push)",
       "sync plan": "terminal-only: works on a local directory tree of the caller",

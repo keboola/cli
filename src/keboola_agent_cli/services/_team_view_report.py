@@ -1,4 +1,4 @@
-"""The leadership report of the code-first team view (#1065, D9), as Markdown.
+"""The leadership report of the PR-mode team view (#1065, D9), as Markdown.
 
 Rendered from the same payload the web UI shows (``TeamViewService.overview``):
 no number exists only here. Every count names the pull requests behind it,
@@ -6,7 +6,7 @@ as links. People are listed by name in alphabetical order; there is no rank,
 no score and no effort measure (owner decision D9). A source or control that
 could not be read is written as *unknown*.
 
-Every text that comes from people (PR titles, names, logins, break-glass
+Every text that comes from people (PR titles, names, logins, direct write
 reasons, messages) goes through :func:`md` first: a PR title like
 ``![x](https://tracker/pixel)`` must render as text, never as a remote image
 or a link that loads when the report is opened. Only the links this module
@@ -80,10 +80,10 @@ def _people_lines(person: dict[str, Any]) -> list[str]:
         lines.append(
             "- Drift: " + ", ".join(f"{_pr(d)} ({md(', '.join(d['roles']))})" for d in drift)
         )
-    glass = person.get("break_glass") or []
+    glass = person.get("direct_writes") or []
     if glass:
         lines.append(
-            "- Break-glass writes: "
+            "- Direct writes: "
             + ", ".join(f"{md(g.get('command'))} at {md(g.get('time'))}" for g in glass)
         )
     return [*lines, ""]
@@ -98,7 +98,7 @@ def render_report(data: dict[str, Any]) -> str:
     applied = [c for c in merged if (c.get("apply") or {}).get("status") in APPLIED]
     drift = [c for c in changes if c.get("kind") == "drift"]
     lines = [
-        f"# Code-first team report: {repo}",
+        f"# PR-mode team report: {repo}",
         "",
         (
             f"Period: {window['from'][:10]} to {window['to'][:10]} ({window['days']} days). "
@@ -171,9 +171,9 @@ def render_report(data: dict[str, Any]) -> str:
     lines += [f"- {md(a['title'])}" for a in incidents] or [
         "- No failed apply or job in the period."
     ]
-    glass = data.get("break_glass") or []
+    glass = data.get("direct_writes") or []
     lines += [
-        f"- Break-glass: {md(g.get('command'))} by {md(g.get('login') or g.get('user'))} at "
+        f"- Direct write: {md(g.get('command'))} by {md(g.get('login') or g.get('user'))} at "
         f"{md(g.get('time'))} ({md(g.get('reason'))}); follow-up: "
         + (
             _pr({"number": g["follow_up_pr"], "url": g.get("follow_up_url")})

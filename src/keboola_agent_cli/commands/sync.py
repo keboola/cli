@@ -34,8 +34,8 @@ from ._sync_diff_render import (
     print_remote_only_rows,
 )
 from ._sync_errors import sync_errors
-from ._sync_gitops import register as _register_gitops
-from ._sync_gitops import warn_marker as _warn_marker
+from ._sync_pr_mode import register as _register_pr_mode
+from ._sync_pr_mode import warn_marker as _warn_marker
 from ._sync_push_render import (
     REMOTE_CHANGE_LABELS,
     dry_run_line,
@@ -64,7 +64,7 @@ def _sync_permission_check(ctx: typer.Context) -> None:
 
 # ci-init is declared in _sync_ci_init.py (file-size budget of this module).
 _register_ci_init(sync_app)
-_register_gitops(sync_app)
+_register_pr_mode(sync_app)
 
 
 KEBOOLA_DIR = ".keboola"
@@ -148,17 +148,17 @@ def sync_init(
         "and tokens under snapshots/ (never pushed). Omitted with --adopt-existing: "
         "keep the manifest's value.",
     ),
-    gitops: bool | None = typer.Option(
+    pr_mode: bool | None = typer.Option(
         None,
-        "--gitops/--no-gitops",
-        help="Code-first mode: writes go through 'kbagent change' (implies --git-branching) "
-        "and the project gets the code-first marker. --no-gitops turns it off and removes "
+        "--pr-mode/--no-pr-mode",
+        help="PR mode: writes go through 'kbagent change' (implies --git-branching) "
+        "and the project gets the PR-mode marker. --no-pr-mode turns it off and removes "
         "the marker.",
     ),
     ci: bool = typer.Option(
         False,
         "--ci",
-        help="With --gitops: then pull, write the GitHub workflows (sync ci-init) and run "
+        help="With --pr-mode: then pull, write the GitHub workflows (sync ci-init) and run "
         "sync doctor",
     ),
 ) -> None:
@@ -183,24 +183,25 @@ def sync_init(
     With --adopt-existing, --with-snapshots / --no-with-snapshots turn the key
     on or off; leaving both out keeps it.
 
-    Use --gitops for code-first mode: the governed write commands then write
+    Use --pr-mode to turn PR mode on: the PR-mode write commands then write
     this tree inside a 'kbagent change', and Keboola gets the change through
     a reviewed pull request and 'sync push'. With --adopt-existing it turns
-    gitops (and git-branching) on in an existing manifest. --gitops also
-    writes the project marker (Storage branch metadata KBC.kbagent.codeFirst:
+    PR mode (and git-branching) on in an existing manifest. --pr-mode also
+    writes the project marker (Storage branch metadata KBC.kbagent.prMode:
     repository, sync directory, who and when), which every kbagent write
-    outside this tree reads; --no-gitops turns code-first mode off and
-    removes the marker. --gitops --ci then also pulls, writes the GitHub
-    workflows and runs 'sync doctor'.
+    outside this tree reads; --no-pr-mode turns PR mode off and
+    removes the marker. Both delete a leftover KBC.kbagent.codeFirst marker of
+    a 1.5.0 beta. --pr-mode --ci then also pulls, writes the GitHub workflows
+    and runs 'sync doctor'.
     """
     formatter = get_formatter(ctx)
-    if gitops is not None:
+    if pr_mode is not None:
         # The marker is a project write; removing it turns a guard rail off.
-        check_cli_operation(ctx, "sync.init --gitops" if gitops else "sync.init --no-gitops")
+        check_cli_operation(ctx, "sync.init --pr-mode" if pr_mode else "sync.init --no-pr-mode")
     service = get_service(ctx, "sync_service")
     project_root = directory.resolve()
-    if ci and not gitops:
-        formatter.error(message="--ci goes with --gitops.", error_code=ErrorCode.USAGE_ERROR)
+    if ci and not pr_mode:
+        formatter.error(message="--ci goes with --pr-mode.", error_code=ErrorCode.USAGE_ERROR)
         raise typer.Exit(code=2)
     if ci:  # every step's permission before the first write (no half-done setup)
         for operation in ("sync.pull", "sync.ci-init", "sync.doctor"):
@@ -214,7 +215,7 @@ def sync_init(
             adopt_existing=adopt_existing,
             sync_workspaces=with_workspaces,
             sync_snapshots=with_snapshots,
-            gitops=gitops,
+            pr_mode=pr_mode,
         )
     except ConfigError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
@@ -253,13 +254,14 @@ def sync_init(
             )
         if result.get("sync_snapshots"):
             formatter.console.print("  Snapshots: enabled (state/, read-only)")
-        if result.get("gitops"):
-            formatter.console.print(
-                "  Code-first (gitops): on -- start with 'kbagent change create'"
-            )
+        if result.get("pr_mode"):
+            formatter.console.print("  PR mode: on -- start with 'kbagent change create'")
         marker = result.get("marker")
         if marker and marker.get("status") != "failed":
-            formatter.console.print(f"  Code-first project marker: {marker['status']}")
+            formatter.console.print(f"  PR-mode project marker: {marker['status']}")
+            legacy = marker.get("legacy_marker") or {}
+            if legacy.get("status") == "removed":
+                formatter.console.print(f"  Old beta marker {legacy['key']}: removed")
         for f in result["files_created"]:
             formatter.console.print(f"  Created: {f}")
         if result.get("next_step"):

@@ -1,4 +1,4 @@
-"""Pure assembly of the code-first team view (#1065, D9): changes, attention, people, controls.
+"""Pure assembly of the PR-mode team view (#1065, D9): changes, attention, people, controls.
 
 No I/O here: :class:`TeamInputs` carries what the service read (GitHub, git,
 receipts, ``sync report``, ``sync doctor``, ``OWNERS.yml``), and the functions
@@ -358,14 +358,16 @@ def _attention_for_change(change: dict[str, Any], now: datetime) -> list[dict[st
     return items
 
 
-def break_glass_entries(inputs: TeamInputs, changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Break-glass writes of the period, each with the first PR opened after it (follow-up)."""
+def direct_writes_entries(
+    inputs: TeamInputs, changes: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Direct writes of the period, each with the first PR opened after it (follow-up)."""
     entries = []
     opened = sorted(
         ((parse_time(c.get("created_at")), c) for c in changes if c.get("created_at")),
         key=lambda pair: pair[0] or inputs.since,
     )
-    for entry in ((inputs.report or {}).get("break_glass") or {}).get("entries") or []:
+    for entry in ((inputs.report or {}).get("direct_writes") or {}).get("entries") or []:
         when = parse_time(entry.get("time"))
         follow = next((c for t, c in opened if when and t and t >= when), None)
         entries.append(
@@ -409,8 +411,8 @@ def build_attention(
     for entry in glass:
         if entry.get("follow_up_pr") is None:
             items.append(
-                _item("break_glass_without_pr", MEDIUM,
-                      f"Break-glass '{entry.get('command')}' ({entry.get('reason')}) has no PR opened since",
+                _item("direct_writes_without_pr", MEDIUM,
+                      f"Direct write '{entry.get('command')}' ({entry.get('reason')}) has no PR opened since",
                       people=[p for p in [entry.get("login")] if p],
                       age_days=_age_days(parse_time(entry.get("time")), inputs.now))
             )  # fmt: skip
@@ -525,7 +527,7 @@ def _person(login: str) -> dict[str, Any]:
         "drift": [],
         # Non-drift PRs this person merged for someone else (a role, not shipping).
         "merged_for_others": [],
-        "break_glass": [],
+        "direct_writes": [],
         "job_failures": [],
         "outcomes": {},
         "areas": [],
@@ -601,7 +603,7 @@ def build_people(
                 get(login)["drift"].append({**_ref(change), "roles": what})
     for entry in glass:
         if entry.get("login"):
-            get(entry["login"])["break_glass"].append(entry)
+            get(entry["login"])["direct_writes"].append(entry)
     for person in people.values():
         shipped = person["shipped"]
         person["areas"] = sorted({a for c in shipped for a in c.get("areas") or []})

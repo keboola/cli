@@ -1,4 +1,4 @@
-"""``kbagent sync doctor`` (#1065, code-first mode): is the repository ready?
+"""``kbagent sync doctor`` (#1065, PR mode): is the repository ready?
 
 Declared here (file-size budget of ``commands/sync.py``) and mounted onto the
 ``sync`` group by :func:`register`, so its permission key is ``sync.doctor``.
@@ -46,7 +46,7 @@ def print_doctor(formatter: Any, report: dict[str, Any]) -> None:
     console = formatter.console
     repo = report.get("repository") or "no GitHub repository"
     console.print(
-        f"Code-first doctor: {escape(report['directory'])} ({escape(repo)}, base branch "
+        f"PR-mode doctor: {escape(report['directory'])} ({escape(repo)}, base branch "
         f"'{escape(report['base_branch'])}', environment '{escape(report['environment'])}')"
     )
     for check in report["checks"]:
@@ -97,7 +97,7 @@ def register(app: typer.Typer) -> None:
             "names, else keboola-production)",
         ),
     ) -> None:
-        """Check that a code-first repository is ready: GitHub settings, workflows, project.
+        """Check that a PR-mode repository is ready: GitHub settings, workflows, project.
 
         Each check is PASS, WARN, FAIL or SKIP with the exact command that fixes
         it: secrets KBC_TOKEN and KBC_TOKEN_READONLY (names only, through gh),

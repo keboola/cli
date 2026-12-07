@@ -1,4 +1,4 @@
-"""Configuration rows in a code-first tree (#1065): the row half of ``LocalTreeSink``.
+"""Configuration rows in a PR-mode tree (#1065): the row half of ``LocalTreeSink``.
 
 ``config row-create``, ``config row-update`` and ``config row-delete`` go
 through the same sink as the configuration commands. A row lives in a
@@ -22,8 +22,8 @@ from ..sync.config_format import api_row_to_local, dump_config_yaml, local_row_t
 from ..sync.naming import config_row_path
 
 if TYPE_CHECKING:
-    from ..sync.code_first import CodeFirstTree
     from ..sync.manifest import ManifestConfiguration
+    from ..sync.pr_mode import PrModeTree
 
 LOCAL_ID_PREFIX = "local:"
 
@@ -31,7 +31,7 @@ LOCAL_ID_PREFIX = "local:"
 class LocalRowsMixin:
     """Row methods of the client interface, over the tree of ``LocalTreeSink``."""
 
-    tree: CodeFirstTree
+    tree: PrModeTree
     files_changed: list[str]
 
     # Provided by LocalTreeSink.
@@ -165,7 +165,7 @@ class LocalRowsMixin:
         raise KeboolaApiError(
             message=(
                 f"Row '{row_id}' of configuration '{config_id}' ({component_id}) is not tracked "
-                f"in the code-first tree {self.tree_dir}, so this change cannot edit it. If an "
+                f"in the PR-mode tree {self.tree_dir}, so this change cannot edit it. If an "
                 "open Drift PR brings it, merge that PR first; else run 'kbagent sync pull' on "
                 "the base branch. Or check the id."
             ),

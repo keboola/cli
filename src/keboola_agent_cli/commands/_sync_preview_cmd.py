@@ -1,4 +1,4 @@
-"""``kbagent sync preview`` and ``sync preview-delete`` (#1065 W24, code-first mode).
+"""``kbagent sync preview`` and ``sync preview-delete`` (#1065 W24, PR mode).
 
 Thin CLI layer over :class:`services.sync_preview_service.SyncPreviewService`.
 Lives in a private module because ``commands/sync.py`` is near its size

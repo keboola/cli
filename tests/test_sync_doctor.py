@@ -1,6 +1,6 @@
 """Tests for `kbagent sync doctor` (#1065, W18): the checks, their fixes, the CLI and --verify.
 
-A real git repository (``code_first_repo``) with an ``origin`` on GitHub; every
+A real git repository (``pr_mode_repo``) with an ``origin`` on GitHub; every
 ``gh`` call goes through a fake runner that answers like the GitHub API (exit 1
 with ``HTTP 404`` / ``HTTP 403`` on stderr for errors). ``git`` calls run for real.
 """
@@ -16,10 +16,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
-from code_first_repo import PROJECT_ID, git, make_repo, register_project
 from keboola_agent_cli.cli import app
 from keboola_agent_cli.config_store import ConfigStore
-from keboola_agent_cli.constants import METADATA_NOT_FOUND
+from keboola_agent_cli.constants import LEGACY_PR_MODE_MARKER_KEY, METADATA_NOT_FOUND
 from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
 from keboola_agent_cli.models import TokenVerifyResponse
 from keboola_agent_cli.permissions import OPERATION_REGISTRY
@@ -30,6 +29,7 @@ from keboola_agent_cli.services.sync_doctor_service import (
     github_repo,
 )
 from keboola_agent_cli.sync.ci_templates import WORKFLOWS
+from pr_mode_repo import PROJECT_ID, git, make_repo, register_project
 
 runner = CliRunner()
 REPO = "acme/kbc"
@@ -114,7 +114,7 @@ def _client(project_id: int = PROJECT_ID, marker: Any = METADATA_NOT_FOUND) -> M
         project_name="P",
         owner_name="O",
     )
-    # The marker as `sync init --gitops` writes it: one branch metadata entry.
+    # The marker as `sync init --pr-mode` writes it: one branch metadata entry.
     entries = (
         [] if marker is METADATA_NOT_FOUND else [{"id": "9", "key": MARKER_KEY, "value": marker}]
     )
@@ -143,7 +143,7 @@ def _workflows(repo: Path, version: str = "1.5.0", **kwargs: Any) -> None:
 
 
 def _marker(repo: str = f"github.com/{REPO}", directory: str = ".") -> str:
-    """A marker value in the exact shape of services.code_first_marker (host/owner/repo)."""
+    """A marker value in the exact shape of services.pr_mode_marker (host/owner/repo)."""
     return json.dumps(
         {
             "repo": repo,
@@ -164,7 +164,7 @@ class TestHappyPath:
         assert report["repository"] == REPO
         assert report["ok"] is True
         for name in (
-            "code_first",
+            "pr_mode",
             "git_repository",
             "github",
             "secrets",
@@ -626,7 +626,7 @@ class TestProjectAndMarker:
         client = _client()
         check = _checks(_service(store, FakeGh(), client).run(repo, alias="demo"))["project_marker"]
         assert check["status"] == "warn"
-        assert "--adopt-existing --gitops" in check["fix"]
+        assert "--adopt-existing --pr-mode" in check["fix"]
         client.list_default_branch_metadata_once.assert_called_once()
 
     def test_marker_of_another_repository_warns(self, repo: Path, store: ConfigStore) -> None:
@@ -639,6 +639,17 @@ class TestProjectAndMarker:
         client = _client(marker="not json")
         check = _checks(_service(store, FakeGh(), client).run(repo, alias="demo"))["project_marker"]
         assert check["status"] == "warn"
+
+    def test_leftover_beta_marker_warns_with_the_fix(self, repo: Path, store: ConfigStore) -> None:
+        client = _client(marker=_marker())
+        client.list_default_branch_metadata_once.return_value = [
+            *client.list_default_branch_metadata_once.return_value,
+            {"id": "7", "key": LEGACY_PR_MODE_MARKER_KEY, "value": _marker()},
+        ]
+        check = _checks(_service(store, FakeGh(), client).run(repo, alias="demo"))["project_marker"]
+        assert check["status"] == "warn"
+        assert LEGACY_PR_MODE_MARKER_KEY in check["message"]
+        assert "--adopt-existing --pr-mode" in check["fix"]
 
     def test_without_project_both_are_skipped(self, repo: Path, store: ConfigStore) -> None:
         checks = _checks(_service(store, FakeGh()).run(repo, alias=None))
@@ -666,11 +677,11 @@ class TestEnvironmentDegrades:
         assert checks["github"]["status"] == "skip"
         assert checks["github"]["fix"].startswith("gh auth login")
 
-    def test_not_code_first_fails(self, tmp_path: Path, store: ConfigStore) -> None:
-        repo = make_repo(tmp_path, gitops=False)
-        check = _checks(_service(store, FakeGh(), with_gh=False).run(repo))["code_first"]
+    def test_not_pr_mode_fails(self, tmp_path: Path, store: ConfigStore) -> None:
+        repo = make_repo(tmp_path, pr_mode=False)
+        check = _checks(_service(store, FakeGh(), with_gh=False).run(repo))["pr_mode"]
         assert check["status"] == "fail"
-        assert "--gitops" in check["fix"]
+        assert "--pr-mode" in check["fix"]
 
     def test_non_github_origin_fails(self, tmp_path: Path, store: ConfigStore) -> None:
         repo = make_repo(tmp_path)  # origin is a local bare repository
@@ -783,7 +794,7 @@ class TestCli:
         assert "verify" not in json.loads(result.stdout)["data"]
         assert gh.calls == []
 
-    def test_init_ci_needs_gitops(self, tmp_path: Path) -> None:
+    def test_init_ci_needs_pr_mode(self, tmp_path: Path) -> None:
         result = runner.invoke(
             app,
             [
@@ -839,7 +850,7 @@ class TestPermissionsBeforeWrites:
         result = runner.invoke(
             app,
             ["--config-dir", str(tmp_path / "none"), "sync", "init", "--project", "demo",
-             "--gitops", "--ci", "-d", str(target)],
+             "--pr-mode", "--ci", "-d", str(target)],
         )  # fmt: skip
         assert result.exit_code == 6
         assert not (target / ".keboola").exists()
@@ -932,7 +943,7 @@ class TestPreview:
 
 
 class TestMarkerShape:
-    """The doctor reads the marker exactly as `sync init --gitops` (W17) writes it."""
+    """The doctor reads the marker exactly as `sync init --pr-mode` (W17) writes it."""
 
     def test_passing_marker_names_who_and_when(self, repo: Path, store: ConfigStore) -> None:
         client = _client(marker=_marker())

@@ -1,15 +1,15 @@
-"""Local sources of ``kbagent sync report``: git history, GitHub Drift PRs, break-glass log.
+"""Local sources of ``kbagent sync report``: git history, GitHub Drift PRs, direct write log.
 
 Everything here reads the working tree or runs a local program (``git``,
 ``gh``); nothing calls Keboola. Each reader degrades instead of failing: a
 tree that is not a git repository, a missing ``gh`` binary or a missing log
 file yields an empty answer plus a reason the caller turns into a warning.
 
-Conventions read here (built by other code-first slices, #1065):
+Conventions read here (built by other PR-mode slices, #1065):
 
 - A Drift PR branch is named ``kbagent-drift/...`` and its commits start with
   ``drift:``; on GitHub the PR carries the label ``kbagent-drift``.
-- ``.keboola/break-glass.log`` is JSON Lines (owner decision, shared with the
+- ``.keboola/direct-writes.log`` is JSON Lines (owner decision, shared with the
   writer in #1071): one object per line with ``time`` (ISO 8601 UTC),
   ``command``, ``reason``, ``user`` and ``outcome`` (``ok`` or the error code),
   appended after the API call.
@@ -29,7 +29,7 @@ from typing import Any
 
 from ..constants import KEBOOLA_DIR_NAME
 
-BREAK_GLASS_LOG = "break-glass.log"
+DIRECT_WRITES_LOG = "direct-writes.log"
 DRIFT_LABEL = "kbagent-drift"
 DRIFT_BRANCH_PREFIX = "kbagent-drift/"
 DRIFT_COMMIT_PREFIX = "drift:"
@@ -312,11 +312,11 @@ def read_drift_prs(root: Path, since: datetime, runner: Runner = subprocess.run)
 
 
 @dataclass
-class BreakGlassLog:
-    """Break-glass writes of the window.
+class DirectWritesLog:
+    """Direct writes of the window.
 
     Attributes:
-        present: True when ``.keboola/break-glass.log`` exists.
+        present: True when ``.keboola/direct-writes.log`` exists.
         entries: Entries whose ``time`` is in the window, oldest first.
         invalid_lines: Lines that are not a JSON object with a readable ``time``.
     """
@@ -327,27 +327,27 @@ class BreakGlassLog:
     unreadable_reason: str | None = None
 
 
-def read_break_glass(root: Path, since: datetime) -> BreakGlassLog:
-    """Read the break-glass entries in the window; a missing file is an empty log.
+def read_direct_writes(root: Path, since: datetime) -> DirectWritesLog:
+    """Read the direct write entries in the window; a missing file is an empty log.
 
     Streamed line by line (the log only grows). A file that cannot be read
     (permissions, a directory in its place) is ``unreadable_reason``, never a crash.
     """
-    path = root / KEBOOLA_DIR_NAME / BREAK_GLASS_LOG
+    path = root / KEBOOLA_DIR_NAME / DIRECT_WRITES_LOG
     if not path.exists():
-        return BreakGlassLog()
-    log = BreakGlassLog(present=True)
+        return DirectWritesLog()
+    log = DirectWritesLog(present=True)
     try:
         with path.open(encoding="utf-8", errors="replace") as handle:
             for line in handle:
-                _add_break_glass_line(log, line, since)
+                _add_direct_writes_line(log, line, since)
     except OSError as exc:
-        return BreakGlassLog(present=True, unreadable_reason=exc.strerror or str(exc))
+        return DirectWritesLog(present=True, unreadable_reason=exc.strerror or str(exc))
     log.entries.sort(key=lambda e: e["time"])
     return log
 
 
-def _add_break_glass_line(log: BreakGlassLog, line: str, since: datetime) -> None:
+def _add_direct_writes_line(log: DirectWritesLog, line: str, since: datetime) -> None:
     if not line.strip():
         return
     try:

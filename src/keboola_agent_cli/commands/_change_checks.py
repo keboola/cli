@@ -2,7 +2,7 @@
 
 ``sync validate --changed`` before the commit and ``sync plan`` after the
 encryption, both on the PRODUCTION tree and branch -- the target of the
-governed writes, also on a change linked to a dev branch -- so a pull request
+PR-mode writes, also on a change linked to a dev branch -- so a pull request
 does not fail its CI check for something the author could see first.
 
 - A validate error refuses the finish (``CHANGE_REFUSED`` from the service),
@@ -30,8 +30,8 @@ import typer
 
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..sync.ci_templates import plan_comments_enabled
-from ..sync.code_first import find_sync_root
 from ..sync.git_utils import get_git_root
+from ..sync.pr_mode import find_sync_root
 from ..sync.secrets import mask_secret_values, plaintext_secret_values
 from ._helpers import get_service, resolve_project_alias_or_none
 from ._sync_check_render import plan_markdown, plan_summary, validate_summary

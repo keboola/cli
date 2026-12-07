@@ -1,11 +1,11 @@
-"""The project of a code-first sync tree is the default project of every command (#1065, W20).
+"""The project of a PR-mode tree is the default project of every command (#1065, W20).
 
-Run inside a code-first tree (``gitops: true``), a command that takes one
+Run inside a PR-mode tree (``prMode: true``), a command that takes one
 target ``--project``:
 
 - without ``--project`` uses the tree's project (the registered alias whose
   stack and project ID match the manifest; ``project_source``
-  ``code_first_tree``). It wins over the saved choice (``project use``) and
+  ``pr_mode_tree``). It wins over the saved choice (``project use``) and
   the sole project; ``KBAGENT_PROJECT`` keeps its place but must name the
   tree's project;
 - with ``--project`` (or ``KBAGENT_PROJECT``) naming another project: a
@@ -31,9 +31,9 @@ from ..constants import ENV_KBAGENT_PROJECT
 from ..errors import ConfigError, ErrorCode, ProjectMismatchError
 from ..models import AppConfig
 from ..project_ref import resolve_project_ref
-from ..sync.code_first import (
-    CodeFirstTree,
-    cached_code_first_tree,
+from ..sync.pr_mode import (
+    PrModeTree,
+    cached_pr_mode_tree,
     current_dir,
     set_tree_alias,
     tree_matches_project,
@@ -59,27 +59,27 @@ def _start(ctx: Any) -> Path | None:
     return directory if isinstance(directory, Path) else current_dir()
 
 
-def _where(tree: CodeFirstTree) -> str:
+def _where(tree: PrModeTree) -> str:
     project = tree.manifest.project
     return f"project {project.id} on {project.api_host}"
 
 
-def _mismatch(tree: CodeFirstTree, named: str, alias: str) -> ProjectMismatchError:
+def _mismatch(tree: PrModeTree, named: str, alias: str) -> ProjectMismatchError:
     return ProjectMismatchError(
-        f"{tree.root} is the code-first tree of {_where(tree)}, but {named} names project "
+        f"{tree.root} is the PR-mode tree of {_where(tree)}, but {named} names project "
         f"'{alias}', another project. Run the command outside the tree, or drop --project to "
         "use the tree's project."
     )
 
 
-def _check_named(tree: CodeFirstTree, config: AppConfig, aliases: list[str], named: str) -> None:
+def _check_named(tree: PrModeTree, config: AppConfig, aliases: list[str], named: str) -> None:
     for alias in aliases:
         project = config.projects.get(alias)
         if project is not None and tree_matches_project(tree, project) is False:
             raise _mismatch(tree, named, alias)
 
 
-def _default_alias(tree: CodeFirstTree, config: AppConfig, ctx: Any) -> str | None:
+def _default_alias(tree: PrModeTree, config: AppConfig, ctx: Any) -> str | None:
     """The tree's registered alias; ``None`` to leave the usual chain to it."""
     matching = [a for a, p in config.projects.items() if tree_matches_project(tree, p) is True]
     if len(matching) == 1:
@@ -88,21 +88,21 @@ def _default_alias(tree: CodeFirstTree, config: AppConfig, ctx: Any) -> str | No
         if config.default_project in matching:
             return config.default_project
         raise ConfigError(
-            f"Several registered projects are the code-first tree's {_where(tree)}: "
+            f"Several registered projects are the PR-mode tree's {_where(tree)}: "
             f"{', '.join(sorted(matching))}. Pass --project, or run 'kbagent project use ALIAS'."
         )
     unknown = any(tree_matches_project(tree, p) is None for p in config.projects.values())
     if unknown or not config.projects or ctx.params.get("offline"):
         return None
     raise ProjectMismatchError(
-        f"{tree.root} is the code-first tree of {_where(tree)}, and no registered project is "
+        f"{tree.root} is the PR-mode tree of {_where(tree)}, and no registered project is "
         "that project. Register it ('kbagent project add --alias ALIAS --url URL "
         "--token-stdin'), or run the command outside the tree."
     )
 
 
 def apply_tree_project(ctx: Any, command: Any, formatter: Any, config_store: Any) -> None:
-    """Check ``--project`` against the code-first tree and set the tree's default project.
+    """Check ``--project`` against the PR-mode tree and set the tree's default project.
 
     A read that names another project gets a ``PROJECT_OUTSIDE_TREE``
     warning instead of the refusal (the command category is set on the
@@ -118,7 +118,7 @@ def apply_tree_project(ctx: Any, command: Any, formatter: Any, config_store: Any
     if param is None or not _uses_project(command.operation, ctx.params):
         return
     start = _start(ctx)
-    tree = cached_code_first_tree(start) if start is not None else None
+    tree = cached_pr_mode_tree(start) if start is not None else None
     if tree is None:
         return
     try:
@@ -144,7 +144,7 @@ def apply_tree_project(ctx: Any, command: Any, formatter: Any, config_store: Any
             raise typer.Exit(code=5) from None
         # A read of another project changes nothing: it runs, and says so.
         formatter.warning(
-            f"Reading another project than the code-first tree's: {exc.message}",
+            f"Reading another project than the PR-mode tree's: {exc.message}",
             code=PROJECT_OUTSIDE_TREE_CODE,
             directory=str(tree.root),
         )

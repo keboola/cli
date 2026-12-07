@@ -425,7 +425,7 @@ OPERATION_REGISTRY: dict[str, str] = {
     "sync.pull": "read",
     "sync.status": "read",
     "sync.diff": "read",
-    # The PR checks of a code-first tree (#1065): plan computes what push would
+    # The PR checks of a PR-mode tree (#1065): plan computes what push would
     # do without writing, so it needs no write permission (push --dry-run does).
     "sync.validate": "read",
     "sync.plan": "read",
@@ -437,13 +437,13 @@ OPERATION_REGISTRY: dict[str, str] = {
     "sync.report": "read",
     # Reads git, GitHub (gh) and the project; writes nothing (#1065).
     "sync.doctor": "read",
-    "sync.gitops-status": "read",
-    # Code-first changes (#1065): local git only (finish pushes to git, not Keboola).
+    "sync.pr-mode-status": "read",
+    # PR-mode changes (#1065): local git only (finish pushes to git, not Keboola).
     "change.create": "write",
     "change.detail": "read",
     "change.finish": "write",
     "change.delete": "destructive",
-    # Code-first drift (#1065). Classes describe the effect on Keboola (spec S1):
+    # PR-mode drift (#1065). Classes describe the effect on Keboola (spec S1):
     # `drift` (also with --open-pr) and `drift-merge` change only git and GitHub,
     # so they are `read`; `reconcile` overwrites production configs.
     "sync.drift": "read",
@@ -551,12 +551,12 @@ FLAG_ESCALATIONS: dict[str, str] = {
     "cls.create --scope organization": "destructive",
     # Deletes every orphaned policy binding it finds.
     "rls.bindings-sweep --yes": "destructive",
-    # Code-first mode (#1065 W17): `sync init --gitops` writes the project marker
-    # (Storage branch metadata); `--no-gitops` removes it, turning the guard
+    # PR mode (#1065 W17): `sync init --pr-mode` writes the project marker
+    # (Storage branch metadata); `--no-pr-mode` removes it, turning the guard
     # rail off for every kbagent outside the tree.
-    "sync.init --gitops": "write",
-    "sync.init --no-gitops": "destructive",
-    # Code-first mode (#1065): `--direct` writes to production without review.
+    "sync.init --pr-mode": "write",
+    "sync.init --no-pr-mode": "destructive",
+    # PR mode (#1065): `--direct` writes to production without review.
     "config.update --direct": "destructive",
     "flow.update --direct": "destructive",
     "flow.schedule --direct": "destructive",

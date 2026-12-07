@@ -503,8 +503,8 @@ class BaseService:
         Precedence (first match wins):
         1. ``explicit`` argument (typically the CLI ``--project`` flag)
         2. ``KBAGENT_PROJECT`` env var
-        2a. In a CLI command run inside a code-first sync tree: the tree's
-            registered project (``code_first_tree``, #1065)
+        2a. In a CLI command run inside a PR-mode tree: the tree's
+            registered project (``pr_mode_tree``, #1065)
         3. Persisted ``default_project`` pin
         4. If exactly one project is registered, fall back to it (source=sole)
         5. Fail hard with ConfigError
@@ -541,15 +541,15 @@ class BaseService:
             record_project(alias, "explicit", config.projects[alias])
             return alias, "explicit"
 
-        # Inside a code-first sync tree its project comes before the saved
+        # Inside a PR-mode tree its project comes before the saved
         # choice (#1065). KBAGENT_PROJECT, when set, was already checked to be
         # the tree's project, so it keeps its place.
-        from ..sync.code_first import tree_alias
+        from ..sync.pr_mode import tree_alias
 
         in_tree = tree_alias()
         if in_tree in config.projects and not os.environ.get(ENV_KBAGENT_PROJECT):
-            record_project(in_tree, "code_first_tree", config.projects[in_tree])
-            return in_tree, "code_first_tree"
+            record_project(in_tree, "pr_mode_tree", config.projects[in_tree])
+            return in_tree, "pr_mode_tree"
 
         alias, source = resolve_implicit_alias(
             config,

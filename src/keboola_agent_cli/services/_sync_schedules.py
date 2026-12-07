@@ -48,7 +48,7 @@ the next push sets the link and activates it.
 Production only: the Scheduler service is branch-unaware (it reads the
 default branch), so ``--activate-schedules`` on a dev branch (by the API's
 ``isDefault``, not the manifest) is refused with ``INVALID_ARGUMENT`` before
-anything is written. The option is always explicit: the manifest's ``gitops``
+anything is written. The option is always explicit: the manifest's ``pr_mode``
 flag does not turn it on (spec S8). Every failure is an ``errors[]`` item
 (exit 1), never a warning.
 """
@@ -425,7 +425,7 @@ def prepare_schedule_sync(
     """The reconciliation of one push, or ``None`` when it is off.
 
     *requested* is ``--activate-schedules``. It is the only switch: the
-    manifest's ``gitops`` flag does not turn it on (spec S8, owner decision).
+    manifest's ``pr_mode`` flag does not turn it on (spec S8, owner decision).
 
     Raises:
         KeboolaApiError: ``INVALID_ARGUMENT`` when ``--activate-schedules``
@@ -472,7 +472,7 @@ def _is_default_branch(service: SyncService, alias: str, branch_id: int | None) 
 
 # --- A second schedule for an already scheduled flow (sync validate / plan) ---
 #
-# A code-first PR can add a ``keboola.scheduler`` config for a flow whose
+# A PR-mode PR can add a ``keboola.scheduler`` config for a flow whose
 # existing schedule the tree does not track (its Drift PR was not merged yet).
 # Push then creates a second schedule and the flow runs twice. ``sync plan``
 # and ``sync validate`` read the project's scheduler configs once and name the

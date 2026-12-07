@@ -7,7 +7,7 @@ from typing import Any
 
 from rich.markup import escape
 
-from ..sync.code_first import OWNERSHIP_LINE
+from ..sync.pr_mode import OWNERSHIP_LINE
 from ._sync_owners_render import ownership_markdown, print_ownership
 
 # The first line of `sync plan --format markdown`: CI finds its own earlier

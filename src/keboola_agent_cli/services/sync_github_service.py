@@ -126,7 +126,7 @@ def digest_summary(data: dict[str, Any], week: str, directory: str) -> str:
     activity = data.get("activity") or {}
     drift = (data.get("drift") or {}).get("github") or {}
     failures = data.get("failures") or {}
-    glass = data.get("break_glass") or {}
+    glass = data.get("direct_writes") or {}
     where = "" if directory == "." else f" ({directory})"
     parts = [
         f"{activity.get('commits', 0)} commit(s)",
@@ -136,7 +136,7 @@ def digest_summary(data: dict[str, Any], week: str, directory: str) -> str:
         parts.append(f"{drift.get('open', 0)} open Drift PR(s)")
     if failures.get("checked"):
         parts.append(f"{len(failures.get('jobs') or [])} failed job(s)")
-    parts.append(f"{glass.get('count', 0)} break-glass write(s)")
+    parts.append(f"{glass.get('count', 0)} direct write(s)")
     return f"{DIGEST_TITLE} {week}{where}: " + ", ".join(parts) + "."
 
 
@@ -302,7 +302,7 @@ class SyncGithubService(BaseService):
         """Create or update the pinned weekly digest issue from a parsed ``sync report`` JSON.
 
         The digest names commit authors, merged PRs, configuration paths,
-        break-glass writes and failed jobs. A PUBLIC repository is refused
+        direct writes and failed jobs. A PUBLIC repository is refused
         (``CONFIG_ERROR``, nothing posted) unless ``allow_public``.
         """
         digest = digest_input(report)
@@ -387,7 +387,7 @@ class SyncGithubService(BaseService):
         if visibility == "PUBLIC" and not allow_public:
             raise KeboolaApiError(
                 message="The repository is PUBLIC: the digest would show everyone commit "
-                "authors, merged PRs, configuration paths, break-glass writes and failed jobs. "
+                "authors, merged PRs, configuration paths, direct writes and failed jobs. "
                 "Nothing was posted. Run it in a private repository, or pass --allow-public.",
                 status_code=0,
                 error_code=ErrorCode.CONFIG_ERROR,

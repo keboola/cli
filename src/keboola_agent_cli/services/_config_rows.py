@@ -1,7 +1,7 @@
 """Configuration row writes of ``ConfigService`` (``config row-*``).
 
 Split out of ``config_service.py``, which sits at its file-size ceiling.
-``self`` is a ConfigService. In a code-first tree (#1065) the three writes
+``self`` is a ConfigService. In a PR-mode tree (#1065) the three writes
 go through the sink (:mod:`._config_sink`) like ``config update``.
 """
 
@@ -39,7 +39,7 @@ def create_config_row_method(
 ) -> dict[str, Any]:
     """Create a new configuration row.
 
-    In a code-first tree (#1065) the row is scaffolded in the local tree of
+    In a PR-mode tree (#1065) the row is scaffolded in the local tree of
     the open change (:func:`._config_sink.choose_sink`); ``direct_reason``
     (``--direct``) writes to the API instead.
 
@@ -76,7 +76,7 @@ def create_config_row_method(
         )  # fmt: skip
         row_config: dict[str, Any] | None = configuration if configuration is not None else {}
         # Encrypt #-prefixed secrets before they reach Storage (issue #378);
-        # a code-first write keeps them plaintext until `change finish`.
+        # a PR-mode write keeps them plaintext until `change finish`.
         if choice.local is None:
             row_config = self._encrypt_secrets_before_write(
                 client,
@@ -126,7 +126,7 @@ def update_config_row_method(
 ) -> dict[str, Any]:
     """Update an existing configuration row.
 
-    In a code-first tree (#1065) the row is read from and written to the
+    In a PR-mode tree (#1065) the row is read from and written to the
     local tree of the open change; ``direct_reason`` writes to the API.
 
     Args:
@@ -231,7 +231,7 @@ def update_config_row_method(
 
         # Encrypt #-prefixed secrets before they reach Storage (issue #378).
         # Real write only -- dry-run returned above with plaintext diff; a
-        # code-first write keeps them plaintext until `change finish`.
+        # PR-mode write keeps them plaintext until `change finish`.
         if final_config is not None and choice.local is None:
             final_config = self._encrypt_secrets_before_write(
                 client,
@@ -326,7 +326,7 @@ def delete_config_row_method(
 ) -> dict[str, Any]:
     """Delete a configuration row.
 
-    In a code-first tree (#1065) the row's local directory is removed in the
+    In a PR-mode tree (#1065) the row's local directory is removed in the
     open change (``sync push --force`` then deletes the row in Keboola);
     ``direct_reason`` deletes it in the API instead.
 
