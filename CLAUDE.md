@@ -1321,7 +1321,10 @@ kbagent data-app git-change [--project NAME] --app-id ID (--git-repo URL | --man
 #   Keboola-managed and an external repository (managed->external, external->managed, external->external).
 #   Never copies code, never deploys (--deploy then deploys the returned config_version). Omitted branch /
 #   entrypoint / auth keep the stored value; auth may be omitted only when the URL is the stored one. status
-#   changed | unchanged (HTTP 204: nothing changed, exit 0) | dry_run (secrets masked). Each 409 reason
+#   changed | unchanged (HTTP 204: nothing changed, exit 0) | dry_run (secrets masked). A switch to an
+#   external repository first reads GET git-repo (best effort, a failed read means no warning); when the app
+#   leaves a managed repository the result has data.warnings[] MANAGED_REPOSITORY_WILL_BE_DELETED (also in
+#   human output); `warnings` is [] otherwise. Each 409 reason
 #   (openDrafts, targetUnreachable, branchNotFound, appBusy, configurationChanged, configurationNotFound,
 #   managedRepositoryNotFound) and a 403 (admin token needed) exit 1 with their own message and
 #   details.reason. The client repeats a 409 appBusy (and, for git-change, configurationChanged) up to 3

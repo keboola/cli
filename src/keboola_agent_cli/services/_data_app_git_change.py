@@ -126,19 +126,36 @@ def map_change_error(exc: KeboolaApiError) -> KeboolaApiError:
     )
 
 
-def change_result(alias: str, app_id: str, raw: dict[str, Any] | None) -> dict[str, Any]:
+def managed_deletion_warning() -> dict[str, str]:
+    return {
+        "code": "MANAGED_REPOSITORY_WILL_BE_DELETED",
+        "message": (
+            "The Keboola-managed repository will be deleted. Update every reference to it "
+            "(local clones, remotes, CI, scripts) to the new repository."
+        ),
+    }
+
+
+def change_result(
+    alias: str,
+    app_id: str,
+    raw: dict[str, Any] | None,
+    warnings: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
     """Map the API answer (``None`` for 204) to the snake_case result of the command."""
     if raw is None:
         return {
             "project_alias": alias,
             "app_id": app_id,
             "status": "unchanged",
+            "warnings": [],
             "message": "Nothing changed: the app already uses this Git repository setting.",
         }
     return {
         "project_alias": alias,
         "app_id": app_id,
         "status": "changed",
+        "warnings": warnings or [],
         "https_url": raw.get("httpsUrl"),
         "ssh_url": raw.get("sshUrl"),
         "is_managed_git_repo": bool(raw.get("isManagedGitRepo", False)),

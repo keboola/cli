@@ -648,10 +648,105 @@ class TestDryRunAndSshEnv:
 )
 def test_app_without_git_section_is_sent_straight_to_the_service(tmp_path, kwargs) -> None:
     ds = MagicMock()
+    ds.get_git_repo.side_effect = _conflict(None)
     ds.change_git_repo.return_value = OK_RESULT
     result = _service(_make_store(tmp_path), ds).change_data_app_git_repository(
         alias="prod", app_id="42", **kwargs
     )
     assert result["status"] == "changed"
     ds.get_app.assert_not_called()
-    ds.get_git_repo.assert_not_called()
+
+
+MANAGED_WARNING = "The Keboola-managed repository will be deleted"
+
+
+class TestManagedRepositoryDeletionWarning:
+    def _switch(self, tmp_path, ds, **kwargs) -> dict:
+        defaults = {
+            "alias": "prod",
+            "app_id": "42",
+            "target": "external",
+            "repository": "https://github.com/acme/dash",
+        }
+        return _service(_make_store(tmp_path), ds).change_data_app_git_repository(
+            **(defaults | kwargs)
+        )
+
+    def test_leaving_a_managed_repository_warns(self, tmp_path) -> None:
+        ds = MagicMock()
+        ds.get_git_repo.return_value = {"isManagedGitRepo": True}
+        ds.change_git_repo.return_value = OK_RESULT
+        result = self._switch(tmp_path, ds)
+        assert [w["code"] for w in result["warnings"]] == ["MANAGED_REPOSITORY_WILL_BE_DELETED"]
+        message = result["warnings"][0]["message"]
+        assert MANAGED_WARNING in message
+        assert "Update every reference" in message
+        assert "local clones, remotes, CI, scripts" in message
+
+    def test_external_to_external_has_no_warning(self, tmp_path) -> None:
+        ds = MagicMock()
+        ds.get_git_repo.return_value = {"isManagedGitRepo": False}
+        ds.change_git_repo.return_value = OK_RESULT
+        assert self._switch(tmp_path, ds)["warnings"] == []
+
+    def test_switch_to_managed_has_no_warning_and_reads_nothing(self, tmp_path) -> None:
+        ds = MagicMock()
+        ds.change_git_repo.return_value = OK_RESULT
+        result = self._switch(tmp_path, ds, target="managed", repository=None)
+        assert result["warnings"] == []
+        ds.get_git_repo.assert_not_called()
+
+    def test_unreadable_repository_does_not_block_the_switch(self, tmp_path) -> None:
+        ds = MagicMock()
+        ds.get_git_repo.side_effect = _conflict(None)
+        ds.change_git_repo.return_value = OK_RESULT
+        result = self._switch(tmp_path, ds)
+        assert result["status"] == "changed"
+        assert result["warnings"] == []
+
+    def test_nothing_changed_has_no_warning(self, tmp_path) -> None:
+        ds = MagicMock()
+        ds.get_git_repo.return_value = {"isManagedGitRepo": True}
+        ds.change_git_repo.return_value = None
+        result = self._switch(tmp_path, ds)
+        assert result["status"] == "unchanged"
+        assert result["warnings"] == []
+
+    def test_dry_run_reads_nothing(self, tmp_path) -> None:
+        ds = MagicMock()
+        result = self._switch(tmp_path, ds, dry_run=True)
+        assert result["status"] == "dry_run"
+        ds.get_git_repo.assert_not_called()
+
+    def test_human_output_shows_the_warning(self, tmp_path) -> None:
+        git = MagicMock()
+        warning = {"code": "MANAGED_REPOSITORY_WILL_BE_DELETED", "message": MANAGED_WARNING + "."}
+        git.change_data_app_git_repository.return_value = _changed(warnings=[warning])
+        result = _invoke(
+            [
+                "data-app",
+                "git-change",
+                "--project",
+                "prod",
+                "--app-id",
+                "42",
+                "--git-repo",
+                "https://github.com/acme/dash",
+                "--yes",
+            ],
+            store=_make_store(tmp_path),
+            git_service=git,
+        )
+        assert result.exit_code == 0, result.output
+        assert MANAGED_WARNING in result.output
+
+    def test_json_output_carries_the_warning(self, tmp_path) -> None:
+        git = MagicMock()
+        warning = {"code": "MANAGED_REPOSITORY_WILL_BE_DELETED", "message": MANAGED_WARNING + "."}
+        git.change_data_app_git_repository.return_value = _changed(warnings=[warning])
+        result = _invoke(
+            [*BASE, "--git-repo", "https://github.com/acme/dash", "--yes"],
+            store=_make_store(tmp_path),
+            git_service=git,
+        )
+        assert json.loads(result.output)["data"]["warnings"] == [warning]

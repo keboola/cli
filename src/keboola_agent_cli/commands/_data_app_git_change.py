@@ -228,6 +228,8 @@ def _print_change_result(console: Console, result: dict) -> None:
     console.print(f"  [bold]Branch:[/bold] {result.get('branch') or '-'}")
     console.print(f"  [bold]Git auth:[/bold] {result.get('git_auth') or '-'}")
     console.print(f"  [bold]Config version:[/bold] {result['config_version']}")
+    for warning in result.get("warnings") or []:
+        console.print(f"  [bold yellow]Warning:[/bold yellow] {warning['message']}")
     deployment = result.get("deployment")
     if deployment:
         console.print(f"  [bold]Deployment:[/bold] {deployment.get('deployment_id', '-')}")

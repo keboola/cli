@@ -38,6 +38,7 @@ from ._data_app_git_change import (
     build_change_body,
     change_result,
     dry_run_result,
+    managed_deletion_warning,
     map_change_error,
 )
 from ._data_app_git_source import (
@@ -220,12 +221,22 @@ class DataAppGitService(BaseService):
         project = self.resolve_projects([alias])[alias]
         ds_client = self._ds_client_factory(project.stack_url, project.token)
         try:
+            was_managed = target == "external" and self._is_managed_repository(ds_client, app_id)
             raw = ds_client.change_git_repo(str(app_id), body)
         except KeboolaApiError as exc:
             raise map_change_error(exc) from None
         finally:
             ds_client.close()
-        return change_result(alias, str(app_id), raw)
+        warnings = [managed_deletion_warning()] if was_managed and raw is not None else []
+        return change_result(alias, str(app_id), raw, warnings)
+
+    @staticmethod
+    def _is_managed_repository(ds_client: Any, app_id: str) -> bool:
+        """Best effort: an app whose repository cannot be read gets no warning."""
+        try:
+            return ds_client.get_git_repo(str(app_id)).get("isManagedGitRepo") is True
+        except KeboolaApiError:
+            return False
 
     def set_data_app_git_auth(
         self,
