@@ -3339,7 +3339,7 @@ class TestFullE2E:
             self.alias,
             "--component-id",
             TEST_COMPONENT_ID,
-            "--input",
+            "--values",
             input_json,
         )
         encrypted = data["data"]
@@ -3469,7 +3469,7 @@ class TestFullE2E:
                 "description-set",
                 "--project",
                 self.alias,
-                "--text",
+                "--description",
                 marker,
             )
             assert "updated" in data["data"]["message"].lower()
@@ -3517,7 +3517,7 @@ class TestFullE2E:
                 self.alias,
                 "--key",
                 custom_key,
-                "--text",
+                "--value",
                 "e2e-value",
                 "--branch",
                 "default",
@@ -3567,7 +3567,7 @@ class TestFullE2E:
                 "description-set",
                 "--project",
                 self.alias,
-                "--text",
+                "--description",
                 original_desc,
             )
 
@@ -3714,9 +3714,15 @@ class TestFullE2E:
         assert isinstance(data["data"], list) and data["data"]
         assert {"phases", "tasks"} <= set(data["data"][0])
 
-        # flow schema --full without --project — bundled snapshot fallback
-        data = self._run_ok("flow", "schema", "--full")
+        # flow schema --full with no project to read from -- bundled snapshot fallback.
+        # With --project omitted it uses the active/sole project (T1 chain, #905) and
+        # serves the live schema, so the fallback needs a config dir without projects.
+        no_projects = self.work_dir / "no-projects"
+        no_projects.mkdir(exist_ok=True)
+        data = _json_ok(_invoke(no_projects, ["--json", "flow", "schema", "--full"]))
         assert data["data"]["source"] == "bundled"
+        data = self._run_ok("flow", "schema", "--full")
+        assert data["data"]["source"] == "live"
 
         # transformation lifecycle: create -> show (ids) -> edit -> verify.
         # Cleanup: sync-based delete is heavyweight here; the config is
@@ -4288,7 +4294,7 @@ class TestFullE2E:
             self.alias,
             "--bucket-id",
             bucket_id,
-            "--text",
+            "--description",
             "E2E bucket description",
         )
         assert data["data"]["bucket_id"] == bucket_id
@@ -4307,7 +4313,7 @@ class TestFullE2E:
             self.alias,
             "--table-id",
             table_id,
-            "--text",
+            "--description",
             "E2E table description",
         )
         assert data["data"]["table_id"] == table_id
@@ -7501,8 +7507,14 @@ class TestE2EFlowOperations:
 
         cf_file = self._write_cf(tmp_path)
 
-        _step(2, "flow validate (semantic-only, no --project) -- structural skipped note")
-        result = self._run("flow", "validate", "--definition-file", str(cf_file))
+        _step(2, "flow validate (semantic-only, no project registered) -- structural skipped note")
+        # With --project omitted, validate uses the active/sole project (T1 chain, #905) and
+        # fetches the live schema; only a config dir without projects stays semantic-only.
+        empty_config = tmp_path / "no-projects"
+        empty_config.mkdir()
+        result = _invoke(
+            empty_config, ["--json", "flow", "validate", "--definition-file", str(cf_file)]
+        )
         assert result.exit_code == 0, result.output
         payload = json.loads(result.output)["data"]
         assert payload["valid"] is True
@@ -12635,7 +12647,7 @@ class TestE2ESemanticLayerLifecycle:
             )
             data = self._run_ok(
                 "semantic-layer", "import", "--project", self.alias, "--model", shared_name,
-                "--file", str(snapshot), "--yes",
+                "--file", str(snapshot),
             )  # fmt: skip
             assert data["data"]["imported"]["glossary"]["created"] == 1, data
             with _metastore() as mc:
@@ -12654,7 +12666,7 @@ class TestE2ESemanticLayerLifecycle:
             )
             self._run_ok(
                 "semantic-layer", "import", "--project", self.alias, "--model", shared_name,
-                "--file", str(snapshot), "--scope", "project", "--yes",
+                "--file", str(snapshot), "--scope", "project",
             )  # fmt: skip
             with _metastore() as mc:
                 private = next(
