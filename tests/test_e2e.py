@@ -11776,7 +11776,12 @@ class TestE2EMcpParityCommands:
         result = self._run_ok("search", name, "--project", self.alias, "--limit", "20")
         data = result["data"]
         assert data["errors"] == [], data["errors"]
-        assert any(name.lower() in (r.get("name") or "").lower() for r in data["results"]), data
+        # The bucket's `name` is the technical one (`c-...`); results carry it in `id`
+        # (`in.c-...`), and `name` is the display name.
+        assert any(
+            name.lower() in f"{r.get('id') or ''} {r.get('name') or ''}".lower()
+            for r in data["results"]
+        ), data
 
     def test_search_regex_returns_results(self) -> None:
         """`--regex` (mode=regex) returns results the same way."""
