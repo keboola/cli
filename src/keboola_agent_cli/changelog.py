@@ -74,6 +74,14 @@ CHANGELOG: dict[str, list[str]] = {
         "need a Manage token and `project member-list` to find their user ID. A token without "
         "a user gets `subject: null` and a message, exit 0. `kbagent serve` has "
         "`GET /rls/{project}/subject`.",
+        "Change (#1061): `workspace delete` explains the refusal of another token's workspace. "
+        "Connection (DMD-3171) refuses a limited token (no admin rights, no "
+        "`canManageBuckets`) that deletes a workspace another token created, on a stack that "
+        "enforces these rules and always for a custom-role identity. The `ACCESS_DENIED` error "
+        "(exit 1) now names the creator token in the message and in `details.creator_token_id`, "
+        "and says to use that token or an admin token. `workspace gc` and the REST route give "
+        "the same message. The docs say that such a token gets `read_only: false` from "
+        "`workspace create` and that `workspace load --load-type view` loads a copy there.",
         "Fix (#1095): `merge-request merge` refused because the merge request lacks approvals "
         "is no longer retryable. Connection answers it with `MR_NOT_READY_TO_MERGE`, either "
         "`has X of Y required approvals` or, after the project raised the count, `branch is "
@@ -85,6 +93,10 @@ CHANGELOG: dict[str, list[str]] = {
         "among them GHSA-j77v-qg7h-37qr, GHSA-6hxh-7x44-pwfg, GHSA-57mc-wxv7-332q and "
         "GHSA-hjx8-83j4-9x3q. They concern soft and reader-writer locks, which kbagent does "
         "not use. The package still accepts filelock 3.30 or newer.",
+        "Note (#1097): the nightly E2E suite is green again. Its tests still used forms that "
+        "1.0.0 removed or changed on purpose (`--text`, the serve PUT for semantic-layer items, "
+        "a sole project as the default of `flow validate` and `flow schema --full`), and they "
+        "failed every night since 2026-10-21. Test code only, no change to kbagent.",
     ],
     "1.4.2": [
         "BREAKING (#993): `merge-request merge` reports a merge that is still running as the new "
