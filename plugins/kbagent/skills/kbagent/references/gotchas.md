@@ -7888,7 +7888,8 @@ governed-workspace flow.
   reader. `principal` / `principals` in `rls|cls create|update --rules` are refused with `INVALID_ARGUMENT`
   (exit 2) before anything is read or written, naming `subjects`; the stored rules of an `update` that
   keeps them (for example a change of `--default` only) are not refused. An administrator behind a Storage
-  token is `keboola|<user id>` (the member `id` of `project member-list`); an app user is `<idp>|<sub>` as
+  token is `keboola|<user id>` (your own: `rls subject`; another member's: the member `id` of
+  `project member-list`); an app user is `<idp>|<sub>` as
   apps-proxy sends it and cannot be read off the identity provider, so group rules and `["*"]` are the
   practical selectors. `subjects` needs a metastore at schema 1.2.0 (go-monorepo #668): on an older one the
   write is refused locally and says so. Policies stored at 1.0.0/1.1.0 with `principal`/`principals` keep
@@ -7987,6 +7988,17 @@ governed-workspace flow.
   30); any other error is a failed item, never a delete, and app KIDs are never swept. The metastore has no
   reverse-reference lookup, so references to a binding are not checked first; it refuses (409) a delete
   that one blocks.
+
+## `rls subject` prints your own RLS subject without a Manage token
+
+*(since vNEXT)*
+
+- `kbagent rls subject --project P` reads the project token's verification and prints `keboola|<user id>`,
+  the subject to put into the first policy of a table so you can still read it. Before, the only documented
+  way was the member `id` of `project member-list`, which needs a Manage token most users do not have.
+- A token with no user behind it (no `admin` block) answers `subject: null` with a `message`, exit 0 -- not
+  an error. Such a token is refused on every governed table; check `subject` before writing it into a rule.
+- Only your own subject. Another member's id still comes from `project member-list`.
 
 ## Sync reads `_config.yml` strictly: a bad file is an error, never a delete
 

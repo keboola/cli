@@ -1596,6 +1596,12 @@ kbagent rls bind --project P --workspace-id ID [--rls-policy UUID ...] [--cls-po
 kbagent rls unbind --project P --workspace-id ID [--stack-id STACK] [--dry-run] [--yes]
 kbagent rls bindings --project P [--workspace-id ID]
 kbagent rls bindings-sweep --project P [--older-than DAYS] [--dry-run | --yes]
+kbagent rls subject --project P
+# rls subject: your own RLS subject `keboola|<user id>` from the token verification (`admin` block) of the
+#   project token -- no Manage token (project member-list stays the way to another member's id). Read-class.
+#   JSON {alias, project_id, token_id, token_description, user_id, user_name, subject, message}; human mode
+#   prints only the subject on stdout. A token without a user: subject null + message, exit 0.
+#   REST: GET /rls/{project}/subject. Version gate lives in gotchas.md.
 # rls bind/unbind/bindings/bindings-sweep: a `policy-binding` metastore object restricts ONE governed
 #   workspace to some of the project's rls/cls policies; named by the workspace KID
 #   `KID:<stack>:project-<id>:workspace-<id>`. No binding = the workspace gets EVERY policy of the
@@ -1634,8 +1640,8 @@ kbagent rls bindings-sweep --project P [--older-than DAYS] [--dry-run | --yes]
 #   need the organization-admin role (403 otherwise). Enforced by the Query Service policy engine on a
 #   governed workspace (`workspace create --governed`; Query Service always enforces a governed
 #   workspace, in every project; the MCP server creates its own governed workspace). Policy schema 1.2.0 (the metastore default where deployed; AJDA-3680): a rule selects
-#   readers by `subjects` (`<idp>|<sub>`; an administrator behind a Storage token is `keboola|<user id>`) or IdP `groups`,
-#   never by email (`principal`/`principals` are refused with INVALID_ARGUMENT, exit 2; stored 1.0.0/1.1.0 policies still show them, flagged legacy); within a policy every rule matching one
+#   readers by `subjects` (`<idp>|<sub>`; an administrator behind a Storage token is `keboola|<user id>`,
+#   yours: `rls subject`) or IdP `groups`, never by email (`principal`/`principals` are refused with INVALID_ARGUMENT, exit 2; stored 1.0.0/1.1.0 policies still show them, flagged legacy); within a policy every rule matching one
 #   identity applies and the conditions combine with OR; several policies on one table combine
 #   with AND (a policy added to an already readable table narrows it; a binding that leaves one out loosens it again); a reader with no identity is always refused;
 #   the wildcard `"*"` (sole entry of `subjects`/`groups`) matches every identified reader and is how a table is opened to everyone under default deny; in a governed workspace
