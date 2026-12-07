@@ -840,7 +840,7 @@ class TestCiInitService:
 
     def test_dry_run_writes_nothing_and_reports_conflicts(self, repo: Path) -> None:
         tree = _sync_tree(repo / "proj")
-        ci_init(tree, kbagent_version="1.5.0")
+        ci_init(tree, kbagent_version="1.5.1")
         before = (repo / ".github/workflows/kbagent-check.yml").read_bytes()
         result = ci_init(tree, kbagent_version="1.5.0", dry_run=True)
         assert [f.status for f in result.files] == ["conflict"] * N
