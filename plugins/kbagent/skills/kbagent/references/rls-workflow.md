@@ -63,7 +63,7 @@ email), and `kbagent rls|cls create|update` refuse `principal` / `principals`
 with a usage error (exit 2) before anything is written. An administrator
 behind a Storage token (kbagent, MCP, a script) is `keboola|<user id>`. Your own
 subject: `kbagent rls subject --project <alias>` (the project token is enough;
-(since vNEXT)); another member's id: the member `id` of `kbagent project member-list` (needs
+(since 1.4.3)); another member's id: the member `id` of `kbagent project member-list` (needs
 a Manage token). An
 app user is `<idp>|<sub>` exactly as apps-proxy sends it (for GitHub the login,
 which another account can take over after a rename: accepted risk K13 of the Query

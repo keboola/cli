@@ -63,6 +63,17 @@ CHANGELOG: dict[str, list[str]] = {
         "BREAKING (#1046): a `derivedState` from Connection that kbagent does not know is "
         "ignored, and `derived_state` is derived from `state` instead. Before, any value was "
         "passed through. No Connection release sends such a value today.",
+        "BREAKING (#1098): textual `kbagent search` searches again and returns results. It "
+        "exits 0 where it exited 1. Before, it checked a `global-search` project feature that Connection has "
+        "removed, so it answered every project with `FEATURE_NOT_ENABLED` and exit 1 and never "
+        "searched. It now calls the global-search endpoint directly, also with `--regex`. A "
+        "403 or 404 from the endpoint is a per-project error that names "
+        "`--search-type config-based`. Ships at once under C4: the old result was always wrong.",
+        "New (#1064): `kbagent rls subject --project P` prints your own row-level security "
+        "subject, `keboola|<user id>`, read from the project token. Policy authors no longer "
+        "need a Manage token and `project member-list` to find their user ID. A token without "
+        "a user gets `subject: null` and a message, exit 0. `kbagent serve` has "
+        "`GET /rls/{project}/subject`.",
         "Fix (#1095): `merge-request merge` refused because the merge request lacks approvals "
         "is no longer retryable. Connection answers it with `MR_NOT_READY_TO_MERGE`, either "
         "`has X of Y required approvals` or, after the project raised the count, `branch is "
