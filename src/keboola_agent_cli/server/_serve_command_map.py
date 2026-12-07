@@ -134,6 +134,7 @@ SERVE_COMMAND_MAP: dict[tuple[str, str], str] = {
     ("GET", "/rls/{project}"): "rls list",
     ("GET", "/rls/{project}/bindings"): "rls bindings",
     ("GET", "/rls/{project}/schema"): "rls schema",
+    ("GET", "/rls/{project}/subject"): "rls subject",
     ("GET", "/rls/{project}/{policy_id}"): "rls detail",
     ("GET", "/schedules"): "schedule list",
     ("GET", "/schedules/find/query"): "schedule find",
