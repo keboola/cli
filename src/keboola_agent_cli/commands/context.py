@@ -2715,6 +2715,22 @@ remain branch-aware because modifying a dev branch is the expected intent.
     mapping you want to keep. --dry-run previews the resulting tree + op
     summary without writing.
 
+  BigQuery partitioning / clustering of an output table: PARTITION BY /
+  CLUSTER BY in the SQL only shape the workspace table. The Storage table
+  gets its layout from the output mapping -- each storage.output.tables[]
+  entry accepts `time_partitioning` {type: HOUR|DAY|MONTH|YEAR, field?,
+  expiration_ms?} (no field = ingestion time) OR `range_partitioning`
+  {field, range: {start, end, interval}}, plus `clustering` {fields: [1-4
+  columns]}. Set them with `transformation edit --storage` BEFORE the first
+  run: they apply only when output mapping creates the table. An existing
+  table keeps its layout (a load never changes or drops it), so for a table
+  that already exists use `storage clustering-set` or the
+  kbagent-bigquery-repartition skill. Example entry:
+    {"source": "SALES_DAILY", "destination": "out.c-sales.SALES_DAILY",
+     "time_partitioning": {"type": "DAY", "field": "report_date"},
+     "clustering": {"fields": ["deal_id"]}}
+  Verify after the run: `storage table-detail` -> .definition.
+
   Skipped SELECTs: the Snowflake / BigQuery runtime skips every statement
   that starts with SELECT, so a job whose SQL only SELECTs succeeds even
   when a table is missing. create / edit / `sync push` add a
