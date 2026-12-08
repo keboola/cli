@@ -1077,7 +1077,7 @@ kbagent branch list [--project NAME | --all-projects]
 kbagent branch create [--project ALIAS] --name "..." [--description "..."]
 kbagent branch use [--project ALIAS] --branch ID
 # branch use: every command that then picks a branch names it -- `Target:` on stderr, `targets` in
-#   --json (branch_source explicit|active_branch|git_mapping|manifest|merge_request|production|none, plus
+#   --json (branch_source explicit|active_branch|git_mapping|manifest|merge_request|data_app|production|none, plus
 #   project_source since CLI-45). Version gate in gotchas.md (#766).
 kbagent branch reset [--project ALIAS]
 kbagent branch delete [--project ALIAS] --branch ID [--dry-run] [--yes]
@@ -1310,10 +1310,34 @@ kbagent data-app git-repo [--project NAME] --app-id ID
 kbagent data-app git-credentials [--project NAME] --app-id ID
 kbagent data-app git-credentials-create [--project NAME] --app-id ID --type ssh_key|http_token --permissions readOnly|readWrite [--public-key KEY | --public-key-file PATH] [--name LABEL] [--yes]
 kbagent data-app git-auth-set [--project NAME] --app-id ID --git-auth organization [--git-repo URL] [--git-branch BRANCH] [--branch ID] [--dry-run]
-# git-auth-set: switches an EXTERNAL repo to organization auth in ONE Storage write -- sets authType +
-#   private: true and removes username / #password / #sshKey (a `config update --merge` cannot delete
-#   keys, and the backend rejects authType beside a credential). status switched|unchanged|dry_run;
-#   never deploys; refuses a managed repo. serve: PATCH /data-apps/{project}/{app_id}/git-auth.
+# git-auth-set: switches an EXTERNAL repo to organization auth through POST git-repo/change (since vNEXT; before,
+#   a Storage PUT): it reads the stored git block and sends the same repository (or --git-repo) with
+#   auth organization, the service removes username / #password / #sshKey. Needs an admin Storage token.
+#   The block is read from the app's own branch; a --branch / branch_id that is another branch is
+#   VALIDATION_ERROR (0 or the default branch ID = production), and `targets` names the app's branch. status switched|unchanged (also HTTP 204)|dry_run (`request`, was
+#   `put_storage_config_preview`); a 409 reason / 403 maps like git-change; never deploys; refuses a managed repo (its message names git-change). serve: PATCH /data-apps/{project}/{app_id}/git-auth.
+kbagent data-app git-change [--project NAME] --app-id ID (--git-repo URL | --managed) [--git-branch BRANCH] [--entrypoint FILE] [--git-auth organization|none | --git-username U (--git-pat-file PATH | --git-pat-env VAR | --git-pat-stdin) | --git-ssh-key-file PATH | --git-ssh-key-stdin] [--deploy] [--dry-run] [--yes]
+# git-change (since vNEXT, AJDA-3848): the way to make ANY Git-related change of an existing app (repository,
+#   branch, entrypoint, Git auth), never an edit of the config Git section. POST /v2/apps/{id}/git-repo/change -- switches an app between a
+#   Keboola-managed and an external repository (managed->external, external->managed, external->external).
+#   Never copies code, never deploys (--deploy then deploys the returned config_version). Omitted branch /
+#   entrypoint / auth keep the stored value; auth may be omitted only when the URL is the stored one. status
+#   changed | unchanged (HTTP 204: nothing changed, exit 0; --deploy then deploys the LATEST version) |
+#   dry_run (secrets masked). The app is read first (GET /v2/apps/{id}, hasManagedGitRepo), also for a dry
+#   run and before the prompt; a failed read stops before the change. When the app leaves a managed
+#   repository, dry run and result have data.warnings[] MANAGED_REPOSITORY_WILL_BE_DELETED (the repository
+#   is deleted, its credentials stop working at once) and the prompt says so; `warnings` is [] otherwise.
+#   Read timeout 180 s. A 5xx or read/write timeout of the change: "The switch may be done", run the same
+#   command again, details.outcome_unknown + warnings, retryable false, no automatic repeat. A URL with
+#   credentials is INVALID_ARGUMENT before any call. --deploy also needs data-app.deploy. Each 409 reason
+#   (openDrafts, targetUnreachable, branchNotFound, appBusy, configurationChanged, configurationNotFound,
+#   managedRepositoryNotFound) and a 403 (admin token needed) exit 1 with their own message and
+#   details.reason. The client repeats a 409 appBusy (and, for git-change, configurationChanged) up to 3
+#   times (1 s, 2 s, 4 s); deploy and git-credentials-create repeat appBusy the same way. Secrets come from a
+#   file, stdin or an environment variable, never argv, and are never in the output. Destructive-class
+#   (the command, so --deny-destructive blocks it also for a dry run).
+#   serve: POST /data-apps/{project}/{app_id}/git-repo/change (target, repository, branch, entrypoint,
+#   auth_type, username, password, ssh_key, dry_run).
 # git-repo introspects the deployed-from git repo (sandboxes-service /v2/apps/{id}/git-repo); it returns 409 "no Git repository configured" until the app has been DEPLOYED at least once (git config syncs Storage->DS record at deploy). git-credentials* manage credentials for a MANAGED repo only; apps from `data-app create --git-repo` are external => git-credentials-create returns 409. http_token mints a ONE-TIME secret (shown once); credentials endpoints need an admin storage token.
 
 kbagent component list [--project NAME | --all-projects] [--type TYPE] [--query QUERY]

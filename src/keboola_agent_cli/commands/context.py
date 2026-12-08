@@ -888,15 +888,35 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     Confirmation prompt unless --yes or --json.
 
   data-app git-auth-set
-    Switch an EXTERNAL repo to organization GitHub auth (1.1.0): one Storage
-    write sets parameters.dataApp.git.authType=organization + private=true and
-    REMOVES username / #password / #sshKey. Do not use `config update --merge
-    --set` for this -- a merge cannot delete keys, and the backend rejects a
-    git block with both authType and a credential. --git-repo replaces the URL
+    Switch an EXTERNAL repo to organization GitHub auth (1.1.0). Since vNEXT it
+    sends the stored repository with auth organization to git-repo/change (the
+    service removes username / #password / #sshKey); dry_run shows `request`.
+    Needs an admin Storage token. --branch must be the app's own branch (omit it).
+    Do not use `config update --merge --set` for this. --git-repo replaces the URL
     (an ssh:// URL must become https://HOST/OWNER/REPO), --git-branch the
     branch. status: switched | unchanged (already on org auth, no write) |
     dry_run. Never deploys: run `data-app deploy --wait` after it. Refuses a
-    Keboola-managed repo and a dev-mode app (VALIDATION_ERROR, no write).
+    Keboola-managed repo and a dev-mode app (VALIDATION_ERROR, no write); its
+    message names git-change.
+
+  data-app git-change
+    Make ANY Git-related change of an existing app (repository, branch,
+    entrypoint, Git auth) with this command, never by editing the Git section
+    of its configuration. Switches an app between a Keboola-managed and an
+    external Git repository (vNEXT): `--git-repo URL` (external) or `--managed`. Never copies code and
+    never deploys (--deploy deploys the new config version afterwards). Copy
+    the code first: git-credentials-create --permissions readOnly, git clone
+    --mirror, then git push URL --all and git push URL --tags (not --mirror).
+    After leaving the managed repository it will be deleted and its credentials
+    stop working at once: update every reference to it (clones, remotes, CI,
+    scripts). Destructive: run --dry-run, show its warnings[], then ask.
+    A 5xx or timeout may mean done: run the same command again. Omitted
+    --git-branch / --entrypoint / auth keep the stored value. Secrets: --git-pat-file /
+    --git-pat-env / --git-pat-stdin, --git-ssh-key-file / --git-ssh-key-stdin; never argv.
+    status: changed | unchanged (nothing to change, exit 0) | dry_run. A 409
+    has details.reason (openDrafts, targetUnreachable, branchNotFound, appBusy,
+    configurationChanged, configurationNotFound, managedRepositoryNotFound); appBusy
+    is retried 3 times first. Needs an admin storage token.
 """,
     "dev-portal": """\
 #### Developer Portal
@@ -2885,7 +2905,7 @@ _FOOTER = """\
    A command that picked a branch also carries "targets" (success AND error):
    [{"role": "target"|"source", "project_alias", "branch_id", "branch_name",
      "branch_source": "explicit"|"active_branch"|"git_mapping"|"manifest"|"merge_request"
-       |"production",
+       |"data_app"|"production",
      "active_branch": {"branch_id", "branch_name"}|null}]. Read it before you
    trust a write target: "active_branch" means `branch use` chose the branch.
    "source" = the branch read or merged FROM (config clone origin, a merge

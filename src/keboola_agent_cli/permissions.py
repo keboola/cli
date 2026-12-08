@@ -245,6 +245,7 @@ OPERATION_REGISTRY: dict[str, str] = {
     "data-app.git-credentials": "read",
     "data-app.git-credentials-create": "write",
     "data-app.git-auth-set": "write",
+    "data-app.git-change": "destructive",
     # Developer Portal — identity sub-app leaves (composed by the
     # identity_app callback as "dev-portal.identity.<subcommand>")
     "dev-portal.identity.add": "write",

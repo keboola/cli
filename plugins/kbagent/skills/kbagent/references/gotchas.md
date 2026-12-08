@@ -127,6 +127,19 @@ These lists keep `error`, because their entries are not failed items with an err
 - **A data check that must stop the job is `SET ABORT_TRANSFORMATION = (SELECT IFF(<ok>, '', '<message>') ...)`**, never `SELECT ... 1/0`: the SELECT form is skipped, so the job succeeds with bad data and sends no failure notification. Until Snowflake transformation 1.7.1 a comment or line break before the SELECT made such a check run by accident. `kbagent doctor --check skipped-selects` lists every skipped SELECT in the connected projects (production branch; a plain `doctor` only names this optional check and its command), `ran_before_fix: true` for those that ran until 1.7.1. Details: [transformation-workflow.md](transformation-workflow.md).
 - **`config update` / `config row-update` do not check.** Other SQL transformation components (Synapse, Redshift, ...) are not checked: their runtime was not verified.
 
+## `data-app git-change` moves an app between managed and external Git
+
+*(since vNEXT)*
+
+- **Make ANY Git-related change of an existing data app (repository, branch, entrypoint, Git auth) with `kbagent data-app git-change`, never by editing the Git section of its configuration (`config update`, `sync push`; `git-auth-set` calls the same endpoint).** The service checks the target and the branch, refuses a change while drafts are open, and revokes credentials of a managed repository the app left; a config edit does none of that.
+- **It changes the configuration only.** It never copies code and never deploys. A switch away from a managed repository adds a `MANAGED_REPOSITORY_WILL_BE_DELETED` entry to `data.warnings[]`, also in `--dry-run` (and a human line): the repository is deleted and its credentials stop working at once. `warnings` is `[]` otherwise. The command is destructive-class, so `--deny-destructive` blocks it, the dry run included. Copy the code first (`git-credentials-create --permissions readOnly`, `git clone --mirror`, then `git push <url> --all` and `git push <url> --tags` to the new repository, never `git push --mirror`; the Git username is the managed repository name, the HTTP token is the password and never part of the URL; if Git does not ask for the password it uses an old saved one, so run the push again and type the new one), then `git-change` (the Keboola-managed repository will be deleted afterwards: update every reference to it -- local clones, remotes, CI, scripts -- to the new repository), then `data-app deploy` (or `--deploy`). The branch must exist in the target (`branchNotFound` otherwise).
+- **A 5xx or a timeout of the change means that the switch may be done.** Run the same command again; `unchanged` means that it is done, and `--deploy` then deploys the latest configuration version. kbagent never repeats the request by itself.
+- **`status: unchanged` (HTTP 204, exit 0) is not an error.** For an external target it means the URL is the very string that is stored and the app already left managed Git. A request with a password or an SSH key always applies.
+- **A 409 has a reason in `error.details.reason`**: `openDrafts` (publish or delete the drafts), `targetUnreachable`, `branchNotFound`, `appBusy` and `configurationChanged` (kbagent already repeated 3 times; run again), `configurationNotFound`, `managedRepositoryNotFound` (switch to external with `--git-repo`). A 403 means the Storage token is not an admin token, has a read-only role, or may not write to the branch of the app's configuration.
+- **`data-app deploy` and `git-credentials-create` repeat a 409 `appBusy` 3 times** (1 s, 2 s, 4 s) while a change of the same app runs. `data-app deploy` on a managed app whose configuration names another repository answers 409; run `git-change` to change the repository.
+- **`git-auth-set` on a managed app is refused**; its message names `git-change`.
+- **The secrets never appear in argv or output**: `--git-pat-file` / `--git-pat-env` / `--git-pat-stdin` (password or token with `--git-username`), `--git-ssh-key-file` / `--git-ssh-key-stdin`. A repository URL with credentials in it is refused. Credentials on a managed repository the app left are revoked by the service.
+
 ## Data apps clone a private GitHub repo through the organization connection: `--git-auth organization`, `git-auth-set`
 
 *(since 1.1.0)*
@@ -134,7 +147,7 @@ These lists keep `error`, because their entries are not failed items with an err
 - **`data-app create --git-repo https://github.com/OWNER/REPO --git-auth organization`** writes `parameters.dataApp.git` as `{repository, branch, authType: "organization", private: true}` and stores NO credential: the platform mints a short-lived read-only token from the Keboola organization's GitHub App connection at deploy. Before, a private repo always needed `--git-username` plus a PAT, and kbagent never wrote `authType`. `--dry-run` and `POST /data-apps/{project}` with `git_auth: "organization"` show the same body.
 - **Only an `https://HOST/OWNER/REPO` URL qualifies** (no port, query, fragment or embedded credentials; `DATA_APP_INVALID_GIT` otherwise). kbagent does not check `HOST`: the stack accepts `github.com` and the GitHub Enterprise hosts it is configured for, and it checks that the GitHub App covers the repo. Those errors appear at DEPLOY time (`data-app runs`), not at create. Dev-mode apps are refused by the backend.
 - **`--git-auth organization` with `--git-public`, `--git-username`, a `--git-pat-*` flag or `--use-managed-git-repo` is `VALIDATION_ERROR`, exit 2**, before any API call. The backend rejects a git block that has `authType: organization` and a credential.
-- **Switch an existing app with `data-app git-auth-set --app-id ID --git-auth organization`**, not `config update --merge --set 'parameters.dataApp.git.authType=organization'`: a merge cannot delete keys, so it would leave `username` / `#password` / `#sshKey` beside `authType` and the deploy would fail. `git-auth-set` removes them in the same write (`removed_credentials`), keeps the other keys, and reports `status: switched`, `unchanged` (no write) or `dry_run`. It refuses a dev-mode app (`VALIDATION_ERROR`, before any write): the platform does not deploy organization auth in dev mode, so the switch would remove a working credential. An `ssh://` URL needs `--git-repo https://...` too. It never deploys: run `data-app deploy --wait` after it. REST: `PATCH /data-apps/{project}/{app_id}/git-auth`.
+- **Switch an existing app with `data-app git-auth-set --app-id ID --git-auth organization`**, not `config update --merge --set 'parameters.dataApp.git.authType=organization'`: a merge cannot delete keys, so it would leave `username` / `#password` / `#sshKey` beside `authType` and the deploy would fail. `git-auth-set` sends the same repository with `auth: organization` to `git-repo/change` (since vNEXT; before, a Storage PUT), the service removes them (`removed_credentials`), and it reports `status: switched`, `unchanged` (no call, or HTTP 204) or `dry_run` (`request`; was `put_storage_config_preview`). A 409 reason (`openDrafts`, ...) maps like `git-change`. Since vNEXT it needs an admin Storage token, the organization connection must be able to read the repository at the time of the switch, and a `--branch` that is not the app's own branch is refused. It refuses a dev-mode app (`VALIDATION_ERROR`, before any write): the platform does not deploy organization auth in dev mode, so the switch would remove a working credential. An `ssh://` URL needs `--git-repo https://...` too. It never deploys: run `data-app deploy --wait` after it. REST: `PATCH /data-apps/{project}/{app_id}/git-auth`.
 - **`data-app validate-repo` never uses organization auth.** It reads the repo anonymously or with your PAT; validate an org-auth repo with a PAT that can read it.
 - **`data-app detail` and `--json` redact `#sshKey`** like `#password` (`<encrypted>`). Before, an SSH-key app showed the ciphertext.
 
@@ -989,7 +1002,8 @@ These lists keep `error`, because their entries are not failed items with an err
     `active_branch` (`branch use`), `git_mapping`
     (`.keboola/branch-mapping.json`), `manifest` (the first branch of
     `.keboola/manifest.json`), `merge_request` (the branch of the merge
-    request given by `--merge-request-id`) or `production`.
+    request given by `--merge-request-id`), `data_app` (since vNEXT: the dev
+    branch a data app is configured in) or `production`.
   - `production` can carry a numeric `branch_id` when the command read the
     default branch ID from the API (workspaces, config metadata).
   - `active_branch` is the project's `branch use` choice
@@ -5617,9 +5631,10 @@ The end-to-end flow that is **verified to deploy and serve** (tic-tac-toe on
 2. `data-app git-credentials-create --type http_token --permissions readWrite`
    -> one-time secret (needs an admin storage token). This token authenticates
    **your** `git push` in step 3 -- nothing else.
-3. `git push https://<token>@<managed-host>/.../app-<id>.git <local>:main`
-   (token authenticates as the username, Gitea-style; or as the password with any
-   username).
+3. `git push https://<repo-name>@<managed-host>/.../<repo-name>.git <local>:main`
+   (username = the managed repository name; Git asks for the password: the HTTP
+   token. Keep the token out of the URL. If Git does not ask for the password, it
+   uses an old saved one: run the push again and type the new password).
 4. `data-app git-repo` introspects the repo immediately -- **unlike external
    repos, no prior deploy is needed** (managed resolves via `managedGitRepoId`,
    returns `is_managed_git_repo: true` + URLs).
