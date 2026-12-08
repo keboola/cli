@@ -190,7 +190,6 @@ class TestManagedDeletion:
         assert ("Copy the code first" in prompt) is says_deleted
         assert _sent(httpx_mock) == []
 
-
     def test_without_yes_and_no_terminal_nothing_is_changed(self, httpx_mock, config_dir) -> None:
         httpx_mock.add_response(method="GET", url=APP_URL, json=_app_record(managed=True))
         result = _git_change(config_dir, *ORG, json_mode=False, input="y\n")

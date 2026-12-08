@@ -891,6 +891,7 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     Switch an EXTERNAL repo to organization GitHub auth (1.1.0). Since vNEXT it
     sends the stored repository with auth organization to git-repo/change (the
     service removes username / #password / #sshKey); dry_run shows `request`.
+    Needs an admin Storage token. --branch must be the app's own branch (omit it).
     Do not use `config update --merge --set` for this. --git-repo replaces the URL
     (an ssh:// URL must become https://HOST/OWNER/REPO), --git-branch the
     branch. status: switched | unchanged (already on org auth, no write) |
@@ -906,8 +907,10 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     never deploys (--deploy deploys the new config version afterwards). Copy
     the code first: git-credentials-create --permissions readOnly, git clone
     --mirror, then git push URL --all and git push URL --tags (not --mirror).
-    After leaving the managed repository it will be deleted: update every
-    reference to it (clones, remotes, CI, scripts). Omitted
+    After leaving the managed repository it will be deleted and its credentials
+    stop working at once: update every reference to it (clones, remotes, CI,
+    scripts). Destructive: run --dry-run, show its warnings[], then ask.
+    A 5xx or timeout may mean done: run the same command again. Omitted
     --git-branch / --entrypoint / auth keep the stored value. Secrets: --git-pat-file /
     --git-pat-env / --git-pat-stdin, --git-ssh-key-file / --git-ssh-key-stdin; never argv.
     status: changed | unchanged (nothing to change, exit 0) | dry_run. A 409

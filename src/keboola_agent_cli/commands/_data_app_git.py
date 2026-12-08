@@ -62,7 +62,7 @@ def data_app_git_auth_set(
     branch: int | None = typer.Option(
         None,
         "--branch",
-        help="Storage branch ID used to read the stored git block (defaults to production).",
+        help="The app's own Storage branch; any other branch is refused. Omit it.",
     ),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Show the git-repo/change request without sending it."
@@ -72,7 +72,8 @@ def data_app_git_auth_set(
 
     Sends the stored repository with auth organization to the git-repo/change
     endpoint (same as `data-app git-change --git-auth organization`); the
-    service removes the stored username / #password / #sshKey. Nothing is deployed:
+    service removes the stored username / #password / #sshKey. Needs an admin
+    Storage token. Nothing is deployed:
     run `kbagent data-app deploy --wait` afterwards. A Keboola-managed repo is
     refused (it needs no credential), and so is a dev-mode app (the platform
     does not support organization auth in dev mode).

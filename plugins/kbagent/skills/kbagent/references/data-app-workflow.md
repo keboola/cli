@@ -287,13 +287,14 @@ organization's GitHub App installation. Rules:
 - Not supported for dev-mode apps: the backend refuses them, and
   `git-auth-set` refuses a dev-mode app before it writes anything.
 
-Switch an existing PAT or SSH-key app over -- one write that also removes
-the stored credentials (a `config update --merge` cannot remove keys, and
+Switch an existing PAT or SSH-key app over. The command needs an admin Storage
+token, and the organization connection must already be able to read the
+repository. The service also removes the stored credentials (a `config update --merge` cannot remove keys, and
 the backend rejects a git block with both `authType` and a credential):
 
 ```bash
 kbagent --json data-app git-auth-set --project prod --app-id <ID> \
-  --git-auth organization --dry-run          # inspect the PUT body
+  --git-auth organization --dry-run          # inspect the change request
 kbagent --json data-app git-auth-set --project prod --app-id <ID> \
   --git-auth organization                    # status: switched
 kbagent --json data-app deploy --project prod --app-id <ID> --wait
@@ -472,7 +473,7 @@ kbagent data-app deploy --project prod --app-id 12345678 --wait
 kbagent data-app git-change --project prod --app-id 12345678 --managed --yes
 ```
 
-After the switch the Keboola-managed repository will be deleted. Update every reference to it (local clones, remotes, CI, scripts) to the new repository.
+After the switch the Keboola-managed repository will be deleted and its credentials stop working at once, so copy the code before the switch. Update every reference to it (local clones, remotes, CI, scripts) to the new repository.
 
 `status: unchanged` (HTTP 204) means there was nothing to change. A 409 carries
 `details.reason`: `openDrafts` (publish or delete the drafts first),
