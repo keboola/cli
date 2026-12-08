@@ -1002,7 +1002,8 @@ These lists keep `error`, because their entries are not failed items with an err
     `active_branch` (`branch use`), `git_mapping`
     (`.keboola/branch-mapping.json`), `manifest` (the first branch of
     `.keboola/manifest.json`), `merge_request` (the branch of the merge
-    request given by `--merge-request-id`) or `production`.
+    request given by `--merge-request-id`), `data_app` (since vNEXT: the dev
+    branch a data app is configured in) or `production`.
   - `production` can carry a numeric `branch_id` when the command read the
     default branch ID from the API (workspaces, config metadata).
   - `active_branch` is the project's `branch use` choice

@@ -28,7 +28,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..data_science_client import DataScienceClient
-from ..effective_branch import record_branch
+from ..effective_branch import BranchSource, record_branch
 from ..errors import ErrorCode, KeboolaApiError
 from ._data_app_bodies import (
     DATA_APP_COMPONENT_ID,
@@ -38,6 +38,7 @@ from ._data_app_bodies import (
 from ._data_app_git_change import (
     build_change_body,
     change_result,
+    deploy_command,
     dry_run_result,
     managed_deletion_warning,
     map_change_error,
@@ -203,7 +204,7 @@ class DataAppGitService(BaseService):
         password: str | None = None,
         ssh_key: str | None = None,
         dry_run: bool = False,
-        confirm: Callable[[bool], None] | None = None,
+        confirm: Callable[[bool, int | None], None] | None = None,
     ) -> dict[str, Any]:
         """Switch a data app between a Keboola-managed and an external Git repository.
 
@@ -212,7 +213,8 @@ class DataAppGitService(BaseService):
         revokes credentials of a managed repository the app left; it never
         copies code and never deploys. ``status`` is ``unchanged`` on a 204.
         Secrets go to the service only and are not part of the result. The app
-        is read first: ``confirm`` is told whether it leaves a managed repository,
+        is read first: ``confirm`` is told whether it leaves a managed repository
+        and which Storage branch it is configured in,
         and ``dry_run`` returns the request with secrets masked and changes nothing.
         """
         body = build_change_body(
@@ -229,13 +231,15 @@ class DataAppGitService(BaseService):
         ds_client = self._ds_client_factory(project.stack_url, project.token)
         try:
             app = ds_client.get_app(str(app_id))
-            self._record_app_branch(alias, app_branch_id(app))
+            app_branch = app_branch_id(app)
+            with self._client_factory(project.stack_url, project.token) as storage_client:
+                self._record_app_branch(alias, storage_client, app_branch)
             leaves_managed = target == "external" and bool(app.get("hasManagedGitRepo"))
             warnings = [managed_deletion_warning()] if leaves_managed else []
             if dry_run:
                 return dry_run_result(alias, str(app_id), body, warnings)
             if confirm is not None:
-                confirm(leaves_managed)
+                confirm(leaves_managed, app_branch)
             try:
                 raw = ds_client.change_git_repo(str(app_id), body)
             except KeboolaApiError as exc:
@@ -244,8 +248,22 @@ class DataAppGitService(BaseService):
             ds_client.close()
         return change_result(alias, str(app_id), raw, warnings)
 
-    def _record_app_branch(self, alias: str, branch_id: int | None) -> None:
-        record_branch(self._config_store, alias, branch_id, "explicit", fixed=True)
+    def _record_app_branch(
+        self,
+        alias: str,
+        storage_client: Any,
+        app_branch: int | None,
+        requested: int | None = None,
+    ) -> None:
+        """Report the app's branch; the app record names the default branch by its ID too."""
+        source: BranchSource = "explicit" if requested == app_branch else "data_app"
+        if app_branch is not None:
+            try:
+                if app_branch == find_default_branch_id(storage_client.list_dev_branches()):
+                    source = "production"
+            except KeboolaApiError:
+                pass
+        record_branch(self._config_store, alias, app_branch, source, fixed=True)
 
     def set_data_app_git_auth(
         self,
@@ -324,6 +342,9 @@ class DataAppGitService(BaseService):
             "status": "switched",
             "config_version_before": str(envelope.get("version", "") or ""),
             "config_version_after": str(raw.get("configVersion", "") or ""),
+            "next_step": deploy_command(
+                alias, str(app_id), str(raw.get("configVersion", "") or "")
+            ),
         }
 
     def _load_external_app_config(
@@ -338,7 +359,7 @@ class DataAppGitService(BaseService):
         app = ds_client.get_app(app_id)
         app_branch = app_branch_id(app)
         self._refuse_other_branch(storage_client, app_id, app_branch, branch_id)
-        self._record_app_branch(alias, app_branch)
+        self._record_app_branch(alias, storage_client, app_branch, branch_id)
         self._refuse_organization_auth_for(app, app_id)
         config_id = str(app.get("configId") or "")
         if not config_id:

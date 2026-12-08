@@ -8,6 +8,7 @@ import typer
 from rich.console import Console
 
 from ..errors import ConfigError, ErrorCode, KeboolaApiError, exit_code_for
+from ..services._data_app_git_change import deploy_command
 from ._helpers import (
     _confirm_or_abort,
     check_cli_operation,
@@ -164,7 +165,11 @@ def data_app_git_change(
     if deploy:
         check_cli_operation(ctx, "data-app.deploy")
 
-    def confirm(leaves_managed: bool) -> None:
+    app_branch: int | None = None
+
+    def confirm(leaves_managed: bool, branch_id: int | None) -> None:
+        nonlocal app_branch
+        app_branch = branch_id
         message = (
             f"Switch the Git repository of data app {app_id} in '{project}' to {destination}? "
             "No code is copied."
@@ -193,7 +198,7 @@ def data_app_git_change(
             confirm=confirm,
         )
         if deploy and not dry_run:
-            result = result | _deploy(ctx, project, app_id, result)
+            result = result | _deploy(ctx, project, app_id, result, app_branch)
     except KeboolaApiError as exc:
         emit_api_error(formatter, exc)
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
@@ -204,7 +209,9 @@ def data_app_git_change(
     formatter.output(result, _print_change_result)
 
 
-def _deploy(ctx: typer.Context, project: str, app_id: str, switched: dict) -> dict:
+def _deploy(
+    ctx: typer.Context, project: str, app_id: str, switched: dict, app_branch: int | None
+) -> dict:
     """Deploy the new version; after ``unchanged`` the latest one, as the user asked."""
     version = switched.get("config_version")
     done = (
@@ -214,13 +221,13 @@ def _deploy(ctx: typer.Context, project: str, app_id: str, switched: dict) -> di
     )
     try:
         deployment = get_service(ctx, "data_app_service").deploy_data_app(
-            alias=project, app_id=app_id, config_version=version
+            alias=project, app_id=app_id, config_version=version, branch_id=app_branch
         )
     except KeboolaApiError as exc:
         raise KeboolaApiError(
             message=(
                 f"{done}, but the deployment failed: {exc.message} Deploy it with "
-                f"`kbagent data-app deploy --project {project} --app-id {app_id} --wait`."
+                f"`{deploy_command(project, app_id, version, app_branch)}`."
             ),
             status_code=exc.status_code,
             error_code=exc.error_code,

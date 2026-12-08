@@ -273,7 +273,7 @@ class TestDeployStep:
         self._changed(httpx_mock, managed=True)
         httpx_mock.add_response(method="GET", url=APP_URL, status_code=403, json={"error": "no"})
         error = _error(_git_change(config_dir, *ORG, "--deploy"))
-        assert "kbagent data-app deploy --project prod --app-id 42 --wait" in error["message"]
+        assert "data-app deploy --project prod --app-id 42 --config-version 7" in error["message"]
         assert error["details"]["config_version"] == "7"
         assert [w["code"] for w in error["details"]["warnings"]] == [WARNING_CODE]
 
@@ -395,6 +395,7 @@ def _targets(result) -> list[int | None]:
 
 class TestGitAuthSetBranch:
     def test_reads_the_apps_own_branch_and_reports_it(self, httpx_mock, config_dir) -> None:
+        _branches(httpx_mock)
         httpx_mock.add_response(method="GET", url=APP_URL, json=_app_record(branch_id="4242"))
         httpx_mock.add_response(
             method="GET", url=f"{STORAGE}/branch/4242/{CONFIG_PATH}", json=_stored_config()
@@ -476,3 +477,117 @@ class TestServeSecrets:
             res = client.post(path, headers={"Authorization": "Bearer t"}, json=body)
         assert res.status_code == 422, res.text
         assert SECRET not in res.text
+
+
+def _branches(httpx_mock) -> None:
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{STORAGE}/dev-branches",
+        json=[{"id": 111, "isDefault": True}, {"id": 4242, "isDefault": False}],
+        is_reusable=True,
+        is_optional=True,
+    )
+
+
+class TestDeployOfADevBranchApp:
+    """The configuration has version 8 in the app's branch and version 3 in production."""
+
+    def _app(self, httpx_mock, change: dict | None) -> None:
+        _branches(httpx_mock)
+        httpx_mock.add_response(
+            method="GET", url=APP_URL, json=_app_record(branch_id="4242"), is_reusable=True
+        )
+        for path, version in ((f"branch/4242/{CONFIG_PATH}", 8), (CONFIG_PATH, 3)):
+            httpx_mock.add_response(
+                method="GET",
+                url=f"{STORAGE}/{path}",
+                json={"version": version, "configuration": {}},
+                is_optional=True,
+            )
+        if change is None:
+            httpx_mock.add_response(method="POST", url=CHANGE_URL, status_code=204)
+        else:
+            httpx_mock.add_response(method="POST", url=CHANGE_URL, json=change)
+
+    def test_unchanged_with_deploy_deploys_the_version_of_the_apps_branch(
+        self, httpx_mock, config_dir
+    ) -> None:
+        self._app(httpx_mock, None)
+        httpx_mock.add_response(method="POST", url=DEPLOY_URL, json={"id": "d9"})
+        _data(_git_change(config_dir, *ORG, "--deploy"))
+        assert _sent(httpx_mock, DEPLOY_URL) == [{"configVersion": "8"}]
+
+    def test_next_step_names_the_returned_version(self, httpx_mock, config_dir) -> None:
+        self._app(httpx_mock, OK_RESULT)
+        next_step = _data(_git_change(config_dir, *ORG))["next_step"]
+        assert next_step.endswith("--app-id 42 --config-version 7 --wait")
+
+    @pytest.mark.parametrize(
+        ("change", "option"), [(OK_RESULT, "--config-version 7"), (None, "--branch 4242")]
+    )
+    def test_failed_deploy_names_a_command_for_the_apps_branch(
+        self, httpx_mock, config_dir, change, option
+    ) -> None:
+        self._app(httpx_mock, change)
+        httpx_mock.add_response(
+            method="POST", url=DEPLOY_URL, status_code=400, json={"error": "no"}
+        )
+        message = _error(_git_change(config_dir, *ORG, "--deploy"))["message"]
+        assert f"kbagent data-app deploy --project prod --app-id 42 {option} --wait" in message
+
+    def test_git_auth_set_next_step_names_the_returned_version(
+        self, httpx_mock, config_dir
+    ) -> None:
+        _branches(httpx_mock)
+        httpx_mock.add_response(method="GET", url=APP_URL, json=_app_record(branch_id="4242"))
+        httpx_mock.add_response(
+            method="GET", url=f"{STORAGE}/branch/4242/{CONFIG_PATH}", json=_stored_config()
+        )
+        httpx_mock.add_response(method="POST", url=CHANGE_URL, json=OK_RESULT)
+        next_step = _data(_auth_set(config_dir))["next_step"]
+        assert next_step.endswith("--app-id 42 --config-version 7 --wait")
+
+
+class TestReportedBranch:
+    def _targets(self, result) -> list[tuple[int | None, str]]:
+        return [(t["branch_id"], t["branch_source"]) for t in json.loads(result.stdout)["targets"]]
+
+    @pytest.mark.parametrize(
+        ("app_branch", "expected"),
+        [(None, (None, "production")), ("111", (111, "production")), ("4242", (4242, "data_app"))],
+    )
+    def test_git_change_reports_the_apps_branch(
+        self, httpx_mock, config_dir, app_branch, expected
+    ) -> None:
+        _branches(httpx_mock)
+        httpx_mock.add_response(method="GET", url=APP_URL, json=_app_record(branch_id=app_branch))
+        httpx_mock.add_response(method="POST", url=CHANGE_URL, json=OK_RESULT)
+        assert self._targets(_git_change(config_dir, *ORG)) == [expected]
+
+    @pytest.mark.parametrize(
+        ("app_branch", "line"),
+        [("111", "production branch 111"), ("4242", "branch 4242 (from the data app)")],
+    )
+    def test_target_line_does_not_claim_a_flag(
+        self, httpx_mock, config_dir, app_branch, line
+    ) -> None:
+        _branches(httpx_mock)
+        httpx_mock.add_response(method="GET", url=APP_URL, json=_app_record(branch_id=app_branch))
+        result = _git_change(config_dir, *ORG, "--dry-run", json_mode=False)
+        assert line in result.stderr
+        assert "from the command line)" not in result.stderr.split("branch", 1)[1]
+
+    @pytest.mark.parametrize(
+        ("passed", "expected"),
+        [([], (4242, "data_app")), (["--branch", "4242"], (4242, "explicit"))],
+    )
+    def test_git_auth_set_says_explicit_only_for_a_typed_branch(
+        self, httpx_mock, config_dir, passed, expected
+    ) -> None:
+        _branches(httpx_mock)
+        httpx_mock.add_response(method="GET", url=APP_URL, json=_app_record(branch_id="4242"))
+        httpx_mock.add_response(
+            method="GET", url=f"{STORAGE}/branch/4242/{CONFIG_PATH}", json=_stored_config()
+        )
+        httpx_mock.add_response(method="POST", url=CHANGE_URL, json=OK_RESULT)
+        assert self._targets(_auth_set(config_dir, *passed)) == [expected]

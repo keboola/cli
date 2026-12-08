@@ -392,7 +392,9 @@ class TestCli:
 
     def test_without_yes_and_no_terminal_refuses(self, tmp_path) -> None:
         git = MagicMock()
-        git.change_data_app_git_repository.side_effect = lambda **kwargs: kwargs["confirm"](False)
+        git.change_data_app_git_repository.side_effect = lambda **kwargs: kwargs["confirm"](
+            False, None
+        )
         result = _invoke(
             ["data-app", "git-change", "--project", "prod", "--app-id", "42", "--managed"],
             store=_make_store(tmp_path),

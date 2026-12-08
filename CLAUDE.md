@@ -1077,7 +1077,7 @@ kbagent branch list [--project NAME | --all-projects]
 kbagent branch create [--project ALIAS] --name "..." [--description "..."]
 kbagent branch use [--project ALIAS] --branch ID
 # branch use: every command that then picks a branch names it -- `Target:` on stderr, `targets` in
-#   --json (branch_source explicit|active_branch|git_mapping|manifest|merge_request|production|none, plus
+#   --json (branch_source explicit|active_branch|git_mapping|manifest|merge_request|data_app|production|none, plus
 #   project_source since CLI-45). Version gate in gotchas.md (#766).
 kbagent branch reset [--project ALIAS]
 kbagent branch delete [--project ALIAS] --branch ID [--dry-run] [--yes]

@@ -2905,7 +2905,7 @@ _FOOTER = """\
    A command that picked a branch also carries "targets" (success AND error):
    [{"role": "target"|"source", "project_alias", "branch_id", "branch_name",
      "branch_source": "explicit"|"active_branch"|"git_mapping"|"manifest"|"merge_request"
-       |"production",
+       |"data_app"|"production",
      "active_branch": {"branch_id", "branch_name"}|null}]. Read it before you
    trust a write target: "active_branch" means `branch use` chose the branch.
    "source" = the branch read or merged FROM (config clone origin, a merge

@@ -216,12 +216,24 @@ def change_result(
         "git_auth": raw.get("authType"),
         "config_version": str(raw.get("configVersion", "") or ""),
         "deploy_required": True,
-        "next_step": f"kbagent data-app deploy --project {alias} --app-id {app_id} --wait",
+        "next_step": deploy_command(alias, app_id, str(raw.get("configVersion", "") or "")),
         "message": (
             "Git repository changed. No code was copied and nothing was deployed; "
             "the running app keeps the old repository until you deploy."
         ),
     }
+
+
+def deploy_command(
+    alias: str, app_id: str, config_version: str | None, branch_id: int | None = None
+) -> str:
+    """Without a version, ``data-app deploy`` reads the latest one of ``--branch``."""
+    command = f"kbagent data-app deploy --project {alias} --app-id {app_id}"
+    if config_version:
+        command += f" --config-version {config_version}"
+    elif branch_id is not None:
+        command += f" --branch {branch_id}"
+    return f"{command} --wait"
 
 
 def dry_run_result(
