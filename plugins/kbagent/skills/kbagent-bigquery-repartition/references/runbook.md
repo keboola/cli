@@ -201,13 +201,24 @@ is the first object of this run in the project:
 
 ```bash
 kbagent --json workspace create --project ALIAS --name repartition-T \
-  | jq 'if .data then {workspace_id: .data.workspace_id, gcp_project: (.data.user | fromjson | .project_id)} else {error} end'
+  | jq 'if .data then {workspace_id: .data.workspace_id, read_only: .data.read_only, gcp_project: (.data.user | fromjson | .project_id)} else {error} end'
 ```
 
 **Never run `workspace create` without this filter, and never print its
 response.** The response holds the key of the workspace service account
 (`data.user` is the key JSON, with `private_key`). The filter prints only
-`WS_ID` and `GCP_PROJECT`, or the error when the command failed.
+`WS_ID`, `read_only` and `GCP_PROJECT`, or the error when the command failed.
+
+When `read_only` is `false`, stop here: delete the workspace (below) and
+create no copy. This runbook counts rows through views that must stay live
+(sections 1, 3, 4 path C and 5). On a `read_only: false` workspace Storage
+loads `--load-type view` as a CLONE or COPY snapshot instead, and kbagent
+still reports `view`: the view of the empty `T_repart` keeps counting 0 rows
+after each range load, and the count before the copy reads the snapshot of
+section 1. Storage gives `read_only: false` to a token without admin rights
+and without `canManageBuckets` on a stack that enforces this, and to a
+custom-role identity on every stack. Run the skill with an admin token
+instead. `workspace detail --workspace-id WS_ID` shows the same `read_only`.
 
 The same key is in the result of the `workspaceCreate` Storage job. When
 `workspace create` ends with `STORAGE_JOB_TIMEOUT`, never run `storage

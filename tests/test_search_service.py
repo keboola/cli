@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from keboola_agent_cli.config_store import ConfigStore
-from keboola_agent_cli.errors import ConfigError
+from keboola_agent_cli.errors import ConfigError, ErrorCode, KeboolaApiError
 from keboola_agent_cli.models import ProjectConfig, TokenVerifyResponse
 from keboola_agent_cli.services.search_service import (
     SearchService,
@@ -57,14 +57,10 @@ def _make_verify_response(project_id: int = 1234) -> TokenVerifyResponse:
 def _make_mock_client(
     project_id: int = 1234,
     global_search_result: dict | None = None,
-    has_feature: bool = True,
 ) -> MagicMock:
     mock = MagicMock()
     mock.verify_token.return_value = _make_verify_response(project_id)
     mock.global_search.return_value = global_search_result or {"all": 0, "items": []}
-    # Default: feature is enabled. Tests that need to exercise the feature-gate
-    # branch override this via _make_mock_client(has_feature=False).
-    mock.has_feature.return_value = has_feature
     return mock
 
 
@@ -439,45 +435,54 @@ class TestSearchServiceConfigBased:
 # ---------------------------------------------------------------------------
 
 
-class TestGlobalSearchFeatureGate:
-    """Pre-flight has_feature(GLOBAL_SEARCH_FEATURE) check before global_search call."""
+class TestGlobalSearchWithoutAFeatureCheck:
+    """Textual search calls the API directly: no project feature gates it (DMD-1728)."""
 
-    def test_feature_disabled_returns_per_project_error(self, tmp_path: Path) -> None:
-        """A project without the global-search feature gets a clear FEATURE_NOT_ENABLED error."""
-        store = _make_store(tmp_path, {"prod": {"token": TEST_TOKEN}})
-        mock_client = _make_mock_client(has_feature=False)
-        service = SearchService(
-            config_store=store,
-            client_factory=lambda url, token: mock_client,
-        )
-
-        result = service.search(query="anything")
-
-        assert result["results"] == []
-        assert len(result["errors"]) == 1
-        err = result["errors"][0]
-        assert err["error_code"] == "FEATURE_NOT_ENABLED"
-        assert "global-search" in err["message"]
-        # global_search MUST NOT be called when the feature is off
-        mock_client.global_search.assert_not_called()
-
-    def test_feature_enabled_proceeds_to_api_call(self, tmp_path: Path) -> None:
-        """When the feature is enabled, global_search is called normally."""
+    def test_no_feature_lookup_before_the_call(self, tmp_path: Path) -> None:
         store = _make_store(tmp_path, {"prod": {"token": TEST_TOKEN}})
         mock_client = _make_mock_client(
-            has_feature=True,
             global_search_result={"items": [{"type": "table", "id": "t1", "name": "t1"}]},
         )
-        service = SearchService(
-            config_store=store,
-            client_factory=lambda url, token: mock_client,
-        )
+        service = SearchService(config_store=store, client_factory=lambda url, token: mock_client)
 
         result = service.search(query="anything")
 
         assert result["errors"] == []
         assert len(result["results"]) == 1
         mock_client.global_search.assert_called_once()
+        mock_client.has_feature.assert_not_called()
+        mock_client.get_project_features.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("status", "code"),
+        [(404, ErrorCode.NOT_FOUND), (403, ErrorCode.ACCESS_DENIED)],
+    )
+    def test_endpoint_refusal_is_a_per_project_error(self, tmp_path, status, code) -> None:
+        store = _make_store(tmp_path, {"prod": {"token": TEST_TOKEN}})
+        mock_client = _make_mock_client()
+        mock_client.global_search.side_effect = KeboolaApiError(
+            message=f"API error {status}: refused", status_code=status, error_code=code
+        )
+        service = SearchService(config_store=store, client_factory=lambda url, token: mock_client)
+
+        result = service.search(query="anything")
+
+        assert result["results"] == []
+        (err,) = result["errors"]
+        assert err["error_code"] == code
+        assert "--search-type config-based" in err["message"]
+        assert "feature" not in err["message"].lower()
+
+    def test_other_api_errors_pass_through_unchanged(self, tmp_path: Path) -> None:
+        store = _make_store(tmp_path, {"prod": {"token": TEST_TOKEN}})
+        mock_client = _make_mock_client()
+        mock_client.global_search.side_effect = KeboolaApiError(
+            message="API error 400: Invalid regex", status_code=400, error_code=ErrorCode.API_ERROR
+        )
+        service = SearchService(config_store=store, client_factory=lambda url, token: mock_client)
+
+        (err,) = service.search(query="(", regex=True)["errors"]
+        assert err["message"] == "API error 400: Invalid regex"
 
 
 # ---------------------------------------------------------------------------

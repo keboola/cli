@@ -1161,6 +1161,13 @@ kbagent workspace create [--project ALIAS] [--name NAME] [--backend TYPE] [--ui]
 #   nothing: the project default applies (BigQuery read-only; Snowflake read-only only with
 #   input-mapping-read-only-storage). The result's read_only is the stored value, never the requested one.
 #   --no-read-only with --ui is INVALID_ARGUMENT, exit 2. Before, the flag was never sent. Version gate in gotchas.md.
+#   On a stack that enforces the DMD-3171 workspace rules (log-only elsewhere), a limited token (no admin, no
+#   canManageBuckets) gets read_only false: Storage refuses readOnlyStorageAccess true with 403, kbagent never
+#   sends true. There its `workspace delete` of another token's workspace is ACCESS_DENIED;
+#   services/_workspace_delete.py names the creator token. A custom-role identity (session or PAT of a member
+#   without a built-in role, or its minted token; project feature custom-roles) gets the same on EVERY stack,
+#   whatever the per-stack switch says, and its workspace list (so `workspace gc` too) hides foreign workspaces.
+#   Version gate in gotchas.md.
 # workspace create --governed (AJDA-3460): requests loginType `governed` -- a Snowflake or BigQuery workspace with no login
 #   and no credentials (no private_key, empty password) that only Query Service reads, with the
 #   project's row- and column-level policies applied. Snowflake or BigQuery and headless only (`--governed` with `--ui`
@@ -1197,9 +1204,12 @@ kbagent workspace load [--project ALIAS] --workspace-id ID --table-id TABLE_ID [
 #   API's own default when loadType is omitted) -- a 282 GB table load burned warehouse credits
 #   for hours where CLONE is metadata-only and finishes in seconds.
 #   --load-type clone|copy|view FORCES the type for every table; an ineligible explicit choice
-#   fails loudly with the server's HTTP 400 message -- it never silently degrades to COPY.
+#   fails loudly with the server's HTTP 400 message -- it never silently degrades to COPY (except
+#   view on a read_only false workspace, below).
 #   `view` is a zero-storage read-only view (BigQuery: any same-backend bucket; Snowflake: only
 #   external-schema buckets + the project feature `input-mapping-read-only-storage`).
+#   Exception: Storage turns an explicit view into CLONE or COPY for a read_only false workspace
+#   (Connection DMD-3171); kbagent still reports load_type view and skips the 1 GiB guard. Gotchas.md.
 #   Size guard: a table resolved/forced to COPY whose dataSizeBytes exceeds 1 GiB requires
 #   interactive confirmation (TTY human mode) or --force (JSON/non-interactive) -- a huge copy
 #   never starts silently. --timeout SECONDS (default 300 here; other storage-job commands keep
@@ -1209,8 +1219,10 @@ kbagent workspace load [--project ALIAS] --workspace-id ID --table-id TABLE_ID [
 #   gains per-table `load_type` / `data_size_bytes` / `clone_ineligible_reason` plus a top-level
 #   `load_type_requested` (`auto` when the flag was omitted); existing keys are unchanged.
 #   Cheap alternative for analytics-only access: with the read-only input-mapping feature, a
-#   workspace can query production data directly via the `KBC_<STACK>_<PROJECT>` shared
-#   database (zero load, zero storage) -- `workspace query` works on it, no load needed.
+#   workspace with read_only true can query production data directly via the `KBC_<STACK>_<PROJECT>`
+#   shared database (zero load, zero storage) -- `workspace query` works on it, no load needed.
+#   A read_only false workspace (--no-read-only, a limited token where DMD-3171 is enforced, or a
+#   custom-role identity on any stack) cannot.
 kbagent workspace query [--project ALIAS] --workspace-id ID --sql "SELECT ..." [--transactional] [--full] [--limit N]
 kbagent workspace query [--project ALIAS] --workspace-id ID --sql-file query.sql
 # query: default reads results inline via Query Service `GET .../results` (fast, JSON columns+rows),

@@ -671,14 +671,6 @@ BRANCHES_MERGE_REQUESTS_FEATURE: str = "branches-merge-requests"
 # loaded at that point, so the distinction is free.
 PROTECTED_DEFAULT_BRANCH_FEATURE: str = "protected-default-branch"
 
-# --- Global Search ---
-# Feature flag that gates the Storage API ``GET /v2/storage/global-search``
-# endpoint used by ``kbagent search`` (textual mode). Projects without this
-# flag receive a 404; ``SearchService`` checks the flag pre-flight and
-# returns a descriptive per-project error rather than letting the raw 404
-# bubble up.
-GLOBAL_SEARCH_FEATURE: str = "global-search"
-
 # --- OAuth ---
 # Host of the Keboola-hosted OAuth wizard used by ``kbagent config oauth-url``.
 # Constant across all stacks (EU/US/AWS/GCP/Azure); the per-stack difference
