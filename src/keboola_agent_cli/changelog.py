@@ -28,6 +28,15 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
+    "1.4.4": [
+        "Note (#1100): `kbagent context` says how to partition or cluster the output table of "
+        "a BigQuery transformation. Set `time_partitioning` or `range_partitioning`, and "
+        "`clustering`, on the table in the output mapping with `transformation edit --storage` "
+        "before the first run. `PARTITION BY` and `CLUSTER BY` in the SQL shape only the "
+        "workspace table, and an existing Storage table keeps its layout. The transformation "
+        "workflow of the kbagent skill says the same. Guidance text only, no change to a "
+        "command.",
+    ],
     "1.4.3": [
         "BREAKING (#1046): `merge-request merge` answers `already_merged` (exit 0) when its "
         "answer was lost but the merge request it reads back is merged. "
