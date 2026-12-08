@@ -362,16 +362,6 @@ class TestGitAuthSetService:
             service.set_data_app_git_auth(alias="prod", app_id="77", git_auth="organization")
         assert "drafts" in excinfo.value.message
 
-    def test_dev_branch_is_read_only_for_the_stored_repository(self, tmp_path: Path) -> None:
-        service, _, storage_mock = _make_switch_service(_make_store(tmp_path), _pat_body())
-
-        service.set_data_app_git_auth(
-            alias="prod", app_id="77", git_auth="organization", branch_id=4242
-        )
-
-        assert storage_mock.get_config_detail.call_args.kwargs["branch_id"] == 4242
-        storage_mock.update_config.assert_not_called()
-
     def test_stored_token_in_url_is_not_echoed(self, tmp_path: Path) -> None:
         body = _pat_body(repository="https://bot:ghp_SECRET@github.com/acme/dashboard")
         service, ds_mock, *_ = _make_switch_service(_make_store(tmp_path), body)

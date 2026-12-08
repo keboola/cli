@@ -21,7 +21,6 @@ from pathlib import Path
 import typer
 from rich.console import Console
 
-from ..effective_branch import resolve_branch
 from ..errors import ConfigError, ErrorCode, KeboolaApiError, exit_code_for
 from ._data_app_git_change import data_app_git_change
 from ._helpers import (
@@ -84,7 +83,6 @@ def data_app_git_auth_set(
             f"--git-auth must be one of {', '.join(_GIT_AUTH_TYPES)} (got {git_auth!r}).",
             param_hint="--git-auth",
         )
-    branch = resolve_branch(ctx.obj["config_store"], project, branch, ignore_active_branch=True)
     service = get_service(ctx, "data_app_git_service")
     try:
         result = service.set_data_app_git_auth(

@@ -10258,8 +10258,9 @@ class TestE2EDataAppLifecycle:
         assert result.exit_code == 2, result.output
 
     @skip_without_data_app_private
+    @skip_without_data_app_org_repo
     def test_data_app_git_auth_set_switches_the_config(self) -> None:
-        """git-auth-set removes a stored PAT (no deploy: the stack may lack the App)."""
+        """git-auth-set removes a stored PAT; the organization connection must read the repo."""
         _step(1, "Create a private-repo PAT app without deploying")
         repo = os.environ[ENV_DATA_APP_GIT_REPO_PRIVATE]
         args = self._create_args("E2E GitAuthSet", "e2e-gas", repo)
@@ -10294,6 +10295,8 @@ class TestE2EDataAppLifecycle:
             created["app_id"],
             "--git-auth",
             "organization",
+            "--git-repo",
+            os.environ[ENV_DATA_APP_ORG_REPO],
         ]
         switched = _json_ok(_invoke(self.config_dir, switch_args))["data"]
         assert switched["status"] == "switched"
@@ -10301,12 +10304,49 @@ class TestE2EDataAppLifecycle:
         assert switched["removed_credentials"] == ["username", "#password"]
         git = self._git_block_of(created["config_id"])
         assert git["authType"] == "organization"
-        assert git["private"] is True
-        assert not {"username", "#password", "#sshKey"} & set(git)
+        assert not {"username", "#password", "#sshKey", "private"} & set(git)
 
         _step(3, "A second run changes nothing")
         again = _json_ok(_invoke(self.config_dir, switch_args))["data"]
         assert again["status"] == "unchanged"
+
+    @skip_without_data_app_public
+    def test_data_app_git_change_to_managed_and_back(self) -> None:
+        """git-change moves an app to a managed repository and back; nothing is deployed."""
+        _step(1, "Create a public-repo app without deploying")
+        repo = os.environ[ENV_DATA_APP_GIT_REPO_PUBLIC]
+        args = self._create_args("E2E GitChange", "e2e-gch", repo)
+        created = _json_ok(
+            _invoke(self.config_dir, [*args, "--git-public", "--auth", "public", "--no-deploy"])
+        )["data"]
+        self._created_app_ids.append(created["app_id"])
+        change = [
+            "--json",
+            "data-app",
+            "git-change",
+            "--project",
+            self.alias,
+            "--app-id",
+            created["app_id"],
+            "--yes",
+        ]
+
+        _step(2, "Switch to the managed repository")
+        managed = _json_ok(_invoke(self.config_dir, [*change, "--managed"]))["data"]
+        assert managed["status"] == "changed"
+        assert managed["is_managed_git_repo"] is True
+
+        _step(3, "A dry run back to the external repository warns and changes nothing")
+        back = [*change, "--git-repo", repo, "--git-auth", "none"]
+        planned = _json_ok(_invoke(self.config_dir, [*back, "--dry-run"]))["data"]
+        assert [w["code"] for w in planned["warnings"]] == ["MANAGED_REPOSITORY_WILL_BE_DELETED"]
+
+        _step(4, "Switch back, then repeat")
+        switched = _json_ok(_invoke(self.config_dir, back))["data"]
+        assert switched["status"] == "changed"
+        assert switched["is_managed_git_repo"] is False
+        assert self._git_block_of(created["config_id"])["repository"] == repo
+        assert _json_ok(_invoke(self.config_dir, back))["data"]["status"] == "unchanged"
 
     @skip_without_data_app_org_repo
     def test_data_app_org_auth_deploys(self) -> None:

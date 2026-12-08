@@ -10,10 +10,12 @@ from rich.console import Console
 from ..errors import ConfigError, ErrorCode, KeboolaApiError, exit_code_for
 from ._helpers import (
     _confirm_or_abort,
+    check_cli_operation,
     emit_api_error,
     get_formatter,
     get_service,
     map_error_to_exit_code,
+    read_password_stdin,
     read_text_arg,
 )
 from ._project_ref import PROJECT_HELP
@@ -116,7 +118,7 @@ def data_app_git_change(
         False, "--git-ssh-key-stdin", help="Read the OpenSSH private key from stdin."
     ),
     dry_run: bool = typer.Option(
-        False, "--dry-run", help="Show the request, secrets masked, without sending it."
+        False, "--dry-run", help="Show the request, secrets masked, without changing the app."
     ),
     deploy: bool = typer.Option(
         False, "--deploy", help="After the change, deploy the new configuration version."
@@ -129,9 +131,10 @@ def data_app_git_change(
     checked that the branch is readable. It never copies code (clone the old
     repository with `git clone --mirror` and push it first) and does not deploy
     unless you pass --deploy. After a switch away from the Keboola-managed
-    repository, that repository will be deleted: update every reference to it
-    (local clones, remotes, CI, scripts) to the new repository. Omitted --git-branch / --entrypoint / auth keep
-    the stored values. Needs an admin Storage token. The password and SSH key
+    repository, that repository will be deleted and its credentials stop working
+    at once: copy the code first, then update every reference to it (local
+    clones, remotes, CI, scripts). Omitted --git-branch / --entrypoint / auth
+    keep the stored values. Needs an admin Storage token. The password and SSH key
     are read from a file, stdin or an environment variable, never from argv.
     """
     from .data_app import _read_pat_from_env
@@ -140,6 +143,7 @@ def data_app_git_change(
     pat_given = git_pat_file is not None or git_pat_env is not None or git_pat_stdin
     ssh_given = git_ssh_key_file is not None or git_ssh_key_stdin
     sources = sum(v is not None for v in (git_pat_file, git_pat_env, git_ssh_key_file))
+    sources += git_pat_stdin + git_ssh_key_stdin
     auth_type = _target_and_auth(
         git_repo, managed, git_auth, git_username, sources, ssh_given, pat_given
     )
@@ -149,7 +153,7 @@ def data_app_git_change(
     elif git_pat_env is not None:
         password = _read_pat_from_env(git_pat_env)
     elif git_pat_stdin:
-        password = read_text_arg(formatter, "-", label="--git-pat-stdin").strip()
+        password = read_password_stdin("Git password or token: ")
     ssh_key = None
     if git_ssh_key_file is not None:
         ssh_key = read_text_arg(formatter, git_ssh_key_file, label="--git-ssh-key-file")
@@ -157,15 +161,21 @@ def data_app_git_change(
         ssh_key = read_text_arg(formatter, "-", label="--git-ssh-key-stdin")
 
     destination = "the Keboola-managed repository" if managed else git_repo
-    if not dry_run:
-        _confirm_or_abort(
-            formatter,
-            yes,
+    if deploy:
+        check_cli_operation(ctx, "data-app.deploy")
+
+    def confirm(leaves_managed: bool) -> None:
+        message = (
             f"Switch the Git repository of data app {app_id} in '{project}' to {destination}? "
-            "No code is copied. If the app uses the Keboola-managed repository, it will be "
-            "deleted: update every reference to it (local clones, remotes, CI, scripts) to "
-            "the new repository.",
+            "No code is copied."
         )
+        if leaves_managed:
+            message += (
+                " The app leaves its Keboola-managed repository: that repository will be "
+                "deleted and its credentials stop working at once. Copy the code first."
+            )
+        _confirm_or_abort(formatter, yes, message)
+
     service = get_service(ctx, "data_app_git_service")
     try:
         result = service.change_data_app_git_repository(
@@ -180,8 +190,9 @@ def data_app_git_change(
             password=password,
             ssh_key=ssh_key,
             dry_run=dry_run,
+            confirm=confirm,
         )
-        if deploy and result["status"] == "changed":
+        if deploy and not dry_run:
             result = result | _deploy(ctx, project, app_id, result)
     except KeboolaApiError as exc:
         emit_api_error(formatter, exc)
@@ -193,8 +204,14 @@ def data_app_git_change(
     formatter.output(result, _print_change_result)
 
 
-def _deploy(ctx: typer.Context, project: str, app_id: str, changed: dict) -> dict:
-    version = changed["config_version"]
+def _deploy(ctx: typer.Context, project: str, app_id: str, switched: dict) -> dict:
+    """Deploy the new version; after ``unchanged`` the latest one, as the user asked."""
+    version = switched.get("config_version")
+    done = (
+        f"The repository was changed (config version {version})"
+        if version
+        else "The Git settings were already in place"
+    )
     try:
         deployment = get_service(ctx, "data_app_service").deploy_data_app(
             alias=project, app_id=app_id, config_version=version
@@ -202,24 +219,39 @@ def _deploy(ctx: typer.Context, project: str, app_id: str, changed: dict) -> dic
     except KeboolaApiError as exc:
         raise KeboolaApiError(
             message=(
-                f"The repository was changed (config version {version}), but the deployment "
-                f"failed: {exc.message}"
+                f"{done}, but the deployment failed: {exc.message} Deploy it with "
+                f"`kbagent data-app deploy --project {project} --app-id {app_id} --wait`."
             ),
             status_code=exc.status_code,
             error_code=exc.error_code,
             retryable=exc.retryable,
-            details=exc.details,
+            details=(exc.details or {})
+            | {"config_version": version, "warnings": switched["warnings"]},
         ) from None
-    return {"deployment": deployment, "deploy_required": False, "next_step": None}
+    outcome = (
+        "Git repository changed. No code was copied."
+        if version
+        else "Nothing changed in the Git settings."
+    )
+    return {
+        "deployment": deployment,
+        "deploy_required": False,
+        "next_step": None,
+        "message": f"{outcome} The deployment was started.",
+    }
 
 
 def _print_change_result(console: Console, result: dict) -> None:
+    deployment = result.get("deployment")
     if result["status"] == "dry_run":
         console.print(f"[bold]{result['message']}[/bold]")
         console.print(result["request"])
+        _print_warnings(console, result)
         return
     if result["status"] == "unchanged":
         console.print(f"[bold]{result['message']}[/bold]")
+        if deployment:
+            console.print(f"  [bold]Deployment:[/bold] {deployment.get('deployment_id', '-')}")
         return
     console.print(f"[bold green]Success:[/bold green] {result['message']}")
     url = result.get("https_url") or result.get("ssh_url") or "-"
@@ -228,10 +260,13 @@ def _print_change_result(console: Console, result: dict) -> None:
     console.print(f"  [bold]Branch:[/bold] {result.get('branch') or '-'}")
     console.print(f"  [bold]Git auth:[/bold] {result.get('git_auth') or '-'}")
     console.print(f"  [bold]Config version:[/bold] {result['config_version']}")
-    for warning in result.get("warnings") or []:
-        console.print(f"  [bold yellow]Warning:[/bold yellow] {warning['message']}")
-    deployment = result.get("deployment")
+    _print_warnings(console, result)
     if deployment:
         console.print(f"  [bold]Deployment:[/bold] {deployment.get('deployment_id', '-')}")
     elif result.get("next_step"):
         console.print(f"  [bold]Next:[/bold] {result['next_step']}")
+
+
+def _print_warnings(console: Console, result: dict) -> None:
+    for warning in result.get("warnings") or []:
+        console.print(f"  [bold yellow]Warning:[/bold yellow] {warning['message']}")

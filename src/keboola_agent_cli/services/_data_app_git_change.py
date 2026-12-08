@@ -8,14 +8,15 @@ the service; nothing here puts them in a result or an error message.
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 
-from ..errors import ErrorCode, KeboolaApiError
+from ..errors import ErrorCode, KeboolaApiError, request_outcome_unknown
 
 CHANGE_TARGETS = ("external", "managed")
 CHANGE_AUTH_TYPES = ("organization", "password", "sshKey", "none")
 
 _CONFLICT_HINTS = {
-    "openDrafts": ("The app has open drafts. Publish or delete them, then run git-change again."),
+    "openDrafts": "The app has open drafts. Publish or delete them, then run {command} again.",
     "targetUnreachable": (
         "The target repository cannot be reached with the given URL and credentials."
     ),
@@ -25,19 +26,32 @@ _CONFLICT_HINTS = {
     ),
     "appBusy": (
         "The app stayed busy with another change after several tries. "
-        "Wait a moment and run git-change again."
+        "Wait a moment and run {command} again."
     ),
     "configurationChanged": (
         "The app configuration changed during the switch, again after several tries. "
-        "Run git-change again."
+        "Run {command} again."
     ),
     "configurationNotFound": "The configuration of the app does not exist in Storage.",
     "managedRepositoryNotFound": (
         "The managed repository of the app does not exist in the Git service. "
-        "Switch the app to an external repository with --git-repo."
+        "Switch the app to an external repository with `data-app git-change --git-repo`."
     ),
 }
-_FORBIDDEN_HINT = "git-change needs an admin Storage token whose role is not read-only."
+_RUN_AGAIN_REASONS = ("appBusy", "configurationChanged")
+_FORBIDDEN_HINT = (
+    "{command} needs an admin Storage token whose role is not read-only. The same answer "
+    "means that the token may not write to the branch of the app's configuration."
+)
+_AUTH_REQUIRED_TEXT = '"auth" is required'
+_AUTH_REQUIRED_HINT = (
+    "A new repository URL needs its authentication: --git-auth organization|none, or "
+    "--git-username with one of --git-pat-file/--git-pat-env/--git-pat-stdin, or "
+    "--git-ssh-key-file/--git-ssh-key-stdin."
+)
+_OUTCOME_UNKNOWN_HINT = (
+    "The switch may be done. Run the same command again; `unchanged` means that it is done."
+)
 
 
 def _invalid(message: str) -> KeboolaApiError:
@@ -73,6 +87,7 @@ def build_change_body(
     else:
         if not repository:
             raise _invalid("An external target needs a repository URL.")
+        _refuse_credentials_in_url(repository)
         body["repository"] = repository
         auth = _auth_body(auth_type, username, password, ssh_key)
         if auth is not None:
@@ -81,6 +96,29 @@ def build_change_body(
         if value is not None:
             body[key] = value
     return body
+
+
+def _refuse_credentials_in_url(repository: str) -> None:
+    """Refuse user information before the URL can reach a prompt or an output.
+
+    An SSH URL needs its user name; in an HTTP URL the user name can be the token.
+    """
+    if "://" not in repository:
+        user_info = repository.rpartition("@")[0]
+        has_credentials = ":" in user_info
+    else:
+        try:
+            parts = urlsplit(repository)
+        except ValueError:
+            raise _invalid("The repository URL is not a valid URL.") from None
+        has_credentials = parts.password is not None or (
+            parts.scheme != "ssh" and parts.username is not None
+        )
+    if has_credentials:
+        raise _invalid(
+            "The repository URL carries credentials. Remove them from the URL and pass "
+            "--git-username with --git-pat-file/--git-pat-env/--git-pat-stdin."
+        )
 
 
 def _auth_body(
@@ -103,25 +141,39 @@ def _auth_body(
     return {"type": auth_type}
 
 
-def map_change_error(exc: KeboolaApiError) -> KeboolaApiError:
-    """Give a 403 and each 409 reason its own message; the server text stays at the end."""
-    reason = exc.details.get("api_error_reason") if exc.details else None
-    if exc.status_code == 403:
-        hint = _FORBIDDEN_HINT
-    elif exc.status_code == 409 and reason in _CONFLICT_HINTS:
-        hint = _CONFLICT_HINTS[reason]
+def map_change_error(
+    exc: KeboolaApiError,
+    *,
+    command: str = "git-change",
+    warnings: list[dict[str, str]] | None = None,
+) -> KeboolaApiError:
+    """Say what the user can do next; the server text stays at the end."""
+    details = dict(exc.details or {})
+    reason = details.pop("api_error_reason", None)
+    retryable = False
+    if request_outcome_unknown(exc):
+        hint = " ".join([_OUTCOME_UNKNOWN_HINT, *(w["message"] for w in warnings or [])])
+        details |= {"outcome_unknown": True, "warnings": warnings or []}
+        # The generic note of the HTTP layer says to check the state before a repeat.
+        cause = exc.message.split(" POST is not idempotent")[0]
     else:
-        return exc
-    details = {
-        key: value for key, value in (exc.details or {}).items() if key != "api_error_reason"
-    }
+        cause = exc.message
+        if exc.status_code == 403:
+            hint = _FORBIDDEN_HINT.format(command=command)
+        elif exc.status_code == 400 and _AUTH_REQUIRED_TEXT in exc.message:
+            hint = _AUTH_REQUIRED_HINT
+        elif exc.status_code == 409 and reason in _CONFLICT_HINTS:
+            hint = _CONFLICT_HINTS[reason].format(command=command)
+            retryable = reason in _RUN_AGAIN_REASONS
+        else:
+            return exc
     if reason:
         details["reason"] = reason
     return KeboolaApiError(
-        message=f"{hint} ({exc.message})",
+        message=f"{hint} ({cause})",
         status_code=exc.status_code,
         error_code=exc.error_code,
-        retryable=False,
+        retryable=retryable,
         details=details,
     )
 
@@ -130,8 +182,9 @@ def managed_deletion_warning() -> dict[str, str]:
     return {
         "code": "MANAGED_REPOSITORY_WILL_BE_DELETED",
         "message": (
-            "The Keboola-managed repository will be deleted. Update every reference to it "
-            "(local clones, remotes, CI, scripts) to the new repository."
+            "The Keboola-managed repository will be deleted and its credentials stop working "
+            "at once. Update every reference to it (local clones, remotes, CI, scripts) to the "
+            "new repository."
         ),
     }
 
@@ -171,7 +224,9 @@ def change_result(
     }
 
 
-def dry_run_result(alias: str, app_id: str, body: dict[str, Any]) -> dict[str, Any]:
+def dry_run_result(
+    alias: str, app_id: str, body: dict[str, Any], warnings: list[dict[str, str]]
+) -> dict[str, Any]:
     """The request that would be sent, with the password and the SSH key masked."""
     request = dict(body)
     if "auth" in request:
@@ -185,5 +240,6 @@ def dry_run_result(alias: str, app_id: str, body: dict[str, Any]) -> dict[str, A
         "status": "dry_run",
         "dry_run": True,
         "request": request,
-        "message": "Dry run -- nothing was sent. This is the request that would be made.",
+        "warnings": warnings,
+        "message": "Dry run -- nothing was changed. This is the request that would be made.",
     }

@@ -18,16 +18,17 @@ response-shape gotchas. Three functional groups:
   an admin storage token.
 * Repository switch (``git-change``) -- managed <-> external through sandboxes-service
   ``POST /apps/{id}/git-repo/change`` (see ``_data_app_git_change``).
-* Git auth switch (``git-auth-set``) -- moves an *external* repo's
-  ``parameters.dataApp.git`` to organization auth in one Storage write (see
-  ``_data_app_git_source``).
+* Git auth switch (``git-auth-set``) -- moves an *external* repo to organization
+  auth through the same ``git-repo/change`` request (see ``_data_app_git_source``).
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from ..data_science_client import DataScienceClient
+from ..effective_branch import record_branch
 from ..errors import ErrorCode, KeboolaApiError
 from ._data_app_bodies import (
     DATA_APP_COMPONENT_ID,
@@ -48,7 +49,13 @@ from ._data_app_git_source import (
     describe_git_auth,
     plan_organization_switch,
 )
-from .base import BaseService, ClientFactory, make_session_aware_client_factory
+from ._data_app_password import app_branch_id
+from .base import (
+    BaseService,
+    ClientFactory,
+    find_default_branch_id,
+    make_session_aware_client_factory,
+)
 
 DataScienceClientFactory = Any  # Callable[[str, str], DataScienceClient]
 
@@ -196,6 +203,7 @@ class DataAppGitService(BaseService):
         password: str | None = None,
         ssh_key: str | None = None,
         dry_run: bool = False,
+        confirm: Callable[[bool], None] | None = None,
     ) -> dict[str, Any]:
         """Switch a data app between a Keboola-managed and an external Git repository.
 
@@ -203,8 +211,9 @@ class DataAppGitService(BaseService):
         service checks that the target is readable, writes the configuration and
         revokes credentials of a managed repository the app left; it never
         copies code and never deploys. ``status`` is ``unchanged`` on a 204.
-        Secrets go to the service only and are not part of the result;
-        ``dry_run`` returns the request with them masked and sends nothing.
+        Secrets go to the service only and are not part of the result. The app
+        is read first: ``confirm`` is told whether it leaves a managed repository,
+        and ``dry_run`` returns the request with secrets masked and changes nothing.
         """
         body = build_change_body(
             target=target,
@@ -216,27 +225,27 @@ class DataAppGitService(BaseService):
             password=password,
             ssh_key=ssh_key,
         )
-        if dry_run:
-            return dry_run_result(alias, str(app_id), body)
         project = self.resolve_projects([alias])[alias]
         ds_client = self._ds_client_factory(project.stack_url, project.token)
         try:
-            was_managed = target == "external" and self._is_managed_repository(ds_client, app_id)
-            raw = ds_client.change_git_repo(str(app_id), body)
-        except KeboolaApiError as exc:
-            raise map_change_error(exc) from None
+            app = ds_client.get_app(str(app_id))
+            self._record_app_branch(alias, app_branch_id(app))
+            leaves_managed = target == "external" and bool(app.get("hasManagedGitRepo"))
+            warnings = [managed_deletion_warning()] if leaves_managed else []
+            if dry_run:
+                return dry_run_result(alias, str(app_id), body, warnings)
+            if confirm is not None:
+                confirm(leaves_managed)
+            try:
+                raw = ds_client.change_git_repo(str(app_id), body)
+            except KeboolaApiError as exc:
+                raise map_change_error(exc, warnings=warnings) from None
         finally:
             ds_client.close()
-        warnings = [managed_deletion_warning()] if was_managed and raw is not None else []
         return change_result(alias, str(app_id), raw, warnings)
 
-    @staticmethod
-    def _is_managed_repository(ds_client: Any, app_id: str) -> bool:
-        """Best effort: an app whose repository cannot be read gets no warning."""
-        try:
-            return ds_client.get_git_repo(str(app_id)).get("isManagedGitRepo") is True
-        except KeboolaApiError:
-            return False
+    def _record_app_branch(self, alias: str, branch_id: int | None) -> None:
+        record_branch(self._config_store, alias, branch_id, "explicit", fixed=True)
 
     def set_data_app_git_auth(
         self,
@@ -251,8 +260,8 @@ class DataAppGitService(BaseService):
     ) -> dict[str, Any]:
         """Switch an external-repo data app to organization GitHub auth.
 
-        Reads the stored git block of the linked Storage config (``branch_id``
-        only selects that read) and sends the same repository with
+        Reads the stored git block from the app's own branch (a ``branch_id``
+        that names another branch is refused) and sends the same repository with
         ``auth.type: organization`` to ``POST git-repo/change``; the service
         drops the stored credentials in its own write. An app already on
         organization auth with the same repo and branch, or a 204, is
@@ -274,7 +283,7 @@ class DataAppGitService(BaseService):
         storage_client = self._client_factory(project.stack_url, project.token)
         try:
             config_id, envelope = self._load_external_app_config(
-                ds_client, storage_client, str(app_id), branch_id
+                alias, ds_client, storage_client, str(app_id), branch_id
             )
             body = _coerce_config_dict(envelope.get("configuration"))
             switch = plan_organization_switch(body, repo=git_repo, branch=git_branch)
@@ -301,7 +310,7 @@ class DataAppGitService(BaseService):
             try:
                 raw = ds_client.change_git_repo(str(app_id), request)
             except KeboolaApiError as exc:
-                raise map_change_error(exc) from None
+                raise map_change_error(exc, command="git-auth-set") from None
         finally:
             ds_client.close()
             storage_client.close()
@@ -317,13 +326,20 @@ class DataAppGitService(BaseService):
             "config_version_after": str(raw.get("configVersion", "") or ""),
         }
 
-    @staticmethod
     def _load_external_app_config(
-        ds_client: Any, storage_client: Any, app_id: str, branch_id: int | None
+        self,
+        alias: str,
+        ds_client: Any,
+        storage_client: Any,
+        app_id: str,
+        branch_id: int | None,
     ) -> tuple[str, dict[str, Any]]:
         """Return ``(config_id, storage_envelope)`` of an app that clones an external repo."""
         app = ds_client.get_app(app_id)
-        DataAppGitService._refuse_organization_auth_for(app, app_id)
+        app_branch = app_branch_id(app)
+        self._refuse_other_branch(storage_client, app_id, app_branch, branch_id)
+        self._record_app_branch(alias, app_branch)
+        self._refuse_organization_auth_for(app, app_id)
         config_id = str(app.get("configId") or "")
         if not config_id:
             raise KeboolaApiError(
@@ -333,9 +349,35 @@ class DataAppGitService(BaseService):
                 retryable=False,
             )
         envelope = storage_client.get_config_detail(
-            DATA_APP_COMPONENT_ID, config_id, branch_id=branch_id
+            DATA_APP_COMPONENT_ID, config_id, branch_id=app_branch
         )
         return config_id, envelope if isinstance(envelope, dict) else {}
+
+    @staticmethod
+    def _refuse_other_branch(
+        storage_client: Any, app_id: str, app_branch: int | None, requested: int | None
+    ) -> None:
+        """The service writes only the app's own branch, whatever the caller names.
+
+        ``requested`` 0 is production, and so is the ID of the default branch.
+        """
+        if requested is None or requested == app_branch:
+            return
+        if requested == 0 or app_branch is None:
+            default_id = find_default_branch_id(storage_client.list_dev_branches())
+            production = (None, default_id)
+            if app_branch in production and (requested == 0 or requested == default_id):
+                return
+        where = "the production branch" if app_branch is None else f"branch {app_branch}"
+        raise KeboolaApiError(
+            message=(
+                f"Data app {app_id} is configured in {where}, not in branch {requested}. "
+                "The change always writes the app's own branch: omit --branch."
+            ),
+            status_code=0,
+            error_code=ErrorCode.VALIDATION_ERROR,
+            retryable=False,
+        )
 
     @staticmethod
     def _refuse_organization_auth_for(app: dict[str, Any], app_id: str) -> None:

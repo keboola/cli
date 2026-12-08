@@ -392,6 +392,7 @@ class TestCli:
 
     def test_without_yes_and_no_terminal_refuses(self, tmp_path) -> None:
         git = MagicMock()
+        git.change_data_app_git_repository.side_effect = lambda **kwargs: kwargs["confirm"](False)
         result = _invoke(
             ["data-app", "git-change", "--project", "prod", "--app-id", "42", "--managed"],
             store=_make_store(tmp_path),
@@ -399,7 +400,6 @@ class TestCli:
         )
         assert result.exit_code == 2
         assert "--yes" in result.output
-        git.change_data_app_git_repository.assert_not_called()
 
     def test_password_from_stdin_never_reaches_output(self, tmp_path) -> None:
         git = MagicMock()
@@ -489,19 +489,6 @@ class TestCli:
         assert kwargs["alias"] == "prod"
         assert json.loads(result.output)["data"]["deployment"]["deployment_id"] == "d9"
 
-    def test_deploy_skipped_when_nothing_changed(self, tmp_path) -> None:
-        git = MagicMock()
-        git.change_data_app_git_repository.return_value = _changed(status="unchanged")
-        apps = MagicMock()
-        result = _invoke(
-            [*BASE, "--managed", "--deploy", "--yes"],
-            store=_make_store(tmp_path),
-            git_service=git,
-            data_app_service=apps,
-        )
-        assert result.exit_code == 0, result.output
-        apps.deploy_data_app.assert_not_called()
-
     def test_deploy_failure_after_change_is_reported_and_exits_nonzero(self, tmp_path) -> None:
         git = MagicMock()
         git.change_data_app_git_repository.return_value = _changed()
@@ -568,10 +555,10 @@ class TestServe:
         assert res.status_code == 422
         git.change_data_app_git_repository.assert_not_called()
 
-    def test_permission_is_write(self) -> None:
+    def test_permission_is_destructive(self) -> None:
         from keboola_agent_cli.permissions import OPERATION_REGISTRY
 
-        assert OPERATION_REGISTRY["data-app.git-change"] == "write"
+        assert OPERATION_REGISTRY["data-app.git-change"] == "destructive"
 
 
 def test_git_auth_set_refusal_for_managed_app_names_git_change(tmp_path: Path) -> None:
@@ -648,77 +635,19 @@ class TestDryRunAndSshEnv:
 )
 def test_app_without_git_section_is_sent_straight_to_the_service(tmp_path, kwargs) -> None:
     ds = MagicMock()
-    ds.get_git_repo.side_effect = _conflict(None)
+    ds.get_app.return_value = {"id": "42"}
     ds.change_git_repo.return_value = OK_RESULT
     result = _service(_make_store(tmp_path), ds).change_data_app_git_repository(
         alias="prod", app_id="42", **kwargs
     )
     assert result["status"] == "changed"
-    ds.get_app.assert_not_called()
+    ds.change_git_repo.assert_called_once()
 
 
 MANAGED_WARNING = "The Keboola-managed repository will be deleted"
 
 
 class TestManagedRepositoryDeletionWarning:
-    def _switch(
-        self,
-        tmp_path,
-        ds,
-        target: str = "external",
-        repository: str | None = "https://github.com/acme/dash",
-        dry_run: bool = False,
-    ) -> dict:
-        return _service(_make_store(tmp_path), ds).change_data_app_git_repository(
-            alias="prod", app_id="42", target=target, repository=repository, dry_run=dry_run
-        )
-
-    def test_leaving_a_managed_repository_warns(self, tmp_path) -> None:
-        ds = MagicMock()
-        ds.get_git_repo.return_value = {"isManagedGitRepo": True}
-        ds.change_git_repo.return_value = OK_RESULT
-        result = self._switch(tmp_path, ds)
-        assert [w["code"] for w in result["warnings"]] == ["MANAGED_REPOSITORY_WILL_BE_DELETED"]
-        message = result["warnings"][0]["message"]
-        assert MANAGED_WARNING in message
-        assert "Update every reference" in message
-        assert "local clones, remotes, CI, scripts" in message
-
-    def test_external_to_external_has_no_warning(self, tmp_path) -> None:
-        ds = MagicMock()
-        ds.get_git_repo.return_value = {"isManagedGitRepo": False}
-        ds.change_git_repo.return_value = OK_RESULT
-        assert self._switch(tmp_path, ds)["warnings"] == []
-
-    def test_switch_to_managed_has_no_warning_and_reads_nothing(self, tmp_path) -> None:
-        ds = MagicMock()
-        ds.change_git_repo.return_value = OK_RESULT
-        result = self._switch(tmp_path, ds, target="managed", repository=None)
-        assert result["warnings"] == []
-        ds.get_git_repo.assert_not_called()
-
-    def test_unreadable_repository_does_not_block_the_switch(self, tmp_path) -> None:
-        ds = MagicMock()
-        ds.get_git_repo.side_effect = _conflict(None)
-        ds.change_git_repo.return_value = OK_RESULT
-        result = self._switch(tmp_path, ds)
-        assert result["status"] == "changed"
-        assert result["warnings"] == []
-
-    def test_nothing_changed_has_no_warning(self, tmp_path) -> None:
-        ds = MagicMock()
-        ds.get_git_repo.return_value = {"isManagedGitRepo": True}
-        ds.change_git_repo.return_value = None
-        result = self._switch(tmp_path, ds)
-        assert result["status"] == "unchanged"
-        assert result["warnings"] == []
-
-    def test_dry_run_reads_nothing(self, tmp_path) -> None:
-        ds = MagicMock()
-        result = self._switch(tmp_path, ds, dry_run=True)
-        assert result["status"] == "dry_run"
-        ds.get_git_repo.assert_not_called()
-
     def test_human_output_shows_the_warning(self, tmp_path) -> None:
         git = MagicMock()
         warning = {"code": "MANAGED_REPOSITORY_WILL_BE_DELETED", "message": MANAGED_WARNING + "."}

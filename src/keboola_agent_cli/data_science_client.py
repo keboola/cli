@@ -63,6 +63,8 @@ logger = logging.getLogger(__name__)
 
 _BUSY_REASON = "appBusy"
 GIT_BUSY_RETRY_DELAYS = (1.0, 2.0, 4.0)
+# The service allows 120 s for each Git command of a change.
+GIT_CHANGE_TIMEOUT = httpx.Timeout(connect=5.0, read=180.0, write=10.0, pool=5.0)
 
 
 def _app_path(app_id: str) -> str:
@@ -98,11 +100,12 @@ class DataScienceClient(BaseHttpClient):
         body: dict[str, Any],
         *,
         retry_reasons: tuple[str, ...] = (_BUSY_REASON,),
+        **request_options: Any,
     ) -> httpx.Response:
         """POST JSON; a 409 whose reason is in ``retry_reasons`` is repeated a few times.
 
         The service answers such a 409 while another change of the same app
-        runs, and creates nothing then, so the repeat cannot duplicate state.
+        runs, and leaves the app unchanged, so the repeat is safe.
         """
         for delay in (*GIT_BUSY_RETRY_DELAYS, None):
             try:
@@ -111,6 +114,7 @@ class DataScienceClient(BaseHttpClient):
                     path,
                     content=json.dumps(body).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
+                    **request_options,
                 )
             except KeboolaApiError as exc:
                 busy = (
@@ -398,6 +402,7 @@ class DataScienceClient(BaseHttpClient):
             f"{_app_path(app_id)}/git-repo/change",
             body,
             retry_reasons=(_BUSY_REASON, "configurationChanged"),
+            timeout=GIT_CHANGE_TIMEOUT,
         )
         if response.status_code == 204:
             return None

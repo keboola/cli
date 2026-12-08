@@ -652,7 +652,6 @@ CONFIRMING_COMMANDS: dict[str, str] = {
     "config state-set": "config state-set --project p --component-id c --config-id 1 --state {}",
     "config variables-clear": "config variables-clear --project p --component-id c --config-id 1",
     "data-app delete": "data-app delete --project p --app-id 1",
-    "data-app git-change": "data-app git-change --project p --app-id 1 --managed",
     "data-app git-credentials-create": (
         "data-app git-credentials-create --project p --app-id 1 --type http_token "
         "--permissions readOnly"
@@ -721,6 +720,7 @@ YES_WITHOUT_OFFLINE_CASE: dict[str, str] = {
     "semantic-layer remove glossary": "reads the orphaned constraints first, then asks",
     "semantic-layer remove metric": "reads the orphaned constraints first, then asks",
     "semantic-layer remove relationship": "reads the orphaned constraints first, then asks",
+    "data-app git-change": "reads the app first, then asks",
     "storage describe-migrate": "scans the tables first, then asks",
 }
 
