@@ -591,3 +591,24 @@ class TestReportedBranch:
         )
         httpx_mock.add_response(method="POST", url=CHANGE_URL, json=OK_RESULT)
         assert self._targets(_auth_set(config_dir, *passed)) == [expected]
+
+
+class TestDeployOfAProductionApp:
+    """The app record names the default branch by its ID; the deploy stays on production."""
+
+    @pytest.mark.parametrize("extra", [[], ["--yes"]])
+    def test_unchanged_with_deploy_has_no_branch(self, httpx_mock, config_dir, extra) -> None:
+        _branches(httpx_mock)
+        httpx_mock.add_response(
+            method="GET", url=APP_URL, json=_app_record(branch_id="111"), is_reusable=True
+        )
+        httpx_mock.add_response(
+            method="GET", url=f"{STORAGE}/{CONFIG_PATH}", json={"version": 3, "configuration": {}}
+        )
+        httpx_mock.add_response(method="POST", url=CHANGE_URL, status_code=204)
+        httpx_mock.add_response(
+            method="POST", url=DEPLOY_URL, status_code=400, json={"error": "no"}
+        )
+        message = _error(_git_change(config_dir, *ORG, "--deploy", *extra))["message"]
+        assert _sent(httpx_mock, DEPLOY_URL) == [{"configVersion": "3"}]
+        assert "data-app deploy --project prod --app-id 42 --wait" in message

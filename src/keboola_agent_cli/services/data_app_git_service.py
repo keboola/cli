@@ -214,7 +214,7 @@ class DataAppGitService(BaseService):
         copies code and never deploys. ``status`` is ``unchanged`` on a 204.
         Secrets go to the service only and are not part of the result. The app
         is read first: ``confirm`` is told whether it leaves a managed repository
-        and which Storage branch it is configured in,
+        and which dev branch it is configured in (``None`` is production),
         and ``dry_run`` returns the request with secrets masked and changes nothing.
         """
         body = build_change_body(
@@ -233,13 +233,13 @@ class DataAppGitService(BaseService):
             app = ds_client.get_app(str(app_id))
             app_branch = app_branch_id(app)
             with self._client_factory(project.stack_url, project.token) as storage_client:
-                self._record_app_branch(alias, storage_client, app_branch)
+                dev_branch = self._record_app_branch(alias, storage_client, app_branch)
             leaves_managed = target == "external" and bool(app.get("hasManagedGitRepo"))
             warnings = [managed_deletion_warning()] if leaves_managed else []
             if dry_run:
                 return dry_run_result(alias, str(app_id), body, warnings)
             if confirm is not None:
-                confirm(leaves_managed, app_branch)
+                confirm(leaves_managed, dev_branch)
             try:
                 raw = ds_client.change_git_repo(str(app_id), body)
             except KeboolaApiError as exc:
@@ -254,8 +254,11 @@ class DataAppGitService(BaseService):
         storage_client: Any,
         app_branch: int | None,
         requested: int | None = None,
-    ) -> None:
-        """Report the app's branch; the app record names the default branch by its ID too."""
+    ) -> int | None:
+        """Report the app's branch and return it, or ``None`` for production.
+
+        The app record names the default branch by its ID too.
+        """
         source: BranchSource = "explicit" if requested == app_branch else "data_app"
         if app_branch is not None:
             try:
@@ -264,6 +267,7 @@ class DataAppGitService(BaseService):
             except KeboolaApiError:
                 pass
         record_branch(self._config_store, alias, app_branch, source, fixed=True)
+        return None if source == "production" else app_branch
 
     def set_data_app_git_auth(
         self,
