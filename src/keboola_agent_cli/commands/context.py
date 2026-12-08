@@ -888,7 +888,7 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     Confirmation prompt unless --yes or --json.
 
   data-app git-auth-set
-    Switch an EXTERNAL repo to organization GitHub auth (1.1.0). Since vNEXT it
+    Switch an EXTERNAL repo to organization GitHub auth (1.1.0). Since 1.4.5 it
     sends the stored repository with auth organization to git-repo/change (the
     service removes username / #password / #sshKey); dry_run shows `request`.
     Needs an admin Storage token. --branch must be the app's own branch (omit it).
@@ -903,7 +903,7 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     Make ANY Git-related change of an existing app (repository, branch,
     entrypoint, Git auth) with this command, never by editing the Git section
     of its configuration. Switches an app between a Keboola-managed and an
-    external Git repository (vNEXT): `--git-repo URL` (external) or `--managed`. Never copies code and
+    external Git repository (1.4.5): `--git-repo URL` (external) or `--managed`. Never copies code and
     never deploys (--deploy deploys the new config version afterwards). Copy
     the code first: git-credentials-create --permissions readOnly, git clone
     --mirror, then git push URL --all and git push URL --tags (not --mirror).
