@@ -121,6 +121,11 @@ kbagent mr resolve --project P --component-id C --config-id I --resolved-file re
   reviewer status a 0-approval project never populates -- the same blind spot the UI has
   (DMD-1988). **There is no `close` command**: `request-changes` by the creator is the UI's
   cancel and leaves the MR in `development`.
+- Two more server blockers (Connection T4) get a readable Readiness label and one `Next:` sentence
+  in human mode *(since vNEXT)*: `review_not_requested` (the project requires approvals and no review
+  was requested: request one) and `merge_in_progress` (another merge request of the project is being
+  merged: wait, then merge again; `merge` is then not offered). JSON is unchanged: `merge` stays in
+  `allowed_actions` with `mergeable: false` -- a blocker is not a permission.
 - `detail.mergeable` / `merge_blockers` (`conflicts`, `approvals`, `state`) are
   informational; the merge itself is the authority (409 → `MR_MERGE_CONFLICT` or
   `MR_NOT_READY_TO_MERGE`, the latter retryable unless the MR still needs approvals). When Connection sends its own

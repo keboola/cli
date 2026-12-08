@@ -62,11 +62,12 @@ from ._merge_request_common import (
     _usage_error,
 )
 from ._merge_request_render import (
+    blocker_guidance,
+    detail_next_actions,
     format_config_diff,
     format_conflicts_table,
     format_merge_request_detail,
     format_merge_requests_table,
-    next_step_hints,
 )
 from ._merge_request_writes import register as _register_write_commands
 
@@ -179,9 +180,14 @@ def merge_request_detail(
             "enabled on this project",
         )
         return
-    hints = next_step_hints(result.get("allowed_actions"))
-    if hints:
-        _hint_next(formatter, " | ".join(f"`{h}`" for h in hints))
+    guidance = blocker_guidance(result)
+    # The sentence already names its own command; list only the others after it.
+    hints = [h for h in detail_next_actions(result) if f"`{h}`" not in (guidance or "")]
+    actions = " | ".join(f"`{h}`" for h in hints)
+    if guidance:
+        _hint_next(formatter, f"{guidance} Other actions: {actions}" if actions else guidance)
+    elif hints:
+        _hint_next(formatter, actions)
 
 
 @merge_request_app.command("conflicts")
