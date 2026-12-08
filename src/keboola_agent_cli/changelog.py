@@ -28,6 +28,76 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
+    "1.4.3": [
+        "BREAKING (#1046): `merge-request merge` answers `already_merged` (exit 0) when its "
+        "answer was lost but the merge request it reads back is merged. "
+        "This covers a 5xx, a read or write timeout and a connection lost after the request was "
+        "sent. Before, the same call failed with `API_ERROR` (exit 1), `TIMEOUT` (exit 4) or, "
+        "for a lost connection, `INTERNAL_ERROR` (exit 1), although the merge had landed. The "
+        "merge PUT is still never repeated, and the local cleanup runs as after any merge.",
+        "BREAKING (#1046): a `merge-request merge` call whose answer was lost answers "
+        "`MR_MERGE_RUNNING` (exit 4) when the merge request is still being merged. Before, "
+        "it failed with the error of the lost call. Do not merge again; poll "
+        "`merge-request detail` until it is merged or back in `approved`.",
+        "BREAKING (#1046): a connection lost after `merge-request merge` sent its request is "
+        "`CONNECTION_ERROR` (exit 4, not retryable), not `INTERNAL_ERROR` (exit 1). This is "
+        "the answer when the merge request read back is neither merged nor being merged, or "
+        "cannot be read. The error then says that the merge may have started and carries "
+        "`details.outcome_unknown`; check `merge-request detail` before merging again. A 5xx "
+        "or a timeout keeps its code and exit code in this case and gains the same text and "
+        "details.",
+        "BREAKING (#1046): a polling failure after Storage accepted a `merge-request merge` "
+        "is never retryable. The merge did start, so kbagent reads the merge request back as "
+        "after a lost answer: merged is `already_merged` (exit 0), being merged is "
+        "`MR_MERGE_RUNNING` (exit 4). Otherwise the polling error keeps its code, a lost "
+        "connection becomes `CONNECTION_ERROR` (exit 4), and the error carries "
+        "`details.merge_started` and `details.job_id`.",
+        "BREAKING (#1046): a code-less merge 409 with no conflicts is `MR_NOT_READY_TO_MERGE` "
+        "(exit 1, retryable) when the live conflicts list is empty. "
+        "Before, it was always `MR_MERGE_CONFLICT`. kbagent reads `/conflicts` once: conflicts "
+        "make it `MR_MERGE_CONFLICT` with the list, and a failed read keeps the old answer. "
+        "The not-ready path then reads the merge request back, as for a coded not-ready 409.",
+        "BREAKING (#1046): `derived_state` is `unknown` for a merge request state kbagent does "
+        "not know, or a missing one. Before, it was the raw value itself. `state` keeps the "
+        "raw value, and such a merge request stays not mergeable, as since 1.4.2. Same rule as the Keboola MCP server.",
+        "BREAKING (#1046): a `derivedState` from Connection that kbagent does not know is "
+        "ignored, and `derived_state` is derived from `state` instead. Before, any value was "
+        "passed through. No Connection release sends such a value today.",
+        "BREAKING (#1098): textual `kbagent search` searches again and returns results. It "
+        "exits 0 where it exited 1. Before, it checked a `global-search` project feature that Connection has "
+        "removed, so it answered every project with `FEATURE_NOT_ENABLED` and exit 1 and never "
+        "searched. It now calls the global-search endpoint directly, also with `--regex`. A "
+        "403 or 404 from the endpoint is a per-project error that names "
+        "`--search-type config-based`. Ships at once under C4: the old result was always wrong.",
+        "New (#1064): `kbagent rls subject --project P` prints your own row-level security "
+        "subject, `keboola|<user id>`, read from the project token. Policy authors no longer "
+        "need a Manage token and `project member-list` to find their user ID. A token without "
+        "a user gets `subject: null` and a message, exit 0. `kbagent serve` has "
+        "`GET /rls/{project}/subject`.",
+        "Change (#1061): `workspace delete` explains the refusal of another token's workspace. "
+        "Connection (DMD-3171) refuses a limited token (no admin rights, no "
+        "`canManageBuckets`) that deletes a workspace another token created, on a stack that "
+        "enforces these rules and always for a custom-role identity. The `ACCESS_DENIED` error "
+        "(exit 1) now names the creator token in the message and in `details.creator_token_id`, "
+        "and says to use that token or an admin token. `workspace gc` and the REST route give "
+        "the same message. The docs say that such a token gets `read_only: false` from "
+        "`workspace create` and that `workspace load --load-type view` loads a copy there.",
+        "Fix (#1095): `merge-request merge` refused because the merge request lacks approvals "
+        "is no longer retryable. Connection answers it with `MR_NOT_READY_TO_MERGE`, either "
+        "`has X of Y required approvals` or, after the project raised the count, `branch is "
+        "in in_review state`. kbagent said that a retry would clear it. The code, exit "
+        "code 1 and HTTP 409 stay, the server's text is kept, and the error says to get the "
+        "approvals first. A merge lock stays retryable.",
+        "Security (#1092): the locked filelock version moves from 4.2.4 to 4.3.0. The binaries "
+        "and the release checks use it. It fixes the advisories published for 4.2.4, "
+        "among them GHSA-j77v-qg7h-37qr, GHSA-6hxh-7x44-pwfg, GHSA-57mc-wxv7-332q and "
+        "GHSA-hjx8-83j4-9x3q. They concern soft and reader-writer locks, which kbagent does "
+        "not use. The package still accepts filelock 3.30 or newer.",
+        "Note (#1097): the nightly E2E suite is green again. Its tests still used forms that "
+        "1.0.0 removed or changed on purpose (`--text`, the serve PUT for semantic-layer items, "
+        "a sole project as the default of `flow validate` and `flow schema --full`), and they "
+        "failed every night since 2026-10-21. Test code only, no change to kbagent.",
+    ],
     "1.4.2": [
         "BREAKING (#993): `merge-request merge` reports a merge that is still running as the new "
         "error `MR_MERGE_RUNNING` (exit 4, not retryable). Before, a repeated `merge` that found "
