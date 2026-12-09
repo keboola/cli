@@ -738,6 +738,13 @@ async def _run_cli(
     }
 
 
+def _apply_cli_result(run: AgentRun, output: dict[str, Any]) -> None:
+    run.output = output
+    exit_code = output["exit_code"]
+    run.status = "ok" if exit_code == 0 else "error"
+    run.error = f"CLI command exited with code {exit_code}." if exit_code != 0 else None
+
+
 def _resolve_ai_extra_args(params: dict[str, Any]) -> list[str]:
     """Resolve an ai_agent task's ``extra_args``, gated behind an explicit opt-in.
 
@@ -1128,11 +1135,7 @@ async def run_task_once(
                 upstream_run=upstream_run,
                 upstream_task=upstream_task,
             )
-            run.output = output
-            exit_code = output["exit_code"]
-            run.status = "ok" if exit_code == 0 else "error"
-            if exit_code != 0:
-                run.error = f"CLI command exited with code {exit_code}."
+            _apply_cli_result(run, output)
         elif task.action.type == "ai_agent":
             # Stream events so we can persist the full timeline. The final
             # ``done`` event carries the same payload the legacy
