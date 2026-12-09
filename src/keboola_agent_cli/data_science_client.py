@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any, Self
 from urllib.parse import quote
 
@@ -59,6 +60,12 @@ from .errors import ErrorCode, KeboolaApiError
 from .http_base import BaseHttpClient
 
 logger = logging.getLogger(__name__)
+
+
+_BUSY_REASON = "appBusy"
+GIT_BUSY_RETRY_DELAYS = (1.0, 2.0, 4.0)
+# The service allows 120 s for each Git command of a change.
+GIT_CHANGE_TIMEOUT = httpx.Timeout(connect=5.0, read=180.0, write=10.0, pool=5.0)
 
 
 def _app_path(app_id: str) -> str:
@@ -105,13 +112,38 @@ class DataScienceClient(BaseHttpClient):
         )
 
     def _post_json(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        response = self._do_request(
-            "POST",
-            path,
-            content=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-        )
-        return response.json()
+        return self._post(path, body).json()
+
+    def _post(
+        self,
+        path: str,
+        body: dict[str, Any],
+        *,
+        retry_reasons: tuple[str, ...] = (_BUSY_REASON,),
+        **request_options: Any,
+    ) -> httpx.Response:
+        """POST JSON; a 409 whose reason is in ``retry_reasons`` is repeated a few times.
+
+        The service answers such a 409 while another change of the same app
+        runs, and leaves the app unchanged, so the repeat is safe.
+        """
+        for delay in (*GIT_BUSY_RETRY_DELAYS, None):
+            try:
+                return self._do_request(
+                    "POST",
+                    path,
+                    content=json.dumps(body).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    **request_options,
+                )
+            except KeboolaApiError as exc:
+                busy = (
+                    exc.status_code == 409 and exc.details.get("api_error_reason") in retry_reasons
+                )
+                if delay is None or not busy:
+                    raise
+                time.sleep(delay)
+        raise AssertionError("unreachable")
 
     def __enter__(self) -> Self:
         return self
@@ -409,3 +441,23 @@ class DataScienceClient(BaseHttpClient):
         if name is not None:
             payload["name"] = name
         return self._post_json(f"{_app_path(app_id)}/git-repo/credentials", payload)
+
+    def change_git_repo(self, app_id: str, body: dict[str, Any]) -> dict[str, Any] | None:
+        """Change the git repository of the app's configuration.
+
+        ``POST /v2/apps/{id}/git-repo/change``. Returns the result (httpsUrl,
+        sshUrl, isManagedGitRepo, branch, authType, configVersion), or ``None``
+        on ``204`` (nothing to change). Never copies code and never deploys.
+        A ``409`` with reason ``appBusy`` or ``configurationChanged`` is
+        repeated up to three times; every other ``409`` carries
+        ``details["api_error_reason"]``. Requires an admin storage token.
+        """
+        response = self._post(
+            f"{_app_path(app_id)}/git-repo/change",
+            body,
+            retry_reasons=(_BUSY_REASON, "configurationChanged"),
+            timeout=GIT_CHANGE_TIMEOUT,
+        )
+        if response.status_code == 204:
+            return None
+        return response.json()

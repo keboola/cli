@@ -343,7 +343,7 @@ Full author checklist: see `CONTRIBUTING.md` > "Releasing a beta (pre-release) v
 
 ## Claude Code Plugin
 
-The plugin lives here in `plugins/kbagent/` and is **published through `keboola/ai-kit`**. It exposes: a CLI (`kbagent`), three skills (`kbagent`, `kbagent-cicd-migration`, `kbagent-promotion-pipeline`), three slash commands (`/kbagent:setup`, `/keboola`, `/kbagent:review`), and two specialist subagents (`keboola-expert`, `kbagent-pr-reviewer`). All are namespaced under `kbagent:`. `/kbagent:setup` is the documented one-command first-run path (install CLI -> connect project -> `doctor`); it runs in the main context and spawns no subagent.
+The plugin lives here in `plugins/kbagent/` and is **published through `keboola/ai-kit`**. It exposes: a CLI (`kbagent`), four skills (`kbagent`, `kbagent-cicd-migration`, `kbagent-promotion-pipeline`, `kbagent-bigquery-repartition`), three slash commands (`/kbagent:setup`, `/keboola`, `/kbagent:review`), and two specialist subagents (`keboola-expert`, `kbagent-pr-reviewer`). All are namespaced under `kbagent:`. `/kbagent:setup` is the documented one-command first-run path (install CLI -> connect project -> `doctor`); it runs in the main context and spawns no subagent.
 
 **Source here, publication there.** The source stays in this repo because four CI gates validate it against the live command tree (`make skill-gen` / `make skill-check`, `scripts/sync_version.py`, `scripts/check_command_sync.py`, `make version-check`) -- none of which exist in ai-kit. What ai-kit owns is the *catalogue*: its `keboola-claude-kit` marketplace carries an external `git-subdir` entry pointing at `plugins/kbagent` in this repo, pinned to a release tag. Keboola has ONE Claude Code marketplace, and it is not this one.
 
@@ -383,6 +383,7 @@ plugins/kbagent/
         <topic>-workflow.md                            # One file per workflow (workspace, branch, sync, ...)
     kbagent-cicd-migration/                            # CI/CD migration skill
     kbagent-promotion-pipeline/                        # Promotion-pipeline skill
+    kbagent-bigquery-repartition/                          # BigQuery partition/cluster conversion skill (runbook)
 ```
 
 `SKILL.md` instructs Claude to run `kbagent context` as its first step, which dynamically loads the full CLI documentation. That keeps command *signatures* in sync automatically -- but it does **not** save the agent's tool-selection matrix, the gotchas log, or the version-gate examples in `keboola-expert.md`. Those are static and must be updated by hand whenever the CLI changes.
@@ -767,7 +768,7 @@ kbagent storage table-detail [--project NAME] --table-id ID [--branch ID]
 kbagent storage create-bucket [--project NAME] --stage STAGE --name NAME [--description D] [--backend B] [--branch ID]
 kbagent storage create-table [--project NAME] --bucket-id ID --name NAME [--column COL:TYPE[(length)] ...] [--primary-key COL] [--not-null-column COL ...] [--default NAME=VALUE ...] [--source-table-id ID] [--source-branch-id N] [--time-partitioning-type DAY|HOUR|MONTH|YEAR] [--time-partitioning-field COL] [--time-partitioning-expiration-ms MS] [--range-partitioning-field COL --range-partitioning-start S --range-partitioning-end E --range-partitioning-interval I] [--clustering-field COL ...] [--branch ID] [--if-not-exists] [--timeout SECONDS]
 # --column XOR --source-table-id (0.66.0+, BigQuery only): --source-table-id copies an existing table's data into the requested partition/clustering layout (schema derived from source) -> swap into place with swap-tables. Partition/clustering flags work in both modes (BigQuery only); time vs range partitioning are mutually exclusive. A non-BigQuery project fails fast (pre-flight backend check).
-kbagent storage upload-table [--project NAME] --table-id ID --file PATH [--incremental] [--delimiter D] [--enclosure E] [--no-auto-create] [--wait/--no-wait] [--timeout SECONDS] [--branch ID] [--progress]
+kbagent storage upload-table [--project NAME] --table-id ID --file PATH [--incremental] [--delimiter D] [--enclosure E] [--no-auto-create] [--import-method auto|single_statement|multi_statement] [--wait/--no-wait] [--timeout SECONDS] [--branch ID] [--progress]
 # upload-table / file-upload cloud upload (#834): on AWS stacks a file above 64 MiB goes up as an S3
 #   MULTIPART upload -- 64 MiB parts (auto-scaled so the file fits in 10,000 parts), 4 in parallel,
 #   per-part retry on 429/5xx/transport errors, peak memory ~4 x part size. Before, the whole file was
@@ -820,6 +821,8 @@ kbagent storage swap-tables [--project NAME] --table-id ID --target-table-id ID 
     #   names `storage job-detail --job-id ID --wait` (create-table also names
     #   `storage table-detail`). Never re-run: a repeated swap swaps the tables back,
     #   a repeated --source-table-id create starts a second copy.
+kbagent storage clustering-set [--project NAME] --table-id ID (--clustering-field COL [--clustering-field COL ...] | --clear) [--branch ID] [--dry-run] [--timeout SECONDS]
+# clustering-set: in-place BigQuery clustering change (PUT .../definition, no copy, no swap); version gate in gotchas.md.
 kbagent storage clone-table [--project NAME] --table-id ID --branch ID [--dry-run]
 # --branch 0 / --source-branch-id 0 (CLI-21): swap-tables --branch 0 swaps on the default branch ID it
 #   reads first (was: exit 5 "requires a branch"); clone-table --branch 0 is INVALID_ARGUMENT, exit 2, no
@@ -883,7 +886,17 @@ kbagent storage file-download [--project NAME] [--file-id ID | --tag TAG ...] [-
 kbagent storage file-detail [--project NAME] --file-id ID
 kbagent storage file-delete [--project NAME] --file-id ID [--file-id ...] [--dry-run] [--yes]
 kbagent storage file-tag [--project NAME] --file-id ID [--add TAG ...] [--remove TAG ...]
-kbagent storage load-file [--project NAME] --file-id ID --table-id ID [--incremental] [--delimiter D] [--enclosure E] [--wait/--no-wait] [--timeout SECONDS] [--branch ID]
+kbagent storage load-file [--project NAME] --file-id ID --table-id ID [--incremental] [--delimiter D] [--enclosure E] [--import-method auto|single_statement|multi_statement] [--wait/--no-wait] [--timeout SECONDS] [--branch ID]
+# --import-method on upload-table / load-file (DMD-2856): sent to import-async as importMethod, except auto (the
+#   default: nothing is sent, the platform default applies). single_statement = one MERGE / INSERT OVERWRITE,
+#   multi_statement = deduplication table + separate statements. Snowflake only: upload-table (and the SDK
+#   Client.upload_table) first read the bucket's backend (a missing bucket it will create: the project default
+#   backend; services/_import_method.py) and refuse another backend with INVALID_ARGUMENT (exit 2, HTTP 400 over
+#   serve) before creating or uploading anything. When no backend can be read, Storage's 400
+#   storage.tables.importMethodNotSupported is mapped to the same INVALID_ARGUMENT (services/_storage_jobs.py), whose
+#   load-file recovery command leaves the method out; load-file relies on that 400 (it writes nothing first). With
+#   auto that 400 stays an API error. The result carries import_method. serve: import_method form field (upload) / body field (load-to-table). Output-mapping key
+#   import_method: plugins/kbagent/skills/kbagent/references/import-method-workflow.md. Version gate in gotchas.md.
 kbagent storage job-detail [--project NAME] --job-id ID [--wait] [--timeout SECONDS]
 # storage job-detail (#834): read-class; shows a Storage API job (status, operation_name, table_id,
 #   file_id, times, imported_rows, warnings, results, error). Exit 0 success/waiting/processing, exit 1
@@ -1064,7 +1077,7 @@ kbagent branch list [--project NAME | --all-projects]
 kbagent branch create [--project ALIAS] --name "..." [--description "..."]
 kbagent branch use [--project ALIAS] --branch ID
 # branch use: every command that then picks a branch names it -- `Target:` on stderr, `targets` in
-#   --json (branch_source explicit|active_branch|git_mapping|manifest|merge_request|production|none, plus
+#   --json (branch_source explicit|active_branch|git_mapping|manifest|merge_request|data_app|production|none, plus
 #   project_source since CLI-45). Version gate in gotchas.md (#766).
 kbagent branch reset [--project ALIAS]
 kbagent branch delete [--project ALIAS] --branch ID [--dry-run] [--yes]
@@ -1080,7 +1093,7 @@ kbagent branch metadata-delete [--project NAME] --metadata-id ID [--branch ID|de
 #   command except list/create takes `[--merge-request-id N] [--branch B]` (1.0.0 removed `--id`): omitted, the target is
 #   the merge request OF the active branch (`branch use`) -- a branch has at most one MR, ever. Both flags at
 #   once -> exit 2. `--project` is single-project (never fans out). Status is the DERIVED state the web UI
-#   shows (in_development|in_review|approved|in_merge|merged|closed|rejected), never the raw one.
+#   shows (in_development|in_review|approved|in_merge|merged|closed|rejected, or `unknown` for a state kbagent does not know), never the raw one.
 kbagent merge-request list [--project A] [--state STATE]   # derived (in_development|in_review|approved|in_merge|merged|closed|rejected) or raw (development|published|canceled) states; `--help` lists them
 kbagent merge-request detail [--project A] [--merge-request-id N | --branch B] [--activity-log]
 kbagent merge-request create --title T [--project A] [--branch B] [--description D] [--reviewer-id ID ...] [--external-id X]
@@ -1124,9 +1137,15 @@ kbagent merge-request resolve --component-id C --config-id I (--take ours|theirs
 #   Errors: a project without the feature answers FEATURE_NOT_ENABLED (exit 5) from every command whose
 #   target was resolved implicitly, reads included -- two wordings, missing feature vs SOX project. A
 #   scoped Storage token 403s (ACCESS_DENIED) on everything but `list`. `MR_MERGE_CONFLICT` /
-#   `MR_NOT_READY_TO_MERGE` (exit 1; the latter retryable) come from the merge 409. After
+#   `MR_NOT_READY_TO_MERGE` (exit 1; the latter retryable, but not when the MR still needs approvals: re-read
+#   state `in_review`, a server `approvals` blocker or the text "required approvals") come from the merge 409. After
 #   MR_NOT_READY_TO_MERGE, `merge` reads the MR: state `published` (an earlier call merged it) answers
-#   status "already_merged", exit 0. The four state-change PUTs are never repeated by the HTTP layer.
+#   status "already_merged", exit 0; state `in_merge` (a merge job still runs) answers
+#   MR_MERGE_RUNNING (exit 4, conflict, retryable false, `details.state`; was MR_NOT_READY_TO_MERGE,
+#   exit 1): no second merge started, no local cleanup -- poll `detail`, do not merge again.
+#   A merge call with an unclear outcome (5xx, read/write timeout, lost connection) is read back the same way
+#   (published -> already_merged; else the original error, retryable false, `details.outcome_unknown`). A 409
+#   without a code and conflicts is decided by the live conflicts list. The four state-change PUTs are never repeated by the HTTP layer.
 #   Version gate lives in gotchas.md. A truncated conflict
 #   list in the error carries `details.api_error_params_truncated: true` -- run `conflicts` for the full set.
 #   `merge` blocks for up to 10 minutes (no --wait/--timeout). Every result may carry `warnings[]`
@@ -1142,6 +1161,13 @@ kbagent workspace create [--project ALIAS] [--name NAME] [--backend TYPE] [--ui]
 #   nothing: the project default applies (BigQuery read-only; Snowflake read-only only with
 #   input-mapping-read-only-storage). The result's read_only is the stored value, never the requested one.
 #   --no-read-only with --ui is INVALID_ARGUMENT, exit 2. Before, the flag was never sent. Version gate in gotchas.md.
+#   On a stack that enforces the DMD-3171 workspace rules (log-only elsewhere), a limited token (no admin, no
+#   canManageBuckets) gets read_only false: Storage refuses readOnlyStorageAccess true with 403, kbagent never
+#   sends true. There its `workspace delete` of another token's workspace is ACCESS_DENIED;
+#   services/_workspace_delete.py names the creator token. A custom-role identity (session or PAT of a member
+#   without a built-in role, or its minted token; project feature custom-roles) gets the same on EVERY stack,
+#   whatever the per-stack switch says, and its workspace list (so `workspace gc` too) hides foreign workspaces.
+#   Version gate in gotchas.md.
 # workspace create --governed (AJDA-3460): requests loginType `governed` -- a Snowflake or BigQuery workspace with no login
 #   and no credentials (no private_key, empty password) that only Query Service reads, with the
 #   project's row- and column-level policies applied. Snowflake or BigQuery and headless only (`--governed` with `--ui`
@@ -1178,9 +1204,12 @@ kbagent workspace load [--project ALIAS] --workspace-id ID --table-id TABLE_ID [
 #   API's own default when loadType is omitted) -- a 282 GB table load burned warehouse credits
 #   for hours where CLONE is metadata-only and finishes in seconds.
 #   --load-type clone|copy|view FORCES the type for every table; an ineligible explicit choice
-#   fails loudly with the server's HTTP 400 message -- it never silently degrades to COPY.
+#   fails loudly with the server's HTTP 400 message -- it never silently degrades to COPY (except
+#   view on a read_only false workspace, below).
 #   `view` is a zero-storage read-only view (BigQuery: any same-backend bucket; Snowflake: only
 #   external-schema buckets + the project feature `input-mapping-read-only-storage`).
+#   Exception: Storage turns an explicit view into CLONE or COPY for a read_only false workspace
+#   (Connection DMD-3171); kbagent still reports load_type view and skips the 1 GiB guard. Gotchas.md.
 #   Size guard: a table resolved/forced to COPY whose dataSizeBytes exceeds 1 GiB requires
 #   interactive confirmation (TTY human mode) or --force (JSON/non-interactive) -- a huge copy
 #   never starts silently. --timeout SECONDS (default 300 here; other storage-job commands keep
@@ -1190,8 +1219,10 @@ kbagent workspace load [--project ALIAS] --workspace-id ID --table-id TABLE_ID [
 #   gains per-table `load_type` / `data_size_bytes` / `clone_ineligible_reason` plus a top-level
 #   `load_type_requested` (`auto` when the flag was omitted); existing keys are unchanged.
 #   Cheap alternative for analytics-only access: with the read-only input-mapping feature, a
-#   workspace can query production data directly via the `KBC_<STACK>_<PROJECT>` shared
-#   database (zero load, zero storage) -- `workspace query` works on it, no load needed.
+#   workspace with read_only true can query production data directly via the `KBC_<STACK>_<PROJECT>`
+#   shared database (zero load, zero storage) -- `workspace query` works on it, no load needed.
+#   A read_only false workspace (--no-read-only, a limited token where DMD-3171 is enforced, or a
+#   custom-role identity on any stack) cannot.
 kbagent workspace query [--project ALIAS] --workspace-id ID --sql "SELECT ..." [--transactional] [--full] [--limit N]
 kbagent workspace query [--project ALIAS] --workspace-id ID --sql-file query.sql
 # query: default reads results inline via Query Service `GET .../results` (fast, JSON columns+rows),
@@ -1283,10 +1314,34 @@ kbagent data-app git-repo [--project NAME] --app-id ID
 kbagent data-app git-credentials [--project NAME] --app-id ID
 kbagent data-app git-credentials-create [--project NAME] --app-id ID --type ssh_key|http_token --permissions readOnly|readWrite [--public-key KEY | --public-key-file PATH] [--name LABEL] [--yes]
 kbagent data-app git-auth-set [--project NAME] --app-id ID --git-auth organization [--git-repo URL] [--git-branch BRANCH] [--branch ID] [--dry-run]
-# git-auth-set: switches an EXTERNAL repo to organization auth in ONE Storage write -- sets authType +
-#   private: true and removes username / #password / #sshKey (a `config update --merge` cannot delete
-#   keys, and the backend rejects authType beside a credential). status switched|unchanged|dry_run;
-#   never deploys; refuses a managed repo. serve: PATCH /data-apps/{project}/{app_id}/git-auth.
+# git-auth-set: switches an EXTERNAL repo to organization auth through POST git-repo/change (since 1.4.5; before,
+#   a Storage PUT): it reads the stored git block and sends the same repository (or --git-repo) with
+#   auth organization, the service removes username / #password / #sshKey. Needs an admin Storage token.
+#   The block is read from the app's own branch; a --branch / branch_id that is another branch is
+#   VALIDATION_ERROR (0 or the default branch ID = production), and `targets` names the app's branch. status switched|unchanged (also HTTP 204)|dry_run (`request`, was
+#   `put_storage_config_preview`); a 409 reason / 403 maps like git-change; never deploys; refuses a managed repo (its message names git-change). serve: PATCH /data-apps/{project}/{app_id}/git-auth.
+kbagent data-app git-change [--project NAME] --app-id ID (--git-repo URL | --managed) [--git-branch BRANCH] [--entrypoint FILE] [--git-auth organization|none | --git-username U (--git-pat-file PATH | --git-pat-env VAR | --git-pat-stdin) | --git-ssh-key-file PATH | --git-ssh-key-stdin] [--deploy] [--dry-run] [--yes]
+# git-change (since 1.4.5): the way to make ANY Git-related change of an existing app (repository,
+#   branch, entrypoint, Git auth), never an edit of the config Git section. POST /v2/apps/{id}/git-repo/change -- switches an app between a
+#   Keboola-managed and an external repository (managed->external, external->managed, external->external).
+#   Never copies code, never deploys (--deploy then deploys the returned config_version). Omitted branch /
+#   entrypoint / auth keep the stored value; auth may be omitted only when the URL is the stored one. status
+#   changed | unchanged (HTTP 204: nothing changed, exit 0; --deploy then deploys the LATEST version) |
+#   dry_run (secrets masked). The app is read first (GET /v2/apps/{id}, hasManagedGitRepo), also for a dry
+#   run and before the prompt; a failed read stops before the change. When the app leaves a managed
+#   repository, dry run and result have data.warnings[] MANAGED_REPOSITORY_WILL_BE_DELETED (the repository
+#   is deleted, its credentials stop working at once) and the prompt says so; `warnings` is [] otherwise.
+#   Read timeout 180 s. A 5xx or read/write timeout of the change: "The switch may be done", run the same
+#   command again, details.outcome_unknown + warnings, retryable false, no automatic repeat. A URL with
+#   credentials is INVALID_ARGUMENT before any call. --deploy also needs data-app.deploy. Each 409 reason
+#   (openDrafts, targetUnreachable, branchNotFound, appBusy, configurationChanged, configurationNotFound,
+#   managedRepositoryNotFound) and a 403 (admin token needed) exit 1 with their own message and
+#   details.reason. The client repeats a 409 appBusy (and, for git-change, configurationChanged) up to 3
+#   times (1 s, 2 s, 4 s); deploy and git-credentials-create repeat appBusy the same way. Secrets come from a
+#   file, stdin or an environment variable, never argv, and are never in the output. Destructive-class
+#   (the command, so --deny-destructive blocks it also for a dry run).
+#   serve: POST /data-apps/{project}/{app_id}/git-repo/change (target, repository, branch, entrypoint,
+#   auth_type, username, password, ssh_key, dry_run).
 # git-repo introspects the deployed-from git repo (sandboxes-service /v2/apps/{id}/git-repo); it returns 409 "no Git repository configured" until the app has been DEPLOYED at least once (git config syncs Storage->DS record at deploy). git-credentials* manage credentials for a MANAGED repo only; apps from `data-app create --git-repo` are external => git-credentials-create returns 409. http_token mints a ONE-TIME secret (shown once); credentials endpoints need an admin storage token.
 
 kbagent component list [--project NAME | --all-projects] [--type TYPE] [--query QUERY]
@@ -1581,6 +1636,12 @@ kbagent rls bind --project P --workspace-id ID [--rls-policy UUID ...] [--cls-po
 kbagent rls unbind --project P --workspace-id ID [--stack-id STACK] [--dry-run] [--yes]
 kbagent rls bindings --project P [--workspace-id ID]
 kbagent rls bindings-sweep --project P [--older-than DAYS] [--dry-run | --yes]
+kbagent rls subject --project P
+# rls subject: your own RLS subject `keboola|<user id>` from the token verification (`admin` block) of the
+#   project token -- no Manage token (project member-list stays the way to another member's id). Read-class.
+#   JSON {alias, project_id, token_id, token_description, user_id, user_name, subject, message}; human mode
+#   prints only the subject on stdout. A token without a user: subject null + message, exit 0.
+#   REST: GET /rls/{project}/subject. Version gate lives in gotchas.md.
 # rls bind/unbind/bindings/bindings-sweep: a `policy-binding` metastore object restricts ONE governed
 #   workspace to some of the project's rls/cls policies; named by the workspace KID
 #   `KID:<stack>:project-<id>:workspace-<id>`. No binding = the workspace gets EVERY policy of the
@@ -1597,7 +1658,9 @@ kbagent rls bindings-sweep --project P [--older-than DAYS] [--dry-run | --yes]
 #   here: its policies are the app configuration `runtime.workspace.rlsPolicies` and
 #   `runtime.workspace.clsPolicies` (independent lists of 1-100 policy UUIDs each; an app with neither is not
 #   governed; a changed list needs a redeploy), set with
-#   `config update --merge` and `data-app deploy`; `bind` never writes an app KID. `unbind` is destructive-class
+#   `config update --merge` and `data-app deploy`; the deploy is refused unless the project has the
+#   `row-level-security` feature and the app logs in every path with OAuth/OIDC (no `password` provider,
+#   no public path). `bind` never writes an app KID. `unbind` is destructive-class
 #   (looks the binding up, then confirms). `bindings-sweep` only reports unless --yes (destructive via
 #   FLAG_ESCALATIONS): orphaned = a workspace KID of this project whose workspace 404s in production
 #   and every dev branch AND last updated more than --older-than days (default 30) ago; any other
@@ -1617,8 +1680,8 @@ kbagent rls bindings-sweep --project P [--older-than DAYS] [--dry-run | --yes]
 #   need the organization-admin role (403 otherwise). Enforced by the Query Service policy engine on a
 #   governed workspace (`workspace create --governed`; Query Service always enforces a governed
 #   workspace, in every project; the MCP server creates its own governed workspace). Policy schema 1.2.0 (the metastore default where deployed; AJDA-3680): a rule selects
-#   readers by `subjects` (`<idp>|<sub>`; an administrator behind a Storage token is `keboola|<user id>`) or IdP `groups`,
-#   never by email (`principal`/`principals` are refused with INVALID_ARGUMENT, exit 2; stored 1.0.0/1.1.0 policies still show them, flagged legacy); within a policy every rule matching one
+#   readers by `subjects` (`<idp>|<sub>`; an administrator behind a Storage token is `keboola|<user id>`,
+#   yours: `rls subject`) or IdP `groups`, never by email (`principal`/`principals` are refused with INVALID_ARGUMENT, exit 2; stored 1.0.0/1.1.0 policies still show them, flagged legacy); within a policy every rule matching one
 #   identity applies and the conditions combine with OR; several policies on one table combine
 #   with AND (a policy added to an already readable table narrows it; a binding that leaves one out loosens it again); a reader with no identity is always refused;
 #   the wildcard `"*"` (sole entry of `subjects`/`groups`) matches every identified reader and is how a table is opened to everyone under default deny; in a governed workspace

@@ -9,9 +9,10 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...constants import FILE_DOWNLOAD_CHUNK_SIZE
+from ...models import ImportMethod
 from ...services.base import resolve_fanout_aliases
 from ..dependencies import ALL_PROJECTS_HELP, ServiceRegistry, get_registry, require_permission
 
@@ -115,6 +116,8 @@ class LoadFileToTable(BaseModel):
     # it with GET /storage/jobs/{project}/{job_id}.
     wait: bool = True
     timeout: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    # Snowflake import method; `auto` (the platform default) sends nothing.
+    import_method: ImportMethod = ImportMethod.auto
 
 
 class SwapTables(BaseModel):
@@ -122,6 +125,15 @@ class SwapTables(BaseModel):
     branch_id: int
     # `gt=0` + `allow_inf_nan=False` mirror the CLI guard, so a bad budget is
     # a 422 at the boundary rather than a ValueError raised from the service.
+    timeout: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+
+class TableClustering(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    clustering_fields: list[str] | None = None
+    clear: bool = False
+    branch_id: int | None = None
     timeout: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
 
@@ -375,6 +387,7 @@ def upload_table(
     auto_create: bool = Form(True),
     wait: bool = Form(True),
     timeout: float | None = Form(None, gt=0, allow_inf_nan=False),
+    import_method: ImportMethod = Form(ImportMethod.auto),
     file: UploadFile = File(...),
     registry: ServiceRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
@@ -404,6 +417,7 @@ def upload_table(
             branch_id=branch_id,
             wait=wait,
             timeout=timeout,
+            import_method=import_method,
         )
     finally:
         if tmp_path is not None:
@@ -480,6 +494,29 @@ def swap_tables(
         alias=project,
         table_id=table_id,
         target_table_id=body.target_table_id,
+        branch_id=body.branch_id,
+        dry_run=dry_run,
+        timeout=body.timeout,
+    )
+
+
+@router.put(
+    "/tables/{project}/{table_id:path}/clustering",
+    summary="Set or remove table clustering",
+)
+def set_table_clustering(
+    project: str,
+    table_id: str,
+    body: TableClustering,
+    dry_run: bool = False,
+    registry: ServiceRegistry = Depends(get_registry),
+) -> dict[str, Any]:
+    """Change the clustering of a BigQuery table in place. Mirrors `kbagent storage clustering-set`."""
+    return registry.storage.set_table_clustering(
+        alias=project,
+        table_id=table_id,
+        fields=body.clustering_fields,
+        clear=body.clear,
         branch_id=body.branch_id,
         dry_run=dry_run,
         timeout=body.timeout,
@@ -785,6 +822,7 @@ def load_file_to_table(
         branch_id=body.branch_id,
         wait=body.wait,
         timeout=body.timeout,
+        import_method=body.import_method,
     )
 
 

@@ -7,6 +7,8 @@ runtime type** -- one contract for Python, Node, and mixed Python + Node apps
 `streamlit`, `r`, and the other types still work, but only when you pass
 `--type` explicitly.
 
+**Never run `keboola.data-apps` as a job.** Start an app with `data-app start` / `data-app deploy`. To start or restart it on a schedule or after other jobs, add a `keboola.data-app-control` task (`configData.parameters.appId`, optional `forceRestart`) to a flow.
+
 Two API surfaces own them:
 
 | Layer | What it owns |
@@ -118,9 +120,8 @@ kbagent data-app deploy --project P --app-id <ID> --wait   # pins the LATEST ver
 The redeploy is required -- a config change alone does not reach the running
 container.
 
-> Not gated on any project feature. The `data-apps-storage-workspace` flag is
-> being enabled everywhere and then removed, so the config option is the sole
-> control. kbagent deliberately does **not** implement MCP's legacy
+> Not gated on any project feature: the config option is the sole control.
+> kbagent deliberately does **not** implement MCP's legacy
 > `parameters.dataApp.secrets.WORKSPACE_ID` fallback.
 
 ## Quick recipes
@@ -286,13 +287,14 @@ organization's GitHub App installation. Rules:
 - Not supported for dev-mode apps: the backend refuses them, and
   `git-auth-set` refuses a dev-mode app before it writes anything.
 
-Switch an existing PAT or SSH-key app over -- one write that also removes
-the stored credentials (a `config update --merge` cannot remove keys, and
+Switch an existing PAT or SSH-key app over. The command needs an admin Storage
+token, and the organization connection must already be able to read the
+repository. The service also removes the stored credentials (a `config update --merge` cannot remove keys, and
 the backend rejects a git block with both `authType` and a credential):
 
 ```bash
 kbagent --json data-app git-auth-set --project prod --app-id <ID> \
-  --git-auth organization --dry-run          # inspect the PUT body
+  --git-auth organization --dry-run          # inspect the change request
 kbagent --json data-app git-auth-set --project prod --app-id <ID> \
   --git-auth organization                    # status: switched
 kbagent --json data-app deploy --project prod --app-id <ID> --wait
@@ -388,9 +390,13 @@ kbagent --json data-app git-credentials-create \
 
 # 3. Read the managed repo URL and push your code to its default branch (main).
 kbagent --json data-app git-repo --project prod --app-id 12345678   # -> https_url
-#    The token from step 2 authenticates as the username (Gitea-style), or as
-#    the password with any username:
-git push "https://<token>@<managed-host>/keboola/app-12345678.git" HEAD:main
+#    The username is the managed repository name (the last part of the URL, here
+#    app-7329024-6b16995fe2bb2). The token from step 2 is the password; Git asks for it.
+#    Never put the token in the URL: it lands in .git/config and shell history.
+#    If Git does not ask for the password, it uses an old saved one. Run the push again and type the new password.
+#    (Git saves credentials per host and username, so a shared username brings back
+#    old tokens of other managed repositories.)
+git push "https://app-7329024-6b16995fe2bb2@<managed-host>/keboola/app-7329024-6b16995fe2bb2.git" HEAD:main
 
 # 4. Deploy. The platform injects the clone credentials at deploy time, so no
 #    credential is wired into the config. Since 0.99.0 (CLI-15), this step also
@@ -428,6 +434,54 @@ branch is never deployed. On an older kbagent version, the tell for the
 unpatched gap is `data-app detail` showing `Git: {}` (empty) on a `running`
 app with no `WORKSPACE_ID` -- see the gotchas reference for the manual
 workaround.
+
+### Move an app between Keboola-managed and external Git (`git-change`)
+
+**Make any Git-related change of an existing app (repository, branch, entrypoint, Git auth) with `git-change`, never by editing the Git section of its configuration** (`config update`, `sync push`; `git-auth-set` calls the same endpoint): the service checks the target and branch, refuses while drafts are open and revokes credentials of a managed repository the app left. `git-change` switches the repository the app's configuration names. It does
+**not** copy code and does **not** deploy. A managed app can move to your own
+repository, and an external app can move to a new managed one.
+
+```bash
+# 1. Managed -> external: read-only credential for the managed repo, then copy EVERYTHING.
+kbagent --json data-app git-credentials-create \
+  --project prod --app-id 12345678 --type http_token --permissions readOnly --yes
+kbagent --json data-app git-repo --project prod --app-id 12345678      # -> https_url
+#    The username is the managed repository name (the last part of the URL, here
+#    app-7329024-6b16995fe2bb2). Git asks for the password: paste the HTTP token.
+#    Never put the token in the URL: it lands in .git/config and in shell history.
+#    If Git does not ask for the password, it uses an old saved one. Run the push again and type the new password.
+git clone --mirror "https://app-7329024-6b16995fe2bb2@<managed-host>/keboola/app-7329024-6b16995fe2bb2.git" old.git && \
+cd old.git && \
+git push https://github.com/acme/dashboard.git --all && \
+git push https://github.com/acme/dashboard.git --tags
+#    Do not use `git push --mirror`: it deletes branches in the target and pushes
+#    hidden refs that GitHub refuses.
+
+# 2. Switch the configuration (the branch must exist in the target; --dry-run shows the request).
+#    After the switch the Keboola-managed repository will be deleted. Update every
+#    reference to it (local clones, remotes, CI, scripts) to the new repository.
+printf '%s' "$GH_TOKEN" | kbagent data-app git-change --project prod --app-id 12345678 \
+  --git-repo https://github.com/acme/dashboard --git-branch main \
+  --git-username bot --git-pat-stdin --yes
+#   or: --git-auth organization (Keboola GitHub connection), --git-auth none (public repo),
+#       --git-ssh-key-file ./key with an SSH URL.  Never put a secret in argv.
+
+# 3. Deploy (or pass --deploy to git-change to deploy the returned config_version).
+kbagent data-app deploy --project prod --app-id 12345678 --wait
+
+# External -> managed (a new EMPTY managed repository; the first push creates its branch):
+kbagent data-app git-change --project prod --app-id 12345678 --managed --yes
+```
+
+After the switch the Keboola-managed repository will be deleted and its credentials stop working at once, so copy the code before the switch. Update every reference to it (local clones, remotes, CI, scripts) to the new repository.
+
+`status: unchanged` (HTTP 204) means there was nothing to change. A 409 carries
+`details.reason`: `openDrafts` (publish or delete the drafts first),
+`targetUnreachable`, `branchNotFound`, `appBusy` / `configurationChanged` (kbagent
+repeats these 3 times; run again), `configurationNotFound`,
+`managedRepositoryNotFound` (switch to an external repository). It needs an
+admin Storage token. The service revokes credentials still open on a managed
+repository the app left. `git-auth-set` refuses a managed app and points here.
 
 ### Manage app-runtime secrets
 

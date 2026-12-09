@@ -195,6 +195,7 @@ ROUTE_OPERATIONS: dict[tuple[str, str], str] = {
     ("DELETE", "/storage/tables/{project}"): "storage.delete-table",
     ("POST", "/storage/tables/{project}/truncate"): "storage.truncate-table",
     ("POST", "/storage/tables/{project}/{table_id:path}/swap"): "storage.swap-tables",
+    ("PUT", "/storage/tables/{project}/{table_id:path}/clustering"): "storage.clustering-set",
     ("POST", "/storage/tables/{project}/{table_id:path}/pull"): "storage.clone-table",
     ("POST", "/storage/tables/{project}/{table_id:path}/describe"): "storage.describe-table",
     # ── storage: columns ─────────────────────────────────────────────
@@ -318,6 +319,7 @@ ROUTE_OPERATIONS: dict[tuple[str, str], str] = {
     ("GET", "/data-apps/{project}/{app_id}/secrets/{key:path}"): "data-app.secrets-get",
     ("PATCH", "/data-apps/{project}/{app_id}/secrets"): "data-app.secrets-set",
     ("PATCH", "/data-apps/{project}/{app_id}/git-auth"): "data-app.git-auth-set",
+    ("POST", "/data-apps/{project}/{app_id}/git-repo/change"): "data-app.git-change",
     ("POST", "/data-apps/{project}/{app_id}/secrets/remove"): "data-app.secrets-remove",
     ("POST", "/data-apps/validate-repo"): "data-app.validate-repo",
     ("GET", "/data-apps/{project}/{app_id}/git-repo"): "data-app.git-repo",

@@ -504,6 +504,13 @@ class TestFullE2E:
         )
         self._test_create_table_from_source(bucket_id, table_id)
 
+        _step(
+            "15.2",
+            "storage clustering-set",
+            "in-place BigQuery clustering change (backend-aware, DMD-3042)",
+        )
+        self._test_clustering_set(bucket_id, table_id)
+
         # ==============================================================
         # PHASE 4: Config operations (create via API, test via CLI)
         # ==============================================================
@@ -690,6 +697,7 @@ class TestFullE2E:
         self._test_rls_commands()
         self._test_rls_cls_crud()
         self._test_rls_bindings()
+        self._test_rls_subject()
 
         # ==============================================================
         # PHASE 15: Cleanup
@@ -999,6 +1007,68 @@ class TestFullE2E:
             "The clustering layout applied by create-table is not readable on the "
             f"production name after the swap: {definition.get('clustering')!r}"
         )
+
+    def _test_clustering_set(self, bucket_id: str, table_id: str) -> None:
+        """storage clustering-set: set, repeat (unchanged), clear. BigQuery-only.
+
+        On any other backend Storage refuses the change with a 422, which
+        kbagent reports as INVALID_ARGUMENT (exit 2) keeping the Storage code.
+        """
+        detail = self._run_ok(
+            "storage", "bucket-detail", "--project", self.alias, "--bucket-id", bucket_id
+        )["data"]
+        backend = (detail.get("backend") or detail.get("sql_dialect") or "").lower()
+        set_args = (
+            "storage",
+            "clustering-set",
+            "--project",
+            self.alias,
+            "--table-id",
+            table_id,
+            "--clustering-field",
+            "id",
+            "--clustering-field",
+            "value",
+        )
+
+        if backend != "bigquery":
+            result = self._run(*set_args)
+            assert result.exit_code == 2, (
+                f"Expected exit 2 from the Storage refusal, got {result.exit_code}:\n{result.output}"
+            )
+            error = json.loads(result.output)["error"]
+            assert error["details"]["api_error_code"] == "storage.tables.clusteringUpdateNotAllowed"
+            return
+
+        def clustering() -> Any:
+            table = self._run_ok(
+                "storage", "table-detail", "--project", self.alias, "--table-id", table_id
+            )["data"]
+            return (table.get("definition") or {}).get("clustering")
+
+        updated = self._run_ok(*set_args)["data"]
+        assert updated["status"] == "updated"
+        assert updated["job_id"] is not None
+        assert "result" not in updated
+        assert isinstance(updated["branch_id"], int)
+        assert (clustering() or {}).get("fields") == ["id", "value"]
+
+        repeated = self._run_ok(*set_args)["data"]
+        assert repeated["status"] == "unchanged"
+        assert repeated["job_id"] is None
+
+        cleared = self._run_ok(
+            "storage",
+            "clustering-set",
+            "--project",
+            self.alias,
+            "--table-id",
+            table_id,
+            "--clear",
+        )["data"]
+        assert cleared["status"] == "updated"
+        assert cleared["clustering"] is None
+        assert clustering() is None
 
     def _test_upload_table(self, table_id: str) -> None:
         """Upload CSV data to the table."""
@@ -3269,7 +3339,7 @@ class TestFullE2E:
             self.alias,
             "--component-id",
             TEST_COMPONENT_ID,
-            "--input",
+            "--values",
             input_json,
         )
         encrypted = data["data"]
@@ -3399,7 +3469,7 @@ class TestFullE2E:
                 "description-set",
                 "--project",
                 self.alias,
-                "--text",
+                "--description",
                 marker,
             )
             assert "updated" in data["data"]["message"].lower()
@@ -3447,7 +3517,7 @@ class TestFullE2E:
                 self.alias,
                 "--key",
                 custom_key,
-                "--text",
+                "--value",
                 "e2e-value",
                 "--branch",
                 "default",
@@ -3497,7 +3567,7 @@ class TestFullE2E:
                 "description-set",
                 "--project",
                 self.alias,
-                "--text",
+                "--description",
                 original_desc,
             )
 
@@ -3644,9 +3714,15 @@ class TestFullE2E:
         assert isinstance(data["data"], list) and data["data"]
         assert {"phases", "tasks"} <= set(data["data"][0])
 
-        # flow schema --full without --project — bundled snapshot fallback
-        data = self._run_ok("flow", "schema", "--full")
+        # flow schema --full with no project to read from -- bundled snapshot fallback.
+        # With --project omitted it uses the active/sole project (T1 chain, #905) and
+        # serves the live schema, so the fallback needs a config dir without projects.
+        no_projects = self.work_dir / "no-projects"
+        no_projects.mkdir(exist_ok=True)
+        data = _json_ok(_invoke(no_projects, ["--json", "flow", "schema", "--full"]))
         assert data["data"]["source"] == "bundled"
+        data = self._run_ok("flow", "schema", "--full")
+        assert data["data"]["source"] == "live"
 
         # transformation lifecycle: create -> show (ids) -> edit -> verify.
         # Cleanup: sync-based delete is heavyweight here; the config is
@@ -3706,6 +3782,14 @@ class TestFullE2E:
                 print(f"  Deleted transformation config {tf_config_id}")
             except Exception as exc:
                 print(f"  WARN: failed to delete transformation {tf_config_id}: {exc}")
+
+    def _test_rls_subject(self) -> None:
+        """`rls subject`: the E2E token may be an admin token or a token without a user."""
+        data = self._run_ok("rls", "subject", "--project", self.alias)["data"]
+        if data["user_id"] is None:
+            assert data["subject"] is None and data["message"], data
+        else:
+            assert data["subject"] == f"keboola|{data['user_id']}", data
 
     def _test_rls_commands(self) -> None:
         """`rls`/`cls` `schema` + `list` -- the `rls-policy` / `cls-policy` metastore
@@ -4210,7 +4294,7 @@ class TestFullE2E:
             self.alias,
             "--bucket-id",
             bucket_id,
-            "--text",
+            "--description",
             "E2E bucket description",
         )
         assert data["data"]["bucket_id"] == bucket_id
@@ -4229,7 +4313,7 @@ class TestFullE2E:
             self.alias,
             "--table-id",
             table_id,
-            "--text",
+            "--description",
             "E2E table description",
         )
         assert data["data"]["table_id"] == table_id
@@ -7423,8 +7507,14 @@ class TestE2EFlowOperations:
 
         cf_file = self._write_cf(tmp_path)
 
-        _step(2, "flow validate (semantic-only, no --project) -- structural skipped note")
-        result = self._run("flow", "validate", "--definition-file", str(cf_file))
+        _step(2, "flow validate (semantic-only, no project registered) -- structural skipped note")
+        # With --project omitted, validate uses the active/sole project (T1 chain, #905) and
+        # fetches the live schema; only a config dir without projects stays semantic-only.
+        empty_config = tmp_path / "no-projects"
+        empty_config.mkdir()
+        result = _invoke(
+            empty_config, ["--json", "flow", "validate", "--definition-file", str(cf_file)]
+        )
         assert result.exit_code == 0, result.output
         payload = json.loads(result.output)["data"]
         assert payload["valid"] is True
@@ -10220,8 +10310,9 @@ class TestE2EDataAppLifecycle:
         assert result.exit_code == 2, result.output
 
     @skip_without_data_app_private
+    @skip_without_data_app_org_repo
     def test_data_app_git_auth_set_switches_the_config(self) -> None:
-        """git-auth-set removes a stored PAT (no deploy: the stack may lack the App)."""
+        """git-auth-set removes a stored PAT; the organization connection must read the repo."""
         _step(1, "Create a private-repo PAT app without deploying")
         repo = os.environ[ENV_DATA_APP_GIT_REPO_PRIVATE]
         args = self._create_args("E2E GitAuthSet", "e2e-gas", repo)
@@ -10256,6 +10347,8 @@ class TestE2EDataAppLifecycle:
             created["app_id"],
             "--git-auth",
             "organization",
+            "--git-repo",
+            os.environ[ENV_DATA_APP_ORG_REPO],
         ]
         switched = _json_ok(_invoke(self.config_dir, switch_args))["data"]
         assert switched["status"] == "switched"
@@ -10263,12 +10356,49 @@ class TestE2EDataAppLifecycle:
         assert switched["removed_credentials"] == ["username", "#password"]
         git = self._git_block_of(created["config_id"])
         assert git["authType"] == "organization"
-        assert git["private"] is True
-        assert not {"username", "#password", "#sshKey"} & set(git)
+        assert not {"username", "#password", "#sshKey", "private"} & set(git)
 
         _step(3, "A second run changes nothing")
         again = _json_ok(_invoke(self.config_dir, switch_args))["data"]
         assert again["status"] == "unchanged"
+
+    @skip_without_data_app_public
+    def test_data_app_git_change_to_managed_and_back(self) -> None:
+        """git-change moves an app to a managed repository and back; nothing is deployed."""
+        _step(1, "Create a public-repo app without deploying")
+        repo = os.environ[ENV_DATA_APP_GIT_REPO_PUBLIC]
+        args = self._create_args("E2E GitChange", "e2e-gch", repo)
+        created = _json_ok(
+            _invoke(self.config_dir, [*args, "--git-public", "--auth", "public", "--no-deploy"])
+        )["data"]
+        self._created_app_ids.append(created["app_id"])
+        change = [
+            "--json",
+            "data-app",
+            "git-change",
+            "--project",
+            self.alias,
+            "--app-id",
+            created["app_id"],
+            "--yes",
+        ]
+
+        _step(2, "Switch to the managed repository")
+        managed = _json_ok(_invoke(self.config_dir, [*change, "--managed"]))["data"]
+        assert managed["status"] == "changed"
+        assert managed["is_managed_git_repo"] is True
+
+        _step(3, "A dry run back to the external repository warns and changes nothing")
+        back = [*change, "--git-repo", repo, "--git-auth", "none"]
+        planned = _json_ok(_invoke(self.config_dir, [*back, "--dry-run"]))["data"]
+        assert [w["code"] for w in planned["warnings"]] == ["MANAGED_REPOSITORY_WILL_BE_DELETED"]
+
+        _step(4, "Switch back, then repeat")
+        switched = _json_ok(_invoke(self.config_dir, back))["data"]
+        assert switched["status"] == "changed"
+        assert switched["is_managed_git_repo"] is False
+        assert self._git_block_of(created["config_id"])["repository"] == repo
+        assert _json_ok(_invoke(self.config_dir, back))["data"]["status"] == "unchanged"
 
     @skip_without_data_app_org_repo
     def test_data_app_org_auth_deploys(self) -> None:
@@ -11471,9 +11601,8 @@ class TestE2EMcpParityCommands:
     - ``kbagent config row-create`` / ``row-update`` / ``row-delete`` --
       complete row CRUD against a throwaway ``ex-generic-v2`` config
       created and torn down inside the test class
-    - ``kbagent search`` -- pre-flight feature gate path (asserts
-      either real results OR a clean ``FEATURE_NOT_ENABLED`` error,
-      never the raw 404 the API returns without the gate)
+    - ``kbagent search`` -- textual and regex search return results from the
+      Storage API global-search endpoint (no project feature gates it)
     - ``kbagent config oauth-url`` -- master-token pre-flight path
       (asserts either a real URL OR ``MISSING_MASTER_TOKEN`` exit 3)
     """
@@ -11747,39 +11876,35 @@ class TestE2EMcpParityCommands:
     # search (feature-gate aware)
     # ------------------------------------------------------------------
 
-    def test_search_returns_results_or_feature_gate_error(self) -> None:
-        """Either the project has `global-search` and we get results, or we get
-        a clean FEATURE_NOT_ENABLED per-project error -- never a raw 404."""
-        result = self._run_ok("search", "data", "--project", self.alias, "--limit", "5")
+    def _existing_bucket_name(self) -> str:
+        """The name of the oldest bucket of the project, so global search has indexed it."""
+        buckets = [b for b in self.client.list_buckets() if RUN_ID not in (b.get("name") or "")]
+        assert buckets, "the E2E project has no bucket that predates this run to search for"
+        oldest = min(buckets, key=lambda b: b.get("created") or "")
+        return str(oldest["name"])
+
+    def test_search_returns_results(self) -> None:
+        """Textual `search` calls the global-search endpoint and finds an existing bucket."""
+        name = self._existing_bucket_name()
+        result = self._run_ok("search", name, "--project", self.alias, "--limit", "20")
         data = result["data"]
-        assert "results" in data
-        assert "errors" in data
-        assert "stats" in data
+        assert data["errors"] == [], data["errors"]
+        # The bucket's `name` is the technical one (`c-...`); results carry it in `id`
+        # (`in.c-...`), and `name` is the display name.
+        assert any(
+            name.lower() in f"{r.get('id') or ''} {r.get('name') or ''}".lower()
+            for r in data["results"]
+        ), data
 
-        if data["errors"]:
-            # Project does not have the feature -- the pre-flight check kicks in
-            err = data["errors"][0]
-            assert err["error_code"] == "FEATURE_NOT_ENABLED", err
-            assert "global-search" in err["message"]
-        # If feature is enabled, results may or may not be empty; both are valid.
-
-    def test_search_regex_returns_results_or_feature_gate_error(self) -> None:
-        """`--regex` (mode=regex) obeys the same feature-gate-aware contract:
-        results OR a clean FEATURE_NOT_ENABLED error -- never a raw 4xx."""
+    def test_search_regex_returns_results(self) -> None:
+        """`--regex` (mode=regex) returns results the same way."""
         result = self._run_ok("search", ".*", "--regex", "--project", self.alias, "--limit", "5")
         data = result["data"]
-        assert "results" in data
-        assert "errors" in data
-        assert "stats" in data
-
-        if data["errors"]:
-            err = data["errors"][0]
-            assert err["error_code"] == "FEATURE_NOT_ENABLED", err
-            assert "global-search" in err["message"]
-        else:
-            # Regex matches entity names only -- matched_columns is always empty here.
-            for row in data["results"]:
-                assert row.get("matched_columns", []) == []
+        assert data["errors"] == [], data["errors"]
+        assert data["results"], data
+        # Regex matches entity names only -- matched_columns is always empty here.
+        for row in data["results"]:
+            assert row.get("matched_columns", []) == []
 
     def test_search_regex_with_config_based_is_usage_error(self) -> None:
         """`--regex` + `--search-type config-based` fails fast (exit 2)."""
@@ -12614,7 +12739,7 @@ class TestE2ESemanticLayerLifecycle:
             )
             data = self._run_ok(
                 "semantic-layer", "import", "--project", self.alias, "--model", shared_name,
-                "--file", str(snapshot), "--yes",
+                "--file", str(snapshot),
             )  # fmt: skip
             assert data["data"]["imported"]["glossary"]["created"] == 1, data
             with _metastore() as mc:
@@ -12633,7 +12758,7 @@ class TestE2ESemanticLayerLifecycle:
             )
             self._run_ok(
                 "semantic-layer", "import", "--project", self.alias, "--model", shared_name,
-                "--file", str(snapshot), "--scope", "project", "--yes",
+                "--file", str(snapshot), "--scope", "project",
             )  # fmt: skip
             with _metastore() as mc:
                 private = next(

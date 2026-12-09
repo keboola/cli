@@ -308,6 +308,14 @@ Rules:
 
 ## BigQuery repartition via `create-table --source-table-id`
 
+**For a production table, do not run the two commands below on their own.**
+Follow the sibling skill
+[kbagent-bigquery-repartition](../../kbagent-bigquery-repartition/SKILL.md):
+it adds the preflight of the security objects (policy tags, table IAM
+bindings, row access policies, search indexes), the validation before the
+swap, the rollback and the recovery of a half-moved swap. This section
+describes the two building blocks and their flags.
+
 On **BigQuery** you can produce the repartitioned/re-clustered copy in a
 single call instead of hand-writing a CTAS transformation: `create-table`
 copies an existing table's data into a new partition/clustering layout,
@@ -390,3 +398,19 @@ kbagent storage job-detail --project prod --job-id <ID> --wait
 Then run step 3. Never re-issue the command: repeating a swap that already
 landed swaps the tables straight back, and repeating the create starts a
 second copy.
+
+## BigQuery clustering change in place
+
+*(since 1.4.2)* When only the clustering of a typed BigQuery table changes, no
+copy and no swap are needed:
+
+```bash
+kbagent --json storage clustering-set --project prod --table-id in.c-main.events \
+  --clustering-field country --clustering-field city
+kbagent --json storage clustering-set --project prod --table-id in.c-main.events --clear
+kbagent --json storage table-detail --project prod --table-id in.c-main.events \
+  | jq '.data.definition.clustering'
+```
+
+BigQuery clusters data written after the change; existing rows keep their order
+until rewritten. To recluster all rows now, use the copy + swap path above.

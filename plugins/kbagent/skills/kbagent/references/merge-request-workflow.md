@@ -116,13 +116,22 @@ kbagent mr resolve --project P --component-id C --config-id I --resolved-file re
 ## What the outputs mean
 
 - **Status** is the *derived* state the web UI shows: `in_development`, `in_review`,
-  `approved`, `in_merge`, `merged`, `closed`, `rejected`. `closed` / `rejected` depend on
+  `approved`, `in_merge`, `merged`, `closed`, `rejected`, or `unknown` *(since 1.4.3)* for a
+  state kbagent does not know (`state` keeps the raw value). `closed` / `rejected` depend on
   reviewer status a 0-approval project never populates -- the same blind spot the UI has
   (DMD-1988). **There is no `close` command**: `request-changes` by the creator is the UI's
   cancel and leaves the MR in `development`.
+- Two more server blockers (Connection T4) get a readable Readiness label and one `Next:` sentence
+  in human mode *(since 1.4.5)*: `review_not_requested` (the project requires approvals and no review
+  was requested: request one) and `merge_in_progress` (another merge request of the project is being
+  merged: wait, then merge again; `merge` is then not offered). JSON is unchanged: `merge` stays in
+  `allowed_actions` with `mergeable: false` -- a blocker is not a permission.
 - `detail.mergeable` / `merge_blockers` (`conflicts`, `approvals`, `state`) are
   informational; the merge itself is the authority (409 → `MR_MERGE_CONFLICT` or
-  `MR_NOT_READY_TO_MERGE`, the latter retryable).
+  `MR_NOT_READY_TO_MERGE`, the latter retryable unless the MR still needs approvals). When Connection sends its own
+  `mergeBlockers`, kbagent keeps them, kinds it does not know included (any blocker makes
+  `mergeable` false), and adds `conflicts` when the live conflicts list is non-empty
+  (since 1.4.2).
 - The **change log is empty until the MR is sent for review** -- the backend writes it then.
   Not a gap; "what will this merge" is unavailable in `development`.
 - `allowed_actions` are state-derived and **feature-blind** in `list`: on a project where the
@@ -146,7 +155,9 @@ kbagent mr resolve --project P --component-id C --config-id I --resolved-file re
 | exit 2 `INVALID_ARGUMENT` | both `--merge-request-id` and `--branch`; unknown `--state`/`--take`/`--strategy`; `--json` destructive without a target; `update` with no fields; `--at` without `--strategy scheduled` | fix the flags |
 | `NOT_FOUND` from the resolver | the branch has no merge request | `mr create` |
 | `MR_NOT_READY_TO_MERGE` (retryable) | merge lock, wrong state, another MR merging | retry |
+| `MR_NOT_READY_TO_MERGE` (`retryable: false`) | the MR still needs approvals (in review, or fewer than required) | get the approvals, then merge again |
 | `status: "already_merged"` (exit 0, not an error) | `merge` repeated after an earlier merge whose response was lost | nothing to do |
+| `MR_MERGE_RUNNING` (exit 4) | `merge` repeated while an earlier merge job still runs, or the merge call failed but the merge runs | poll `mr detail` until `merged` (or back to `approved` if it failed); do not merge again |
 | `STORAGE_JOB_TIMEOUT` (exit 4) | merge ran past 10 min; it continues server-side | poll `mr detail` |
 
 ## Requesting review emails people

@@ -108,6 +108,22 @@ class GitAuthSet(BaseModel):
     dry_run: bool = False
 
 
+class GitRepoChange(BaseModel):
+    """The body of ``POST .../git-repo/change``: undeclared fields are refused (spec V5)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target: str
+    repository: str | None = None
+    branch: str | None = None
+    entrypoint: str | None = None
+    auth_type: str | None = None
+    username: str | None = None
+    password: str | None = None
+    ssh_key: str | None = None
+    dry_run: bool = False
+
+
 class GitCredentialCreate(BaseModel):
     type: str
     permissions: str
@@ -505,6 +521,34 @@ def git_auth_set(
         git_repo=body.git_repo,
         git_branch=body.git_branch,
         branch_id=body.branch_id,
+        dry_run=body.dry_run,
+    )
+
+
+@router.post("/{project}/{app_id}/git-repo/change", summary="Change a data app's git repository")
+def git_repo_change(
+    project: str,
+    app_id: str,
+    body: GitRepoChange,
+    registry: ServiceRegistry = Depends(get_registry),
+) -> dict[str, Any]:
+    """Switch the app between a managed and an external git repository.
+
+    Mirrors `kbagent data-app git-change` (without `--deploy`). Never copies
+    code and never deploys; needs an admin storage token. `dry_run` returns
+    the request with secrets masked.
+    """
+    return registry.data_app_git.change_data_app_git_repository(
+        alias=project,
+        app_id=app_id,
+        target=body.target,
+        repository=body.repository,
+        branch=body.branch,
+        entrypoint=body.entrypoint,
+        auth_type=body.auth_type,
+        username=body.username,
+        password=body.password,
+        ssh_key=body.ssh_key,
         dry_run=body.dry_run,
     )
 
