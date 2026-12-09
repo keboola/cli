@@ -3846,6 +3846,35 @@ class TestJobServiceQueuePollingParity:
         # runId used as the query key, not the Queue job id.
         mock_client.fetch_job_events.assert_called_once_with("704", limit=200)
 
+    def test_run_job_queue_failure_uses_explicit_branch_when_detail_omits_it(
+        self, tmp_config_dir: Path
+    ) -> None:
+        mock_client = MagicMock()
+        mock_client.create_job.return_value = {"id": "704"}
+        mock_client.wait_for_queue_job.side_effect = KeboolaApiError(
+            message="Queue job 704 failed",
+            status_code=500,
+            error_code=ErrorCode.QUEUE_JOB_FAILED,
+        )
+        mock_client.get_job_detail.return_value = {"id": "704", "status": "error"}
+        mock_client.list_dev_branches.return_value = [{"id": 100, "isDefault": True}]
+        events = [{"uuid": "u1", "type": "error", "message": "branch event"}]
+        mock_client.fetch_job_events.return_value = events
+        service = self._service(self._store(tmp_config_dir), mock_client)
+
+        with pytest.raises(KeboolaApiError) as exc_info:
+            service.run_job(
+                alias="prod",
+                component_id="keboola.ex-http",
+                config_id="42",
+                branch_id=7,
+                wait=True,
+                no_variables=True,
+            )
+
+        mock_client.fetch_job_events.assert_called_once_with("704", limit=200, branch_id=7)
+        assert exc_info.value.details["logTail"] == events
+
     def test_run_job_timeout_issues_kill_and_raises_terminated(self, tmp_config_dir: Path) -> None:
         """QUEUE_JOB_TIMEOUT -> kill_job + JOB_TIMEOUT_TERMINATED with job payload."""
         mock_client = MagicMock()
