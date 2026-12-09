@@ -9,7 +9,7 @@ auth, and the concepts behind these routes live in
 [`web-server.md`](web-server.md); a running server serves the same spec
 interactively at `/docs` (Swagger) and `/openapi.json`.
 
-**276 operations** across **233 paths** and **34 routers**.
+**279 operations** across **236 paths** and **34 routers**.
 
 Paths are shown as the server registers them. Reaching them through the
 Node BFF (or single-process `--ui` mode) prefixes every path with `/api`.
@@ -167,7 +167,7 @@ Encrypt secret values for a specific project + component using the Keboola encry
 
 ## Data
 
-### `storage` (33 operations)
+### `storage` (34 operations)
 
 Buckets, tables, columns, files. Create, upload, download, describe, swap, delete. Mirrors `kbagent storage *`.
 
@@ -189,6 +189,7 @@ Buckets, tables, columns, files. Create, upload, download, describe, swap, delet
 | `DELETE` | `/storage/columns/{project}/{table_id}` | Delete table columns |
 | `POST` | `/storage/columns/{project}/{table_id}` | Add a table column |
 | `POST` | `/storage/tables/{project}/{table_id}/swap` | Swap two tables |
+| `PUT` | `/storage/tables/{project}/{table_id}/clustering` | Set or remove table clustering |
 | `POST` | `/storage/tables/{project}/{table_id}/pull` | Clone a table into a dev branch |
 | `POST` | `/storage/tables/{project}/{table_id}/snapshots` | Create a table snapshot |
 | `GET` | `/storage/snapshots/{project}/{table_id}` | List table snapshots |
@@ -296,7 +297,7 @@ Flow Notifications-tab recipients (Notification Service subscriptions) -- audit 
 | `POST` | `/notifications/{project}/{subscription_id}/replace-recipient` | Replace a subscription's recipient |
 | `POST` | `/notifications/{project}/{subscription_id}/clone` | Create a subscription from an existing one |
 
-### `data-apps` (19 operations)
+### `data-apps` (20 operations)
 
 Python/JS (default), Streamlit and R data apps -- create, deploy, start/stop, manage secrets. Mirrors `kbagent data-app *`.
 
@@ -320,6 +321,7 @@ Python/JS (default), Streamlit and R data apps -- create, deploy, start/stop, ma
 | `GET` | `/data-apps/{project}/{app_id}/git-repo/credentials` | List managed git credentials |
 | `POST` | `/data-apps/{project}/{app_id}/git-repo/credentials` | Create a managed git credential |
 | `PATCH` | `/data-apps/{project}/{app_id}/git-auth` | Switch a data app to organization git auth |
+| `POST` | `/data-apps/{project}/{app_id}/git-repo/change` | Change a data app's git repository |
 | `GET` | `/data-apps/{project}/{app_id}/runs` | List a data app's deployment attempts |
 
 ### `workspaces` (10 operations)
@@ -427,9 +429,9 @@ Model, validate, import/export, diff, promote, and build semantic layer artifact
 | `PUT` | `/semantic-layer/scope/{context_id}/elevation-request` | Request scope elevation |
 | `DELETE` | `/semantic-layer/scope/{context_id}/elevation-request` | Withdraw scope elevation request |
 
-### `rls` (10 operations)
+### `rls` (11 operations)
 
-Row-level security policies (metastore-backed `rls-policy` objects), authored at `targeted` scope unless `organization` is asked for -- never `project` scope. Mirrors `kbagent rls list|detail|schema|create|update|delete|bind|unbind|bindings|bindings-sweep` (`rls setup`'s interactive picker has no endpoint of its own, same carve-out as `auth register-projects`).
+Row-level security policies (metastore-backed `rls-policy` objects), authored at `targeted` scope unless `organization` is asked for -- never `project` scope. Mirrors `kbagent rls list|detail|schema|create|update|delete|bind|unbind|bindings|bindings-sweep|subject` (`rls setup`'s interactive picker has no endpoint of its own, same carve-out as `auth register-projects`).
 
 | Method | Path | Summary |
 |---|---|---|
@@ -437,6 +439,7 @@ Row-level security policies (metastore-backed `rls-policy` objects), authored at
 | `POST` | `/rls/{project}/bindings/sweep` | Find (and delete) orphaned policy bindings |
 | `PUT` | `/rls/{project}/bindings/{workspace_id}` | Bind policies to a governed workspace |
 | `DELETE` | `/rls/{project}/bindings/{workspace_id}` | Delete the policy binding of a workspace |
+| `GET` | `/rls/{project}/subject` | Show the caller's own RLS subject |
 | `GET` | `/rls/{project}` | List RLS policies |
 | `POST` | `/rls/{project}` | Create a RLS policy |
 | `GET` | `/rls/{project}/schema` | Fetch the live rls-policy JSON Schema |

@@ -1,7 +1,7 @@
 # Snowflake Import Method Workflow
 
 How a Snowflake table import writes the destination table, and how to choose
-it: per import with `--import-method` *(since vNEXT)*, or per output mapping
+it: per import with `--import-method` *(since 1.4.2)*, or per output mapping
 with the configuration key `import_method`. Check `kbagent version` first.
 
 ## The three values

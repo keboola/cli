@@ -58,6 +58,7 @@ order; canonical vocabulary for all clients:
 | `approved` | `approved` | open + APPROVED |
 | `in_merge` | `in_merge` (the one state the UI badge omits — we name it) | — |
 | `merged` | `published` | merged |
+| `unknown` | any other or missing raw state (never an unknown server `derivedState`, which is ignored) | — |
 
 Reliability caveat (Opus wire review 2026-08-27, verified against Connection): the
 `rejected` / self-`closed` rows depend on `reviewers[].status`, which the backend populates
@@ -153,7 +154,9 @@ merge endpoint, and only the service knows that is where the 409 came from; the 
 
 - `MR_NOT_READY_TO_MERGE` — the 409 carrying `storage.mergeRequests.notReadyToMerge` (three
   causes: merge lock / wrong state / another MR processing; distinguishable only by message
-  text, hence one code). Transient states → `retryable=True`.
+  text, hence one code). Transient states → `retryable=True`; an MR that still needs
+  approvals (re-read `in_review`, an `approvals` blocker, or the "required approvals" text) →
+  `retryable=False`.
 - `MR_MERGE_CONFLICT` — the 409 carrying `storage.mergeRequests.validation` (matched by
   code; a code-less 409 falls back here for older stacks, any *other* code passes through
   unmapped). The body's `params.errors` lists the conflicting configurations and is passed

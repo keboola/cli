@@ -127,6 +127,19 @@ These lists keep `error`, because their entries are not failed items with an err
 - **A data check that must stop the job is `SET ABORT_TRANSFORMATION = (SELECT IFF(<ok>, '', '<message>') ...)`**, never `SELECT ... 1/0`: the SELECT form is skipped, so the job succeeds with bad data and sends no failure notification. Until Snowflake transformation 1.7.1 a comment or line break before the SELECT made such a check run by accident. `kbagent doctor --check skipped-selects` lists every skipped SELECT in the connected projects (production branch; a plain `doctor` only names this optional check and its command), `ran_before_fix: true` for those that ran until 1.7.1. Details: [transformation-workflow.md](transformation-workflow.md).
 - **`config update` / `config row-update` do not check.** Other SQL transformation components (Synapse, Redshift, ...) are not checked: their runtime was not verified.
 
+## `data-app git-change` moves an app between managed and external Git
+
+*(since 1.4.5)*
+
+- **Make ANY Git-related change of an existing data app (repository, branch, entrypoint, Git auth) with `kbagent data-app git-change`, never by editing the Git section of its configuration (`config update`, `sync push`; `git-auth-set` calls the same endpoint).** The service checks the target and the branch, refuses a change while drafts are open, and revokes credentials of a managed repository the app left; a config edit does none of that.
+- **It changes the configuration only.** It never copies code and never deploys. A switch away from a managed repository adds a `MANAGED_REPOSITORY_WILL_BE_DELETED` entry to `data.warnings[]`, also in `--dry-run` (and a human line): the repository is deleted and its credentials stop working at once. `warnings` is `[]` otherwise. The command is destructive-class, so `--deny-destructive` blocks it, the dry run included. Copy the code first (`git-credentials-create --permissions readOnly`, `git clone --mirror`, then `git push <url> --all` and `git push <url> --tags` to the new repository, never `git push --mirror`; the Git username is the managed repository name, the HTTP token is the password and never part of the URL; if Git does not ask for the password it uses an old saved one, so run the push again and type the new one), then `git-change` (the Keboola-managed repository will be deleted afterwards: update every reference to it -- local clones, remotes, CI, scripts -- to the new repository), then `data-app deploy` (or `--deploy`). The branch must exist in the target (`branchNotFound` otherwise).
+- **A 5xx or a timeout of the change means that the switch may be done.** Run the same command again; `unchanged` means that it is done, and `--deploy` then deploys the latest configuration version. kbagent never repeats the request by itself.
+- **`status: unchanged` (HTTP 204, exit 0) is not an error.** For an external target it means the URL is the very string that is stored and the app already left managed Git. A request with a password or an SSH key always applies.
+- **A 409 has a reason in `error.details.reason`**: `openDrafts` (publish or delete the drafts), `targetUnreachable`, `branchNotFound`, `appBusy` and `configurationChanged` (kbagent already repeated 3 times; run again), `configurationNotFound`, `managedRepositoryNotFound` (switch to external with `--git-repo`). A 403 means the Storage token is not an admin token, has a read-only role, or may not write to the branch of the app's configuration.
+- **`data-app deploy` and `git-credentials-create` repeat a 409 `appBusy` 3 times** (1 s, 2 s, 4 s) while a change of the same app runs. `data-app deploy` on a managed app whose configuration names another repository answers 409; run `git-change` to change the repository.
+- **`git-auth-set` on a managed app is refused**; its message names `git-change`.
+- **The secrets never appear in argv or output**: `--git-pat-file` / `--git-pat-env` / `--git-pat-stdin` (password or token with `--git-username`), `--git-ssh-key-file` / `--git-ssh-key-stdin`. A repository URL with credentials in it is refused. Credentials on a managed repository the app left are revoked by the service.
+
 ## Data apps clone a private GitHub repo through the organization connection: `--git-auth organization`, `git-auth-set`
 
 *(since 1.1.0)*
@@ -134,7 +147,7 @@ These lists keep `error`, because their entries are not failed items with an err
 - **`data-app create --git-repo https://github.com/OWNER/REPO --git-auth organization`** writes `parameters.dataApp.git` as `{repository, branch, authType: "organization", private: true}` and stores NO credential: the platform mints a short-lived read-only token from the Keboola organization's GitHub App connection at deploy. Before, a private repo always needed `--git-username` plus a PAT, and kbagent never wrote `authType`. `--dry-run` and `POST /data-apps/{project}` with `git_auth: "organization"` show the same body.
 - **Only an `https://HOST/OWNER/REPO` URL qualifies** (no port, query, fragment or embedded credentials; `DATA_APP_INVALID_GIT` otherwise). kbagent does not check `HOST`: the stack accepts `github.com` and the GitHub Enterprise hosts it is configured for, and it checks that the GitHub App covers the repo. Those errors appear at DEPLOY time (`data-app runs`), not at create. Dev-mode apps are refused by the backend.
 - **`--git-auth organization` with `--git-public`, `--git-username`, a `--git-pat-*` flag or `--use-managed-git-repo` is `VALIDATION_ERROR`, exit 2**, before any API call. The backend rejects a git block that has `authType: organization` and a credential.
-- **Switch an existing app with `data-app git-auth-set --app-id ID --git-auth organization`**, not `config update --merge --set 'parameters.dataApp.git.authType=organization'`: a merge cannot delete keys, so it would leave `username` / `#password` / `#sshKey` beside `authType` and the deploy would fail. `git-auth-set` removes them in the same write (`removed_credentials`), keeps the other keys, and reports `status: switched`, `unchanged` (no write) or `dry_run`. It refuses a dev-mode app (`VALIDATION_ERROR`, before any write): the platform does not deploy organization auth in dev mode, so the switch would remove a working credential. An `ssh://` URL needs `--git-repo https://...` too. It never deploys: run `data-app deploy --wait` after it. REST: `PATCH /data-apps/{project}/{app_id}/git-auth`.
+- **Switch an existing app with `data-app git-auth-set --app-id ID --git-auth organization`**, not `config update --merge --set 'parameters.dataApp.git.authType=organization'`: a merge cannot delete keys, so it would leave `username` / `#password` / `#sshKey` beside `authType` and the deploy would fail. `git-auth-set` sends the same repository with `auth: organization` to `git-repo/change` (since 1.4.5; before, a Storage PUT), the service removes them (`removed_credentials`), and it reports `status: switched`, `unchanged` (no call, or HTTP 204) or `dry_run` (`request`; was `put_storage_config_preview`). A 409 reason (`openDrafts`, ...) maps like `git-change`. Since 1.4.5 it needs an admin Storage token, the organization connection must be able to read the repository at the time of the switch, and a `--branch` that is not the app's own branch is refused. It refuses a dev-mode app (`VALIDATION_ERROR`, before any write): the platform does not deploy organization auth in dev mode, so the switch would remove a working credential. An `ssh://` URL needs `--git-repo https://...` too. It never deploys: run `data-app deploy --wait` after it. REST: `PATCH /data-apps/{project}/{app_id}/git-auth`.
 - **`data-app validate-repo` never uses organization auth.** It reads the repo anonymously or with your PAT; validate an org-auth repo with a PAT that can read it.
 - **`data-app detail` and `--json` redact `#sshKey`** like `#password` (`<encrypted>`). Before, an SSH-key app showed the ciphertext.
 
@@ -989,7 +1002,8 @@ These lists keep `error`, because their entries are not failed items with an err
     `active_branch` (`branch use`), `git_mapping`
     (`.keboola/branch-mapping.json`), `manifest` (the first branch of
     `.keboola/manifest.json`), `merge_request` (the branch of the merge
-    request given by `--merge-request-id`) or `production`.
+    request given by `--merge-request-id`), `data_app` (since 1.4.5: the dev
+    branch a data app is configured in) or `production`.
   - `production` can carry a numeric `branch_id` when the command read the
     default branch ID from the API (workspaces, config metadata).
   - `active_branch` is the project's `branch use` choice
@@ -2460,7 +2474,9 @@ that a rule selects can still get it. `--qs-compatible` leaves governed workspac
 
 *(since 1.3.0)*
 
-`workspace create --no-read-only` sends `readOnlyStorageAccess: false`. The workspace reads only its own schema and what `workspace load` puts into it, for example tables loaded as views. Use this to give a SQL client access to a selected set of tables only. `--read-only` is the default and sends nothing, as before: the workspace gets the default of the project. On BigQuery that is read-only access to all project Storage. On Snowflake it is read-only access only when the project has the feature `input-mapping-read-only-storage`, otherwise no access to project Storage. The `read_only` key of the result is the value Storage stored, the same value that `workspace detail` shows. `--no-read-only` with `--ui` is `INVALID_ARGUMENT` (exit 2) and nothing is created, because the Queue job cannot request it. The REST route `POST /workspaces/{project}` takes `read_only: false` for the same effect as `--no-read-only`.
+`workspace create --no-read-only` sends `readOnlyStorageAccess: false`. The workspace reads only its own schema and what `workspace load` puts into it. Such a workspace cannot read Storage through a view: Storage turns `--load-type view` into CLONE or COPY for it, but the result still says `load_type: view` and kbagent skips the 1 GiB copy guard, so a large COPY can start without a prompt. Use `--load-type clone`, or the default, for a `read_only: false` workspace. Use this to give a SQL client access to a selected set of tables only. `--read-only` is the default and sends nothing, as before: the workspace gets the default of the project. On BigQuery that is read-only access to all project Storage. On Snowflake it is read-only access only when the project has the feature `input-mapping-read-only-storage`, otherwise no access to project Storage. The `read_only` key of the result is the value Storage stored, the same value that `workspace detail` shows. `--no-read-only` with `--ui` is `INVALID_ARGUMENT` (exit 2) and nothing is created, because the Queue job cannot request it. The REST route `POST /workspaces/{project}` takes `read_only: false` for the same effect as `--no-read-only`.
+
+*(since 1.4.3)* A limited token (no admin rights, no `canManageBuckets`) gets no read-only access on a stack that enforces the workspace rules for limited tokens. A custom-role identity (a session or PAT of a member without a built-in role, or its minted token) in a project with the `custom-roles` feature gets the same on every stack, whatever the per-stack switch says. Storage refuses `readOnlyStorageAccess: true` with HTTP 403, and the default of the project gives `read_only: false`. kbagent never sends `true`, so `workspace create` with such a token succeeds and the result says `read_only: false`; the workspace reads only what `workspace load` puts into it (no views, see above). The same token can delete only the workspaces it created: `workspace delete` on another token's workspace is `ACCESS_DENIED` (exit 1; Storage answers HTTP 403, but `kbagent serve` answers HTTP 502 like every `ACCESS_DENIED`, so a REST caller branches on `error.code`, not on 403), and the message names the creator token (also in `details.creator_token_id`) when the token can read the workspace; a token whose custom role hides it gets no creator, and `details.creator_token_id` is `null`. Delete it with that token or an admin token; a custom-role identity usually has neither and asks a project administrator to delete it. `workspace gc` keeps going: such a workspace is an `errors[]` entry with `error_code` `ACCESS_DENIED` and the same message, but no `details` (exit 1; HTTP 200 over REST). A custom-role identity never gets that entry: its workspace list hides the workspaces of other tokens, so `workspace list` and `workspace gc` do not see them.
 
 Before 1.3.0, kbagent never sent the flag. `--no-read-only` created a workspace with the default of the project, often read-only access to every bucket, and the result still said `read_only: false`. The result of `--read-only` and of a `--ui` create always said `read_only: true`. Check `workspace detail` for workspaces made that way.
 
@@ -4233,6 +4249,38 @@ type inventory and examples.
   `include=` on the list route accepts no `definition` value, so reading the
   layout costs one `table-detail` request per table.
 
+## `storage clustering-set` changes the clustering in place (BigQuery)
+
+*(since 1.4.2)*
+
+- **In place, not a copy.** `storage clustering-set` sends the new clustering to the
+  table-definition endpoint; the table keeps its ID and data. The copy path
+  (`create-table --source-table-id` + `swap-tables`) moves all data twice.
+- **Existing rows keep their order.** BigQuery clusters data written after the change;
+  rows already in the table stay as they are until rewritten (for example by a full
+  load). For an immediate full reclustering use the copy path.
+- **`unchanged` writes nothing.** Storage would run a job even for the same clustering,
+  so kbagent reads the table first and returns `status: unchanged` (`job_id: null`)
+  when the requested fields equal the stored ones, in the same order.
+- **422 is a usage error.** Storage refuses a non-BigQuery table, an alias, an external
+  bucket, more than 4 fields, a field twice or an unknown column with
+  `storage.tables.clusteringUpdateNotAllowed`; kbagent reports `INVALID_ARGUMENT`,
+  exit 2, with that code in `details.api_error_code`.
+- **Small result.** The result has `table_id`, `branch_id`, `clustering_before`,
+  `clustering`, `status`, `job_id` and, only when present, `warnings` (in
+  `.data.warnings`, not the envelope's top-level `warnings`). `branch_id` is the
+  branch used, the default branch ID for production and for `--branch 0` (null only
+  when the branch list could not be read). The Storage job result is not passed
+  through. `--dry-run` returns `dry_run`, `table_id`, `branch_id`,
+  `clustering_before`, `clustering`, `would_change` (no `status`, no `job_id`).
+- **`--clear` on a table without clustering support reaches Storage.** An untyped,
+  non-BigQuery or external-bucket table has no clustering either, but kbagent does
+  not answer `unchanged` for it: Storage refuses with the 422 (`INVALID_ARGUMENT`), and
+  `--dry-run` reports `would_change: true`.
+- **A timeout does not cancel the job.** `STORAGE_JOB_TIMEOUT`, exit 4,
+  `retryable: false`, `details.job_id`; the message names `storage job-detail --wait`
+  and `storage table-detail`. Following the job is safe.
+
 ## `storage create-table --source-table-id` + partition/clustering are BigQuery-only
 
 - **`--source-table-id` copies an existing table instead of building from `--column`.**
@@ -5168,6 +5216,7 @@ The trade-off is deliberate: one big call avoids the O(unique-parents) round-tri
 `kbagent search QUERY` searches across **all item types** (tables, buckets, configs, flows, data apps, transformations) via the Storage API global-search endpoint. It is distinct from `kbagent config search --project P --query Q` which scans only configuration JSON bodies.
 - `search --search-type config-based` delegates to `config search` internally but exposes the unified results shape. It matches **case-insensitively** (since v0.84.0) while `config search --query` stays case-sensitive unless `-i` is passed -- the same logical table is often mixed-case in a row name and upper-case in `storage.input.tables[].source`, so a case-sensitive body scan answers "is this referenced anywhere?" with a false no.
 - Options (`--type`, `--project`, `--limit`) must come AFTER the QUERY argument: `kbagent search "text" --project P --type table --limit 10`.
+- Textual search calls the global-search endpoint directly (since 1.4.3). Earlier versions first checked a `global-search` project feature that Connection has removed, so they answered every project with `FEATURE_NOT_ENABLED` and exit 1 and never searched. On those versions use `--search-type config-based`. A 403/404 from the endpoint is now a per-project error that names `--search-type config-based`.
 
 ## `config row-create` / `row-update` / `row-delete` lifecycle
 
@@ -5587,9 +5636,10 @@ The end-to-end flow that is **verified to deploy and serve** (tic-tac-toe on
 2. `data-app git-credentials-create --type http_token --permissions readWrite`
    -> one-time secret (needs an admin storage token). This token authenticates
    **your** `git push` in step 3 -- nothing else.
-3. `git push https://<token>@<managed-host>/.../app-<id>.git <local>:main`
-   (token authenticates as the username, Gitea-style; or as the password with any
-   username).
+3. `git push https://<repo-name>@<managed-host>/.../<repo-name>.git <local>:main`
+   (username = the managed repository name; Git asks for the password: the HTTP
+   token. Keep the token out of the URL. If Git does not ask for the password, it
+   uses an old saved one: run the push again and type the new password).
 4. `data-app git-repo` introspects the repo immediately -- **unlike external
    repos, no prior deploy is needed** (managed resolves via `managedGitRepoId`,
    returns `is_managed_git_repo: true` + URLs).
@@ -6940,7 +6990,10 @@ server's HTTP 400 message** -- it never silently degrades to a different
 type the way the auto-default does. `view` is a zero-storage read-only
 view: on BigQuery any same-backend bucket qualifies; on Snowflake only an
 external-schema bucket AND the project feature
-`input-mapping-read-only-storage` qualify.
+`input-mapping-read-only-storage` qualify. *(since 1.4.3)* Exception: on a
+`read_only: false` workspace Storage turns `view` into CLONE or COPY, the
+result still says `load_type: view` and the 1 GiB guard does not run (see
+"`workspace create --no-read-only`").
 
 **Size guard on `copy`:** a table resolved (auto) or forced (`--load-type
 copy`) to `copy` whose `dataSizeBytes` exceeds 1 GiB requires confirmation
@@ -6963,8 +7016,12 @@ only on exit 4 now correctly retries this case.
 **Cheaper alternative for analytics-only access:** if all you need is to
 query production data (no writes, no need for a workspace-local copy), a
 project with the read-only input-mapping feature exposes production
-directly to a workspace via the `KBC_<STACK>_<PROJECT>` shared database --
-`workspace query` runs against it with zero load and zero extra storage.
+directly to a workspace with `read_only: true` via the `KBC_<STACK>_<PROJECT>`
+shared database -- `workspace query` runs against it with zero load and zero
+extra storage. A workspace with `read_only: false` (`--no-read-only`, or a
+limited token on a stack that enforces the workspace rules, or a custom-role
+identity on any stack) cannot read it;
+load the tables instead.
 Reach for `workspace load` only when the workflow actually needs the data
 materialized inside the workspace.
 
@@ -7180,11 +7237,14 @@ It carries the command name, the outcome, and the duration -- never argument val
   `MR_NOT_READY_TO_MERGE` rather than start a second merge, so the retry is harmless. Wait
   and re-check with `merge-request detail` (state `in_merge` -> `merged`) before retrying.
   A retry after the merge finished answers `status: "already_merged"`, exit 0 (since 0.100.0).
+  `MR_NOT_READY_TO_MERGE` is **not** retryable (and the message asks for the approvals) when the
+  merge request still needs approvals: the re-read MR is `in_review` or lists an `approvals`
+  blocker, or Connection says "has X of Y required approvals" (since 1.4.3).
   A retry while the merge job still runs answers `MR_MERGE_RUNNING` (exit 4, not retryable,
   `details.state: "in_merge"`) instead of `MR_NOT_READY_TO_MERGE` (exit 1): no second merge is
   started and no local cleanup runs -- the merge can still fail. Poll `detail`, do not merge
-  again (since vNEXT).
-- **`merge_blockers` from the server are unioned with the live conflicts** (since vNEXT). When
+  again (since 1.4.2).
+- **`merge_blockers` from the server are unioned with the live conflicts** (since 1.4.2). When
   Connection serializes `mergeBlockers` (DMD-1988), `detail` keeps every name in that list, unknown
   kinds included, and adds `conflicts` when its live conflicts list is non-empty. Before, the
   server list was taken as is, so an MR whose list was empty but which had live conflicts
@@ -7192,6 +7252,14 @@ It carries the command name, the outcome, and the duration -- never argument val
 - **Every result may carry `warnings[]`** (post-merge cleanup failure, a dropped
   `--change-description` on a delete resolution). A truncated conflict list inside
   `MR_MERGE_CONFLICT` carries `details.api_error_params_truncated: true` -- run `conflicts`.
+- **A failed merge call is read back** (since 1.4.3). After a 5xx, a read/write timeout or a
+  connection lost after sending, `merge` reads the MR once and never repeats the PUT:
+  `in_merge` is `MR_MERGE_RUNNING` (exit 4), `published` is `already_merged` (exit 0, cleanup
+  runs), anything else keeps the error with `details.outcome_unknown` -- check `detail` before
+  merging again. A lost connection was `INTERNAL_ERROR` (exit 1), now `CONNECTION_ERROR` (exit 4).
+  A 409 without a code and conflicts is `MR_MERGE_CONFLICT` only if the live list has conflicts
+  or cannot be read, else `MR_NOT_READY_TO_MERGE`. `derived_state` is `unknown` for a raw
+  state kbagent does not know.
 - **`allowed_actions` are feature-blind in `list`, feature-aware in `detail`**: on a project
   where the feature was later switched off, list rows still recommend writes that fail
   `FEATURE_NOT_ENABLED` (state-derived; Layer 2 declined the per-list GET). `detail` carries
@@ -7850,7 +7918,8 @@ governed-workspace flow.
   reader. `principal` / `principals` in `rls|cls create|update --rules` are refused with `INVALID_ARGUMENT`
   (exit 2) before anything is read or written, naming `subjects`; the stored rules of an `update` that
   keeps them (for example a change of `--default` only) are not refused. An administrator behind a Storage
-  token is `keboola|<user id>` (the member `id` of `project member-list`); an app user is `<idp>|<sub>` as
+  token is `keboola|<user id>` (your own: `rls subject`; another member's: the member `id` of
+  `project member-list`); an app user is `<idp>|<sub>` as
   apps-proxy sends it and cannot be read off the identity provider, so group rules and `["*"]` are the
   practical selectors. `subjects` needs a metastore at schema 1.2.0 (go-monorepo #668): on an older one the
   write is refused locally and says so. Policies stored at 1.0.0/1.1.0 with `principal`/`principals` keep
@@ -7950,6 +8019,17 @@ governed-workspace flow.
   reverse-reference lookup, so references to a binding are not checked first; it refuses (409) a delete
   that one blocks.
 
+## `rls subject` prints your own RLS subject without a Manage token
+
+*(since 1.4.3)*
+
+- `kbagent rls subject --project P` reads the project token's verification and prints `keboola|<user id>`,
+  the subject to put into the first policy of a table so you can still read it. Before, the only documented
+  way was the member `id` of `project member-list`, which needs a Manage token most users do not have.
+- A token with no user behind it (no `admin` block) answers `subject: null` with a `message`, exit 0 -- not
+  an error. Such a token is refused on every governed table; check `subject` before writing it into a rule.
+- Only your own subject. Another member's id still comes from `project member-list`.
+
 ## Sync reads `_config.yml` strictly: a bad file is an error, never a delete
 
 *(since 1.0.0)* Before, a `_config.yml` that was not valid YAML (or empty, or
@@ -8000,7 +8080,7 @@ production or in the Keboola UI.
 
 ## `--import-method` chooses how a Snowflake import writes the table
 
-*(since vNEXT)*
+*(since 1.4.2)*
 
 `storage upload-table` and `storage load-file` take `--import-method auto|single_statement|multi_statement`
 (serve: `import_method` on the upload form and the load-to-table body). `auto`, the default, sends
