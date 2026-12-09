@@ -3557,6 +3557,7 @@ delete. Pass `--yes` to all of them in scripts.
 
 - Draft commands use the production app's `--app-id`, not its Storage config ID or the active Keboola branch. For a legacy draft, pass the legacy draft's own `--app-id` and omit `--draft-id`. For a new draft, pass a remote `--git-branch` that already exists; no deploy is needed.
 - A draft may exist even if creation returns an error or no URL. Check the app's drafts before retrying. Never use `data-app delete` to clean up a draft of a production app.
+- Don't run `draft-create` in parallel for the same Git branch: the duplicate check runs only in the client, so use `draft-list` to find duplicates and `draft-delete` to remove them.
 - A `preview-link` URL contains a secret. Use it only to start a browser session before the expiry; do not share it or fetch it with curl.
 
 ## `data-app create --auth public` writes the canonical noneProxyAuthorization shape (since v0.29.0; fixes v0.27.0 silent HTTP 503)
