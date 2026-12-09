@@ -24,8 +24,8 @@ schema is consumer-safe*. Once proven, **discard the branch** and run the
 real build + swap directly in the production (default) branch -- a
 default-branch swap is supported (verified live) and is the only path that
 actually retypes the production table. Aliases stay put across the swap
-(they expose the OTHER table's data after -- see `gotchas.md`
-"swap-tables aliases stay put").
+(an alias stays on its table ID and reads what that ID holds after the
+swap -- see `gotchas.md` "swap-tables aliases stay put").
 
 Since v0.28.0 (`storage swap-tables` + `config update` script[]
 auto-normalize); `storage clone-table` (v0.52.0) materializes a prod table
@@ -40,9 +40,8 @@ Skip the workflow when:
   Cheaper to update the extractor's destination definition + delete +
   re-extract than to swap. Fix the source.
 - The table is an **alias** (`isAlias: true` in `storage table-detail`).
-  Swap operates on physical positions; aliases keep pointing at the
-  same physical position, so swapping the source through them is
-  surprising. Touch the underlying physical table instead.
+  The Storage API refuses a swap in which either table is an alias.
+  Touch the underlying physical table instead.
 - The user wants to **add a new column with a type** to an existing
   typeless table -- that's `storage create-table` retype-on-add, not
   this workflow.
@@ -333,8 +332,8 @@ After the swap:
 
 - `in.c-foo.data` -- now has the **typed** schema (was on `data_typed`).
 - `in.c-foo.data_typed` -- now holds the **typeless** rows (was on `data`).
-- Aliases pointing at either table keep pointing at the same physical
-  position, so they expose the OTHER table's data. If any downstream
+- Aliases pointing at either table stay on that table ID, so an alias
+  of `in.c-foo.data` now reads the typed schema and rows. If any downstream
   config refers to an alias, run a manual sanity check on it before
   applying the retype in production (Phase 8).
 
@@ -473,11 +472,11 @@ The rehearsal branch is already gone (Phase 7); there is no merge step.
   for the full implications. On legacy-branch projects, do the work in
   `main` -- the dev-branch isolation guarantee does not hold.
 - **Aliases.** If the user has aliased the original table into another
-  project, the alias keeps pointing at the same physical position. After
-  the swap, alias consumers see the OTHER table's data. Either rewrite
-  the aliases as part of this workflow (`storage delete-table` the
-  alias + `sharing link` against the new physical) or document this in
-  the handoff so the user is not surprised three days later.
+  project, the alias stays on the original table ID. After the swap,
+  alias consumers read the retyped table, like every other consumer of
+  the original ID. The alias does not have to be deleted or created
+  again. Document this in the handoff so the user is not surprised
+  three days later.
 
 ## Cross-references
 
