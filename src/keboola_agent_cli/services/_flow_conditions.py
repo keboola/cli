@@ -80,6 +80,8 @@ def _condition_errors(
         raw_operands = condition.get("operands")
         if not isinstance(raw_operands, list):
             issues.append("'operands' must be a list")
+        elif not takes_operands and raw_operands:
+            issues.append("'operands' must be empty for an operator that takes no operands")
         elif takes_operands:
             operands = raw_operands
             if (

@@ -312,6 +312,13 @@ def test_each_invalid_condition_names_its_path(with_schema: bool) -> None:
         {"type": "operator", "operator": "CONTINUE_ON_FAILURE", "phase": "p1", "tasks": []},
         {
             "type": "operator",
+            "operator": "CONTINUE_ON_FAILURE",
+            "phase": "p1",
+            "tasks": [],
+            "operands": [],
+        },
+        {
+            "type": "operator",
             "operator": "ANY_TASKS_IN_ANY_PHASE",
             "operands": [
                 {
@@ -345,6 +352,17 @@ def test_new_operators_validate_offline_and_against_bundled_schema(condition: di
             },
             "",
             "'operands' must be a list",
+        ),
+        (
+            {
+                "type": "operator",
+                "operator": "CONTINUE_ON_FAILURE",
+                "phase": "p1",
+                "tasks": [],
+                "operands": [{}],
+            },
+            "",
+            "'operands' must be empty",
         ),
         (
             {"type": "operator", "operator": "CONTINUE_ON_FAILURE", "phase": "", "tasks": []},
