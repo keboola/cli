@@ -29,6 +29,11 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
     "1.4.5": [
+        "Change (#1101): `merge-request detail` explains in words why a merge request cannot be merged yet, in human output only. "
+        "It names two new blockers from Connection: the project requires approvals and no review was requested, and another "
+        "merge request of the project is being merged. The `Next:` line then says what to do: request a review, or wait and "
+        "merge again. While another merge runs, `merge-request merge` is no longer offered in the human output. JSON and exit "
+        "codes are unchanged: `merge` stays in `allowed_actions`, with `mergeable: false` and the blocker in `merge_blockers`.",
         "BREAKING (#1090): `data-app git-auth-set` now uses the Data Science `git-repo/change` endpoint, so it can refuse calls that worked before. Before, it wrote the Storage configuration itself. There is no fallback to that write, so the command needs a stack that has the endpoint. The same applies to `PATCH /data-apps/{project}/{app_id}/git-auth` of `kbagent serve`.",
         "BREAKING (#1090): `data-app git-auth-set` needs an admin Storage token whose role is not read-only. Use such a token. Another token gets `ACCESS_DENIED` (exit 1). The same answer comes when the token may not write to the branch of the app's configuration.",
         "BREAKING (#1090): `data-app git-auth-set` fails if the organization connection cannot read the repository, or the Git branch does not exist. Before the switch, give the GitHub App of the organization access to the repository and push the branch. `error.details.reason` is `targetUnreachable` or `branchNotFound`.",

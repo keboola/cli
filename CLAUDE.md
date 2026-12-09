@@ -1317,7 +1317,7 @@ kbagent data-app git-auth-set [--project NAME] --app-id ID --git-auth organizati
 #   VALIDATION_ERROR (0 or the default branch ID = production), and `targets` names the app's branch. status switched|unchanged (also HTTP 204)|dry_run (`request`, was
 #   `put_storage_config_preview`); a 409 reason / 403 maps like git-change; never deploys; refuses a managed repo (its message names git-change). serve: PATCH /data-apps/{project}/{app_id}/git-auth.
 kbagent data-app git-change [--project NAME] --app-id ID (--git-repo URL | --managed) [--git-branch BRANCH] [--entrypoint FILE] [--git-auth organization|none | --git-username U (--git-pat-file PATH | --git-pat-env VAR | --git-pat-stdin) | --git-ssh-key-file PATH | --git-ssh-key-stdin] [--deploy] [--dry-run] [--yes]
-# git-change (since 1.4.5, AJDA-3848): the way to make ANY Git-related change of an existing app (repository,
+# git-change (since 1.4.5): the way to make ANY Git-related change of an existing app (repository,
 #   branch, entrypoint, Git auth), never an edit of the config Git section. POST /v2/apps/{id}/git-repo/change -- switches an app between a
 #   Keboola-managed and an external repository (managed->external, external->managed, external->external).
 #   Never copies code, never deploys (--deploy then deploys the returned config_version). Omitted branch /
