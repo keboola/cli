@@ -150,6 +150,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | List a data app's recent deployment attempts (runs), newest first | `kbagent data-app runs --project PROJECT --app-id APP-ID` |
 | Pre-flight check that a git repo follows the Keboola data-app Golden Rule | `kbagent data-app validate-repo --git-repo GIT-REPO` |
 | Switch a data app's external GitHub repo to organization auth | `kbagent data-app git-auth-set --project PROJECT --app-id APP-ID --git-auth GIT-AUTH` |
+| Switch a data app between a Keboola-managed and an external Git repository | `kbagent data-app git-change --project PROJECT --app-id APP-ID --git-repo GIT-REPO --git-auth organization` |
 | Show the clone URLs of a data app's configured git repository | `kbagent data-app git-repo --project PROJECT --app-id APP-ID` |
 | List the credentials of a data app's MANAGED git repository | `kbagent data-app git-credentials --project PROJECT --app-id APP-ID` |
 | Create a git credential (SSH key or HTTP token) for a MANAGED repo | `kbagent data-app git-credentials-create --project PROJECT --app-id APP-ID --type CRED-TYPE --permissions PERMISSIONS` |
@@ -193,6 +194,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Set descriptions on one or more columns of a storage table | `kbagent storage describe-column --project PROJECT --table-id TABLE-ID --column COLUMN` |
 | Apply descriptions to buckets, tables, and columns from a YAML file | `kbagent storage describe-batch --project PROJECT --file FILE` |
 | Convert legacy KBC.column.* descriptions to the native definition endpoint | `kbagent storage describe-migrate --project PROJECT` |
+| Set or remove the clustering of a BigQuery table in place (waits for the job) | `kbagent storage clustering-set --project PROJECT --table-id TABLE-ID` |
 | Show a Storage job -- status, table, rows imported, timing, error | `kbagent storage job-detail --project PROJECT --job-id JOB-ID` |
 | Delete one or more storage buckets | `kbagent storage delete-bucket --project PROJECT --bucket-id BUCKET-ID` |
 | Delete one or more Storage Files | `kbagent storage file-delete --project PROJECT --file-id FILE-ID` |
@@ -384,6 +386,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Delete the policy binding of a workspace: it then gets every policy of the project | `kbagent rls unbind --project PROJECT --workspace-id WORKSPACE-ID` |
 | List the policy bindings of a project and whether each workspace still exists | `kbagent rls bindings --project PROJECT` |
 | Find the bindings whose workspace no longer exists; with --yes, delete them | `kbagent rls bindings-sweep --project PROJECT` |
+| Show your own RLS subject, for the 'subjects' list of a policy rule | `kbagent rls subject --project PROJECT` |
 | List column-level security policies visible to a project | `kbagent cls list --project PROJECT` |
 | Show one CLS policy's full rule set | `kbagent cls detail --project PROJECT --policy-id POLICY-ID` |
 | Print the live ``cls-policy`` JSON Schema fetched from the metastore | `kbagent cls schema --project PROJECT` |
@@ -487,6 +490,7 @@ For detailed response parsing rules and common pitfalls, see [gotchas](reference
 | **GitOps / CI/CD deploy pipeline** (headless `__env__`, `--branch` everywhere, pinned version, reading results, per-version pitfalls and workarounds) | [gitops-cicd-workflow](references/gitops-cicd-workflow.md) |
 | **Promote configs source -> destination project** (from-scratch GitHub Actions pull -> validate -> push pipeline built on `sync`; PR-gated, cross-project dry-run diff) -- a **separate skill**, not a reference doc | [kbagent-promotion-pipeline](../kbagent-promotion-pipeline/SKILL.md) |
 | **Migrating a `kbc` (keboola-as-code) GitHub CI/CD pipeline to kbagent sync** | [kbagent-cicd-migration](../kbagent-cicd-migration/SKILL.md) (sibling skill) |
+| **Convert a BigQuery table to a partitioned / clustered layout** (preflight, copy or type change, validate, swap, rollback) | [kbagent-bigquery-repartition](../kbagent-bigquery-repartition/SKILL.md) (sibling skill) |
 | **Variables (attach to any config)** | [variables-workflow](references/variables-workflow.md) |
 | Reading synced data | [reading-synced-data](references/reading-synced-data.md) |
 | SQL migration (input mapping removal) | [sql-migration-workflow](references/sql-migration-workflow.md) |

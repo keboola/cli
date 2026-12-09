@@ -498,6 +498,11 @@ class BaseHttpClient:
                 api_error_code = body.get("code")
                 if isinstance(api_error_code, str) and api_error_code:
                     details["api_error_code"] = api_error_code
+                api_error_context = body.get("context")
+                if isinstance(api_error_context, dict):
+                    api_error_reason = api_error_context.get("reason")
+                    if isinstance(api_error_reason, str) and api_error_reason:
+                        details["api_error_reason"] = self._safe_exception_id(api_error_reason)
                 # A Package HttpException additionally serializes its context
                 # as `params` (ExceptionConverter) -- e.g. the merge-conflict
                 # 409 carries the conflicting configurations in

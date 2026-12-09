@@ -15,8 +15,7 @@ import logging
 import re
 from typing import Any
 
-from ..constants import GLOBAL_SEARCH_FEATURE
-from ..errors import ConfigError, ErrorCode, KeboolaApiError
+from ..errors import ConfigError, KeboolaApiError
 from ..models import ProjectConfig
 from .base import BaseService, sanitize_unexpected_error
 from .config_service import ConfigService
@@ -195,22 +194,6 @@ class SearchService(BaseService):
                     },
                 )
 
-            # Pre-flight: refuse fast on stacks/projects without the global-search
-            # feature instead of letting a raw 404/403 confuse the caller.
-            if not client.has_feature(GLOBAL_SEARCH_FEATURE):
-                return (
-                    alias,
-                    {
-                        "project_alias": alias,
-                        "error_code": str(ErrorCode.FEATURE_NOT_ENABLED),
-                        "message": (
-                            f"Project does not have the '{GLOBAL_SEARCH_FEATURE}' feature "
-                            "enabled. Use --search-type config-based for body scanning, or "
-                            "ask a Keboola admin to enable the feature."
-                        ),
-                    },
-                )
-
             raw = client.global_search(
                 query=query,
                 project_id=project_id,
@@ -235,12 +218,20 @@ class SearchService(BaseService):
             return alias, results, True
 
         except KeboolaApiError as exc:
+            message = exc.message
+            if exc.status_code in (403, 404):
+                # The endpoint answers every project on a stack that has it; a 403/404
+                # means the stack or the token cannot use it, not a project setting.
+                message += (
+                    " The Storage API global-search endpoint is not available here; "
+                    "use --search-type config-based to scan configuration bodies instead."
+                )
             return (
                 alias,
                 {
                     "project_alias": alias,
                     "error_code": exc.error_code or "API_ERROR",
-                    "message": exc.message,
+                    "message": message,
                 },
             )
         except Exception as exc:

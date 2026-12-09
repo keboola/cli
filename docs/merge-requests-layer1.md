@@ -477,7 +477,7 @@ write it over `conflicts --json`.
 - `KeboolaApiError` → `map_error_to_exit_code` unchanged. **`MR_NOT_READY_TO_MERGE` is
   deliberately not added to the exit-4 set**: 4 means transport-level retryable, and conflating a
   backend "another MR is processing" with a connection failure would make exit 4 useless. The
-  envelope already carries `retryable: true` and the code — that is what a script branches on.
+  envelope already carries `retryable` (true, false when the MR still needs approvals) and the code — that is what a script branches on.
 - A scoped Storage token 403s on everything but `list` (`MergeRequestVoter`, recorded in the
   notes doc). Surfaced as `ACCESS_DENIED`; documented in `gotchas.md`, not special-cased.
 - No new error codes: `MR_MERGE_CONFLICT` / `MR_NOT_READY_TO_MERGE` shipped with Layer 2 and are
