@@ -12,7 +12,8 @@ description: >
   partition table, repartition, recluster, clustering, BigQuery partitioning,
   time partitioning, swap tables, convert table layout, partition by date,
   STRING date to DATE, integer range partitioning, partition by id,
-  RANGE_BUCKET, table over 5 TiB, ranged copy, copy in date ranges.
+  RANGE_BUCKET, table over 5 TiB, ranged copy, copy in date ranges, several
+  tables, list of tables to convert.
 ---
 
 # Convert a BigQuery table to a partitioned and clustered layout
@@ -22,6 +23,10 @@ and/or clustered layout. The conversion runs from the client over the existing
 Storage API: copy the table into a new table with the requested layout,
 validate the copy, swap the two tables, keep the old table for 7 days. A table
 that needs only clustering is not copied: its clustering is changed in place.
+
+A list of tables is converted one table per run. Runbook section 11 gives the
+order of the runs, the windows of tables that share a writer, and one record
+for the list.
 
 The procedure is in [references/runbook.md](references/runbook.md). Follow it
 section by section, in order. This file holds the scope, the classification,
