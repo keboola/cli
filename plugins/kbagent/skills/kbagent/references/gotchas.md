@@ -3430,10 +3430,20 @@ delete. Pass `--yes` to all of them in scripts.
   active branch (via `branch use`) is set. (The earlier "rejected on
   production" claim was wrong -- verified live 2026-06-01: a default-branch
   swap succeeds and is the supported way to retype a prod table.)
-- **Aliases are NOT transferred.** They keep pointing at the same
-  physical position, so after the swap they expose the OTHER table's
-  data. Plan downstream config rewrites if any aliased consumer relies
-  on schema, not data.
+- **Aliases stay on the table ID.** *(updated vNEXT)* An alias of `A` is
+  still an alias of `A` after the swap, and it reads what `A` holds now:
+  the data and the schema that were under `B` before the swap. Nothing
+  is deleted or created again, and no alias moves to `B`. Check every
+  consumer of an alias as a consumer of `A`: it gets the new schema.
+  The Storage API refuses a swap in which `A` or `B` is itself an alias.
+  This is the same on Snowflake and BigQuery. With the project feature
+  `snowflake-persisted-alias-views` or `bigquery-persisted-alias-views`
+  the alias is a view in the warehouse that names the source table, and
+  Storage recreates it after the swap; a failed recreation is only
+  logged. Without the feature the alias has no object in the warehouse.
+  Source: the Connection code (2026-12), not a live run. The earlier
+  wording ("same physical position", "the OTHER table's data") meant
+  the same thing and did not describe a different behaviour.
 - **Dev-branch merge does NOT carry storage schema** (only configs), so a
   swap done inside a dev branch never reaches production via merge. The
   dev branch is a *rehearsal* -- profile the typeless table, build a typed
