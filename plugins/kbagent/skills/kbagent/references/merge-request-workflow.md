@@ -122,7 +122,7 @@ kbagent mr resolve --project P --component-id C --config-id I --resolved-file re
   (DMD-1988). **There is no `close` command**: `request-changes` by the creator is the UI's
   cancel and leaves the MR in `development`.
 - Two more server blockers (Connection T4) get a readable Readiness label and one `Next:` sentence
-  in human mode *(since vNEXT)*: `review_not_requested` (the project requires approvals and no review
+  in human mode *(since 1.4.5)*: `review_not_requested` (the project requires approvals and no review
   was requested: request one) and `merge_in_progress` (another merge request of the project is being
   merged: wait, then merge again; `merge` is then not offered). JSON is unchanged: `merge` stays in
   `allowed_actions` with `mergeable: false` -- a blocker is not a permission.

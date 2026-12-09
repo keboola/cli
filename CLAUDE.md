@@ -1310,14 +1310,14 @@ kbagent data-app git-repo [--project NAME] --app-id ID
 kbagent data-app git-credentials [--project NAME] --app-id ID
 kbagent data-app git-credentials-create [--project NAME] --app-id ID --type ssh_key|http_token --permissions readOnly|readWrite [--public-key KEY | --public-key-file PATH] [--name LABEL] [--yes]
 kbagent data-app git-auth-set [--project NAME] --app-id ID --git-auth organization [--git-repo URL] [--git-branch BRANCH] [--branch ID] [--dry-run]
-# git-auth-set: switches an EXTERNAL repo to organization auth through POST git-repo/change (since vNEXT; before,
+# git-auth-set: switches an EXTERNAL repo to organization auth through POST git-repo/change (since 1.4.5; before,
 #   a Storage PUT): it reads the stored git block and sends the same repository (or --git-repo) with
 #   auth organization, the service removes username / #password / #sshKey. Needs an admin Storage token.
 #   The block is read from the app's own branch; a --branch / branch_id that is another branch is
 #   VALIDATION_ERROR (0 or the default branch ID = production), and `targets` names the app's branch. status switched|unchanged (also HTTP 204)|dry_run (`request`, was
 #   `put_storage_config_preview`); a 409 reason / 403 maps like git-change; never deploys; refuses a managed repo (its message names git-change). serve: PATCH /data-apps/{project}/{app_id}/git-auth.
 kbagent data-app git-change [--project NAME] --app-id ID (--git-repo URL | --managed) [--git-branch BRANCH] [--entrypoint FILE] [--git-auth organization|none | --git-username U (--git-pat-file PATH | --git-pat-env VAR | --git-pat-stdin) | --git-ssh-key-file PATH | --git-ssh-key-stdin] [--deploy] [--dry-run] [--yes]
-# git-change (since vNEXT, AJDA-3848): the way to make ANY Git-related change of an existing app (repository,
+# git-change (since 1.4.5): the way to make ANY Git-related change of an existing app (repository,
 #   branch, entrypoint, Git auth), never an edit of the config Git section. POST /v2/apps/{id}/git-repo/change -- switches an app between a
 #   Keboola-managed and an external repository (managed->external, external->managed, external->external).
 #   Never copies code, never deploys (--deploy then deploys the returned config_version). Omitted branch /
