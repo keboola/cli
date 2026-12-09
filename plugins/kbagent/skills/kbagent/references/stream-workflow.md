@@ -64,8 +64,10 @@ HTTP sources create one table sink by default (since vNEXT):
 `in.c-data-stream-<source_id>.events`, with id (uuid), datetime, ip, body and headers.
 HTTP-only `--table-id`, `--columns JSON` and `--columns-file PATH` (since vNEXT)
 override that destination and column mapping; `[]` uses the default columns.
-`--if-not-exists` fills a missing sink or skips a matching destination. If existing
-sinks target other tables, it exits 2 / INVALID_ARGUMENT and names those tables;
+`--if-not-exists` without `--table-id` preserves any existing sink; only a source
+with no sinks gets the default sink. With explicit `--table-id`, it fills a
+missing sink or skips a matching destination. If existing sinks target other
+tables, it exits 2 / INVALID_ARGUMENT and names those tables;
 use their destination or a new source. `--no-sinks` keeps bare-source creation.
 The HTTP ingest secret is the last path segment of `source.http.url` (there is no
 separate secret field); default output masks it, including the raw JSON source.

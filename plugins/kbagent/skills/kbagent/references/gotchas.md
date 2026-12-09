@@ -5431,9 +5431,11 @@ HTTP creation now includes one sink by default (since vNEXT), targeting
 HTTP-only options `--table-id`, `--columns` and `--columns-file` (since vNEXT)
 override destination and mapping; omitted or empty column arrays use defaults.
 `--no-sinks` preserves bare-source creation and conflicts with those options.
-`--if-not-exists` creates a missing sink or skips a matching table; if existing
-sinks target different tables, it exits 2 / INVALID_ARGUMENT naming those tables
-before any sink creation. Use the existing table or a new source.
+`--if-not-exists` without `--table-id` preserves any existing sink, including a
+custom destination; only a source with no sinks gets the default sink. With an
+explicit `--table-id`, it skips a matching table or creates a missing sink; if
+existing sinks target different tables, it exits 2 / INVALID_ARGUMENT naming
+those tables before any sink creation. Use the existing table or a new source.
 
 Creating an OTLP source **via the raw Stream API** creates only the bare source
 — no sinks, no tables. So `kbagent stream create-source --project P --type otlp` (matching

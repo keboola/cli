@@ -100,6 +100,40 @@ class TestCreate:
             assert (secret in data["endpoint"]) is reveal
             assert (secret in data["source"]["http"]["url"]) is reveal
 
+    @pytest.mark.parametrize("has_sink", [False, True])
+    def test_http_if_not_exists_without_table_id(self, tmp_path, has_sink) -> None:
+        _seed(tmp_path)
+        client = MagicMock()
+        client.list_sources.return_value = {"sources": [{"sourceId": "http", "type": "http"}]}
+        client.list_sinks.return_value = {
+            "sinks": [{"table": {"tableId": "in.c-custom.events"}}] if has_sink else []
+        }
+        service = StreamService(ConfigStore(config_dir=tmp_path), MagicMock(return_value=client))
+        result = _invoke(
+            tmp_path,
+            service,
+            [
+                "--json",
+                "stream",
+                "create-source",
+                "--project",
+                ALIAS,
+                "--name",
+                "http",
+                "--type",
+                "http",
+                "--if-not-exists",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["data"]["status"] == "skipped"
+        client.create_source.assert_not_called()
+        if has_sink:
+            client.create_sink.assert_not_called()
+        else:
+            client.create_sink.assert_called_once()
+            assert client.create_sink.call_args.kwargs["table_id"] == "in.c-data-stream-http.events"
+
     def test_http_existing_sink_destination_conflict(self, tmp_path) -> None:
         _seed(tmp_path)
         client = MagicMock()

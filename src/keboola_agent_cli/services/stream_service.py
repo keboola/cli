@@ -166,6 +166,8 @@ class StreamService:
         source_id = source["sourceId"]
         destination = table_id or f"in.c-data-stream-{source_id}.events"
         sinks = client.list_sinks(branch, source_id).get("sinks", [])
+        if table_id is None and sinks:
+            return
         if any((sink.get("table") or {}).get("tableId") == destination for sink in sinks):
             return
         if sinks:
