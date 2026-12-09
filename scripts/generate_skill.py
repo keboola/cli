@@ -39,6 +39,9 @@ END_MARKER = "<!-- END AUTO-GENERATED COMMANDS -->"
 SKIP_COMMANDS = {"context", "version", "init", "doctor", "repl"}
 REQUIRED_CHOICE_EXAMPLES = {("cls create", "rules"), ("rls create", "rules")}
 
+# Commands whose required options alone do not make a valid call.
+EXAMPLE_ARGS = {"data-app git-change": "--git-repo GIT-REPO --git-auth organization"}
+
 
 # ---------------------------------------------------------------------------
 # Click introspection
@@ -153,7 +156,7 @@ def _collect_commands(
                 for p in cmd.params
                 if p.name not in ("help", "ctx")
             ]
-            param_str = " ".join(p for p in param_parts if p)
+            param_str = " ".join(p for p in (*param_parts, EXAMPLE_ARGS.get(full_name)) if p)
             cmd_str = f"kbagent {full_name}"
             if param_str:
                 cmd_str += f" {param_str}"

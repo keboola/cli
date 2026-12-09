@@ -439,7 +439,9 @@ def workspace_load(
             "clone|copy|view. Default (omitted) is auto: a zero-copy CLONE for every "
             "table the workspace backend can clone, COPY for the rest. An explicit "
             "value is sent as-is; an ineligible combination is rejected by the API "
-            "with the exact reason."
+            "with the exact reason. Exception: on a read_only false workspace Storage "
+            "loads an explicit view as CLONE or COPY, the result still says view and "
+            "the 1 GB size guard does not run."
         ),
     ),
     force: bool = typer.Option(

@@ -41,9 +41,19 @@ and with no per-project switch (since 1.2.0); an ordinary workspace is not
 filtered at all. A table that no `rls-policy` and no `cls-policy` applies to is not
 readable: an ordinary reader gets an empty result (HTTP 200, no rows), an administrator behind a Storage
 token gets the refusal `Row-level security does not allow this query` (HTTP 403).
-The `row-level-security` project feature is read only by the MCP server, to decide
-that its own workspace is created governed
-(see [The MCP server's workspace](#the-mcp-servers-workspace)).
+The `row-level-security` project feature does not switch the enforcement. It is
+read in two places. The MCP server reads it to decide that its own workspace is
+created governed (see [The MCP server's workspace](#the-mcp-servers-workspace)).
+The platform needs it to deploy a Data App whose configuration sets
+`runtime.workspace.rlsPolicies` or `runtime.workspace.clsPolicies`. Without it the
+deploy is refused with `Row-level security ("runtime.workspace.rlsPolicies") requires
+the "row-level-security" project feature, which this project does not have.` (for
+`clsPolicies` the message starts with `Column-level security`, for both lists with
+`Row- and column-level security`). One feature covers both RLS and CLS. During the
+free public beta (until 28 February 2027) a project admin turns it on in Project
+settings → Features. Such a deploy has a second requirement: the app must log in
+every path with OAuth/OIDC. A `password` provider, a public path or no login rule
+is refused with `... requires an OAuth/OIDC login ...`.
 
 **Who a rule selects (policy schema 1.2.0; since 1.2.0).** A rule selects readers
 by `subjects` -- `<idp>|<sub>` entries, the issuer of the identity provider, a `|`
@@ -51,8 +61,10 @@ and the user's `sub` -- or by IdP `groups`, exactly one of the two per rule; an
 email is **not** a selector in a new policy (an identity provider can assert any
 email), and `kbagent rls|cls create|update` refuse `principal` / `principals`
 with a usage error (exit 2) before anything is written. An administrator
-behind a Storage token (kbagent, MCP, a script) is `keboola|<user id>`, where the
-id is the member `id` of `kbagent project member-list` (needs a Manage token). An
+behind a Storage token (kbagent, MCP, a script) is `keboola|<user id>`. Your own
+subject: `kbagent rls subject --project <alias>` (the project token is enough;
+(since 1.4.3)); another member's id: the member `id` of `kbagent project member-list` (needs
+a Manage token). An
 app user is `<idp>|<sub>` exactly as apps-proxy sends it (for GitHub the login,
 which another account can take over after a rename: accepted risk K13 of the Query
 Service RFC); an author cannot read it off the identity provider, so **group rules
@@ -121,15 +133,15 @@ Everything below is kbagent commands: no MCP server, no warehouse credentials.
 Workspace details and gotchas: [workspace-workflow.md](workspace-workflow.md#governed-workspace).
 
 ```bash
-# 1. A governed workspace (Snowflake, headless). The result has no password and
+# 1. A governed workspace (Snowflake or BigQuery, headless). The result has no password and
 #    no private_key: there is nothing to save. Note workspace_id.
 kbagent --json workspace create --project prod --name "governed-ws" --governed
 
 # 2. Policies on the Storage table (preview with --dry-run first, see Workflow 2).
 #    Under default deny a table no policy covers is refused, so give every
 #    reader a rule -- including the identity you query with in step 3. An
-#    administrator behind a Storage token is `keboola|<user id>` (the member `id` of
-#    `kbagent project member-list`) and has no groups, so it needs a `subjects` rule.
+#    administrator behind a Storage token is `keboola|<user id>` (yours:
+#    `kbagent rls subject --project prod`) and has no groups, so it needs a `subjects` rule.
 kbagent --json rls create --project prod --table-id in.c-crm.invoices \
   --rules '[{"groups": ["eu-analysts"],
              "condition": {"column": "region", "op": "eq", "value": "EU"}},
@@ -160,11 +172,15 @@ is not a user's) is refused with the same 403.
 
 - `workspace password` is refused on a governed workspace, and so is any direct
   warehouse login: Query Service is the only reader.
-- `--governed` with `--ui` and `--governed` on a non-Snowflake backend are
+- `--governed` with `--ui` and `--governed` on a backend other than Snowflake or BigQuery are
   `INVALID_ARGUMENT` (exit 2). Nothing is created in either case.
 - Query Service always enforces the policies on a governed workspace, in every
-  project. The `row-level-security` project feature gates only whether the MCP
-  server creates its workspace governed.
+  project. The `row-level-security` project feature gates whether the MCP
+  server creates its workspace governed, and whether a Data App with
+  `rlsPolicies` / `clsPolicies` can be deployed (without it the deploy is refused
+  with `... requires the "row-level-security" project feature, which this project
+  does not have.`). A project admin enables it in Project settings → Features
+  during the free public beta (until 28 February 2027).
 
 ### Restrict one workspace to some policies (bindings)
 
@@ -235,6 +251,7 @@ In a Snowflake or BigQuery project with the `row-level-security` feature,
 
 ```bash
 kbagent feature project-add --project prod --feature row-level-security   # super-admin manage token, once per project
+#   during the public beta (until 28 February 2027) a project admin can instead turn it on in Project settings → Features
 kbagent --json workspace list --project prod            # the MCP workspace: login_type governed, name mcp-workspace-<hex>
 kbagent --json rls list --project prod                  # the policies it gets
 kbagent --json rls bind --project prod --workspace-id MCP_WS_ID --rls-policy ID --stack-id S   # optional: only some of them
@@ -257,11 +274,12 @@ kbagent --json rls bind --project prod --workspace-id MCP_WS_ID --rls-policy ID 
   MCP server forwards -- or an administrator's master Storage token) is
   `keboola|<user id>`, an app user is `<idp>|<sub>`. An email is never matched by a
   1.2.0 policy; only stored 1.0.0 / 1.1.0 policies still match by email. **Write your
-  own subject into the first policy** (`keboola|<your user id>`, the member `id` of
-  `kbagent project member-list`, which needs a Manage token), or a group or `["*"]`
-  rule that covers you; otherwise you cannot read the table you protected. An
-  integration, data app or other non-administrator token has no identity and is
-  refused.
+  own subject into the first policy** (`kbagent rls subject --project <alias>` prints
+  it from the project token, no Manage token needed), or a group or `["*"]` rule that
+  covers you; otherwise you cannot read the table you protected. Another member's
+  user id is the member `id` of `kbagent project member-list` (needs a Manage token).
+  An integration, data app or other non-administrator token has no identity and is
+  refused; `rls subject` then answers `subject: null` with a message.
 - **Stack id.** `--stack-id` must equal Query Service's `QUERY_RLS_STACK_ID`
   (for example `dev-keboola-aws-eu-west-1`); no API exposes it.
 
@@ -350,7 +368,8 @@ enforcement engine's whole design point (see the Query Service RFC in go-monorep
 administrator behind a Storage token the 403 refusal. Before protecting a table, make
 sure every reader who legitimately needs access has a matching rule, including
 yourself if you plan to verify the result (`query_data` or a governed workspace): your own
-subject is `keboola|<your user id>`, matched exactly (case-sensitive, the issuer's trailing `/` aside).
+subject is `keboola|<your user id>`, matched exactly (case-sensitive, the issuer's trailing `/` aside);
+`kbagent rls subject --project <alias>` prints it.
 
 ## Workflow 3 -- Inspect existing policies before making a change
 

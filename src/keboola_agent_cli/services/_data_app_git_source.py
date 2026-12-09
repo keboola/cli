@@ -25,7 +25,6 @@ hosts the stack accepts.
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -415,13 +414,12 @@ def switch_to_organization_auth(
     ``authType``: the backend rejects a config that carries both, which is
     why a merge that only adds ``authType`` cannot do this.
     """
-    switched = {k: v for k, v in git_block.items() if k not in GIT_CREDENTIAL_KEYS}
+    switched = {k: v for k, v in git_block.items() if k not in (*GIT_CREDENTIAL_KEYS, "private")}
     if repo:
         switched["repository"] = repo
     if branch:
         switched["branch"] = branch
     switched["authType"] = GIT_AUTH_ORGANIZATION
-    switched["private"] = True
     return switched
 
 
@@ -431,12 +429,12 @@ class GitAuthSwitch:
 
     before: dict[str, Any]
     after: dict[str, Any]
-    body: dict[str, Any]
     removed_credentials: list[str]
 
     @property
     def changed(self) -> bool:
-        return self.before != self.after
+        # ``private`` means nothing next to ``authType: organization``.
+        return {k: v for k, v in self.before.items() if k != "private"} != self.after
 
 
 def plan_organization_switch(
@@ -444,11 +442,9 @@ def plan_organization_switch(
 ) -> GitAuthSwitch:
     """Plan the switch of a data-app config ``body`` to organization auth.
 
-    ``body`` is the Storage ``configuration`` and is not mutated; the result's
-    ``body`` is a copy with ``parameters.dataApp.git`` replaced and every
-    other key kept. Raises when the config has no external git block (a
-    managed repo has nothing to switch) or when the resulting repository URL
-    cannot use organization auth.
+    ``body`` is the Storage ``configuration`` and is not mutated. Raises when the
+    config has no external git block (a managed repo has nothing to switch) or
+    when the resulting repository URL cannot use organization auth.
     """
     data_app = (body.get("parameters") or {}).get("dataApp") or {}
     before = data_app.get("git") if isinstance(data_app, dict) else None
@@ -462,7 +458,5 @@ def plan_organization_switch(
     _check_text_field("--git-branch", branch or "", MAX_GIT_BRANCH_LENGTH, False)
     after = switch_to_organization_auth(before, repo=repo, branch=branch)
     validate_organization_repository(str(after["repository"]))
-    new_body = json.loads(json.dumps(body))
-    new_body["parameters"]["dataApp"]["git"] = after
     removed = [key for key in GIT_CREDENTIAL_KEYS if key in before]
-    return GitAuthSwitch(before=before, after=after, body=new_body, removed_credentials=removed)
+    return GitAuthSwitch(before=before, after=after, removed_credentials=removed)

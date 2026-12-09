@@ -499,8 +499,8 @@ def rls_create(
         "--rules",
         help=(
             "Inline JSON array of {subjects|groups, condition} objects (subjects are '<idp>|<sub>', "
-            "an administrator behind a Storage token is 'keboola|<user id>'; '[\"*\"]' is every identified "
-            "reader; an email is not allowed); rules matching one identity combine with OR "
+            "an administrator behind a Storage token is 'keboola|<user id>', yours: 'kbagent rls subject'; "
+            "'[\"*\"]' is every identified reader; an email is not allowed); rules matching one identity combine with OR "
             "(see rls-workflow.md for the condition shape). Pass exactly one of --rules or --rules-file."
         ),
     ),
@@ -700,7 +700,8 @@ def _prompt_condition(formatter: Any) -> dict[str, Any]:
 
 
 _SELECTOR_MENU = (
-    "  subjects: '<idp>|<sub>' entries (an administrator behind a Storage token is 'keboola|<user id>')\n"
+    "  subjects: '<idp>|<sub>' entries (an administrator behind a Storage token is 'keboola|<user id>';\n"
+    "            your own subject: 'kbagent rls subject')\n"
     "  groups:   IdP group names, matched exactly as the identity provider delivers them\n"
     "  everyone: every identified reader\n"
     "An email is not a selector. The sub of an app user is what apps-proxy sends (for GitHub the login) "
@@ -850,5 +851,7 @@ def rls_setup(
 # The policy-binding commands live in a private module (rls.py is near the commands-file size
 # ceiling). Mounted here so they share the `rls.*` permission namespace and `kbagent rls --help`.
 from ._rls_bindings import register as _register_binding_commands  # noqa: E402
+from ._rls_subject import register as _register_subject_command  # noqa: E402
 
 _register_binding_commands(rls_app)
+_register_subject_command(rls_app)
