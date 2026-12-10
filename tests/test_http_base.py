@@ -794,6 +794,92 @@ class TestBaseHttpClientErrorSanitization:
         assert "name" in exc_info.value.message
         client.close()
 
+    def test_exception_with_errors_list_appends_errors(self, httpx_mock) -> None:
+        """Issue #1110: Metastore 422 returns both `exception: "Validation failed"`
+        and per-field diagnostics in `errors[]` — `exception` must not hide `errors`."""
+        httpx_mock.add_response(
+            url=f"{STACK_URL}/test-path",
+            json={
+                "error": 422,
+                "exception": "Validation failed",
+                "errors": [
+                    {
+                        "path": "fields.0.type",
+                        "message": "value must be one of 'string', 'integer', 'decimal'",
+                        "code": "validation_error",
+                    },
+                ],
+            },
+            status_code=422,
+        )
+
+        client = BaseHttpClient(
+            base_url=STACK_URL,
+            token=TOKEN,
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        )
+
+        with pytest.raises(KeboolaApiError) as exc_info:
+            client._do_request("POST", "/test-path")
+
+        assert "Validation failed" in exc_info.value.message
+        assert "fields.0.type" in exc_info.value.message
+        assert "value must be one of" in exc_info.value.message
+        client.close()
+
+    def test_exception_with_empty_errors_list_not_appended(self, httpx_mock) -> None:
+        """An empty `errors: []` adds no trailing noise to the summary message."""
+        httpx_mock.add_response(
+            url=f"{STACK_URL}/test-path",
+            json={"error": 422, "exception": "Validation failed", "errors": []},
+            status_code=422,
+        )
+
+        client = BaseHttpClient(
+            base_url=STACK_URL,
+            token=TOKEN,
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        )
+
+        with pytest.raises(KeboolaApiError) as exc_info:
+            client._do_request("POST", "/test-path")
+
+        assert exc_info.value.message.endswith("Validation failed")
+        client.close()
+
+    def test_exception_with_oversized_errors_list_is_truncated(self, httpx_mock) -> None:
+        """Appended `errors[]` is still bounded by MAX_API_ERROR_LENGTH."""
+        httpx_mock.add_response(
+            url=f"{STACK_URL}/test-path",
+            json={
+                "error": 422,
+                "exception": "Validation failed",
+                "errors": [
+                    {
+                        "path": f"fields.{i}.type",
+                        "message": "value must be one of 'string', 'integer', 'decimal'",
+                        "code": "validation_error",
+                    }
+                    for i in range(25)
+                ],
+            },
+            status_code=422,
+        )
+
+        client = BaseHttpClient(
+            base_url=STACK_URL,
+            token=TOKEN,
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        )
+
+        with pytest.raises(KeboolaApiError) as exc_info:
+            client._do_request("POST", "/test-path")
+
+        assert "Validation failed" in exc_info.value.message
+        assert "fields.0.type" in exc_info.value.message
+        assert exc_info.value.message.endswith("...")
+        client.close()
+
     def test_detail_list_shape_serialised(self, httpx_mock) -> None:
         """FastAPI 422 uses `{"detail": [{...}]}` (the canonical pydantic
         validation shape). Same serialisation rule as `errors`."""
