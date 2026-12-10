@@ -5190,6 +5190,28 @@ Both commands issue one `list_components_with_configs(branch_id=...)` call per p
 
 The trade-off is deliberate: one big call avoids the O(unique-parents) round-trip a smaller `list_component_configs("keboola.scheduler")` + per-parent `get_config_detail` path would cost, and the parent-name join happens in memory for free. For typical 14-project audits this finishes in seconds. If you encounter memory pressure on unusually large projects, split the audit per-project (`--project X`) instead of fanning out wide. `flow list --with-schedules` uses the lighter per-component path because it does not need the parent-name join that schedule-side audits do.
 
+## Flow: use `keboola.data-app-control` tasks for data apps
+
+*(since vNEXT)*
+
+`flow new`, `flow update`, `config new --push`, `config update`, and
+`config clone` rewrite legacy `keboola.data-apps` tasks in flow bodies:
+they resolve the Storage configuration's `parameters.id` on the target
+branch, write it as a string in `configData.parameters.appId`, and remove
+the legacy `configId`. Each rewrite emits a warning. `flow update` rewrites
+only submitted tasks; phase-only updates leave existing tasks unchanged.
+`config update` rewrites every legacy task in the resulting body, also with
+`--set` or `--merge`.
+An unresolved reference fails with `INVALID_FLOW_DEFINITION`; `flow validate` does not
+check data-app references. For new tasks, use the app ID from
+`kbagent data-app list` directly; it is not the Storage configuration ID.
+`sync push` does not rewrite legacy data-app tasks: use the control task
+with the app ID of the target deployment in the definition you push.
+
+The control task starts the app (with `forceRestart: true` it restarts it) on
+its current deployment. It does not deploy a new configuration version.
+Use `kbagent data-app deploy` for that.
+
 ## Flow: `schedule` is an upsert (no `schedule-update`)
 
 - `kbagent flow schedule` creates a `keboola.scheduler` config on first run
