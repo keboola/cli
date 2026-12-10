@@ -51,7 +51,7 @@ A command that fails with an error code exits with the code's `Exit` value below
 | Code | Exit | Type | Description |
 |---|---|---|---|
 | `TIMEOUT` | 4 | `network` | HTTP request timed out |
-| `CONNECTION_ERROR` | 4 | `network` | TCP-level connection failure |
+| `CONNECTION_ERROR` | 4 | `network` | Direct connection or proxy tunnel failure |
 | `RETRY_EXHAUSTED` | 4 | `network` | All retry attempts failed (typically after 429/5xx) |
 
 ### API / generic

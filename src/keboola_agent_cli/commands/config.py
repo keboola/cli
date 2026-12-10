@@ -1314,6 +1314,10 @@ def config_new(
     # ── Push path: also create remotely via Storage API ──────────────────────
     if push:
         config_service = get_service(ctx, "config_service")
+
+        def warn_schema_skipped(message: str) -> None:
+            formatter.warning(escape(message), code="SCHEMA_VALIDATION_SKIPPED")
+
         try:
             push_result = config_service.create_config(
                 alias=project,
@@ -1325,6 +1329,7 @@ def config_new(
                 dry_run=dry_run,
                 validate=not no_validate,
                 allow_plaintext_fallback=allow_plaintext,
+                on_schema_warning=warn_schema_skipped,
             )
         except ConfigError as exc:
             formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
@@ -1541,6 +1546,7 @@ def _render_push_result_human(
     """Render the human-mode banner for ``config new --push`` (dry-run + success)."""
     validation_status = result.get("validation_status", "skipped")
     validation_errors = result.get("validation_errors", []) or []
+    skip_hint = "empty shell, no schema available, AI Service unreachable, or --no-validate"
     branch_info = f" (branch {result['branch_id']})" if result.get("branch_id") else ""
 
     if result.get("dry_run"):
@@ -1553,8 +1559,7 @@ def _render_push_result_human(
             formatter.console.print("\n[green]✓ Schema validation passed[/green]")
         elif validation_status == "skipped":
             formatter.console.print(
-                "\n[yellow]⚠ Schema validation skipped[/yellow] "
-                "[dim](empty shell, no schema available, or --no-validate)[/dim]"
+                f"\n[yellow]⚠ Schema validation skipped[/yellow] [dim]({skip_hint})[/dim]"
             )
         else:  # failed
             formatter.console.print("\n[red]✗ Schema validation failed:[/red]")
@@ -1576,10 +1581,7 @@ def _render_push_result_human(
     for warning in result.get("warnings", []) or []:
         formatter.console.print(f"[yellow]⚠ {escape(warning)}[/yellow]")
     if validation_status == "skipped":
-        formatter.console.print(
-            "[dim]Note: schema validation was skipped "
-            "(empty shell, no schema available, or --no-validate).[/dim]"
-        )
+        formatter.console.print(f"[dim]Note: schema validation was skipped ({skip_hint}).[/dim]")
     _emit_plaintext_written_warning(formatter, result)
 
 
