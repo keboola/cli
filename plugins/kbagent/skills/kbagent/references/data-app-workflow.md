@@ -442,6 +442,10 @@ workaround.
 repository, and an external app can move to a new managed one.
 
 ```bash
+# 0. Pre-check (read-only, since vNEXT): verify drafts, permissions, and repo access before copying code.
+kbagent --json data-app git-check --project prod --app-id 12345678 \
+  --git-repo https://github.com/acme/dashboard --git-branch main
+
 # 1. Managed -> external: read-only credential for the managed repo, then copy EVERYTHING.
 kbagent --json data-app git-credentials-create \
   --project prod --app-id 12345678 --type http_token --permissions readOnly --yes

@@ -41,6 +41,7 @@ generated, authoritative list).
 | `get_jobs` | `kbagent job list` | or `job detail` |
 | `run_job` | `kbagent job run` | add `--wait` to collect the result |
 | `create_oauth_url` | `kbagent config oauth-url` | |
+| `check_data_app_git_repository` | `kbagent data-app git-check` | read-only pre-check for `data-app git-change` (`--app-id` optional with `--git-repo`) |
 | `create_python_js_data_app_git_credential` | `kbagent data-app git-credentials-create` | |
 | `delete_python_js_data_app_draft` | `kbagent data-app delete` | |
 | `deploy_data_app` | `kbagent data-app deploy` | or `data-app stop` |

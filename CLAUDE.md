@@ -1338,6 +1338,14 @@ kbagent data-app git-change [--project NAME] --app-id ID (--git-repo URL | --man
 #   (the command, so --deny-destructive blocks it also for a dry run).
 #   serve: POST /data-apps/{project}/{app_id}/git-repo/change (target, repository, branch, entrypoint,
 #   auth_type, username, password, ssh_key, dry_run).
+kbagent data-app git-check [--project NAME] [--app-id ID] (--git-repo URL | --managed) [--git-branch BRANCH] [--git-auth organization|none | --git-username U (--git-pat-file PATH | --git-pat-env VAR | --git-pat-stdin) | --git-ssh-key-file PATH | --git-ssh-key-stdin]
+# git-check (since vNEXT): read-only pre-check of whether `data-app git-change` would be accepted.
+#   Reports all blockers at once (`can_change`, `blockers[]` with `reason`/`message`/`fix`,
+#   `repository_empty`, `branches`, `hint`): openDrafts, draftsUnknown, notAdmin, noGitHubConnection,
+#   repositoryNotCovered, hostNotSupported, targetUnreachable, branchNotFound. `--app-id` is required
+#   with `--managed` and optional with `--git-repo`. Empty repo is allowed; secrets are scrubbed.
+#   serve: POST /data-apps/{project}/git-repo/check (target, app_id, repository, branch, auth_type,
+#   username, password, ssh_key).
 # git-repo introspects the deployed-from git repo (sandboxes-service /v2/apps/{id}/git-repo); it returns 409 "no Git repository configured" until the app has been DEPLOYED at least once (git config syncs Storage->DS record at deploy). git-credentials* manage credentials for a MANAGED repo only; apps from `data-app create --git-repo` are external => git-credentials-create returns 409. http_token mints a ONE-TIME secret (shown once); credentials endpoints need an admin storage token.
 
 kbagent component list [--project NAME | --all-projects] [--type TYPE] [--query QUERY]
