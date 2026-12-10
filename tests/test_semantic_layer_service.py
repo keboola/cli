@@ -1234,11 +1234,73 @@ class TestAddDataset:
                 deep_fields=True,
             )
         _, kwargs = mock.post_item.call_args
-        fields = {f["name"]: f["role"] for f in kwargs["data"]["fields"]}
-        assert fields["PK_USER_ID"] == "key"
-        assert fields["ORDER_DATE"] == "timestamp"
-        assert fields["AMOUNT_USD"] == "measure"
-        assert fields["USER_NAME"] == "dimension"
+        fields_by_name = {f["name"]: f for f in kwargs["data"]["fields"]}
+        assert fields_by_name["PK_USER_ID"]["role"] == "key"
+        assert fields_by_name["ORDER_DATE"]["role"] == "timestamp"
+        assert fields_by_name["AMOUNT_USD"]["role"] == "measure"
+        assert fields_by_name["USER_NAME"]["role"] == "dimension"
+        assert fields_by_name["PK_USER_ID"]["type"] == "decimal"
+        assert fields_by_name["ORDER_DATE"]["type"] == "datetime"
+        assert fields_by_name["AMOUNT_USD"]["type"] == "decimal"
+        assert fields_by_name["USER_NAME"]["type"] == "string"
+
+    def test_deep_fields_normalizes_storage_basetypes_to_metastore_enum(
+        self, tmp_path: Path
+    ) -> None:
+        """Issue #1110: --deep-fields must normalize Storage basetypes to Metastore types."""
+        allowed_types = {"string", "integer", "decimal", "boolean", "date", "datetime", "json"}
+        store = _make_store(tmp_path)
+        service, mock = _make_service(store)
+
+        def _list(item_type: str, model_uuid: str | None = None) -> list[dict[str, Any]]:
+            if item_type == "semantic-model":
+                return [_model_item("U", "default")]
+            return []
+
+        mock.list_items.side_effect = _list
+        mock.post_item.return_value = {"id": "d1", "attributes": {"name": "x"}}
+        with patch(
+            "keboola_agent_cli.services.semantic_layer_service.StorageService"
+        ) as MockStorageCls:
+            inst = MockStorageCls.return_value
+            inst.get_table_detail.return_value = {
+                "sql_path": '"KBC_TEST_5725"."out.c"."t"',
+                "column_details": [
+                    {"name": "STR_COL", "type": "STRING"},
+                    {"name": "NUM_COL", "type": "NUMERIC"},
+                    {"name": "FLT_COL", "type": "FLOAT"},
+                    {"name": "INT_COL", "type": "INTEGER"},
+                    {"name": "DT_COL", "type": "DATE"},
+                    {"name": "TS_COL", "type": "TIMESTAMP"},
+                    {"name": "BOOL_COL", "type": "BOOLEAN"},
+                    {"name": "JSON_COL", "type": "VARIANT"},
+                    {"name": "VARCHAR_COL", "type": "", "native_type": "VARCHAR(255)"},
+                    {"name": "UNTYPED_COL", "type": ""},
+                ],
+            }
+            service.add_dataset(
+                "prod",
+                None,
+                name="x",
+                table_id="out.c-g.X",
+                deep_fields=True,
+            )
+        _, kwargs = mock.post_item.call_args
+        posted_fields = kwargs["data"]["fields"]
+        assert all(f["type"] in allowed_types for f in posted_fields)
+        types_by_name = {f["name"]: f["type"] for f in posted_fields}
+        assert types_by_name == {
+            "STR_COL": "string",
+            "NUM_COL": "decimal",
+            "FLT_COL": "decimal",
+            "INT_COL": "integer",
+            "DT_COL": "date",
+            "TS_COL": "datetime",
+            "BOOL_COL": "boolean",
+            "JSON_COL": "json",
+            "VARCHAR_COL": "string",
+            "UNTYPED_COL": "string",
+        }
 
 
 class TestAddMetric:
