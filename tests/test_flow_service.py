@@ -355,7 +355,7 @@ def test_update_flow_uses_keboola_flow_component():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("operation", ["create", "replace_tasks", "replace_phases"])
+@pytest.mark.parametrize("operation", ["create", "replace_tasks"])
 def test_flow_write_normalizes_legacy_data_app_tasks(operation):
     phases, tasks = _valid_body()
     tasks[0]["task"].update(componentId="keboola.data-apps", configId=321, delay=5)
@@ -374,8 +374,7 @@ def test_flow_write_normalizes_legacy_data_app_tasks(operation):
         client.get_config_detail.side_effect = iter(
             [{"configuration": {"phases": phases, "tasks": tasks}}, app_config]
         )
-        definition = {"tasks": tasks} if operation == "replace_tasks" else {"phases": phases}
-        result = service.update_flow("prod", "flow-1", branch_id=42, **definition)
+        result = service.update_flow("prod", "flow-1", branch_id=42, tasks=tasks)
         persist = client.update_config
 
     client.get_config_detail.assert_called_with("keboola.data-apps", "321", branch_id=42)
@@ -396,6 +395,26 @@ def test_flow_write_normalizes_legacy_data_app_tasks(operation):
     assert result["warnings"] == [
         "Task 't1': rewrote keboola.data-apps (configId 321) to keboola.data-app-control (appId 456)"
     ]
+
+
+def test_flow_phase_update_preserves_existing_legacy_data_app_task():
+    phases, tasks = _valid_body()
+    tasks[0]["task"].update(componentId="keboola.data-apps", configId="321")
+    client = MagicMock()
+    client.get_config_detail.return_value = {"configuration": {"phases": phases, "tasks": tasks}}
+    client.update_config.return_value = {"id": "flow-1"}
+    updated_phases = [{**phases[0], "name": "Renamed phase"}, *phases[1:]]
+
+    result = _make_flow_service(client).update_flow(
+        "prod", "flow-1", branch_id=42, phases=updated_phases
+    )
+
+    client.get_config_detail.assert_called_once_with("keboola.flow", "flow-1", branch_id=42)
+    assert client.update_config.call_args.kwargs["configuration"] == {
+        "phases": updated_phases,
+        "tasks": tasks,
+    }
+    assert result["warnings"] == []
 
 
 def test_data_app_task_lookup_propagates_non_404_error():

@@ -1083,8 +1083,9 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     Omitting the definition leaves the flow body unchanged. Validated against the live conditional-flow
     schema on write (merge-aware; INVALID_FLOW_DEFINITION on failure; schema-fetch failure ->
     semantic-only + warning).
-    Both flow new and flow update rewrite legacy keboola.data-apps tasks into
-    keboola.data-app-control tasks on definition writes and warn per rewrite (since vNEXT).
+    Both flow new and flow update rewrite submitted legacy keboola.data-apps tasks into
+    keboola.data-app-control tasks and warn per rewrite (since vNEXT). Phase-only updates
+    leave existing tasks unchanged.
 
   flow delete
     Soft-delete a flow into the trash. Does NOT remove associated keboola.scheduler configs.

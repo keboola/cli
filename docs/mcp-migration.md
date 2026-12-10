@@ -66,8 +66,10 @@ generated, authoritative list).
 `kbagent flow update` mirror MCP #908 by converting legacy
 `keboola.data-apps` tasks to `keboola.data-app-control`, with the resolved
 app ID as a string in `configData.parameters.appId` instead of a
-`configId`. They warn for each rewrite, as do `config new --push`,
-`config update`, and `config clone` when writing a flow body. Use
+`configId`. `kbagent flow update` only rewrites submitted tasks; phase-only
+updates leave existing tasks unchanged. Each rewrite emits a warning,
+including when `config new --push`, `config update`, or `config clone`
+writes a flow body. Use
 `kbagent data-app deploy` to deploy a new configuration version,
 not `kbagent job run`.
 

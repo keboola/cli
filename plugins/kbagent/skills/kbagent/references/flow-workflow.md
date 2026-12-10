@@ -134,7 +134,8 @@ Use `kbagent data-app deploy` for that.
 `flow new`, `flow update`, `config new --push`, `config update`, and
 `config clone` rewrite legacy `keboola.data-apps` tasks in flow bodies
 using the referenced configuration in the target branch and warn for each
-rewrite. `flow validate` does not check data-app references.
+rewrite. `flow update` rewrites only submitted tasks; phase-only updates
+leave existing tasks unchanged. `flow validate` does not check data-app references.
 `sync push` does not rewrite legacy data-app tasks: use the control task
 with the app ID of the target deployment in the definition you push.
 

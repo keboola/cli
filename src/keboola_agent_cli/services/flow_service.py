@@ -644,11 +644,13 @@ class FlowService(BaseService):
                 )
                 current_body = _parse_configuration(current.get("configuration"))
                 merged_phases = phases if phases is not None else current_body.get("phases", [])
-                merged_tasks = tasks if tasks is not None else current_body.get("tasks", [])
-                normalized = normalize_flow_config(
-                    FLOW_COMPONENT_ID, client, effective_branch, {"tasks": merged_tasks}, warnings
-                )
-                merged_tasks = normalized["tasks"]
+                if tasks is None:
+                    merged_tasks = current_body.get("tasks", [])
+                else:
+                    normalized = normalize_flow_config(
+                        FLOW_COMPONENT_ID, client, effective_branch, {"tasks": tasks}, warnings
+                    )
+                    merged_tasks = normalized["tasks"]
 
                 fetch = self._fetch_flow_schema(project)
                 if fetch.schema is None:
