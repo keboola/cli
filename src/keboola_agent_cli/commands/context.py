@@ -917,6 +917,16 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     has details.reason (openDrafts, targetUnreachable, branchNotFound, appBusy,
     configurationChanged, configurationNotFound, managedRepositoryNotFound); appBusy
     is retried 3 times first. Needs an admin storage token.
+
+  data-app git-check
+    Read-only pre-check of whether `data-app git-change` would be accepted
+    (since vNEXT). Run before copying code or confirming managed-repo deletion.
+    Reports every blocker at once (`can_change`, `blockers[]` with
+    reason/message/fix, `repository_empty`, `branches`, `hint`): openDrafts,
+    draftsUnknown, notAdmin, noGitHubConnection, repositoryNotCovered,
+    hostNotSupported, targetUnreachable, branchNotFound. `--app-id` is required
+    with `--managed` and optional with `--git-repo` (create flow). An empty repo
+    is allowed; secrets are scrubbed.
 """,
     "dev-portal": """\
 #### Developer Portal

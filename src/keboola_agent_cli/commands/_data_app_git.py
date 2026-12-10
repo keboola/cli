@@ -23,6 +23,7 @@ from rich.console import Console
 
 from ..errors import ConfigError, ErrorCode, KeboolaApiError, exit_code_for
 from ._data_app_git_change import data_app_git_change
+from ._data_app_git_check import data_app_git_check
 from ._helpers import (
     _confirm_or_abort,
     emit_api_error,
@@ -125,6 +126,7 @@ def register_git_commands(app: typer.Typer) -> None:
 
     app.command("git-auth-set")(data_app_git_auth_set)
     app.command("git-change")(data_app_git_change)
+    app.command("git-check")(data_app_git_check)
 
     @app.command("git-repo")
     def data_app_git_repo(

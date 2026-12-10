@@ -377,6 +377,13 @@ Keboola data-app lifecycle (create, deploy, manage)
     Switch a data app between a Keboola-managed and an external Git
     repository.
 
+  kbagent data-app git-check [--project PROJECT] [--app-id ID]
+      [--git-repo REPO] [--managed] [--git-branch BRANCH] [--git-auth AUTH]
+      [--git-username USERNAME] [--git-pat-file PATH] [--git-pat-stdin]
+      [--git-pat-env ENV] [--git-ssh-key-file PATH] [--git-ssh-key-stdin]
+    Check, without changing anything, whether `data-app git-change` would be
+    accepted.
+
   kbagent data-app git-credentials [--project PROJECT] --app-id ID
     List the credentials of a data app's MANAGED git repository.
 

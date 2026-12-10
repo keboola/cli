@@ -139,6 +139,7 @@ These lists keep `error`, because their entries are not failed items with an err
 - **`data-app deploy` and `git-credentials-create` repeat a 409 `appBusy` 3 times** (1 s, 2 s, 4 s) while a change of the same app runs. `data-app deploy` on a managed app whose configuration names another repository answers 409; run `git-change` to change the repository.
 - **`git-auth-set` on a managed app is refused**; its message names `git-change`.
 - **The secrets never appear in argv or output**: `--git-pat-file` / `--git-pat-env` / `--git-pat-stdin` (password or token with `--git-username`), `--git-ssh-key-file` / `--git-ssh-key-stdin`. A repository URL with credentials in it is refused. Credentials on a managed repository the app left are revoked by the service.
+- **Run `data-app git-check` *(since vNEXT)* before copying code or confirming a managed-repo deletion.** It is read-only and reports all blockers at once (`openDrafts`, `draftsUnknown`, `notAdmin`, `noGitHubConnection`, `repositoryNotCovered`, `hostNotSupported`, `targetUnreachable`, `branchNotFound`); an empty repository passes, and pending write-access approval on the GitHub App shows only on the first draft push.
 
 ## Data apps clone a private GitHub repo through the organization connection: `--git-auth organization`, `git-auth-set`
 

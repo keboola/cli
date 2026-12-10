@@ -1092,6 +1092,27 @@
       ]
     },
     {
+      "path": "data-app git-check",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "Check, without changing anything, whether `data-app git-change` would be accepted.\n\nReports every blocker at once (open or unreadable drafts, non-admin token,\nmissing GitHub connection or App coverage, unsupported host, unreachable\nrepository, missing branch) with who can fix it and how. Run this before\ncopying code or confirming the deletion of a Keboola-managed repository.\nAn empty repository is not a blocker: the branch is checked at `git-change`.\nThe probe mints a read token, so pending write-access approval on the GitHub\nApp shows only on the first draft push. Read-only; secrets are sent once to\nthe platform and scrubbed from any output.",
+      "params": [
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
+        {"kind": "option", "name": "app_id", "opts": ["--app-id"], "type": "text", "default": null, "help": "Data Science numeric app id (required with --managed; optional with --git-repo)."},
+        {"kind": "option", "name": "git_repo", "opts": ["--git-repo"], "type": "text", "default": null, "help": "External repository URL, without credentials. Mutually exclusive with --managed."},
+        {"kind": "option", "name": "managed", "opts": ["--managed"], "type": "boolean", "is_flag": true, "default": false, "help": "Check switching to the Keboola-managed repository (requires --app-id)."},
+        {"kind": "option", "name": "git_branch", "opts": ["--git-branch"], "type": "text", "default": null, "help": "Git branch to verify (checked only when the repository already has branches)."},
+        {"kind": "option", "name": "git_auth", "opts": ["--git-auth"], "type": "text", "default": null, "help": "organization (default for --git-repo; HTTPS URL) or none (public repository)."},
+        {"kind": "option", "name": "git_username", "opts": ["--git-username"], "type": "text", "default": null, "help": "Username for password authentication (HTTPS URL)."},
+        {"kind": "option", "name": "git_pat_file", "opts": ["--git-pat-file"], "type": "file", "default": null, "help": "Read the password or token from this file."},
+        {"kind": "option", "name": "git_pat_stdin", "opts": ["--git-pat-stdin"], "type": "boolean", "is_flag": true, "default": false, "help": "Read the password or token from stdin."},
+        {"kind": "option", "name": "git_pat_env", "opts": ["--git-pat-env"], "type": "text", "default": null, "help": "Name of the environment variable that holds the password."},
+        {"kind": "option", "name": "git_ssh_key_file", "opts": ["--git-ssh-key-file"], "type": "file", "default": null, "help": "Read the OpenSSH private key from this file (SSH URL)."},
+        {"kind": "option", "name": "git_ssh_key_stdin", "opts": ["--git-ssh-key-stdin"], "type": "boolean", "is_flag": true, "default": false, "help": "Read the OpenSSH private key from stdin."}
+      ]
+    },
+    {
       "path": "data-app git-credentials",
       "kind": "command",
       "hidden": false,

@@ -123,6 +123,21 @@ class GitRepoChange(BaseModel):
     dry_run: bool = False
 
 
+class GitRepoCheck(BaseModel):
+    """The body of ``POST .../git-repo/check``: undeclared fields are refused (spec V5)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target: str
+    app_id: str | None = None
+    repository: str | None = None
+    branch: str | None = None
+    auth_type: str | None = None
+    username: str | None = None
+    password: str | None = None
+    ssh_key: str | None = None
+
+
 class GitCredentialCreate(BaseModel):
     type: str
     permissions: str
@@ -496,6 +511,32 @@ def git_repo_change(
         password=body.password,
         ssh_key=body.ssh_key,
         dry_run=body.dry_run,
+    )
+
+
+@router.post("/{project}/git-repo/check", summary="Pre-check a data app git repository switch")
+def git_repo_check(
+    project: str,
+    body: GitRepoCheck,
+    registry: ServiceRegistry = Depends(get_registry),
+) -> dict[str, Any]:
+    """Read-only pre-check of whether a git repository switch would be accepted.
+
+    Mirrors `kbagent data-app git-check`. Changes nothing; reports every blocker
+    at once (open or unreadable drafts, non-admin token, missing GitHub
+    connection or App coverage, unsupported host, unreachable repository,
+    missing branch). `app_id` is optional for `target="external"`.
+    """
+    return registry.data_app_git.check_data_app_git_repository(
+        alias=project,
+        target=body.target,
+        app_id=body.app_id,
+        repository=body.repository,
+        branch=body.branch,
+        auth_type=body.auth_type,
+        username=body.username,
+        password=body.password,
+        ssh_key=body.ssh_key,
     )
 
 

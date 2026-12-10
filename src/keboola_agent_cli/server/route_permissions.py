@@ -316,6 +316,7 @@ ROUTE_OPERATIONS: dict[tuple[str, str], str] = {
     ("PATCH", "/data-apps/{project}/{app_id}/secrets"): "data-app.secrets-set",
     ("PATCH", "/data-apps/{project}/{app_id}/git-auth"): "data-app.git-auth-set",
     ("POST", "/data-apps/{project}/{app_id}/git-repo/change"): "data-app.git-change",
+    ("POST", "/data-apps/{project}/git-repo/check"): "data-app.git-check",
     ("POST", "/data-apps/{project}/{app_id}/secrets/remove"): "data-app.secrets-remove",
     ("POST", "/data-apps/validate-repo"): "data-app.validate-repo",
     ("GET", "/data-apps/{project}/{app_id}/git-repo"): "data-app.git-repo",

@@ -407,3 +407,48 @@ class DataScienceClient(BaseHttpClient):
         if response.status_code == 204:
             return None
         return response.json()
+
+    def list_drafts(self, app_id: str) -> list[dict[str, Any]]:
+        """List live drafts of a data app (``GET /v2/apps/{id}/drafts``)."""
+        response = self._do_request("GET", f"{_app_path(app_id)}/drafts")
+        payload = response.json()
+        return payload if isinstance(payload, list) else []
+
+    def check_git_repository(
+        self,
+        repository: str,
+        *,
+        branch: str | None = None,
+        auth: dict[str, str],
+    ) -> list[str]:
+        """Read the branches of a remote repository (``POST /git/repository``).
+
+        Changes nothing. ``auth`` may carry a secret and is never logged.
+        A repository the platform cannot read raises HTTP 400; a token that may
+        not use organization auth raises HTTP 403. Returns the branch names
+        (empty list for an empty repository).
+        """
+        payload: dict[str, Any] = {"repository": repository}
+        if branch is not None:
+            payload["branch"] = branch
+        auth_type = auth["type"]
+        if auth_type == "organization":
+            payload["authType"] = "organization"
+        elif auth_type == "password":
+            payload["username"] = auth["username"]
+            payload["password"] = auth["password"]
+        elif auth_type == "sshKey":
+            payload["sshKey"] = auth["sshKey"]
+        response = self._post(
+            "/git/repository",
+            payload,
+            retry_reasons=(),
+            timeout=GIT_CHANGE_TIMEOUT,
+        )
+        body = response.json()
+        branches = body.get("repository", {}).get("branches", []) if isinstance(body, dict) else []
+        return [
+            item["branch"]
+            for item in branches
+            if isinstance(item, dict) and isinstance(item.get("branch"), str)
+        ]
