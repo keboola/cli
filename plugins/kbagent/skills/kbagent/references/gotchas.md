@@ -5200,6 +5200,8 @@ they resolve the Storage configuration's `parameters.id` on the target
 branch, write it as a string in `configData.parameters.appId`, and remove
 the legacy `configId`. Each rewrite emits a warning. `flow update` rewrites
 only submitted tasks; phase-only updates leave existing tasks unchanged.
+`config update` rewrites every legacy task in the resulting body, also with
+`--set` or `--merge`.
 An unresolved reference fails with `INVALID_FLOW_DEFINITION`; `flow validate` does not
 check data-app references. For new tasks, use the app ID from
 `kbagent data-app list` directly; it is not the Storage configuration ID.
