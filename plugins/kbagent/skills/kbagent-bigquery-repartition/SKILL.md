@@ -12,7 +12,8 @@ description: >
   partition table, repartition, recluster, clustering, BigQuery partitioning,
   time partitioning, swap tables, convert table layout, partition by date,
   STRING date to DATE, integer range partitioning, partition by id,
-  RANGE_BUCKET, table over 5 TiB, ranged copy, copy in date ranges.
+  RANGE_BUCKET, table over 5 TiB, ranged copy, copy in date ranges, several
+  tables, list of tables to convert.
 ---
 
 # Convert a BigQuery table to a partitioned and clustered layout
@@ -23,6 +24,10 @@ Storage API: copy the table into a new table with the requested layout,
 validate the copy, swap the two tables, keep the old table for 7 days. A table
 that needs only clustering is not copied: its clustering is changed in place.
 
+A list of tables is converted one table per run. Runbook section 11 gives the
+order of the runs, the windows of tables that share a writer, and one record
+for the list.
+
 The procedure is in [references/runbook.md](references/runbook.md). Follow it
 section by section, in order. This file holds the scope, the classification,
 the inputs and the guardrails.
@@ -31,7 +36,7 @@ Requires kbagent 1.0.0 or later. The runbook relies on the table detail
 returning the Storage `definition` (layout and policy tag state), on
 `--timeout` of the copy and the swap, and on `swap-tables --branch 0`.
 The in-place path of a cluster-only table needs `kbagent storage clustering-set`
-*(since vNEXT)*. On an older kbagent the runbook falls back to copy and swap.
+*(since 1.4.2)*. On an older kbagent the runbook falls back to copy and swap.
 
 General kbagent usage (output parsing, exit codes, other workflows) is in the
 main skill: [../kbagent/SKILL.md](../kbagent/SKILL.md).

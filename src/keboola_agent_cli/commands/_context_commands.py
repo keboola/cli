@@ -368,6 +368,15 @@ Keboola data-app lifecycle (create, deploy, manage)
       [--dry-run]
     Switch a data app's external GitHub repo to organization auth.
 
+  kbagent data-app git-change [--project PROJECT] --app-id ID
+      [--git-repo REPO] [--managed] [--git-branch BRANCH]
+      [--entrypoint ENTRYPOINT] [--git-auth AUTH] [--git-username USERNAME]
+      [--git-pat-file PATH] [--git-pat-stdin] [--git-pat-env ENV]
+      [--git-ssh-key-file PATH] [--git-ssh-key-stdin] [--dry-run] [--deploy]
+      [--yes]
+    Switch a data app between a Keboola-managed and an external Git
+    repository.
+
   kbagent data-app git-credentials [--project PROJECT] --app-id ID
     List the credentials of a data app's MANAGED git repository.
 
@@ -930,6 +939,9 @@ gated as admin -- see CONTRIBUTING.md.
       [--rules RULES] [--scope targeted|organization]
       [--target-project PROJECT ...] [--yes]
     Guided RLS setup: pick tables, build a condition, preview, then write.
+
+  kbagent rls subject [--project PROJECT]
+    Show your own RLS subject, for the 'subjects' list of a policy rule.
 
   kbagent rls unbind [--project PROJECT] --workspace-id N [--stack-id ID]
       [--dry-run] [--yes]

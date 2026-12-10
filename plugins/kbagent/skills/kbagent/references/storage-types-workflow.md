@@ -296,8 +296,8 @@ Rules:
   `branch use`. Any branch works, INCLUDING the default/production branch
   -- a default-branch swap is how the retype reaches prod (the earlier
   "rejected on production" claim was wrong).
-- Aliases keep pointing at the same physical position, i.e. they expose
-  the OTHER table's data after the swap. If your downstream relies on
+- Aliases stay on the table ID, i.e. an alias of `A` reads what `A`
+  holds after the swap (the data that was under `B`). If your downstream relies on
   alias-by-name, validate post-swap before applying in production.
 - The Storage API queues the swap as an async storage job
   (`operationName: tableSwap`); the kbagent client polls the job to
@@ -401,7 +401,7 @@ second copy.
 
 ## BigQuery clustering change in place
 
-*(since vNEXT)* When only the clustering of a typed BigQuery table changes, no
+*(since 1.4.2)* When only the clustering of a typed BigQuery table changes, no
 copy and no swap are needed:
 
 ```bash

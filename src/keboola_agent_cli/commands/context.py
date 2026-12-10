@@ -888,15 +888,35 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     Confirmation prompt unless --yes or --json.
 
   data-app git-auth-set
-    Switch an EXTERNAL repo to organization GitHub auth (1.1.0): one Storage
-    write sets parameters.dataApp.git.authType=organization + private=true and
-    REMOVES username / #password / #sshKey. Do not use `config update --merge
-    --set` for this -- a merge cannot delete keys, and the backend rejects a
-    git block with both authType and a credential. --git-repo replaces the URL
+    Switch an EXTERNAL repo to organization GitHub auth (1.1.0). Since 1.4.5 it
+    sends the stored repository with auth organization to git-repo/change (the
+    service removes username / #password / #sshKey); dry_run shows `request`.
+    Needs an admin Storage token. --branch must be the app's own branch (omit it).
+    Do not use `config update --merge --set` for this. --git-repo replaces the URL
     (an ssh:// URL must become https://HOST/OWNER/REPO), --git-branch the
     branch. status: switched | unchanged (already on org auth, no write) |
     dry_run. Never deploys: run `data-app deploy --wait` after it. Refuses a
-    Keboola-managed repo and a dev-mode app (VALIDATION_ERROR, no write).
+    Keboola-managed repo and a dev-mode app (VALIDATION_ERROR, no write); its
+    message names git-change.
+
+  data-app git-change
+    Make ANY Git-related change of an existing app (repository, branch,
+    entrypoint, Git auth) with this command, never by editing the Git section
+    of its configuration. Switches an app between a Keboola-managed and an
+    external Git repository (1.4.5): `--git-repo URL` (external) or `--managed`. Never copies code and
+    never deploys (--deploy deploys the new config version afterwards). Copy
+    the code first: git-credentials-create --permissions readOnly, git clone
+    --mirror, then git push URL --all and git push URL --tags (not --mirror).
+    After leaving the managed repository it will be deleted and its credentials
+    stop working at once: update every reference to it (clones, remotes, CI,
+    scripts). Destructive: run --dry-run, show its warnings[], then ask.
+    A 5xx or timeout may mean done: run the same command again. Omitted
+    --git-branch / --entrypoint / auth keep the stored value. Secrets: --git-pat-file /
+    --git-pat-env / --git-pat-stdin, --git-ssh-key-file / --git-ssh-key-stdin; never argv.
+    status: changed | unchanged (nothing to change, exit 0) | dry_run. A 409
+    has details.reason (openDrafts, targetUnreachable, branchNotFound, appBusy,
+    configurationChanged, configurationNotFound, managedRepositoryNotFound); appBusy
+    is retried 3 times first. Needs an admin storage token.
 """,
     "dev-portal": """\
 #### Developer Portal
@@ -1271,7 +1291,7 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
   except list/create takes [--merge-request-id N] [--branch B]; omitted, the
   target is the merge request OF the active branch (`branch use`). A branch has at most
   one merge request, ever. Both flags at once -> exit 2. Status is the DERIVED state the
-  web UI shows (in_development|in_review|approved|in_merge|merged|closed|rejected).
+  web UI shows (in_development|in_review|approved|in_merge|merged|closed|rejected), or `unknown`.
 
   merge-request list
     List merge requests, newest first. --state filters client-side (unknown value -> exit 2).
@@ -1335,7 +1355,8 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
   a scoped token 403s on everything but list. Every result may carry warnings[].
   A merge repeated after an earlier merge already landed answers status "already_merged", exit 0;
   repeated while that merge still runs, it answers MR_MERGE_RUNNING (exit 4): do not merge
-  again, poll `merge-request detail`.
+  again, poll `merge-request detail`. After a merge that failed with a 5xx, a timeout or a lost
+  connection, the same read decides; with `details.outcome_unknown` check detail first.
 """,
     "notification": """\
 #### Notification Subscriptions (Flow Notifications Tab)
@@ -1678,6 +1699,9 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
 Author `rls-policy` metastore objects: one object per protected table, a
 declarative condition primitive per rule (never free-text SQL). Policy schema
 1.2.0: a rule selects readers by `subjects` (`<idp>|<sub>`; an administrator behind a Storage token is `keboola|<user id>`) or IdP `groups`, never by email (principal/principals are refused, exit 2; stored legacy policies are still shown);
+`kbagent rls subject --project P` prints YOUR subject from the project token (no Manage token;
+`subject: null` + message, exit 0, for a token without a user); put it into the first policy of a table;
+`project member-list` gives another member's id;
 within a policy every rule matching one identity applies and the conditions
 combine with OR; several policies on one table combine with AND (a policy added
 to an already readable table narrows it; a workspace binding that leaves one out
@@ -2711,6 +2735,22 @@ remain branch-aware because modifying a dev branch is the expected intent.
     mapping you want to keep. --dry-run previews the resulting tree + op
     summary without writing.
 
+  BigQuery partitioning / clustering of an output table: PARTITION BY /
+  CLUSTER BY in the SQL only shape the workspace table. The Storage table
+  gets its layout from the output mapping -- each storage.output.tables[]
+  entry accepts `time_partitioning` {type: HOUR|DAY|MONTH|YEAR, field?,
+  expiration_ms?} (no field = ingestion time) OR `range_partitioning`
+  {field, range: {start, end, interval}}, plus `clustering` {fields: [1-4
+  columns]}. Set them with `transformation edit --storage` BEFORE the first
+  run: they apply only when output mapping creates the table. An existing
+  table keeps its layout (a load never changes or drops it), so for a table
+  that already exists use `storage clustering-set` or the
+  kbagent-bigquery-repartition skill. Example entry:
+    {"source": "SALES_DAILY", "destination": "out.c-sales.SALES_DAILY",
+     "time_partitioning": {"type": "DAY", "field": "report_date"},
+     "clustering": {"fields": ["deal_id"]}}
+  Verify after the run: `storage table-detail` -> .definition.
+
   Skipped SELECTs: the Snowflake / BigQuery runtime skips every statement
   that starts with SELECT, so a job whose SQL only SELECTs succeeds even
   when a table is missing. create / edit / `sync push` add a
@@ -2777,6 +2817,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     --ui is BROKEN on current SaaS stacks (#755): the keboola.sandboxes create job no longer provisions SQL workspaces, so it ends in WORKSPACE_NOT_FOUND -- do not retry, use headless. A failed create (either mode) trashes the sandbox config it created; when the outcome is unknown (5xx / read-write TIMEOUT / RETRY_EXHAUSTED on the create POST, or any error after the --ui job was queued except QUEUE_JOB_FAILED / WORKSPACE_NOT_FOUND) it keeps the config (a workspace may exist -- check 'workspace list', then 'config delete' if nothing appears); --json error.details carries sandbox_config_id / sandbox_config_rolled_back / sandbox_config_kept_reason / job_id.
     Since 0.47.1, Snowflake headless creates return private_key and an empty password field; use key-pair auth.
     --no-read-only: the workspace reads only its own schema and what is loaded into it (readOnlyStorageAccess false). --read-only (the default) keeps the default of the project (BigQuery: read-only access to all Storage; Snowflake: only with the project feature input-mapping-read-only-storage). The result's read_only is what Storage stored. --no-read-only cannot be combined with --ui.
+    A limited token (no admin rights, no canManageBuckets) gets no read-only access on a stack that enforces the workspace rules for limited tokens, and a custom-role identity (a session or PAT of a member without a built-in role, or its minted token; project feature custom-roles) gets none on any stack: Storage refuses readOnlyStorageAccess true with HTTP 403, and the default gives read_only false. kbagent never sends true, so the create succeeds and read_only says false; load the tables the workspace needs with `workspace load`.
 
   workspace list
     List workspaces. Without --branch uses each alias's active branch (`branch use`), else
@@ -2794,7 +2835,13 @@ remain branch-aware because modifying a dev branch is the expected intent.
   workspace delete
     Delete workspace. They also expire automatically. Since 1.0.0 it asks for
     confirmation unless --yes or --json. --dry-run reads the workspace and
-    deletes nothing.
+    deletes nothing. A limited token (no admin rights, no canManageBuckets) can
+    delete only the workspaces it created: another token's workspace is
+    ACCESS_DENIED (exit 1; HTTP 502 over kbagent serve) on a stack that enforces the workspace
+    rules for limited tokens, and on any stack for a custom-role identity (whose workspace
+    list, and so workspace gc, does not show foreign workspaces). The message names the creator token
+    (details.creator_token_id, null when the token cannot read the workspace);
+    delete with that token or an admin token, or ask a project administrator.
 
   workspace password
     Reset and return new workspace password.
@@ -2803,7 +2850,9 @@ remain branch-aware because modifying a dev branch is the expected intent.
     Load storage tables into workspace. --preserve keeps existing tables.
     Default auto-picks zero-copy CLONE per table when eligible, else COPY (JSON reports
     clone_ineligible_reason). --load-type forces clone/copy/view for every table -- an
-    ineligible explicit choice fails loudly, it never silently degrades. A COPY over 1 GiB
+    ineligible explicit choice fails loudly, it never silently degrades. Exception: on a
+    read_only false workspace Storage turns view into CLONE or COPY, the result still says
+    view and the 1 GiB guard is skipped; use clone or the default there. A COPY over 1 GiB
     needs interactive confirmation or --force. --timeout defaults to 300s; on timeout the
     job keeps running server-side (exit 4, not 1). (since 0.91.0)
 
@@ -2856,7 +2905,7 @@ _FOOTER = """\
    A command that picked a branch also carries "targets" (success AND error):
    [{"role": "target"|"source", "project_alias", "branch_id", "branch_name",
      "branch_source": "explicit"|"active_branch"|"git_mapping"|"manifest"|"merge_request"
-       |"production",
+       |"data_app"|"production",
      "active_branch": {"branch_id", "branch_name"}|null}]. Read it before you
    trust a write target: "active_branch" means `branch use` chose the branch.
    "source" = the branch read or merged FROM (config clone origin, a merge

@@ -150,6 +150,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | List a data app's recent deployment attempts (runs), newest first | `kbagent data-app runs --project PROJECT --app-id APP-ID` |
 | Pre-flight check that a git repo follows the Keboola data-app Golden Rule | `kbagent data-app validate-repo --git-repo GIT-REPO` |
 | Switch a data app's external GitHub repo to organization auth | `kbagent data-app git-auth-set --project PROJECT --app-id APP-ID --git-auth GIT-AUTH` |
+| Switch a data app between a Keboola-managed and an external Git repository | `kbagent data-app git-change --project PROJECT --app-id APP-ID --git-repo GIT-REPO --git-auth organization` |
 | Show the clone URLs of a data app's configured git repository | `kbagent data-app git-repo --project PROJECT --app-id APP-ID` |
 | List the credentials of a data app's MANAGED git repository | `kbagent data-app git-credentials --project PROJECT --app-id APP-ID` |
 | Create a git credential (SSH key or HTTP token) for a MANAGED repo | `kbagent data-app git-credentials-create --project PROJECT --app-id APP-ID --type CRED-TYPE --permissions PERMISSIONS` |
@@ -385,6 +386,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Delete the policy binding of a workspace: it then gets every policy of the project | `kbagent rls unbind --project PROJECT --workspace-id WORKSPACE-ID` |
 | List the policy bindings of a project and whether each workspace still exists | `kbagent rls bindings --project PROJECT` |
 | Find the bindings whose workspace no longer exists; with --yes, delete them | `kbagent rls bindings-sweep --project PROJECT` |
+| Show your own RLS subject, for the 'subjects' list of a policy rule | `kbagent rls subject --project PROJECT` |
 | List column-level security policies visible to a project | `kbagent cls list --project PROJECT` |
 | Show one CLS policy's full rule set | `kbagent cls detail --project PROJECT --policy-id POLICY-ID` |
 | Print the live ``cls-policy`` JSON Schema fetched from the metastore | `kbagent cls schema --project PROJECT` |
