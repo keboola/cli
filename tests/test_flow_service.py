@@ -361,19 +361,21 @@ def test_flow_write_normalizes_legacy_data_app_tasks(operation):
     tasks[0]["task"].update(componentId="keboola.data-apps", configId=321, delay=5)
     original = dict(tasks[0]["task"])
     client = MagicMock()
+    client.create_config.return_value = {"id": "flow-1"}
+    client.update_config.return_value = {"id": "flow-1"}
     service = _make_flow_service(client)
     app_config = {"configuration": {"parameters": {"id": 456}}}
 
     if operation == "create":
         client.get_config_detail.return_value = app_config
-        service.create_flow("prod", "App flow", phases=phases, tasks=tasks, branch_id=42)
+        result = service.create_flow("prod", "App flow", phases=phases, tasks=tasks, branch_id=42)
         persist = client.create_config
     else:
         client.get_config_detail.side_effect = iter(
             [{"configuration": {"phases": phases, "tasks": tasks}}, app_config]
         )
         definition = {"tasks": tasks} if operation == "replace_tasks" else {"phases": phases}
-        service.update_flow("prod", "flow-1", branch_id=42, **definition)
+        result = service.update_flow("prod", "flow-1", branch_id=42, **definition)
         persist = client.update_config
 
     client.get_config_detail.assert_called_with("keboola.data-apps", "321", branch_id=42)
@@ -391,6 +393,33 @@ def test_flow_write_normalizes_legacy_data_app_tasks(operation):
         }
     ]
     assert tasks[0]["task"] == original
+    assert result["warnings"] == [
+        "Task 't1': rewrote keboola.data-apps (configId 321) to keboola.data-app-control (appId 456)"
+    ]
+
+
+def test_data_app_task_lookup_propagates_non_404_error():
+    phases, tasks = _valid_body()
+    tasks[0]["task"].update(componentId="keboola.data-apps", configId="321")
+    client = MagicMock()
+    error = KeboolaApiError(message="unavailable", status_code=503, retryable=True)
+    client.get_config_detail.side_effect = error
+
+    with pytest.raises(KeboolaApiError) as exc:
+        _make_flow_service(client).create_flow("prod", "App flow", phases=phases, tasks=tasks)
+
+    assert exc.value is error
+    client.create_config.assert_not_called()
+
+
+def test_flow_metadata_update_does_not_look_up_tasks():
+    client = MagicMock()
+    client.update_config.return_value = {"id": "flow-1"}
+    result = _make_flow_service(client).update_flow("prod", "flow-1", name="Renamed")
+
+    client.get_config_detail.assert_not_called()
+    assert client.update_config.call_args.kwargs["configuration"] is None
+    assert result["warnings"] == []
 
 
 @pytest.mark.parametrize(

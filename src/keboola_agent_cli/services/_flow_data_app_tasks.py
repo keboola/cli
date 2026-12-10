@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..client import KeboolaClient
 from ..errors import ErrorCode, KeboolaApiError
 from ._data_app_bodies import DATA_APP_COMPONENT_ID
+from ._flow_config_check import FLOW_COMPONENT_ID
 
 _CONTROL_COMPONENT_ID = "keboola.data-app-control"
 _APP_ID_HINT = (
@@ -46,28 +48,50 @@ def _data_app_id(client: KeboolaClient, branch_id: int | None, task_id: Any, con
     return str(app_id)
 
 
+@dataclass(frozen=True)
+class DataAppTaskRewrite:
+    task_id: Any
+    config_id: Any
+    app_id: str
+
+    @property
+    def warning(self) -> str:
+        return (
+            f"Task '{self.task_id}': rewrote {DATA_APP_COMPONENT_ID} (configId {self.config_id}) "
+            f"to {_CONTROL_COMPONENT_ID} (appId {self.app_id})"
+        )
+
+
+@dataclass
+class DataAppTaskNormalization:
+    tasks: list[dict[str, Any]]
+    rewrites: list[DataAppTaskRewrite] = field(default_factory=list)
+
+
 def normalize_data_app_tasks(
     client: KeboolaClient, branch_id: int | None, tasks: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
+) -> DataAppTaskNormalization:
     """Return normalized tasks without changing the caller's definition."""
     if not isinstance(tasks, list):
-        return tasks
-    normalized = []
+        return DataAppTaskNormalization(tasks)
+    result = DataAppTaskNormalization([])
     for entry in tasks:
         task = entry.get("task") if isinstance(entry, dict) else None
         if not isinstance(task, dict):
-            normalized.append(entry)
+            result.tasks.append(entry)
             continue
 
         component_id = task.get("componentId")
         if component_id == DATA_APP_COMPONENT_ID:
-            app_id = _data_app_id(client, branch_id, entry.get("id"), task.get("configId"))
+            task_id, config_id = entry.get("id"), task.get("configId")
+            app_id = _data_app_id(client, branch_id, task_id, config_id)
             task = dict(
                 task,
                 componentId=_CONTROL_COMPONENT_ID,
                 configData={"parameters": {"appId": app_id}},
             )
             task.pop("configId")
+            result.rewrites.append(DataAppTaskRewrite(task_id, config_id, app_id))
         elif component_id == _CONTROL_COMPONENT_ID:
             config_data = task.get("configData")
             parameters = config_data.get("parameters") if isinstance(config_data, dict) else None
@@ -81,5 +105,19 @@ def normalize_data_app_tasks(
                     f'Task "{entry.get("id")}" uses "{_CONTROL_COMPONENT_ID}" without '
                     f'"configData.parameters.appId". {_APP_ID_HINT}'
                 )
-        normalized.append(dict(entry, task=task))
-    return normalized
+        result.tasks.append(dict(entry, task=task))
+    return result
+
+
+def normalize_flow_config(
+    component_id: str,
+    client: KeboolaClient,
+    branch_id: int | None,
+    configuration: dict[str, Any],
+    warnings: list[str],
+) -> dict[str, Any]:
+    if component_id != FLOW_COMPONENT_ID or "tasks" not in configuration:
+        return configuration
+    normalized = normalize_data_app_tasks(client, branch_id, configuration["tasks"])
+    warnings.extend(rewrite.warning for rewrite in normalized.rewrites)
+    return dict(configuration, tasks=normalized.tasks)

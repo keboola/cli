@@ -5194,12 +5194,20 @@ The trade-off is deliberate: one big call avoids the O(unique-parents) round-tri
 
 *(since vNEXT)*
 
-`flow new` and `flow update` rewrite legacy `keboola.data-apps` tasks:
+`flow new`, `flow update`, `config new --push`, `config update`, and
+`config clone` rewrite legacy `keboola.data-apps` tasks in flow bodies:
 they resolve the Storage configuration's `parameters.id` on the target
 branch, write it as a string in `configData.parameters.appId`, and remove
-the legacy `configId`. An unresolved reference fails with
-`INVALID_FLOW_DEFINITION`. For new tasks, use the app ID from
+the legacy `configId`. Each rewrite emits a warning. An unresolved
+reference fails with `INVALID_FLOW_DEFINITION`; `flow validate` does not
+check data-app references. For new tasks, use the app ID from
 `kbagent data-app list` directly; it is not the Storage configuration ID.
+`sync push` does not rewrite legacy data-app tasks: use the control task
+with the app ID of the target deployment in the definition you push.
+
+The control task starts the app (with `forceRestart: true` it restarts it) on
+its current deployment. It does not deploy a new configuration version.
+Use `kbagent data-app deploy` for that.
 
 ## Flow: `schedule` is an upsert (no `schedule-update`)
 

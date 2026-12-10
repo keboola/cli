@@ -31,7 +31,7 @@ from ..effective_branch import resolve_branch
 from ..errors import ErrorCode, KeboolaApiError
 from ..models import ComponentDetail, ProjectConfig
 from ..scheduler_client import SchedulerClient
-from ._flow_data_app_tasks import normalize_data_app_tasks
+from ._flow_data_app_tasks import normalize_flow_config
 from .base import (
     BaseService,
     ClientFactory,
@@ -569,8 +569,8 @@ class FlowService(BaseService):
         client = self._client_factory(project.stack_url, project.token)
         try:
             if not scaffold:
-                configuration["tasks"] = normalize_data_app_tasks(
-                    client, effective_branch, configuration["tasks"]
+                configuration = normalize_flow_config(
+                    FLOW_COMPONENT_ID, client, effective_branch, configuration, warnings
                 )
                 fetch = self._fetch_flow_schema(project)
                 if fetch.schema is None:
@@ -645,7 +645,10 @@ class FlowService(BaseService):
                 current_body = _parse_configuration(current.get("configuration"))
                 merged_phases = phases if phases is not None else current_body.get("phases", [])
                 merged_tasks = tasks if tasks is not None else current_body.get("tasks", [])
-                merged_tasks = normalize_data_app_tasks(client, effective_branch, merged_tasks)
+                normalized = normalize_flow_config(
+                    FLOW_COMPONENT_ID, client, effective_branch, {"tasks": merged_tasks}, warnings
+                )
+                merged_tasks = normalized["tasks"]
 
                 fetch = self._fetch_flow_schema(project)
                 if fetch.schema is None:

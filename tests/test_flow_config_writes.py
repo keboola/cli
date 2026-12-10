@@ -259,6 +259,58 @@ def test_clone_of_a_valid_flow_is_copied(tmp_path: Path) -> None:
     client.create_config_copy.assert_called_once()
 
 
+@pytest.mark.parametrize("operation", ["create", "update", "clone"])
+@pytest.mark.parametrize("missing_app_id", [False, True])
+def test_generic_flow_writes_normalize_data_app_tasks(
+    tmp_path: Path, operation: str, missing_app_id: bool
+) -> None:
+    app_task = _task("t1", "p1")
+    app_task["task"].update(componentId="keboola.data-apps", configId="321")
+    body = {**VALID, "tasks": [app_task, VALID["tasks"][1]]}
+    client = _client(body)
+    source = client.get_config_detail.return_value
+
+    def read_detail(component_id, config_id, *, branch_id):
+        assert branch_id == 42
+        if component_id == "keboola.data-apps":
+            assert config_id == "321"
+            return {"configuration": {"parameters": {} if missing_app_id else {"id": 456}}}
+        return source
+
+    client.get_config_detail.side_effect = read_detail
+    service = _service(tmp_path, client)
+
+    def write():
+        if operation == "create":
+            return service.create_config(
+                "prod", "keboola.flow", "F", configuration=body, branch_id=42
+            )
+        if operation == "update":
+            return service.update_config(
+                "prod", "keboola.flow", "01flow", configuration=body, branch_id=42
+            )
+        return service.clone_config("prod", "keboola.flow", "01flow", "F copy", branch_id=42)
+
+    if missing_app_id:
+        with pytest.raises(KeboolaApiError) as exc:
+            write()
+        assert exc.value.error_code == ErrorCode.INVALID_FLOW_DEFINITION
+        assert not _written(client)
+        return
+
+    result = write()
+    persist = client.update_config if operation == "update" else client.create_config
+    assert persist.call_args.kwargs["configuration"]["tasks"][0]["task"] == {
+        "type": "job",
+        "componentId": "keboola.data-app-control",
+        "configData": {"parameters": {"appId": "456"}},
+    }
+    assert result["warnings"] == [
+        "Task 't1': rewrote keboola.data-apps (configId 321) to keboola.data-app-control (appId 456)"
+    ]
+    client.create_config_copy.assert_not_called()
+
+
 def test_update_merge_with_an_empty_body_keeps_the_flow(tmp_path: Path) -> None:
     """`--merge '{}'` merges nothing; before, it wrote an empty body over the flow."""
     client = _client()

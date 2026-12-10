@@ -124,11 +124,19 @@ task:
   configData:
     parameters:
       appId: "123456"
+      forceRestart: true # optional
 ```
 
-`flow new` and `flow update` convert legacy `keboola.data-apps` tasks
-using the referenced configuration in the target branch. For a direct
-deployment, use `kbagent data-app deploy`, not `kbagent job run`.
+The control task starts the app (with `forceRestart: true` it restarts it) on
+its current deployment. It does not deploy a new configuration version.
+Use `kbagent data-app deploy` for that.
+
+`flow new`, `flow update`, `config new --push`, `config update`, and
+`config clone` rewrite legacy `keboola.data-apps` tasks in flow bodies
+using the referenced configuration in the target branch and warn for each
+rewrite. `flow validate` does not check data-app references.
+`sync push` does not rewrite legacy data-app tasks: use the control task
+with the app ID of the target deployment in the definition you push.
 
 ## Conditions cookbook
 

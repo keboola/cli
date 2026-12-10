@@ -66,7 +66,9 @@ generated, authoritative list).
 `kbagent flow update` mirror MCP #908 by converting legacy
 `keboola.data-apps` tasks to `keboola.data-app-control`, with the resolved
 app ID as a string in `configData.parameters.appId` instead of a
-`configId`. Use `kbagent data-app deploy` to deploy a data app directly,
+`configId`. They warn for each rewrite, as do `config new --push`,
+`config update`, and `config clone` when writing a flow body. Use
+`kbagent data-app deploy` to deploy a new configuration version,
 not `kbagent job run`.
 
 ## Still using keboola-mcp-server elsewhere (Claude Desktop, Cursor)?
