@@ -392,14 +392,19 @@ class OutputFormatter:
         else:
             self.console.print(f"[bold green]Success:[/bold green] {message}")
 
-    def item_headline(self, *, failed: int, total: int, noun: str, summary: str) -> None:
+    def item_headline(
+        self, *, failed: int, total: int, noun: str, summary: str, to_stderr: bool = False
+    ) -> None:
         """Print the closing headline of a multi-item command (human mode only, HO2).
 
         It goes to stdout, like :meth:`success`, so a command that printed a
-        ``Success:`` line before keeps it on the same stream.
+        ``Success:`` line before keeps it on the same stream. *to_stderr* is
+        for a command whose stdout is a document for another program
+        (``sync plan --format markdown``), the HO2 exception.
         """
         if not self.json_mode:
-            self.console.print(
+            console = self.err_console if to_stderr else self.console
+            console.print(
                 format_item_headline(failed=failed, total=total, noun=noun, summary=summary)
             )
 

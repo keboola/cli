@@ -1425,6 +1425,10 @@ Sync project configurations with local filesystem
       [--adopt-existing] [--with-workspaces]
     Initialize a sync working directory for a Keboola project.
 
+  kbagent sync plan [--project PROJECT] [--directory PATH] [--branch N]
+      [--format text|markdown]
+    Show what 'sync push' would do, with the risk of each change.
+
   kbagent sync pull [--project PROJECT] [--all-projects] [--directory PATH]
       [--force] [--theirs] [--dry-run] [--job-limit N] [--no-storage]
       [--no-jobs] [--with-samples] [--sample-limit N] [--max-samples N]
@@ -1438,6 +1442,10 @@ Sync project configurations with local filesystem
 
   kbagent sync status [--directory PATH]
     Show which local configurations have been modified, added, or deleted.
+
+  kbagent sync validate [--project PROJECT] [--directory PATH] [--branch N]
+      [--changed] [--strict] [--offline]
+    Validate the local files of a synced tree before they are pushed.
 """,
     "token": """\
 ### token
