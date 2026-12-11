@@ -13,6 +13,7 @@ from keboola_agent_cli.cli import app
 from keboola_agent_cli.config_store import ConfigStore
 from keboola_agent_cli.errors import KeboolaApiError
 from keboola_agent_cli.models import ProjectConfig
+from keboola_agent_cli.services.stream_service import StreamService
 
 STACK_URL = "https://connection.keboola.com"
 TOKEN = "901-55555-fakeTestTokenDoNotUseXXXXXXXX"
@@ -29,7 +30,9 @@ def _seed(config_dir: Path) -> None:
     )
 
 
-def _invoke(config_dir: Path, svc: MagicMock, args: list[str], input_text: str | None = None):
+def _invoke(
+    config_dir: Path, svc: MagicMock | StreamService, args: list[str], input_text: str | None = None
+):
     with patch("keboola_agent_cli.cli.StreamService", return_value=svc):
         return runner.invoke(app, ["--config-dir", str(config_dir), *args], input=input_text)
 
@@ -65,6 +68,109 @@ class TestList:
 
 
 class TestCreate:
+    @pytest.mark.parametrize("reveal", [False, True])
+    @pytest.mark.parametrize("json_mode", [False, True])
+    @pytest.mark.parametrize("command", ["detail", "create-source"])
+    def test_real_http_shape_secret_output(self, tmp_path, reveal, json_mode, command) -> None:
+        _seed(tmp_path)
+        secret = "http-secret-test-value"
+        client = MagicMock()
+        client.get_source.return_value = {
+            "sourceId": "http",
+            "name": "http",
+            "type": "http",
+            "http": {"url": f"https://stream-in.test/http/{secret}"},
+        }
+        client.list_sources.return_value = {"sources": [client.get_source.return_value]}
+        client.list_sinks.return_value = {"sinks": []}
+        client.wait_for_task.return_value = {"outputs": {"sourceId": "http"}}
+        service = StreamService(ConfigStore(config_dir=tmp_path), MagicMock(return_value=client))
+        args = ["stream", command, "--project", ALIAS, "--name", "http"]
+        if command == "create-source":
+            args += ["--type", "http"]
+        if reveal:
+            args += ["--reveal"]
+        if json_mode:
+            args.insert(0, "--json")
+        result = _invoke(tmp_path, service, args)
+        assert result.exit_code == 0, result.output
+        assert (secret in result.output) is reveal
+        if json_mode:
+            data = json.loads(result.output)["data"]
+            assert (secret in data["endpoint"]) is reveal
+            assert (secret in data["source"]["http"]["url"]) is reveal
+
+    @pytest.mark.parametrize("has_sink", [False, True])
+    def test_http_if_not_exists_without_table_id(self, tmp_path, has_sink) -> None:
+        _seed(tmp_path)
+        client = MagicMock()
+        client.list_sources.return_value = {"sources": [{"sourceId": "http", "type": "http"}]}
+        client.list_sinks.return_value = {
+            "sinks": [{"table": {"tableId": "in.c-custom.events"}}] if has_sink else []
+        }
+        service = StreamService(ConfigStore(config_dir=tmp_path), MagicMock(return_value=client))
+        result = _invoke(
+            tmp_path,
+            service,
+            [
+                "--json",
+                "stream",
+                "create-source",
+                "--project",
+                ALIAS,
+                "--name",
+                "http",
+                "--type",
+                "http",
+                "--if-not-exists",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["data"]["status"] == "skipped"
+        client.create_source.assert_not_called()
+        if has_sink:
+            client.create_sink.assert_not_called()
+        else:
+            client.create_sink.assert_called_once()
+            assert client.create_sink.call_args.kwargs["table_id"] == "in.c-data-stream-http.events"
+
+    def test_http_existing_sink_destination_conflict(self, tmp_path) -> None:
+        _seed(tmp_path)
+        client = MagicMock()
+        client.list_sources.return_value = {"sources": [{"sourceId": "http", "type": "http"}]}
+        client.list_sinks.return_value = {
+            "sinks": [
+                {"table": {"tableId": "in.c-existing.events"}},
+                {"table": {"tableId": "in.c-other.events"}},
+            ]
+        }
+        service = StreamService(ConfigStore(config_dir=tmp_path), MagicMock(return_value=client))
+        result = _invoke(
+            tmp_path,
+            service,
+            [
+                "--json",
+                "stream",
+                "create-source",
+                "--project",
+                ALIAS,
+                "--name",
+                "http",
+                "--type",
+                "http",
+                "--if-not-exists",
+                "--table-id",
+                "in.c-new.events",
+            ],
+        )
+        assert result.exit_code == 2, result.output
+        error = json.loads(result.output)["error"]
+        assert error["code"] == "INVALID_ARGUMENT"
+        assert "in.c-existing.events" in error["message"]
+        assert "in.c-other.events" in error["message"]
+        client.create_sink.assert_not_called()
+        client.create_source.assert_not_called()
+
     def test_create_json(self, tmp_path: Path) -> None:
         config_dir = tmp_path / "c"
         config_dir.mkdir()
@@ -94,6 +200,8 @@ class TestCreate:
             if_not_exists=False,
             reveal=False,
             provision_sinks=True,
+            table_id=None,
+            columns=None,
         )
 
     def test_no_sinks_flag(self, tmp_path: Path) -> None:
@@ -121,6 +229,94 @@ class TestCreate:
             ["stream", "create-source", "--project", ALIAS, "--name", "s1", "--type", "bogus"],
         )
         assert result.exit_code == 2
+
+    def test_http_columns_file(self, tmp_path: Path) -> None:
+        config_dir = tmp_path / "c"
+        config_dir.mkdir()
+        _seed(config_dir)
+        columns = [{"name": "user_id", "type": "path", "path": "user.id"}]
+        path = tmp_path / "columns.json"
+        path.write_text(json.dumps(columns))
+        svc = MagicMock()
+        svc.create_source.return_value = {"status": "created", "source_id": "s1"}
+        result = _invoke(
+            config_dir,
+            svc,
+            [
+                "--json",
+                "stream",
+                "create-source",
+                "--project",
+                ALIAS,
+                "--name",
+                "s1",
+                "--type",
+                "http",
+                "--table-id",
+                "in.c-test.events",
+                "--columns-file",
+                str(path),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert svc.create_source.call_args.kwargs["columns"] == columns
+        assert svc.create_source.call_args.kwargs["table_id"] == "in.c-test.events"
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["--columns", "not-json"],
+            ["--columns", "[]", "--columns-file", "unused.json"],
+            ["--type", "otlp", "--table-id", "in.c-test.events"],
+            ["--type", "otlp", "--columns", "[]"],
+            ["--no-sinks", "--table-id", "in.c-test.events"],
+            ["--no-sinks", "--columns", "[]"],
+            ["--table-id", ""],
+            ["--table-id", " "],
+            ["--columns", "{}"],
+            ["--columns", "[1]"],
+            ["--columns", '[{"name":"x","type":"bad"}]'],
+            ["--columns", '[{"type":"body"}]'],
+            ["--columns", '[{"name":" ","type":"body"}]'],
+        ],
+    )
+    def test_invalid_columns_input(self, tmp_path: Path, args) -> None:
+        config_dir = tmp_path / "c"
+        config_dir.mkdir()
+        _seed(config_dir)
+        svc = MagicMock()
+        result = _invoke(
+            config_dir,
+            svc,
+            [
+                "--json",
+                "stream",
+                "create-source",
+                "--project",
+                ALIAS,
+                "--name",
+                "s1",
+                *([] if "--type" in args else ["--type", "http"]),
+                *args,
+            ],
+        )
+        assert result.exit_code == 2, result.output
+        assert json.loads(result.output)["error"]["code"] == "INVALID_ARGUMENT"
+        svc.create_source.assert_not_called()
+
+    def test_service_value_error_is_not_an_option_error(self, tmp_path: Path) -> None:
+        config_dir = tmp_path / "c"
+        config_dir.mkdir()
+        _seed(config_dir)
+        svc = MagicMock()
+        svc.create_source.side_effect = ValueError("service failure")
+        result = _invoke(
+            config_dir,
+            svc,
+            ["--json", "stream", "create-source", "--project", ALIAS, "--name", "s1"],
+        )
+        assert result.exit_code != 2
+        svc.create_source.assert_called_once()
 
 
 class TestDetail:

@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..config_store import ConfigStore
 from ..constants import (
@@ -42,6 +43,11 @@ from .base import (
 logger = logging.getLogger(__name__)
 
 StreamClientFactory = Callable[[str, str], StreamClient]
+
+
+def _http_secret(http: dict[str, Any]) -> str:
+    return urlsplit(http.get("url") or "").path.rstrip("/").rsplit("/", 1)[-1]
+
 
 # Map an OTLP signal sub-path (v1/logs) to the short signal name (logs) used as
 # the key in the assembled per-signal endpoint map.
@@ -104,6 +110,8 @@ class StreamService:
         if_not_exists: bool = False,
         reveal: bool = False,
         provision_sinks: bool = True,
+        table_id: str | None = None,
+        columns: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Create a source, poll the async task, and return its assembled detail.
 
@@ -111,6 +119,8 @@ class StreamService:
         are auto-provisioned so data actually lands in Storage -- the raw Stream
         API ``POST /sources`` creates only the bare source, unlike the Keboola
         UI. Pass ``provision_sinks=False`` to skip that and create a bare source.
+        HTTP sources get one table sink with MCP-compatible defaults. A sink
+        failure leaves the source available for retry with ``if_not_exists``.
 
         With ``if_not_exists`` an existing source matching ``name`` (by name or
         sourceId) is returned untouched with ``status="skipped"`` (its sinks are
@@ -123,8 +133,10 @@ class StreamService:
             if if_not_exists:
                 existing = self._find_source(client, branch, name)
                 if existing is not None:
-                    if provision_sinks and source_type == "otlp":
+                    if provision_sinks and existing.get("type") == "otlp":
                         self._provision_otlp_sinks(client, branch, existing.get("sourceId", name))
+                    elif provision_sinks and existing.get("type") == "http":
+                        self._provision_http_sink(client, branch, existing, table_id, columns)
                     detail = self._assemble_detail(client, branch, existing, reveal=reveal)
                     detail.update({"alias": alias, "status": "skipped"})
                     return detail
@@ -135,11 +147,55 @@ class StreamService:
             if provision_sinks and source_type == "otlp":
                 self._provision_otlp_sinks(client, branch, source_id)
             source = client.get_source(branch, source_id)
+            if provision_sinks and source_type == "http":
+                self._provision_http_sink(client, branch, source, table_id, columns)
             detail = self._assemble_detail(client, branch, source, reveal=reveal)
             detail.update({"alias": alias, "status": "created"})
             return detail
         finally:
             client.close()
+
+    def _provision_http_sink(
+        self,
+        client: StreamClient,
+        branch: str,
+        source: dict[str, Any],
+        table_id: str | None,
+        columns: list[dict[str, Any]] | None,
+    ) -> None:
+        source_id = source["sourceId"]
+        destination = table_id or f"in.c-data-stream-{source_id}.events"
+        sinks = client.list_sinks(branch, source_id).get("sinks", [])
+        if table_id is None and sinks:
+            return
+        if any((sink.get("table") or {}).get("tableId") == destination for sink in sinks):
+            return
+        if sinks:
+            existing_tables = ", ".join(
+                (sink.get("table") or {}).get("tableId") or "(unknown table)" for sink in sinks
+            )
+            raise KeboolaApiError(
+                error_code=ErrorCode.INVALID_ARGUMENT,
+                message=(
+                    f"--table-id '{destination}' conflicts with existing HTTP sink table(s): "
+                    f"{existing_tables}. Use the existing destination or create a new source."
+                ),
+            )
+        task = client.create_sink(
+            branch,
+            source_id,
+            name=source.get("name") or source_id,
+            table_id=destination,
+            columns=columns
+            or [
+                {"name": "id", "type": "uuid"},
+                {"name": "datetime", "type": "datetime"},
+                {"name": "ip", "type": "ip"},
+                {"name": "body", "type": "body"},
+                {"name": "headers", "type": "headers"},
+            ],
+        )
+        client.wait_for_task(task)
 
     def _provision_otlp_sinks(self, client: StreamClient, branch: str, source_id: str) -> None:
         """Create the standard logs/metrics/traces sinks for an OTLP source.
@@ -253,7 +309,8 @@ class StreamService:
                     "type": source.get("type", ""),
                     "description": source.get("description", ""),
                     # baseUrl is documented as the endpoint *without* the secret.
-                    "base_endpoint": otlp.get("baseUrl", "") or http.get("url", ""),
+                    "base_endpoint": otlp.get("baseUrl", "")
+                    or StreamService._mask(http.get("url", ""), _http_secret(http), False),
                 }
             )
         return out
@@ -277,7 +334,7 @@ class StreamService:
         source_type = source.get("type", "")
         otlp = source.get("otlp") or {}
         http = source.get("http") or {}
-        secret = otlp.get("secret") or ""
+        secret = otlp.get("secret") or _http_secret(http)
         base_endpoint = otlp.get("baseUrl", "")
         full_endpoint = otlp.get("url", "") or http.get("url", "")
 
