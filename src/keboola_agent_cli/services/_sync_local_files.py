@@ -111,8 +111,9 @@ def _owner(
     A row the manifest tracks is a row wherever its dir is: ``rows/`` itself
     (an empty row name, pulled by an older kbagent), or ``values/<row>`` in a
     tree ``kbc`` made. Reading it as a config made sync refuse an untouched
-    ``keboola.variables`` row for its ``values`` key. Else a row dir is ``<config dir>/rows/<row>``: its grandparent is a config --
-    tracked, or holding a ``_config.yml``. A ``rows`` segment alone says
+    ``keboola.variables`` row for its ``values`` key. Else a row dir is
+    ``<config dir>/rows/<row>``: its grandparent is a config -- tracked, or
+    holding a ``_config.yml``. A ``rows`` segment alone says
     nothing: a config named "Rows" lives in ``.../rows`` (Devin 4416004404).
     """
     path = "/".join(rel_parts)

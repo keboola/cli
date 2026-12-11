@@ -143,8 +143,8 @@ def mask_plaintext_secrets(directory: Path, root: Path) -> list[MaskedSecret]:
     """Replace plaintext ``#`` values in the ``_config.yml`` files under ``directory``.
 
     Storage returns encrypted values as ciphertext (``KBC::...``) and a Vault
-    reference as it is; a plaintext value under a ``#`` key pulled from production must never be committed to a
-    Drift PR. ``root`` makes the reported paths relative.
+    reference as it is; a plaintext value under a ``#`` key pulled from
+    production must never be committed to a Drift PR. ``root`` makes the reported paths relative.
     """
     masked: list[MaskedSecret] = []
     for path in sorted(directory.rglob(CONFIG_FILENAME)):
