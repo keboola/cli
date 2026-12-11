@@ -2665,6 +2665,20 @@ remain branch-aware because modifying a dev branch is the expected intent.
 
   sync branch-status
     Show current branch mapping status.
+
+  sync report
+    (since vNEXT, #1065) Who changes what, how often, and what breaks, from the git history of
+    the sync directory plus Keboola jobs. Read-only, no lock. Sections: activity (commits and
+    merged PRs per author, top-level folder and config in the last --days days; ACTIVITY, never
+    present it as productivity), drift (commits starting "drift:", PRs from kbagent-drift/
+    branches, and `gh` counts of label kbagent-drift when gh works), break-glass writes
+    (.keboola/break-glass.log), failures (jobs in error joined to the config version that ran;
+    `pr` is set when the version's changeDescription names "PR #N", else `pr_reason` says why),
+    unowned production (flows with no commit for --stale-days and no description; flows with no
+    schedule and no table trigger -- cross-project triggers are not checked). Without a project
+    only the git sections run (warning NO_PROJECT). A failed Keboola read is an errors[] entry,
+    exit 1 after the report. Run it on the base branch: it reads the history of HEAD.
+    --format markdown prints a weekly digest to commit or post.
 """,
     "token": """\
 #### Scoped Storage Tokens

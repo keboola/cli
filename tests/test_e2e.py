@@ -5302,6 +5302,26 @@ class TestE2ESyncWorkflow:
     def _run_ok(self, *args: str) -> dict[str, Any]:
         return _json_ok(self._run(*args))
 
+    def test_sync_report(self) -> None:
+        """sync report (#1065): git activity plus the project's failed jobs and flows."""
+        directory = str(self.project_dir)
+        self._run_ok("sync", "pull", "--project", self.alias, "--directory", directory)
+        _git(self.project_dir, "add", "-A")
+        _git(self.project_dir, "commit", "--allow-empty", "-m", "pulled configs")
+
+        data = self._run_ok(
+            "sync", "report", "--project", self.alias, "--directory", directory,
+            "--days", "30", "--format", "markdown",
+        )  # fmt: skip
+        report = data["data"]
+        assert report["errors"] == [], report["errors"]
+        assert report["activity"]["git_available"] is True
+        assert report["failures"]["checked"] is True
+        assert report["unowned"]["triggers_checked"] is True
+        assert report["markdown"].startswith("# Sync report")
+        # The temp repo has no GitHub remote, so gh degrades to a warning.
+        assert "GH_UNAVAILABLE" in {w["code"] for w in data.get("warnings", [])}
+
     def test_sync_workflow(self) -> None:
         """Full sync lifecycle: init, pull, status, diff, push --dry-run."""
 

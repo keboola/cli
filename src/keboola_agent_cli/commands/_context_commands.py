@@ -1436,6 +1436,10 @@ Sync project configurations with local filesystem
       [--branch N] [--no-name-drift-warnings]
     Push local configuration changes to a Keboola project.
 
+  kbagent sync report [--directory PATH] [--project PROJECT] [--days N]
+      [--stale-days N] [--format text|markdown]
+    Report who changes what, how often, and what breaks in a sync tree.
+
   kbagent sync status [--directory PATH]
     Show which local configurations have been modified, added, or deleted.
 """,
