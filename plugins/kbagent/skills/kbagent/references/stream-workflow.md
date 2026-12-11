@@ -64,9 +64,12 @@ The raw Stream API `POST /sources` creates only the bare source — no sinks. So
 `kbagent stream create-source --project P --type otlp` (matching the UI) **auto-provisions
 three table sinks** — logs / metrics / traces — into bucket
 `in.c-otlp-<sourceName>` (tables `logs` / `metrics` / `traces`). Each record is
-mapped to `id` (uuid), `datetime` (ingest time), and `body` (the full flattened
-OTLP record as JSON); refine the per-signal column mapping in the Keboola UI
-afterwards if you want first-class columns. Provisioning is idempotent (a re-run
+mapped to the same columns the Keboola UI creates: `datetime` (ingest time), one
+column per OTLP field (logs: `timestamp`, `severity`, `message`, `service`,
+`service_instance_id`, `host_name`, `trace_id`, `span_id`, `attributes`,
+`resource`, and more), and `raw` (the full OTLP record as JSON). Before vNEXT the
+mapping was only `id`, `datetime` and `body`. A sink that already exists keeps
+its mapping. Provisioning is idempotent (a re-run
 or `--if-not-exists` only fills missing signals); pass `--no-sinks` for a bare
 source. The bucket/tables materialize **lazily on first import** — they appear in
 Storage seconds after the first record arrives, not at create time.

@@ -5507,10 +5507,16 @@ real secret — e.g. to wire `OTEL_EXPORTER_OTLP_ENDPOINT` for a daemon:
 Creating an OTLP source **via the raw Stream API** creates only the bare source
 — no sinks, no tables. So `kbagent stream create-source --project P --type otlp` (matching
 the Keboola UI) **auto-provisions the three sinks** logs/metrics/traces into
-bucket `in.c-otlp-<sourceId>`, mapping each record to `id` (uuid) + `datetime`
-(ingest time) + `body` (the full flattened OTLP record as JSON), so data lands
-out of the box. Provisioning is **idempotent** (only missing signals are added)
-and `--no-sinks` opts out for a bare source. The destination tables themselves
+bucket `in.c-otlp-<sourceId>`, so data lands out of the box. Since vNEXT the
+sinks have the same columns the Keboola UI creates (`datetime`, one column per
+OTLP field such as `timestamp`, `message`, `attributes`, `service_instance_id`,
+`host_name`, and `raw` with the full record as JSON). Before vNEXT they had only
+`id` (uuid), `datetime` and `body`, so a query written for a source created in
+the UI failed on a source created by kbagent. Provisioning is **idempotent**:
+it adds only the missing signals and never changes a sink that already exists.
+So a source created by an older kbagent keeps the old columns, and
+`create-source --if-not-exists` does not fix it. Change its sinks in the Keboola
+UI or create a new source. `--no-sinks` opts out for a bare source. The destination tables themselves
 materialize lazily on first import (the bucket/table appear in Storage seconds
 after the first record arrives, not at create time). `create-source` / `delete`
 / sink creation are **async**: the API returns a Task that kbagent polls to

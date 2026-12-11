@@ -621,14 +621,52 @@ OTLP_PROTOCOL: str = "http/protobuf"
 # lands. Bucket = OTLP_BUCKET_PREFIX + sourceId; table = the signal name.
 OTLP_SINK_SIGNALS: tuple[str, ...] = ("logs", "metrics", "traces")
 OTLP_BUCKET_PREFIX: str = "in.c-otlp-"
-# Universal, signal-agnostic sink mapping: an auto id, the ingest datetime, and a
-# `body` column that captures the full flattened OTLP record as JSON. Users can
-# refine per-signal column mappings in the Keboola UI afterwards.
-OTLP_SINK_COLUMNS: tuple[dict[str, str], ...] = (
-    {"type": "uuid", "name": "id"},
-    {"type": "datetime", "name": "datetime"},
-    {"type": "body", "name": "body"},
+# Per-signal sink mapping, the same one the Keboola UI creates for an OTLP source:
+# `datetime` (ingest time), one column per (name, path) pair below that reads that
+# path of the flattened OTLP record, and `raw` with the full record as JSON.
+_OTLP_RESOURCE_FIELDS: tuple[tuple[str, str], ...] = (
+    ("service", "resource.service.name"),
+    ("service_version", "resource.service.version"),
+    ("service_instance_id", "resource.service.instance.id"),
+    ("host_name", "resource.host.name"),
+    ("k8s_pod_name", "resource.k8s.pod.name"),
+    ("k8s_namespace", "resource.k8s.namespace.name"),
+    ("deployment_environment", "resource.deployment.environment"),
 )
+_OTLP_TAIL_FIELDS: tuple[tuple[str, str], ...] = (
+    ("attributes", "attributes"),
+    ("resource", "resource"),
+)
+OTLP_SINK_FIELDS: dict[str, tuple[tuple[str, str], ...]] = {
+    "logs": (
+        ("timestamp", "timestamp"),
+        ("severity", "severity_text"),
+        ("severity_number", "severity_number"),
+        ("message", "body"),
+        *_OTLP_RESOURCE_FIELDS,
+        ("trace_id", "trace_id"),
+        ("span_id", "span_id"),
+        *_OTLP_TAIL_FIELDS,
+    ),
+    "metrics": (
+        ("timestamp", "timestamp"),
+        ("start_timestamp", "start_timestamp"),
+        ("metric_name", "metric_name"),
+        ("value", "value"),
+        *_OTLP_RESOURCE_FIELDS,
+        *_OTLP_TAIL_FIELDS,
+    ),
+    "traces": (
+        ("timestamp", "timestamp"),
+        ("end_timestamp", "end_timestamp"),
+        ("trace_id", "trace_id"),
+        ("span_id", "span_id"),
+        ("parent_span_id", "parent_span_id"),
+        ("name", "name"),
+        *_OTLP_RESOURCE_FIELDS,
+        *_OTLP_TAIL_FIELDS,
+    ),
+}
 
 # --- Project Feature Flags ---
 # `storage-branches` enables the modern dev-branch storage isolation:
