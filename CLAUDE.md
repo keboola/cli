@@ -1494,6 +1494,54 @@ kbagent sync clone --source DIR --target ALIAS --target-dir DIR [--bucket-map FI
 kbagent sync branch-link [--project ALIAS] (--branch-id ID | --branch-name NAME) [--directory DIR]
 kbagent sync branch-unlink [--directory DIR]
 kbagent sync branch-status [--directory DIR]
+kbagent sync drift [--project ALIAS] [--directory DIR] [--gap-minutes 60] [--open-pr] [--dry-run]
+kbagent sync reconcile [--project ALIAS] [--directory DIR] (--component-id C --config-id ID | --from-pr N [--component-id C --config-id ID]) [--dry-run] [--yes]
+kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]
+# sync drift / reconcile / drift-merge (#1065, code-first mode D2): filesystem-local, no serve route.
+#   Production = the branch the Storage API marks isDefault (BaseService.production_branch_id), never
+#   manifest.branches[0]. A Drift PR block `<!-- kbagent-drift {...} -->` (configs, base_versions,
+#   last_change, changes, project_id, directory) is validated strictly; each command only uses blocks of
+#   its own project + sync directory, and only PRs whose head is `kbagent-drift/...` in this repository
+#   (not a fork) on the base branch (else a DRIFT_PR_SKIPPED warning, or INVALID_ARGUMENT).
+#   Classes follow spec S1 (effect on Keboola): drift (also --open-pr) and drift-merge are read, they
+#   change only git and GitHub; reconcile is destructive. The verbs are outside the N2 list (see PR).
+#   drift (--dry-run needs --open-pr): `sync
+#   diff` vs production; remote_modified / remote_deleted configs and rows and remote_only configs are
+#   drift. A config that also differs locally (config or any row) is DRIFT_CONFLICT, never in a PR.
+#   History (list_config_versions, shared with #1068): versions newer than the open PR's recorded
+#   version, else than the last commit of the config dir; "PR #N " / "deletions approved by " versions
+#   (#1069 / #1067 workflows) and reconcile's own "Drift rejected: PR #N (kbagent sync reconcile)" /
+#   "kbagent sync reconcile" are not drift (a deleted config's author/time come from the trash), and a config whose newer versions all are is skipped
+#   (summary.git_originated); a failed history read = one cascade (DRIFT_HISTORY_UNAVAILABLE).
+#   Cascades: gap >= --gap-minutes starts one; a config in an open Drift PR joins it; the first new
+#   cascade joins the NEWEST Drift PR within the gap only if it has no submitted review.
+#   --open-pr: refuses off the base branch, with uncommitted changes, or when HEAD != a fresh
+#   origin/<base>; needs gh (GH_UNAVAILABLE, exit 5). Pull --theirs on a scratch copy, then per
+#   cascade a worktree from origin/<base> (or the PR's / an orphan branch's head), only the configs
+#   actually written go into the commit and the block, plaintext `#` values are masked
+#   (DRIFT_PLAINTEXT_SECRET; `sync diff`/`push` treat a file still holding the mask as invalid:
+#   errors[] SYNC_LOCAL_FILE_INVALID naming the key, _sync_local_files.masked_secret_keys), commit "drift: N change(s) by A (HH:MM-HH:MM UTC)" + the block, push,
+#   open (label kbagent-drift) or update. An unreviewed PR gets its generated section replaced (text
+#   outside the markers kept); a reviewed one only its block, plus a comment listing the new
+#   changes. A branch pushed whose PR could not be opened is reused next run (found by the block in
+#   its last commit; never a branch with a merged or closed PR). An open Drift PR whose branch is
+#   behind origin/<base> is rebuilt from origin/<base> (only `drift:` commits on it: force-with-lease,
+#   action rebuilt; else a replacement PR, the old one unlabelled and closed; nothing left after the
+#   rebuild: unlabelled and closed, action closed_empty). Report mode lists
+#   configs already held by an open PR as summary.in_open_prs. git/gh failures: errors[]
+#   GIT_COMMAND_FAILED (stderr URL credentials redacted, ssh BatchMode), exit 1.
+#   reconcile (destructive): reads the configs from a fresh origin/<base> in a temporary worktree,
+#   never the working tree (ConfigError when it cannot). --from-pr N: only a CLOSED, not merged Drift
+#   PR; a block config the PR's files do not touch is refused. A version other than the PR's (or
+#   unknown) is errors[] SYNC_CONFLICT; configs added/deleted in Keboola and configs with a row deleted
+#   in Keboola are refused (never deleted/restored/re-created); rows added in Keboola are deleted
+#   (the prompt says so). `sync push --force` on a scratch copy holding only those configs, the
+#   push's own listing re-checked (GuardedClient), If-Match.
+#   drift-merge: copies the others' configs into the first PR's branch, unites
+#   the blocks (refused on two base versions or two scopes: SYNC_CONFLICT), edits the first PR,
+#   closes the others (a failed close is a DRIFT_PR_NOT_CLOSED warning; a re-run skips a closed PR
+#   whose configs the target holds). New error codes: GH_UNAVAILABLE, GIT_COMMAND_FAILED. Version
+#   gate lives in gotchas.md.
 
 kbagent dev-portal identity add --alias A --username U [--password P | --password-stdin]
                                 [--role-hint vendor|admin] [--vendor V] [--portal-url URL]

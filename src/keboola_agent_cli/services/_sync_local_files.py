@@ -21,7 +21,7 @@ from typing import Any
 
 import yaml
 
-from ..constants import CONFIG_FILENAME
+from ..constants import CONFIG_FILENAME, DRIFT_MASK_PLACEHOLDER
 from ..errors import ErrorCode
 from ..sync.config_format import unknown_local_keys
 from ..sync.manifest import ManifestConfiguration, PendingPaths, under_pending
@@ -186,6 +186,14 @@ def check_local_files(
                     f"Push would drop them. Put extra configuration keys under "
                     f"_configuration_extra, or remove them"
                 )
+        if not problem and parsed.data is not None:
+            masked = masked_secret_keys(parsed.data)
+            if masked:
+                problem = (
+                    f"holds the placeholder sync drift writes for a plaintext secret under "
+                    f"{', '.join(masked)}. Set the secret again as an encrypted value (in "
+                    f"Keboola, then `sync pull`, or with `kbagent encrypt values`) and commit it"
+                )
         if not problem:
             continue
         path = "/".join((branch_path, *rel_parts, CONFIG_FILENAME))
@@ -205,6 +213,26 @@ def check_local_files(
         )
     check.held_keys = {f"{c.component_id}/{c.id}" for c in configs if c.path in check.held_paths}
     return check
+
+
+def masked_secret_keys(value: Any, path: str = "") -> list[str]:
+    """Key paths of ``#`` values that hold the Drift PR mask (``DRIFT_MASK_PLACEHOLDER``, #1065).
+
+    ``sync drift --open-pr`` masks a plaintext secret pulled from production; a
+    push of the masked text would overwrite the real secret.
+    """
+    if isinstance(value, dict):
+        found: list[str] = []
+        for key, item in value.items():
+            child = f"{path}.{key}" if path else str(key)
+            if str(key).startswith("#") and item == DRIFT_MASK_PLACEHOLDER:
+                found.append(child)
+            else:
+                found += masked_secret_keys(item, child)
+        return found
+    if isinstance(value, list):
+        return [k for i, v in enumerate(value) for k in masked_secret_keys(v, f"{path}[{i}]")]
+    return []
 
 
 def drop_held(changes: list[Any], held_keys: set[str]) -> list[Any]:
