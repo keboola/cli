@@ -23,6 +23,7 @@ import yaml
 
 from ..constants import CONFIG_FILENAME, DRIFT_MASK_PLACEHOLDER
 from ..errors import ErrorCode
+from ..sync.branch_scope import is_row_file
 from ..sync.config_format import unknown_local_keys
 from ..sync.manifest import ManifestConfiguration, PendingPaths, under_pending
 
@@ -198,7 +199,8 @@ def check_local_files(
         parsed = load_config_yaml(config_file)
         problem = parsed.problem
         if parsed.data is not None:
-            unknown = unknown_local_keys(parsed.data, identity.component_id, is_row=owner.is_row)
+            is_row = owner.is_row or is_row_file(parsed.data)
+            unknown = unknown_local_keys(parsed.data, identity.component_id, is_row=is_row)
             if unknown:
                 problem = (
                     f"has top-level key(s) sync does not know: {', '.join(unknown)}. "

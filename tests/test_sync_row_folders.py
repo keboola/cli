@@ -271,3 +271,157 @@ def test_a_new_row_never_takes_a_tracked_rows_missing_folder(tmp_path: Path, lay
     svc.pull(alias="prod", project_root=root)
 
     _assert_own_folders(store, root, _variables(NEW, OLD))
+
+
+# ---------------------------------------------------------------------------
+# A row outside ``rows/<name>`` that was deleted in Keboola stays deleted
+# ---------------------------------------------------------------------------
+
+
+def _to_kbc_layout_of_unnamed(root: Path, component: str) -> None:
+    """The old tree's ``rows/_config.yml`` at ``values/default`` instead."""
+    manifest = load_manifest(root)
+    entry = next(c for c in manifest.configurations if c.component_id == component)
+    config_dir = root / "main" / entry.path
+    target = config_dir / "values" / "default"
+    target.mkdir(parents=True)
+    (config_dir / "rows" / CONFIG_FILENAME).rename(target / CONFIG_FILENAME)
+    entry.rows[0].path = "values/default"
+    save_manifest(root, manifest)
+
+
+def _assert_stays_deleted(store: ConfigStore, root: Path, remaining: list[dict[str, Any]]) -> None:
+    """Neither diff nor a forced push plans or sends anything for the deleted row."""
+    result = _diff(store, root, remaining)
+    assert result.get("errors", []) == []
+    assert result["changes"] == []
+    svc, client = _service(store, remaining)
+    result = svc.push(alias="prod", project_root=root, force=True)
+    assert result.get("errors", []) == []
+    for write in ("create_config", "create_config_row", "update_config", "delete_config"):
+        getattr(client, write).assert_not_called()
+    client.delete_config_row.assert_not_called()
+
+
+@pytest.mark.parametrize("component", [VARIABLES, "keboola.ex-db-snowflake"])
+@pytest.mark.parametrize("layout", ["unnamed", "kbc"])
+def test_a_row_deleted_in_keboola_is_never_created_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str, component: str
+) -> None:
+    """Both for ``rows/_config.yml`` and ``values/<row>``; the sibling rows stay as they are."""
+
+    def components(*rows: tuple[str, str]) -> list[dict[str, Any]]:
+        listing = _variables(*rows)
+        listing[0]["id"] = component
+        if component != VARIABLES:  # keys every ``_config.yml`` may have
+            for row in listing[0]["configurations"][0]["rows"]:
+                row["configuration"] = {"parameters": {"table": row["id"]}}
+        return listing
+
+    store, root = _old_tree(tmp_path, monkeypatch, components(("row-1", ""), ("row-2", "Second")))
+    row_path = "rows"
+    if layout == "kbc":
+        _to_kbc_layout_of_unnamed(root, component)
+        row_path = "values/default"
+    config_dir = root / "main" / _entry(root).path
+    deleted = config_dir / row_path / CONFIG_FILENAME
+    sibling = config_dir / "rows" / "second" / CONFIG_FILENAME
+    local_only = config_dir / "rows" / "local" / CONFIG_FILENAME
+    local_only.parent.mkdir()
+    local_only.write_text(yaml.safe_dump({"name": "Local"}), encoding="utf-8")
+    before = sibling.read_bytes(), local_only.read_bytes()
+
+    remaining = components(("row-2", "Second"))
+    svc, _ = _service(store, remaining)
+    result = svc.pull(alias="prod", project_root=root)
+
+    assert result.get("warnings", []) == []
+    assert not deleted.exists()
+    assert (sibling.read_bytes(), local_only.read_bytes()) == before
+    assert [r.id for r in _entry(root).rows] == ["row-2"]
+    assert load_manifest(root).pending_removals == []
+
+    # The row authored locally is still a new row; nothing else is.
+    (change,) = _diff(store, root, remaining)["changes"]
+    assert (change["change_type"], change["path"]) == ("added", "rows/local")
+    local_only.unlink()
+    _assert_stays_deleted(store, root, remaining)
+
+
+@pytest.mark.parametrize("component", [VARIABLES, "keboola.ex-db-snowflake"])
+@pytest.mark.parametrize("layout", ["unnamed", "kbc"])
+def test_a_left_over_row_file_is_never_pushed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str, component: str
+) -> None:
+    """An older kbagent dropped the row and kept its file: the file is not a new config or row."""
+    one = _variables(("row-1", ""))
+    one[0]["id"] = component
+    if component != VARIABLES:
+        one[0]["configurations"][0]["rows"][0]["configuration"] = {"parameters": {"t": 1}}
+    store, root = _old_tree(tmp_path, monkeypatch, one)
+    if layout == "kbc":
+        _to_kbc_layout_of_unnamed(root, component)
+    manifest = load_manifest(root)
+    next(c for c in manifest.configurations if c.id == "vars-1").rows = []
+    save_manifest(root, manifest)
+
+    remaining = _variables()
+    remaining[0]["id"] = component
+    _assert_stays_deleted(store, root, remaining)
+
+
+def test_an_edited_row_deleted_in_keboola_keeps_its_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, root = _old_tree(tmp_path, monkeypatch, TWO_ROWS)
+    file = root / "main" / _entry(root).path / "rows" / CONFIG_FILENAME
+    _edit_yaml(file, lambda d: d["values"][0].update(value="edited"))
+
+    remaining = _variables(("row-2", "Second"))
+    svc, _ = _service(store, remaining)
+    svc.pull(alias="prod", project_root=root)
+
+    assert file.is_file()
+    assert [r.id for r in _entry(root).rows] == ["row-2", "row-1"]
+    svc, client = _service(store, remaining)
+    svc.push(alias="prod", project_root=root)
+    client.create_config_row.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# An ordinary tree does not notice the folder scan
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("layout", ["rows/{config_row_name}", "{config_row_name}"])
+def test_an_ordinary_tree_is_unchanged_by_the_folder_scan(tmp_path: Path, layout: str) -> None:
+    components = _variables(("row-1", "Orders"), ("row-2", "Orders"), ("row-3", "Users"))
+    store, root = _pulled_tree(tmp_path, _variables())
+    _set_layout(root, layout)
+    svc, _ = _service(store, components)
+    svc.pull(alias="prod", project_root=root)
+
+    prefix = layout.removesuffix("{config_row_name}")
+    expected = [f"{prefix}{name}" for name in ("orders", "orders-row-2", "users")]
+    assert [r.path for r in _entry(root).rows] == expected
+
+    config_dir = root / "main" / _entry(root).path
+    (config_dir / prefix / "stray").mkdir()  # an empty folder moves no tracked row
+    files = {f: f.read_bytes() for f in config_dir.rglob("*") if f.is_file()}
+    manifest = load_manifest(root).model_dump()
+    svc, _ = _service(store, components)
+    result = svc.pull(alias="prod", project_root=root)
+
+    assert result["files_written"] == 0
+    assert result["details"] == []
+    assert result.get("warnings", []) == []
+    assert load_manifest(root).model_dump() == manifest
+    assert {f: f.read_bytes() for f in config_dir.rglob("*") if f.is_file()} == files
+    assert _diff(store, root, components)["changes"] == []
+
+    # An ordinary remote delete still takes the whole row folder.
+    remaining = _variables(("row-1", "Orders"), ("row-3", "Users"))
+    svc, _ = _service(store, remaining)
+    assert svc.pull(alias="prod", project_root=root).get("warnings", []) == []
+    assert not (config_dir / expected[1]).exists()
+    _assert_stays_deleted(store, root, remaining)

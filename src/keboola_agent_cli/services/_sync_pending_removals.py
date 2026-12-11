@@ -30,13 +30,14 @@ directory and reported; the record is dropped either way.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
 import shutil
 import uuid
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ..constants import CONFIG_FILENAME, KEBOOLA_DIR_NAME
@@ -111,11 +112,20 @@ class RemovalJournal:
             failed, or a folder kept because it changed (G1); the final save
             keeps them, so a kept folder never loses both its manifest entry
             and its record.
+        rows_prefix: Where the manifest's naming puts row folders (``rows/``).
+        loose_rows: Planned rows outside that folder: ``rows/`` itself (an
+            unnamed row an older kbagent pulled; its sibling rows are below
+            it) or ``values/<row>`` in a tree ``kbc`` made. Only the row's own
+            ``_config.yml`` is deleted, and nothing is recorded: a row file
+            left behind is never read as a new row or configuration
+            (:func:`~..sync.branch_scope.is_row_file`).
         warnings: ``warnings[]`` entries for the pull result.
     """
 
     project_root: Path
     tree: str
+    rows_prefix: str = "rows/"
+    loose_rows: list[ManifestPendingRemoval] = field(default_factory=list)
     pending: PendingPaths = field(default_factory=PendingPaths)
     pending_rows: frozenset[tuple[str, str, str]] = frozenset()
     planned: list[ManifestPendingRemoval] = field(default_factory=list)
@@ -131,7 +141,11 @@ class RemovalJournal:
             if item.tree == tree and item.kind == "row" and item.row_path and item.problem is None
         )
         return cls(
-            project_root, tree, pending=pending_removal_paths(manifest, tree), pending_rows=rows
+            project_root,
+            tree,
+            rows_prefix=manifest.naming.config_row.split("{", 1)[0],
+            pending=pending_removal_paths(manifest, tree),
+            pending_rows=rows,
         )
 
     def rows_hidden(self, component_id: str, config_id: str) -> frozenset[str]:
@@ -158,19 +172,23 @@ class RemovalJournal:
         directory = self.project_root / self.tree / path
         if not directory.is_dir():
             return
-        self.planned.append(
-            ManifestPendingRemoval(
-                tree=self.tree,
-                path=path,
-                kind=kind,
-                componentId=component_id,
-                configId=config_id,
-                rowId=row_id,
-                rowPath=row_path,
-                fileHash=_file_hash(directory),
-                treeHash=tree_digest(directory),
-            )
+        loose = kind == "row" and not PurePosixPath(row_path).as_posix().startswith(
+            self.rows_prefix
         )
+        if loose:  # ``rows/`` -> ``rows``: a plain path, as a record needs
+            path, row_path = (PurePosixPath(p).as_posix() for p in (path, row_path))
+        item = ManifestPendingRemoval(
+            tree=self.tree,
+            path=path,
+            kind=kind,
+            componentId=component_id,
+            configId=config_id,
+            rowId=row_id,
+            rowPath=row_path,
+            fileHash=_file_hash(directory),
+            treeHash="" if loose else tree_digest(directory),
+        )
+        (self.loose_rows if loose else self.planned).append(item)
 
     def commit(self, manifest: Manifest, live: list[ManifestConfiguration] | None = None) -> None:
         """Checkpoint the manifest without the removed entries, then delete (D10).
@@ -187,17 +205,67 @@ class RemovalJournal:
         every row record validates against the checkpoint alone after a
         restart (D2).
         """
-        if not self.planned:
+        if not self.planned and not self.loose_rows:
             return
         checkpoint = manifest.model_copy(deep=True)
         _take_moves(checkpoint, live or [], self.tree)
-        for item in self.planned:
+        for item in [*self.planned, *self.loose_rows]:
             _drop_tracked(checkpoint, item)
         checkpoint.pending_removals = [*checkpoint.pending_removals, *self.planned]
         save_manifest(self.project_root, checkpoint)
+        self.warnings += _delete_loose_rows(
+            self.project_root, checkpoint, self.loose_rows, live or []
+        )
         settled = _settle(self.project_root, checkpoint, self.planned, live or [])
         self.retained += settled.retained
         self.warnings += settled.warnings
+
+
+def _delete_loose_rows(
+    project_root: Path,
+    manifest: Manifest,
+    items: list[ManifestPendingRemoval],
+    live: list[ManifestConfiguration],
+) -> list[dict[str, Any]]:
+    """Delete the ``_config.yml`` of each loose row; the ``warnings[]`` of those left.
+
+    Only that one file, and its folder when nothing else is in it: the folder
+    can hold other rows. Left alone: an unsafe path, anything behind a link, a
+    file that changed since it was planned, and a folder another row still
+    tracks.
+    """
+    warnings: list[dict[str, Any]] = []
+    tracked: frozenset[Path] | None = None
+    for planned in items:
+        item = resolve_removal(manifest, planned, live)
+        tree_dir = project_root / item.tree
+        directory = tree_dir / item.path
+        file = directory / CONFIG_FILENAME
+        if item.problem is not None or link_on_the_way(project_root, item) is not None:
+            continue
+        if file.is_symlink() or not file.is_file():
+            continue
+        if tracked is None:
+            entries = [*manifest.configurations, *live]
+            tracked = _tracked_dirs(tree_dir, entries, manifest, item.tree)
+        if directory in tracked or _file_hash(directory) != item.file_hash:
+            continue
+        try:
+            file.unlink()
+        except OSError as exc:
+            warnings.append(
+                _warning(
+                    "PENDING_REMOVAL_FAILED",
+                    item,
+                    f"{_record_path(item)}/{CONFIG_FILENAME} belongs to a row that was deleted "
+                    f"in Keboola and could not be deleted here ({exc}). Sync ignores it; "
+                    "delete it yourself.",
+                )
+            )
+            continue
+        with contextlib.suppress(OSError):  # not empty: other rows are in it
+            directory.rmdir()
+    return warnings
 
 
 def _take_moves(checkpoint: Manifest, live: list[ManifestConfiguration], tree: str) -> None:

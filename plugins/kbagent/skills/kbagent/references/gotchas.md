@@ -8241,7 +8241,10 @@ request and revision history; the result shape is the same; `serve`'s
   An older kbagent wrote it to `rows/_config.yml`; for a `keboola.variables` values row
   `sync plan` / `push` then refused that untouched file (top-level key `values`). Such a
   file, and a row of a tree `kbc` made (`values/<row>/`), is now read as the row it is. Do
-  not move or edit the file to get rid of the old error.
+  not move or edit the file to get rid of the old error. When such a row is deleted in
+  Keboola, pull deletes only its own file, never the rows beside it. A file whose
+  `_keboola` footer has a `row_id` and no `config_id` is never pushed as a new
+  configuration: to make one from a copied row file, remove the `row_id`.
 - **`sync plan` deletions are in `skipped_deletions`, not `changes`.** A plain push
   holds them back; only `sync push --force` (destructive) applies them.
 - **`sync plan --format markdown` on stdout is the whole comment.** The `Success:` /
