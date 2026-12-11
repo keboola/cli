@@ -9,7 +9,9 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
+from ..auth.sentinel import is_session_token
 from ..config_store import ConfigStore
 from ..constants import ENV_PROJECT_FROM_ENV, LOCAL_CONFIG_DIR_NAME
 from ..errors import ErrorCode
@@ -24,16 +26,16 @@ def init_command(
     from_global: bool = typer.Option(
         False,
         "--from-global",
-        help="Copy projects (tokens included) from the global config into the new local "
-        "workspace. A one-time copy: after a token rotation in the global config, run "
-        "`kbagent project refresh` in the workspace to take the new tokens.",
+        help="Copy static-token projects from the global config into the new local workspace. "
+        "Without --project, browser-login projects are skipped with a warning. A one-time "
+        "copy: after a global token rotation, run `kbagent project refresh` in the workspace.",
     ),
     project: list[str] | None = typer.Option(
         None,
         "--project",
         "-p",
-        help="Projects to copy from the global config, repeatable (implies --from-global; "
-        "without it, all global projects are copied)",
+        help="Static-token projects to copy from the global config, repeatable "
+        "(implies --from-global). Explicitly naming a browser-login project is an error.",
     ),
     read_only: bool = typer.Option(
         False,
@@ -75,13 +77,14 @@ def init_command(
                 is_tty = hasattr(sys.stdin, "isatty") and sys.stdin.isatty()
                 if not formatter.json_mode and is_tty:
                     copy_from_global = typer.confirm(
-                        f"Global config has {project_count} project(s). Copy to local workspace?",
+                        f"Global config has {project_count} project(s). Copy to local workspace? "
+                        "(Browser-login projects will be skipped.)",
                         default=True,
                     )
                 else:
                     formatter.warning(
                         f"Global config has {project_count} project(s) that won't be "
-                        "available in local workspace. Use --from-global to copy them."
+                        "available in local workspace. Use --from-global to copy static-token projects."
                     )
         except Exception:
             logging.getLogger(__name__).debug("global config unreadable during init", exc_info=True)
@@ -97,11 +100,12 @@ def init_command(
             )
             raise typer.Exit(code=5)
         config = global_store.load()
+        global_default = config.default_project
         if selected_aliases:
-            global_default = config.default_project
             config = _filter_global_projects(config, selected_aliases, formatter)
-            if global_default and not config.default_project:
-                active_project_cleared = global_default
+        _handle_browser_login_projects(bool(selected_aliases), config, formatter)
+        if global_default and not config.default_project:
+            active_project_cleared = global_default
 
     if read_only and len(config.projects) == 0:
         # Read-only locks the config (chmod 0400 + cli:write deny), so an empty
@@ -115,7 +119,8 @@ def init_command(
                 "1) 'kbagent init' (without --read-only), "
                 "2) 'kbagent project add ...', "
                 "3) 'kbagent permissions set --mode allow --deny cli:write' to lock. "
-                "Alternatively, use --from-global to seed projects from the global config."
+                "Alternatively, use --from-global to seed static-token projects "
+                "from the global config."
             ),
             error_code=ErrorCode.CONFIG_ERROR,
         )
@@ -163,6 +168,40 @@ def _format_init_result(console: Console, data: dict[str, Any]) -> None:
     """Print the result dict as before, plus the active-project line."""
     console.print(data)
     print_active_project_change(console, None, data["active_project_cleared"])
+
+
+def _handle_browser_login_projects(
+    explicit_selection: bool, config: AppConfig, formatter: OutputFormatter
+) -> None:
+    sessions = {
+        alias: entry.stack_url
+        for alias, entry in config.projects.items()
+        if is_session_token(entry.token)
+    }
+    if not sessions:
+        return
+
+    affected = ", ".join(f"{alias} ({stack})" for alias, stack in sessions.items())
+    commands = "; ".join(
+        f"`kbagent auth login --stack {stack} --register-projects`"
+        for stack in dict.fromkeys(sessions.values())
+    )
+    guidance = (
+        f"Browser-login sessions are not shared. In a writable local workspace, run {commands}."
+    )
+    if explicit_selection:
+        message = f"Cannot copy browser-login project(s): {affected}. {guidance}"
+        formatter.error(
+            message=message if formatter.json_mode else escape(message),
+            error_code=ErrorCode.AUTH_NOT_SUPPORTED_ON_STACK,
+        )
+        raise typer.Exit(code=5)
+
+    for alias in sessions:
+        del config.projects[alias]
+    if config.default_project in sessions:
+        config.default_project = ""
+    formatter.warning(escape(f"Skipped browser-login project(s): {affected}. {guidance}"))
 
 
 def _filter_global_projects(

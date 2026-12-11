@@ -4429,14 +4429,20 @@ the new local workspace. Non-obvious rules:
 
 - **It is repeatable and implies `--from-global`.** `kbagent init --project foo`
   is enough -- you do not also pass `--from-global` (there is nowhere else to
-  copy from). `--project a --project b` copies exactly those two.
+  copy from). `--project a --project b` selects exactly those two for copying.
 - **Unknown alias fails fast** with `CONFIG_ERROR` (exit 5) and lists the
   available global aliases; no workspace is created.
 - **`default_project` is cleared** if the global default falls outside the
   selection, and the result reports it in `active_project_cleared` (updated
   0.100.0; before, it moved to the first selected alias). With one copied
   project, commands still use it as the sole project.
-- **Omitting `--project` copies all global projects** (unchanged behaviour).
+- **Browser-login projects cannot be copied** (since vNEXT). With no
+  `--project` (including when you accept the interactive copy prompt), init
+  copies the static-token projects and warns about skipped browser-login
+  aliases. Explicitly naming a browser-login alias with `--project` or `-p`
+  fails with `AUTH_NOT_SUPPORTED_ON_STACK` (exit 5) before creating the
+  workspace. Both messages show the stack-specific login commands to run
+  in a writable local workspace.
 
 Use it to seed a focused single-project workspace without re-entering a Storage
 API token already stored globally.
