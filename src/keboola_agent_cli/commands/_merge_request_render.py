@@ -152,7 +152,7 @@ def _blockers_line(data: dict[str, Any]) -> str:
         if blocker == "conflicts":
             parts.append(f"conflicts ({data.get('conflicts_count', '?')})")
         else:
-            parts.append(escape(str(blocker)))
+            parts.append(_BLOCKER_LABEL.get(str(blocker)) or escape(str(blocker)))
     return f"[red]Blocked by[/red]: {', '.join(parts)}"
 
 
@@ -299,6 +299,75 @@ def _print_change_log(console: Console, data: dict[str, Any]) -> None:
             "yes" if entry.get("isDeleted") else "",
         )
     console.print(table)
+
+
+# Server blockers (Connection MergeRequestMergeBlocker, DMD-1988 T4) that need words.
+_BLOCKER_LABEL: dict[str, str] = {
+    "review_not_requested": "review not requested (the project requires approvals)",
+    "merge_in_progress": "another merge request of this project is being merged",
+}
+
+_REVIEW_NOT_REQUESTED = (
+    "This project requires approvals before a merge and no review has been requested yet"
+)
+_MERGE_IN_PROGRESS = "Another merge request of this project is being merged"
+
+
+def _changes_requested_reason(data: dict[str, Any]) -> str | None:
+    """The note of the latest `changes_requested` event, when the activity log was read."""
+    log = data.get("activityLog")
+    if not isinstance(log, list):
+        return None
+    for event in reversed(log):
+        if isinstance(event, dict) and event.get("eventType") == "changes_requested":
+            note = event.get("note")
+            return str(note) if note else None
+    return None
+
+
+def blocker_guidance(data: dict[str, Any]) -> str | None:
+    """One sentence for the server blockers `review_not_requested` / `merge_in_progress`.
+
+    Same order and wording as the Keboola MCP server's next step (DMD-2246):
+    conflicts and approvals keep today's output (None here), then
+    `review_not_requested`, then `merge_in_progress`. The action is named only
+    when it is in ``allowed_actions``. A payload without server blockers gets
+    None, so today's output is unchanged.
+    """
+    blockers = [str(b) for b in (data.get("merge_blockers") or [])]
+    allowed = set(data.get("allowed_actions") or [])
+    if "conflicts" in blockers or "approvals" in blockers or "state" in blockers:
+        return None
+    if "review_not_requested" in blockers:
+        if "request_review" in allowed:
+            sentence = (
+                f"{_REVIEW_NOT_REQUESTED}; request a review (`merge-request request-review`)."
+            )
+        else:
+            sentence = (
+                f"{_REVIEW_NOT_REQUESTED}; ask the author or a project admin to request a review."
+            )
+        if data.get("derived_state") == "rejected":
+            reason = _changes_requested_reason(data)
+            detail = f" ({escape(reason)})" if reason else ""
+            return f"Changes were requested{detail}; address them on the branch first. {sentence}"
+        return sentence
+    if "merge_in_progress" in blockers:
+        if "merge" not in allowed:
+            return f"{_MERGE_IN_PROGRESS}; this one can be merged after it finishes."
+        return (
+            f"{_MERGE_IN_PROGRESS}; wait until it finishes, then merge this one again "
+            "(`merge-request merge`)."
+        )
+    return None
+
+
+def detail_next_actions(data: dict[str, Any]) -> list[str]:
+    """``allowed_actions`` as commands, without `merge` while another merge runs."""
+    actions = list(data.get("allowed_actions") or [])
+    if "merge_in_progress" in (data.get("merge_blockers") or []):
+        actions = [a for a in actions if a != "merge"]
+    return next_step_hints(actions)
 
 
 def next_step_hints(allowed_actions: list[str] | None) -> list[str]:
