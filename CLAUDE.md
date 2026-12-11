@@ -1852,12 +1852,11 @@ kbagent flow run [--project NAME] --flow-id ID [--task-id T ...] [--from-phase-i
 #   `flow triggers` first. Human mode adds "Created by token" (job provenance).
 # Flows are conditional flows (keboola.flow). keboola.orchestrator is NOT supported (dropped 0.57.0).
 # IDs are strings; phases use next[].goto + conditions; tasks are typed (job/notification/variable).
-# flow new/update validate against the live CF schema fetched from the stack (AI Service
-#   configurationSchema for keboola.flow; NOT bundled) -> INVALID_FLOW_DEFINITION on failure.
-#   Schema-fetch failure (network/empty) does NOT block the write: structural check skipped,
-#   semantic checks still run, a "structural schema validation skipped" warning is surfaced.
-# flow validate: with --project fetches the live schema (full validation; fetch failure ->
-#   semantic-only + note); without --project runs semantic-only + a note. flow schema --full:
+# flow new/update run local condition and semantic checks plus the live CF schema checks
+#   (AI Service configurationSchema for keboola.flow) -> INVALID_FLOW_DEFINITION on failure.
+#   Schema-fetch failure skips only the live checks and adds a warning.
+# flow validate: runs local checks even without a live schema, with a note explaining why
+#   it was skipped. The chosen project supplies the live schema. flow schema --full:
 #   with --project fetches the live schema (source=live); without --project serves the bundled
 #   authoritative snapshot (source=bundled, 0.73.0+). Plain flow schema is the offline YAML template.
 # flow examples (0.73.0+): bundled example flow configs (vendored from keboola-mcp-server), offline.
