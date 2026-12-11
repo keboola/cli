@@ -5102,6 +5102,8 @@ CLI hides via its four-bucket response, but they matter when interpreting result
 
   t = pq.read_table("./ALIAS/in.c-bucket.table.parquet/")
   ```
+- Parquet exports use **Snappy** by default (since vNEXT). Older CLI versions
+  export uncompressed Parquet; use `--compression none` to keep that output.
 - **Never concatenate Parquet slices.** Each slice is a self-contained Parquet
   file with its own footer. Binary concatenation (how CSV slices are merged)
   would produce an invalid file. For the same reason, `storage file-download`

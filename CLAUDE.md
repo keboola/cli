@@ -903,7 +903,7 @@ kbagent storage job-detail [--project NAME] --job-id ID [--wait] [--timeout SECO
 #   STORAGE_JOB_FAILED when the job ended in error (details still returned), exit 4 on --wait timeout.
 #   Job ids are project-scoped, independent of the active branch (no --branch). Serve:
 #   GET /storage/jobs/{project}/{job_id}?wait=&timeout=. Version gate for this entry lives in gotchas.md.
-kbagent storage unload-table [--project NAME] --table-id ID [--column COL ...] [--limit N] [--tag TAG ...] [--download] [--output FILE|DIR] [--file-type csv|parquet] [--branch ID] [--progress]
+kbagent storage unload-table [--project NAME] --table-id ID [--column COL ...] [--limit N] [--tag TAG ...] [--download] [--output FILE|DIR] [--file-type csv|parquet] [--compression none|snappy] [--branch ID] [--progress]
 
 # stream: Data Streams (OpenTelemetry/OTLP). Storage token from config (no manage token).
 # Control plane = stream.<region> (derived from connection.<region>); the OTLP ingest URL
