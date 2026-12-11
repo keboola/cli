@@ -1530,7 +1530,7 @@ Storage API token management (scoped mint / revoke / rotate)
   kbagent token create [--project PROJECT] --description DESCRIPTION
       [--bucket-write WRITE ...] [--bucket-read READ ...]
       [--component-access ACCESS ...] [--can-read-all-file-uploads]
-      [--expires-in N]
+      [--can-manage-buckets] [--can-manage-dev-branches] [--expires-in N]
     Mint a scoped Storage API token (secret shown once).
 
   kbagent token delete [--project PROJECT] --token-id ID [--yes]

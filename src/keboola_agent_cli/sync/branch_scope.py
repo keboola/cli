@@ -787,7 +787,7 @@ def find_untracked_configs(
         for config_file in branch_dir.rglob(CONFIG_FILENAME):
             config_dir = config_file.parent
             # Skip row-level configs (they're under rows/ subdirectory)
-            if "rows" in config_dir.parts:
+            if "rows" in config_dir.relative_to(branch_dir).parts:
                 continue
             # Skip branch-level _config.yml
             if config_dir == branch_dir:

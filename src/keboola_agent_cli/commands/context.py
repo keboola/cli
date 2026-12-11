@@ -2713,15 +2713,24 @@ remain branch-aware because modifying a dev branch is the expected intent.
     Fails if encryption fails (plaintext secrets never pushed). Use escape hatch flag only if you know what you are doing.
     --change-description TEXT (or --change-description-file) stamps every config/row version
     the push writes (CI: "PR #42 abc1234 by jane: title"); without it the fixed texts stay.
-    --activate-schedules (production only; INVALID_ARGUMENT on a dev branch) activates each
-    keboola.scheduler config of the tree with the Scheduler service, also when nothing changed:
+    --activate-schedules (production only; INVALID_ARGUMENT on a dev branch) activates the
+    keboola.scheduler configs this push created or updated, and those whose activation failed
+    before, with the Scheduler service; any other schedule is left alone (the token needs the
+    project role admin or share; limited tokens are refused):
     schedule.state enabled fires, disabled stays registered but paused (the UI's pause). A
     --force delete deregisters first. A schedule whose new target id is not linked yet is not
     activated. Every failure is an errors[] item (exit 1). Read schedules_activated (with state)
     / schedules_deregistered. Each activation has registration new|existing|unknown (read from
-    GET /schedules; schedules_summary: new / already_registered (re-applied, no change) /
+    GET /schedules; schedules_summary: new / already_registered (updated) /
     unknown / deregistered): a NEW enabled schedule starts to run, so run
     --dry-run first. Always explicit (prMode: true does not set it); needs flow.schedule.
+    PR-mode tree: a production push exits 1 for each merged change it holds back because
+    Keboola changed it too (errors[] SYNC_CONFLICT: sync reconcile keeps git's version,
+    reverting the merge Keboola's), for an edited config or row deleted in Keboola, and for an
+    edit of only an encrypted value (diff cannot see it: change something else in the file too).
+    Warning SCHEDULE_NOT_REGISTERED names tracked schedules the push left alone that do not run
+    as their files say; tell the user. sync push / sync pull on a `kbagent change` branch:
+    CHANGE_REFUSED (push: change finish; pull: on the base branch).
     Every secret is encrypted BEFORE the first write (since 0.99.0, #792 F): an
     ENCRYPTION_FAILED stops the push before anything reaches the remote (message ends
     "Nothing was pushed."), so run the same push again after the fix -- it creates
@@ -2967,7 +2976,10 @@ remain branch-aware because modifying a dev branch is the expected intent.
   token create
     Create a scoped Storage API token (Keboola single-bucket-write pattern). --bucket-write /
     --bucket-read (repeatable) grant per-bucket write/read; write wins when a bucket is on both.
-    --component-access (repeatable) restricts to named components. The token secret is printed ONCE
+    --component-access (repeatable) restricts to named components. --can-manage-buckets: all
+    buckets and every component's configurations; --can-manage-dev-branches: dev branches and
+    branch metadata (a PR-mode apply workflow needs both, and no --component-access, which hides
+    every other component). The token secret is printed ONCE
     in a Rich Panel -- store it now, it is never retrievable again. REQUIRES A MASTER (admin)
     token -- canManageTokens alone gets MISSING_MASTER_TOKEN (pre-flight guard, exit 3; a
     non-master token with that flag makes the API 500, issue #599).

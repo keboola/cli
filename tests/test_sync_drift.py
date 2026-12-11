@@ -1313,6 +1313,7 @@ class TestReconcile:
         assert result["errors"] == [] and result["summary"]["reconciled"] == 1
         _root, kwargs = sync.pushes[0]
         assert kwargs["force"] is True and kwargs["branch_override"] == 1
+        assert kwargs["activate_schedules"] is False  # no schedule among the configs
         assert sync.push_result["held"] == [TR]
         assert sync.pushed_files[f"main/{TRANSFORM}/_config.yml"]["parameters"]["v"] == "base"
         assert len(_git(repo, "worktree", "list").splitlines()) == 1
@@ -1530,6 +1531,30 @@ class TestCli:
         assert done.exit_code == 0, done.output
         assert len(sync.pushes) == 1
 
+    def test_reconcile_of_a_schedule_needs_the_flow_schedule_permission(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import typer
+
+        from keboola_agent_cli.commands import _sync_drift as commands
+        from keboola_agent_cli.services._drift_reconcile import ReconcilePlan
+
+        asked: list[str] = []
+
+        def deny(_ctx: Any, operation: str) -> None:
+            asked.append(operation)
+            raise typer.Exit(code=6)
+
+        monkeypatch.setattr(commands, "check_cli_operation", deny)
+        sync = FakeSync()
+        service = self._reconcile_service(tmp_path, _block({TR: 8}), sync)
+        self._patch(monkeypatch, service)
+        base = ["sync", "reconcile", "-p", "prod", "-d", str(repo / "kbc"), "--pr", "42", "--yes"]
+        monkeypatch.setattr(ReconcilePlan, "writes_schedules", property(lambda self: True))
+        result = self._invoke(service._config_store, *base)
+        assert result.exit_code == 6
+        assert asked == ["flow.schedule"] and sync.pushes == []
+
     def test_reconcile_reports_a_base_not_fetched_warning(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1689,6 +1714,65 @@ class TestReviewFixes:
         result = service.apply_reconcile(plan)
         assert result["status"] == "reconciled"
         assert [c["action"] for c in result["configs"]] == ["overwritten"]
+
+    def test_a_rejected_schedule_is_activated_again(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The Scheduler service runs what the rejected edit set, and an apply no
+        # longer re-applies a schedule it did not write.
+        from keboola_agent_cli.services import _drift_reconcile as ops
+        from keboola_agent_cli.services._drift_tree import ReconcileCopy
+
+        def scratch_tree(root: Path, target: Path, *_args: Any) -> Any:
+            shutil.copytree(root / ".keboola", target / ".keboola")
+            return ReconcileCopy()
+
+        monkeypatch.setattr(ops, "reconcile_tree", scratch_tree)
+        sync = FakeSync()
+        gh = FakeGh(views={42: _pr_view(42, _block({TR: 8}))})
+        service = _service(tmp_path, _client(), sync, gh)
+        plan = service.plan_reconcile(
+            ReconcileOptions(project_root=repo / "kbc", alias="prod", pr=42)
+        )
+        plan.ready = [TR, "keboola.scheduler/9"]
+        service.apply_reconcile(plan)
+        assert sync.pushes[0][1]["activate_schedules"] is True
+
+    @pytest.mark.parametrize(
+        ("record", "kept"),
+        [
+            ({"status": "ok", "directory": "kbc", "schedules_pending": ["7"]}, True),
+            ({"status": "started", "directory": "kbc"}, False),  # an apply is running
+            (None, False),
+        ],
+    )
+    def test_a_failed_activation_is_left_to_the_next_apply(
+        self, repo: Path, tmp_path: Path, record: dict[str, Any] | None, kept: bool
+    ) -> None:
+        from keboola_agent_cli.services._drift_reconcile import keep_activations
+        from keboola_agent_cli.services._sync_apply_record import record_key
+
+        client = _client()
+        key = record_key("kbc")
+        client.list_branch_metadata.return_value = (
+            [{"key": key, "value": json.dumps(record)}] if record else []
+        )
+        service = _service(tmp_path, client, FakeSync(), FakeGh())
+        errors = [
+            {"change_type": "schedule_activation", "config_id": "9", "message": "Denied."},
+            {"change_type": "modified", "config_id": "1", "message": "other"},
+        ]
+        options = ReconcileOptions(project_root=repo / "kbc", alias="prod")
+        keep_activations(service, options, errors)
+        assert errors[1]["message"] == "other"
+        if kept:
+            (entry,) = client.set_branch_metadata.call_args.args[0]
+            assert entry[0] == key
+            assert json.loads(entry[1])["schedules_pending"] == ["7", "9"]
+            assert "The next apply activates it" in errors[0]["message"]
+        else:
+            client.set_branch_metadata.assert_not_called()
+            assert "description in a pull request" in errors[0]["message"]
 
     def test_drift_commands_are_read_class(self) -> None:
         from keboola_agent_cli.permissions import FLAG_ESCALATIONS, OPERATION_REGISTRY

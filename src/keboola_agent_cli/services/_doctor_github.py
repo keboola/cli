@@ -29,6 +29,7 @@ from ..sync.ci_templates_preview import (
     PREVIEW_TOKEN_SECRET,
     PREVIEW_VARIABLE,
 )
+from ..sync.ci_token_rights import APPLY_TOKEN_RIGHTS, READONLY_TOKEN_RIGHTS
 from ..sync.manifest import Manifest
 
 GH_TIMEOUT_SECONDS = 30
@@ -310,9 +311,16 @@ def check_secrets(report: DoctorReport, gh: GitHubReader, env: str) -> PushToken
             fix,
         )
     elif missing:
-        report.add("secrets", FAIL, f"Missing secret(s): {', '.join(missing)}.", fix)
+        rights = {TOKEN_SECRET: APPLY_TOKEN_RIGHTS, READONLY_TOKEN_SECRET: READONLY_TOKEN_RIGHTS}
+        needs = " ".join(f"{name} needs: {rights[name]}." for name in missing)
+        report.add("secrets", FAIL, f"Missing secret(s): {', '.join(missing)}. {needs}", fix)
     else:
-        report.add("secrets", PASS, f"Secrets {TOKEN_SECRET} and {READONLY_TOKEN_SECRET} are set.")
+        report.add(
+            "secrets",
+            PASS,
+            f"Secrets {TOKEN_SECRET} and {READONLY_TOKEN_SECRET} are set. Not checked: what their "
+            f"tokens may do. {TOKEN_SECRET} needs {APPLY_TOKEN_RIGHTS}.",
+        )
     return _push_token(report, gh, known, env_list, org)
 
 

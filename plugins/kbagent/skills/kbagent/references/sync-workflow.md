@@ -358,12 +358,23 @@ kbagent --json sync push --project prod --activate-schedules --dry-run   # what 
   `INVALID_ARGUMENT` (exit 2).
 - **`--activate-schedules`**: a `keboola.scheduler` configuration written by
   push does not fire until the Scheduler service is told about it. After the
-  writes, push activates every scheduler config of the tree. The service
+  writes, push activates the scheduler configs **this push created or updated**,
+  and those whose activation failed in an earlier push. Any other schedule of the
+  tree is left alone, also one that is not registered *(since vNEXT; BREAKING: the
+  1.5.0 betas re-applied every tracked schedule on every push)*. The service
   applies the config's own `schedule.state`: `enabled` fires, `disabled` stays
-  registered but paused (the same pause as in the UI). Activation is
-  idempotent and runs also when push had nothing to write, so the next run
-  retries an activation that failed, and two pushes from two checkouts end in
-  the same state. With `--force`, a scheduler config push deletes is
+  registered but paused (the same pause as in the UI). A schedule that is
+  written but not activated (the activation failed, the run was cancelled) keeps the
+  manifest mark `schedule_activation_pending`; the next push with the option, also
+  one with nothing to write, activates it and removes the mark. A push WITHOUT the
+  option leaves no mark: a later push does not activate what it wrote.
+  The same holds for a tree made by `sync clone` and for schedules tracked before: to
+  register one, change its config (its description is enough) and push with the option.
+  Every push with the option, dry run too, warns once (`SCHEDULE_NOT_REGISTERED`, exit
+  code unchanged) about the tracked schedules it left alone that do not run as their
+  files say: an enabled one that is not registered, or one registered with another cron,
+  timezone or state. With
+  `--force`, a scheduler config push deletes is
   deregistered **before** its delete; if that fails the config is not deleted.
   A schedule whose target is a config created in the same push gets the new id
   first; when that link could not be written (`schedule_target_link` error) the
@@ -386,20 +397,18 @@ kbagent --json sync push --project prod --activate-schedules --dry-run   # what 
   starts to run), `existing` or `unknown` (the list could not be read, or came
   back as a full 1,000-item page that may be cut; a `warnings[]` entry
   `SCHEDULE_LIST_UNAVAILABLE` says so). `schedules_summary` counts `new`,
-  `already_registered` (re-applied, nothing changes), `unknown` and
+  `already_registered` (updated), `unknown` and
   `deregistered`, and the headline reads `Schedules: N new, M already registered
-  (re-applied), K deregistered` -- an unchanged tree reports `0 new` on every
-  run, although every tracked schedule is re-applied. A tree pulled from a project
-  holds every scheduler config, also ones nobody registered, so read the dry
-  run before the first `--activate-schedules` push.
+  (updated), K deregistered`.
 - **Always explicit.** `prMode: true` in `.keboola/manifest.json` does not turn
   it on (spec S8); the CI apply step passes `--activate-schedules`. `sync clone`
   never activates schedules. A permission policy that denies `flow.schedule`
   also blocks `--activate-schedules` (exit 6).
 - A failed activation is not repeated by the HTTP layer (spec R3: a POST is not
   retried); the next push activates it again.
-- The token needs the right to manage schedules (a project admin's token); a
-  scoped token gets a 403 per schedule, reported in `errors[]`.
+- The token must be an admin token with the project role admin or share
+  (production manager in a project with a protected default branch). The Scheduler
+  service refuses every limited token with a 403 per schedule, reported in `errors[]`.
 
 ## File format
 

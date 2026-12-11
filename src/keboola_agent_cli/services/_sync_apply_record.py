@@ -32,6 +32,7 @@ from ..constants import APPLY_RECORD_KEY, APPLY_RECORD_MAX_CHARS, APPLY_RECORD_M
 from ..errors import ErrorCode, KeboolaApiError
 from ..sync import apply_receipt as receipts
 from ..sync.branch_scope import same_branch
+from ..sync.ci_token_rights import RECORD_RIGHTS
 from ..sync.manifest import Manifest
 from ._drift_github import GitHub
 from ._sync_models import PENDING_CREATES_KEY
@@ -216,9 +217,27 @@ def encode_record(record: dict[str, Any]) -> str:
 
 
 def write_record(client: Any, record: dict[str, Any]) -> None:
-    """Replace the record of its directory (one metadata POST; the key is overwritten)."""
+    """Replace the record of its directory (one metadata POST; the key is overwritten).
+
+    Raises:
+        KeboolaApiError: ``ACCESS_DENIED`` naming the permission the token lacks.
+    """
     key = record_key(str(record.get("directory") or "."))
-    client.set_branch_metadata([(key, encode_record(record))], branch_id="default")
+    try:
+        client.set_branch_metadata([(key, encode_record(record))], branch_id="default")
+    except KeboolaApiError as exc:
+        if exc.error_code != ErrorCode.ACCESS_DENIED:
+            raise
+        raise KeboolaApiError(
+            message=(
+                "The token may not write the apply record (Storage branch metadata "
+                f"{key} on the default branch), and kbagent never applies without it: "
+                f"it keeps a cancelled apply from creating things twice. {RECORD_RIGHTS}"
+            ),
+            status_code=exc.status_code,
+            error_code=exc.error_code,
+            retryable=False,
+        ) from exc
 
 
 def compact_record(receipt: dict[str, Any]) -> dict[str, Any]:
@@ -244,6 +263,9 @@ def compact_record(receipt: dict[str, Any]) -> dict[str, Any]:
     }
     if receipt.get("unknown_outcome"):
         record["unknown_outcome"] = True
+    waiting = receipt.get("schedules_pending")
+    if isinstance(waiting, list) and waiting:  # the next push activates them (#1065)
+        record["schedules_pending"] = [str(i) for i in waiting[:APPLY_RECORD_MAX_ITEMS]]
     if receipt.get("no_op"):  # no receipt file: `sync receipt prs` starts from here
         record["no_op"] = True
     created = list(receipt.get("created") or [])

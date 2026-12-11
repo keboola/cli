@@ -30,6 +30,7 @@ from keboola_agent_cli.sync.ci_templates import (
     PLAN_MARKER,
     RECEIPT_SUMMARY_JQ,
     TRUNCATE_PLAN_PY,
+    UNREGISTERED_SUMMARY_JQ,
     WORKFLOWS,
     CiTemplateParams,
 )
@@ -465,6 +466,29 @@ class TestApplyReceiptSteps:
         assert keep["with"]["name"] == "kbagent-receipt"
 
     @pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
+    def test_schedules_that_do_not_run_go_to_the_job_summary(self, tmp_path: Path) -> None:
+        step = _step(_render("apply"), "List the schedules that do not run")
+        assert step["if"] == "${{ !cancelled() }}" and "GITHUB_STEP_SUMMARY" in step["run"]
+        schedules = [{"config_id": "9", "name": "Night`ly\n# x", "problem": "not registered"}]
+        envelope = {
+            "status": "ok",
+            "warnings": [
+                {"code": "OTHER", "message": "x"},
+                {"code": "SCHEDULE_NOT_REGISTERED", "message": "m", "schedules": schedules},
+            ],
+        }
+        path = tmp_path / "push.json"
+        for payload, expected in ((envelope, "- `9` Night ly # x: not registered"), ({}, "")):
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            out = subprocess.run(
+                ["jq", "-r", UNREGISTERED_SUMMARY_JQ, str(path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            assert expected in out and ("1 schedule(s)" in out) is bool(expected)
+
+    @pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
     def test_receipt_summary_jq_renders(self, tmp_path: Path) -> None:
         receipt = {
             "receipt": "20261203T100000Z-abcdef123456.json",
@@ -476,7 +500,7 @@ class TestApplyReceiptSteps:
                 {"component_id": "c", "config_id": "1", "change_type": "modified",
                  "version": 4, "error": ""},
                 {"component_id": "c", "config_id": "2", "change_type": "modified",
-                 "version": None, "error": "boom"},
+                 "version": None, "error": "boom", "error_code": "SYNC_CONFLICT"},
             ],
         }  # fmt: skip
         path = tmp_path / "r.json"
@@ -486,7 +510,7 @@ class TestApplyReceiptSteps:
         ).stdout
         assert "Status: **partial**, commit abcdef123456, PRs: #41, #42" in out
         assert "- `c/1` modified version 4" in out
-        assert "- `c/2` modified version ? -- error" in out
+        assert "- `c/2` modified version ? -- NOT APPLIED (SYNC_CONFLICT)" in out
 
     def test_check_steps_can_read_open_drift_prs(self) -> None:
         wf = _render("check")

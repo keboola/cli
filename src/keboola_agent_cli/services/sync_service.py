@@ -71,6 +71,7 @@ from ..sync.manifest import (
 )
 from ..sync.naming import config_path
 from . import _sync_push_ops as push_ops
+from . import _sync_schedules as schedule_ops
 from . import _sync_workspace as sql_workspaces
 from ._encryption import (
     encrypt_secrets_in_config,
@@ -91,7 +92,7 @@ from ._sync_branch import (
 from ._sync_branch import (
     branch_unlink as _branch_unlink,
 )
-from ._sync_branch_resolve import resolve_sync_branch_id
+from ._sync_branch_resolve import refuse_on_change_branch, resolve_sync_branch_id
 from ._sync_bulk import (
     diff_all as _bulk_diff_all,
 )
@@ -168,12 +169,6 @@ from ._sync_push_create import (
 from ._sync_push_ops import detect_name_drift, plan_push, push_create, record_push_error
 from ._sync_push_rows import RowPhase, push_rows
 from ._sync_push_update import ParentWrite, push_modified
-from ._sync_schedules import (
-    SchedulerClientFactory,
-    finish_schedules,
-    prepare_schedule_sync,
-    scheduler_factory,
-)
 from ._sync_snapshots import fetch_snapshots, with_not_via_pr
 from ._sync_stale import (
     apply_stale_sweep,
@@ -191,6 +186,7 @@ from ._sync_storage import (
     write_per_config_jobs,
     write_storage_metadata,
 )
+from ._sync_unapplied import note_secret_edits, unapplied_errors
 from ._sync_untracked import (
     UntrackedRows,
     collect_tracked_parent_rows,
@@ -261,7 +257,7 @@ class SyncService(BaseService):
         config_store: ConfigStore,
         client_factory: ClientFactory | None = None,
         ds_client_factory: DataScienceClientFactory | None = None,
-        scheduler_client_factory: SchedulerClientFactory | None = None,
+        scheduler_client_factory: schedule_ops.SchedulerClientFactory | None = None,
     ) -> None:
         # ``ds_client_factory`` builds a Data Science client. It is used only
         # for ``keboola.data-apps`` configs, whose runtime type lives on the DS
@@ -270,7 +266,9 @@ class SyncService(BaseService):
         self._ds_client_factory = ds_client_factory or make_default_ds_client_factory(config_store)
         # ``sync push --activate-schedules`` (#1065) registers keboola.scheduler
         # configs with the Scheduler service.
-        self._scheduler_client_factory = scheduler_client_factory or scheduler_factory(config_store)
+        self._scheduler_client_factory = scheduler_client_factory or schedule_ops.scheduler_factory(
+            config_store
+        )
 
     # ------------------------------------------------------------------
     # init
@@ -495,6 +493,7 @@ class SyncService(BaseService):
 
         # Load or verify manifest exists
         manifest = load_project_manifest(self, alias, project, project_root)
+        refuse_on_change_branch(self, alias, project_root, branch_override, "sync pull")
         # Finish the directory removals an interrupted pull left, before any
         # path is allocated (#827, D11).
         recovered = recover_pending_removals(project_root, manifest, dry_run=dry_run)
@@ -1323,17 +1322,18 @@ class SyncService(BaseService):
         )
         changeset.extend(drop_held(row_changeset + ambiguous_rows, bad.held_keys))
         # Remote-only configs and rows, three-way local deletes, summary (D1-D5).
+        sides = DiffSides(
+            local_configs,
+            local_rows,
+            remote_configs,
+            remote_rows,
+            tracked_keys,
+            tracked_row_keys,
+            never_fetched_keys,
+        )
         report = diff_report(
             changeset,
-            DiffSides(
-                local_configs=local_configs,
-                local_rows=local_rows,
-                remote_configs=remote_configs,
-                remote_rows=remote_rows,
-                tracked_keys=tracked_keys,
-                tracked_row_keys=tracked_row_keys,
-                never_fetched_keys=never_fetched_keys,
-            ),
+            sides,
             DeleteInputs(
                 config_bases=base_hashes,
                 row_bases=row_base_hashes,
@@ -1350,6 +1350,8 @@ class SyncService(BaseService):
             DiffExtras(never_fetched, orphaned, diff_warnings, bad.errors),
         )
         mark_pending_adoptions(report, manifest, branch_id, remote_raw)
+        tree_dir = project_root / source_branch_path
+        note_secret_edits(report, self, manifest, tree_dir, scope.in_tree, changeset, sides)
         return with_not_via_pr(moves.report(report), project_root, manifest)
 
     # ------------------------------------------------------------------
@@ -1379,6 +1381,7 @@ class SyncService(BaseService):
         with ``change_description`` it also writes an apply receipt naming
         ``included_prs`` (:mod:`._sync_apply_receipt`, #1065 W14).
         """
+        log = schedule_ops.ActivationLog()
         run = partial(
             self._push,
             alias,
@@ -1390,11 +1393,13 @@ class SyncService(BaseService):
             no_name_drift_warnings,
             change_description=change_description,
             activate_schedules=activate_schedules,
+            activation_log=log,
         )
+        refuse_on_change_branch(self, alias, project_root, branch_override, "sync push")
         if dry_run:
             return run()
         request = ReceiptRequest(
-            alias, project_root, branch_override, change_description, included_prs, guard_apply
+            alias, project_root, branch_override, change_description, included_prs, guard_apply, log
         )
         return push_with_receipt(self, run, request)
 
@@ -1411,6 +1416,7 @@ class SyncService(BaseService):
         *,
         change_description: str | None = None,
         activate_schedules: bool = False,
+        activation_log: schedule_ops.ActivationLog | None = None,
     ) -> dict[str, Any]:
         """Push local changes to Keboola.
 
@@ -1440,8 +1446,9 @@ class SyncService(BaseService):
             change_description: The Storage changeDescription of every config
                 and row create and update this push makes (``None`` keeps the
                 fixed texts; see :mod:`._sync_change_note`).
-            activate_schedules: Activate the tree's schedules with the
-                Scheduler service after the writes (see :mod:`._sync_schedules`).
+            activate_schedules: Activate the schedules this push writes (and
+                those an earlier push could not) with the Scheduler service
+                after the writes (see :mod:`._sync_schedules`).
                 Always explicit: the manifest's ``pr_mode`` flag does not set it.
 
         Returns:
@@ -1456,12 +1463,13 @@ class SyncService(BaseService):
         companion_warnings = diff_result.get("companion_warnings") or []
         shown = {"companion_warnings": companion_warnings} if companion_warnings else {}
         shown.update(move_fields(diff_result))  # #792 I: in every push result
-        never_fetched = diff_result.get("never_fetched", [])
         # Configs held back by an unusable _config.yml: errors in every result.
         invalid_files: list[dict[str, str]] = diff_result.get("errors") or []
-        # Configs excluded from the changeset because they belong to another
-        # branch's tree (issue #649) -- reported, never pushed.
-        orphaned = diff_result.get("orphaned", [])
+        # Reported in every result, never pushed: configs no pull has fetched, and
+        # configs that belong to another branch's tree (issue #649).
+        shown.update(
+            {k: diff_result[k] for k in ("never_fetched", "orphaned") if diff_result.get(k)}
+        )
 
         # Push applies local-side changes only, and deletes only with --force.
         # What it holds back is listed in every result (issue #792 G, H).
@@ -1473,7 +1481,13 @@ class SyncService(BaseService):
         stored = load_manifest(project_root)
         target_id = self._resolve_branch_id(alias, stored, project_root, branch_override)
         # Refuses --activate-schedules for a dev branch before any write.
-        schedules = prepare_schedule_sync(self, alias, stored, target_id, activate_schedules)
+        schedules = schedule_ops.prepare_schedule_sync(
+            self, alias, stored, target_id, activate_schedules
+        )
+        # In PR mode a merged change push holds back fails the apply (#1065).
+        invalid_files = invalid_files + unapplied_errors(
+            self, plan, diff_result, stored, project_root, target_id
+        )
         pending = pending_rebinds(stored, target_id) or link_pending_entries(stored, target_id)
         shown = push_ops.add_select_skips(self, stored, project_root, target_id, changes, shown)
         if not changes and not pending:
@@ -1488,19 +1502,9 @@ class SyncService(BaseService):
                 **plan.report(),
                 **shown,
             }
-            if never_fetched:
-                result["never_fetched"] = never_fetched
-            if orphaned:
-                result["orphaned"] = orphaned
             # Also with nothing to write: retries an activation that failed.
-            finish_schedules(
-                schedules,
-                result,
-                [],
-                stored,
-                project_root,
-                diff_result=diff_result,
-                dry_run=dry_run,
+            schedule_ops.finish_schedules(
+                schedules, result, [], stored, project_root, diff_result, dry_run
             )
             return result
 
@@ -1515,19 +1519,9 @@ class SyncService(BaseService):
                 "errors": invalid_files
                 + push_ops.create_refusals(self, changes, stored, project_root, target_id),
             }
-            if never_fetched:
-                dry_result["never_fetched"] = never_fetched
-            if orphaned:
-                dry_result["orphaned"] = orphaned
             sql_workspaces.preview_deletes(self, alias, project_root, branch_override, dry_result)
-            finish_schedules(
-                schedules,
-                dry_result,
-                changes,
-                stored,
-                project_root,
-                diff_result=diff_result,
-                dry_run=True,
+            schedule_ops.finish_schedules(
+                schedules, dry_result, changes, stored, project_root, diff_result, True
             )
             return dry_result
 
@@ -1613,6 +1607,8 @@ class SyncService(BaseService):
                 remap.use_target(client, branch_id)
                 remap.hold = partial(hold_pending, client, manifest, target, checkpoint)
 
+            if schedules is not None:
+                schedules.begin(manifest, changes, project_root, activation_log)
             # A config whose update failed: no later phase writes it (#827 D4).
             held: set[tuple[str, str]] = set()
             # Configs Phase A updated: their version for the row precheck (R2).
@@ -1802,6 +1798,8 @@ class SyncService(BaseService):
             warnings.extend(flow_binding.warnings)
             manifest_dirty |= bool(flow_binding.configs_rewritten or flow_binding.pending_changed)
 
+        if schedules is not None:
+            manifest_dirty |= schedules.mark_written(manifest, pushed_details, errors)
         # Save manifest with updated hashes / new IDs / removed entries
         if manifest_dirty:
             save_manifest(project_root, manifest)
@@ -1822,12 +1820,7 @@ class SyncService(BaseService):
         result_data.update(flow_binding.push_fields(binding.shared_code_links))
         if name_drift_warnings and not no_name_drift_warnings:
             result_data["name_drift_warnings"] = name_drift_warnings
-        if never_fetched:
-            result_data["never_fetched"] = never_fetched
-        if orphaned:
-            result_data["orphaned"] = orphaned
-        if schedules is not None:
-            schedules.reconcile(result_data, manifest)
+        schedule_ops.activate_written(schedules, result_data, manifest, project_root, all_changes)
         return result_data
 
     def clone_project(

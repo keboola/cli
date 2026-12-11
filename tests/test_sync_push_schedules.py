@@ -20,6 +20,7 @@ from keboola_agent_cli.constants import CONFIG_FILENAME
 from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
 from keboola_agent_cli.models import TokenVerifyResponse
 from keboola_agent_cli.services._sync_schedules import (
+    ActivationLog,
     ScheduleSync,
     prepare_schedule_sync,
     schedule_state,
@@ -77,6 +78,21 @@ def _manifest(
             ],
         }
     )
+
+
+MARK = "schedule_activation_pending"
+
+
+def _mark(manifest: Manifest, *ids: str) -> Manifest:
+    """Mark the scheduler configs *ids* (all when none given) as waiting for activation."""
+    for entry in manifest.configurations:
+        if entry.component_id == SCHED and (not ids or entry.id in ids):
+            entry.metadata[MARK] = True
+    return manifest
+
+
+def _marked(manifest: Manifest) -> set[str]:
+    return {e.id for e in manifest.configurations if e.metadata.get(MARK)}
 
 
 class _Env:
@@ -158,6 +174,28 @@ class TestPrepare:
         assert env.storage_built == 0
 
 
+def test_the_apply_record_gets_the_ids_before_the_update(
+    tmp_config_dir: Path, tmp_path: Path
+) -> None:
+    env = _Env(tmp_config_dir)
+    manifest = _manifest([(SCHED, "sch-1", "s/a", PROD_ID), (SCHED, "sch-2", "s/b", PROD_ID)])
+    recorded: list[list[str]] = []
+    changes = [{"change_type": "modified", "component_id": SCHED, "config_id": "sch-2"}]
+    env.sync().begin(manifest, changes, tmp_path, ActivationLog(recorded.append))
+    assert recorded == [["sch-2"]]
+    assert _marked(load_manifest(tmp_path)) == {"sch-2"}
+
+
+def test_an_adopted_schedule_is_marked(tmp_config_dir: Path) -> None:
+    """`sync recover`: the next push adopts the created schedule, and activates it."""
+    env = _Env(tmp_config_dir)
+    manifest = _manifest([(SCHED, "sch-9", "s/new", PROD_ID)])
+    adopted: dict[str, Any] = {"change_type": "added", "component_id": SCHED, "config_id": "sch-9"}
+    adopted |= {"path": "s/new", "adopted_pending": True}
+    assert env.sync().mark_written(manifest, [adopted], []) is True
+    assert _marked(manifest) == {"sch-9"}
+
+
 def test_schedule_state_reads_the_body_defensively() -> None:
     assert schedule_state({"schedule": {"state": "enabled"}}) == "enabled"
     assert schedule_state({"schedule": {}}) == ""
@@ -172,17 +210,34 @@ def test_schedule_state_reads_the_body_defensively() -> None:
 
 class TestReconcile:
     def _tracked(self) -> Manifest:
-        return _manifest(
-            [
-                (SCHED, "sch-1", "other/keboola.scheduler/a", PROD_ID),
-                (SCHED, "sch-2", "other/keboola.scheduler/b", PROD_ID),
-                (SCHED, "sch-gone", "other/keboola.scheduler/c", PROD_ID),
-                (SCHED, "sch-dev", "other/keboola.scheduler/d", DEV_ID),
-                ("keboola.flow", "f1", "flow/keboola.flow/f", PROD_ID),
-            ]
+        return _mark(
+            _manifest(
+                [
+                    (SCHED, "sch-1", "other/keboola.scheduler/a", PROD_ID),
+                    (SCHED, "sch-2", "other/keboola.scheduler/b", PROD_ID),
+                    (SCHED, "sch-gone", "other/keboola.scheduler/c", PROD_ID),
+                    (SCHED, "sch-dev", "other/keboola.scheduler/d", DEV_ID),
+                    ("keboola.flow", "f1", "flow/keboola.flow/f", PROD_ID),
+                ]
+            )
         )
 
-    def test_every_tracked_schedule_is_activated_whatever_its_state(
+    def test_an_unmarked_schedule_is_left_alone(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        env.storage.list_component_configs.return_value = [
+            _sched_cfg("sch-1", "Nightly", "enabled"),
+            _sched_cfg("sch-2", "Untouched", "enabled"),
+        ]
+        manifest = self._tracked()
+        for entry in manifest.configurations:
+            entry.metadata.pop(MARK, None)
+        _mark(manifest, "sch-1")
+        result: dict[str, Any] = {"errors": []}
+        assert env.sync().reconcile(result, manifest) is True
+        env.scheduler.activate_schedule.assert_called_once_with("sch-1")
+        assert _marked(manifest) == set()
+
+    def test_every_marked_schedule_is_activated_whatever_its_state(
         self, tmp_config_dir: Path
     ) -> None:
         env = _Env(tmp_config_dir)
@@ -271,8 +326,9 @@ class TestReconcile:
         assert error["config_id"] == "sch-1"
         assert error["error_code"] == str(ErrorCode.ACCESS_DENIED)
 
-    def test_retry_after_a_partial_failure_activates_again(self, tmp_config_dir: Path) -> None:
-        """The next run activates every schedule again (idempotent), so the failed one heals."""
+    def test_a_failed_activation_stays_marked_and_only_it_is_retried(
+        self, tmp_config_dir: Path
+    ) -> None:
         env = _Env(tmp_config_dir)
         env.storage.list_component_configs.return_value = [
             _sched_cfg("sch-1", "Nightly", "enabled"),
@@ -282,15 +338,29 @@ class TestReconcile:
             KeboolaApiError("boom", status_code=500, error_code=ErrorCode.API_ERROR),
             {"id": "s2"},
         ]
+        manifest = self._tracked()
         first: dict[str, Any] = {"errors": []}
-        env.sync().reconcile(first, self._tracked())
+        env.sync().reconcile(first, manifest)
         assert [e["config_id"] for e in first["errors"]] == ["sch-1"]
+        assert "sch-1" in _marked(manifest) and "sch-2" not in _marked(manifest)
 
         env.scheduler.activate_schedule.side_effect = None
         second: dict[str, Any] = {"errors": []}
-        env.sync().reconcile(second, self._tracked())
+        env.sync().reconcile(second, manifest)
         assert second["errors"] == []
-        assert [e["config_id"] for e in second["schedules_activated"]] == ["sch-1", "sch-2"]
+        assert [e["config_id"] for e in second["schedules_activated"]] == ["sch-1"]
+
+    def test_a_refused_token_is_told_which_role_it_needs(self, tmp_config_dir: Path) -> None:
+        env = _Env(tmp_config_dir)
+        env.storage.list_component_configs.return_value = [_sched_cfg("sch-1", "N", "enabled")]
+        env.scheduler.activate_schedule.side_effect = KeboolaApiError(
+            'Role "none" is insufficient for this operation.',
+            status_code=403,
+            error_code=ErrorCode.ACCESS_DENIED,
+        )
+        result: dict[str, Any] = {"errors": []}
+        env.sync().reconcile(result, self._tracked())
+        assert "project role is admin or share" in result["errors"][0]["message"]
 
     def test_malformed_answer_is_an_error_not_a_crash(self, tmp_config_dir: Path) -> None:
         env = _Env(tmp_config_dir)
@@ -362,8 +432,8 @@ class TestReconcile:
     def test_ignored_scheduler_component_is_left_alone(self, tmp_config_dir: Path) -> None:
         """Same scope as diff: an ignored keboola.scheduler is neither activated nor listed."""
         env = _Env(tmp_config_dir)
-        manifest = _manifest(
-            [(SCHED, "sch-1", "other/keboola.scheduler/a", PROD_ID)], ignored=[SCHED]
+        manifest = _mark(
+            _manifest([(SCHED, "sch-1", "other/keboola.scheduler/a", PROD_ID)], ignored=[SCHED])
         )
         result: dict[str, Any] = {"errors": []}
         sync = prepare_schedule_sync(env.service, "prod", manifest, None, True)
@@ -464,13 +534,19 @@ def test_preview_lists_what_the_real_run_would_do(tmp_config_dir: Path, tmp_path
     _write_local(tree, "s/a", "Nightly", "enabled")
     _write_local(tree, "s/b", "Paused", "disabled")
     _write_local(tree, "s/new", "Fresh", "enabled")
-    manifest = _manifest(
-        [
-            (SCHED, "sch-1", "s/a", PROD_ID),
-            (SCHED, "sch-2", "s/b", PROD_ID),
-            (SCHED, "sch-del", "s/del", PROD_ID),
-            (SCHED, "sch-nofile", "s/missing", PROD_ID),
-        ]
+    _write_local(tree, "s/c", "Untouched", "enabled")
+    manifest = _mark(
+        _manifest(
+            [
+                (SCHED, "sch-1", "s/a", PROD_ID),
+                (SCHED, "sch-2", "s/b", PROD_ID),
+                (SCHED, "sch-3", "s/c", PROD_ID),
+                (SCHED, "sch-del", "s/del", PROD_ID),
+                (SCHED, "sch-nofile", "s/missing", PROD_ID),
+            ]
+        ),
+        "sch-1",  # its activation failed in an earlier push
+        "sch-nofile",
     )
     changes = [
         {
@@ -480,6 +556,7 @@ def test_preview_lists_what_the_real_run_would_do(tmp_config_dir: Path, tmp_path
             "config_name": "Old",
         },
         {"change_type": "added", "component_id": SCHED, "config_id": "new", "path": "s/new"},
+        {"change_type": "modified", "component_id": SCHED, "config_id": "sch-2", "path": "s/b"},
     ]
     result: dict[str, Any] = {"status": "dry_run"}
     env.sync().preview(result, changes, manifest, tree)
@@ -506,7 +583,7 @@ def test_preview_reads_a_moved_folder_at_its_new_path(tmp_config_dir: Path, tmp_
 
     env = _Env(tmp_config_dir)
     _write_local(tmp_path / "main", "s/new", "Nightly", "enabled")
-    manifest = _manifest([(SCHED, "sch-1", "s/old", PROD_ID)])
+    manifest = _mark(_manifest([(SCHED, "sch-1", "s/old", PROD_ID)]))
     diff_result = {
         "moves": [
             {
@@ -531,7 +608,7 @@ def test_preview_reads_a_moved_folder_at_its_new_path(tmp_config_dir: Path, tmp_
 def test_preview_skips_an_ignored_scheduler(tmp_config_dir: Path, tmp_path: Path) -> None:
     env = _Env(tmp_config_dir)
     _write_local(tmp_path / "main", "s/a", "Nightly", "enabled")
-    manifest = _manifest([(SCHED, "sch-1", "s/a", PROD_ID)], ignored=[SCHED])
+    manifest = _mark(_manifest([(SCHED, "sch-1", "s/a", PROD_ID)], ignored=[SCHED]))
     changes = [{"change_type": "added", "component_id": SCHED, "config_id": "n", "path": "s/a"}]
     result: dict[str, Any] = {"status": "dry_run"}
     env.sync().preview(result, changes, manifest, tmp_path / "main")
@@ -612,15 +689,210 @@ def _remove_local(root: Path, config_id: str) -> None:
     shutil.rmtree(root / manifest.branches[0].path / entry.path)
 
 
+def _mark_on_disk(root: Path, *ids: str) -> None:
+    save_manifest(root, _mark(load_manifest(root), *ids))
+
+
+def _edit_local(root: Path, config_id: str) -> None:
+    """Move the local schedule to 07:00: a real local change of the pulled file."""
+    manifest = load_manifest(root)
+    entry = next(c for c in manifest.configurations if c.id == config_id)
+    path = root / manifest.branches[0].path / entry.path / CONFIG_FILENAME
+    text = path.read_text(encoding="utf-8")
+    assert "0 6 * * *" in text
+    path.write_text(text.replace("0 6 * * *", "0 7 * * *"), encoding="utf-8", newline="")
+
+
+def _accept_updates(storage: MagicMock) -> None:
+    """The Storage API stores the PUT and answers with the new configuration."""
+
+    def update(**kwargs: Any) -> dict[str, Any]:
+        return {
+            **_sched_cfg(kwargs["config_id"], kwargs["name"], None),
+            "configuration": kwargs["configuration"],
+            "version": 2,
+        }
+
+    storage.update_config.side_effect = update
+
+
 class TestPushWiring:
-    def test_nothing_to_write_still_activates(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+    def test_an_updated_schedule_is_activated_and_no_other(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root)
+        _edit_local(root, "sch-1")
+        svc, storage, scheduler, _built = _push_service(store)
+        _accept_updates(storage)
+        # Saved before the PUT: a run killed right after it leaves the mark.
+        seen: list[set[str]] = []
+        accept = storage.update_config.side_effect
+        storage.update_config.side_effect = lambda **kw: (
+            seen.append(_marked(load_manifest(root))),
+            accept(**kw),
+        )[1]
+
+        result = svc.push(alias="prod", project_root=root, activate_schedules=True)
+
+        assert result["errors"] == []
+        assert result["updated"] == 1
+        scheduler.activate_schedule.assert_called_once_with("sch-1")
+        assert seen == [{"sch-1"}]
+        assert _marked(load_manifest(root)) == set()
+
+    def test_the_first_push_of_a_pulled_tree_registers_nothing(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root)
+        svc, _storage, scheduler, built = _push_service(store)
+
+        result = svc.push(alias="prod", project_root=root, activate_schedules=True)
+
+        scheduler.activate_schedule.assert_not_called()
+        assert result["schedules_activated"] == []
+        # sch-1 is registered, sch-2 is disabled: the safety net names neither.
+        assert built == [1] and "companion_warnings" not in result
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    @pytest.mark.parametrize("pr_mode", [False, True])
+    def test_a_schedule_that_does_not_run_is_named(
+        self, tmp_config_dir: Path, tmp_path: Path, dry_run: bool, pr_mode: bool
+    ) -> None:
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root, pr_mode=pr_mode)
+        svc, storage, scheduler, _built = _push_service(store)
+        storage.list_branch_metadata.return_value = []
+        scheduler.list_schedules.return_value = []
+
+        result = svc.push(alias="prod", project_root=root, dry_run=dry_run, activate_schedules=True)
+
+        scheduler.activate_schedule.assert_not_called()
+        assert result["errors"] == []
+        (warning,) = result["companion_warnings"]
+        assert warning["code"] == "SCHEDULE_NOT_REGISTERED"
+        assert [(s["config_id"], s["problem"]) for s in warning["schedules"]] == [
+            ("sch-1", "not registered")
+        ]
+        wanted = "kbagent change create" if pr_mode else "kbagent sync push --activate-schedules"
+        assert wanted in warning["message"]
+
+    @pytest.mark.parametrize(
+        ("config_id", "registered", "problem"),
+        [
+            (
+                "sch-1",
+                {"cronTab": "0 9 * * *", "timezone": "UTC", "state": "enabled"},
+                "registered with cronTab '0 9 * * *' instead of '0 6 * * *'",
+            ),
+            (
+                "sch-1",
+                {"cronTab": "0 6 * * *", "timezone": "Europe/Prague", "state": "disabled"},
+                (
+                    "registered with timezone 'Europe/Prague' instead of 'UTC', "
+                    "state 'disabled' instead of 'enabled'"
+                ),
+            ),
+            ("sch-2", {"cronTab": "0 6 * * *", "state": "enabled"}, "registered as enabled"),
+        ],
+    )
+    def test_a_stale_registration_is_named(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        config_id: str,
+        registered: dict[str, str],
+        problem: str,
+    ) -> None:
         root = tmp_path / "project"
         root.mkdir()
         store = _pulled_tree(tmp_config_dir, root)
         svc, _storage, scheduler, _built = _push_service(store)
+        known = {"sch-1": {"cronTab": "0 6 * * *", "timezone": "UTC", "state": "enabled"}}
+        known[config_id] = registered
+        scheduler.list_schedules.return_value = [
+            {"configurationId": key, "schedule": value} for key, value in known.items()
+        ]
+        result = svc.push(alias="prod", project_root=root, activate_schedules=True)
+        (warning,) = result["companion_warnings"]
+        assert [(s["config_id"], s["problem"]) for s in warning["schedules"]] == [
+            (config_id, problem)
+        ]
+
+    @pytest.mark.parametrize(
+        "listing",
+        [
+            KeboolaApiError("boom", status_code=500, error_code=ErrorCode.API_ERROR),
+            [{"configurationId": f"c{i}"} for i in range(1000)],
+        ],
+    )
+    def test_without_a_whole_list_no_schedule_is_named(
+        self, tmp_config_dir: Path, tmp_path: Path, listing: Any
+    ) -> None:
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root)
+        svc, _storage, scheduler, _built = _push_service(store)
+        scheduler.list_schedules.side_effect = [listing]
+        result = svc.push(alias="prod", project_root=root, activate_schedules=True)
+        assert "companion_warnings" not in result and result["errors"] == []
+        assert [w["code"] for w in result["warnings"]] == ["SCHEDULE_LIST_UNAVAILABLE"]
+
+    def test_a_failed_update_leaves_no_mark(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        """A refused update (412) is pushed again: the schedule is not activated meanwhile."""
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root)
+        _edit_local(root, "sch-1")
+        svc, storage, scheduler, _built = _push_service(store)
+        storage.update_config.side_effect = KeboolaApiError(
+            "no", status_code=400, error_code=ErrorCode.VALIDATION_ERROR
+        )
+        result = svc.push(alias="prod", project_root=root, activate_schedules=True)
+        assert [e["config_id"] for e in result["errors"]] == ["sch-1"]
+        scheduler.activate_schedule.assert_not_called()
+        assert _marked(load_manifest(root)) == set()
+
+    def test_an_update_with_a_lost_answer_is_activated(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        """The PUT may have landed: no later diff would show it, so it is activated now."""
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root)
+        _edit_local(root, "sch-1")
+        svc, storage, scheduler, _built = _push_service(store)
+        storage.update_config.side_effect = KeboolaApiError(
+            "timeout", status_code=0, error_code=ErrorCode.TIMEOUT
+        )
+        svc.push(alias="prod", project_root=root, activate_schedules=True)
+        scheduler.activate_schedule.assert_called_once_with("sch-1")
+
+    def test_a_pull_keeps_the_mark(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root)
+        _mark_on_disk(root, "sch-2")
+        svc, _storage, _scheduler, _built = _push_service(store)
+        svc.pull(alias="prod", project_root=root)
+        assert _marked(load_manifest(root)) == {"sch-2"}
+
+    def test_nothing_to_write_still_activates_what_failed_before(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root)
+        _mark_on_disk(root)
+        svc, _storage, scheduler, _built = _push_service(store)
 
         result = svc.push(alias="prod", project_root=root, activate_schedules=True)
 
+        assert _marked(load_manifest(root)) == set()
         assert result["status"] == "no_changes"
         assert [c.args[0] for c in scheduler.activate_schedule.call_args_list] == [
             "sch-1",
@@ -636,6 +908,7 @@ class TestPushWiring:
         root = tmp_path / "project"
         root.mkdir()
         store = _pulled_tree(tmp_config_dir, root)
+        _mark_on_disk(root)
         svc, _storage, scheduler, _built = _push_service(store)
         scheduler.activate_schedule.side_effect = KeboolaApiError(
             "denied", status_code=403, error_code=ErrorCode.ACCESS_DENIED
@@ -655,7 +928,7 @@ class TestPushWiring:
         store = _pulled_tree(tmp_config_dir, root)
         manifest = load_manifest(root)
         manifest.ignored_components = [SCHED]
-        save_manifest(root, manifest)
+        save_manifest(root, _mark(manifest))
         svc, _storage, scheduler, _built = _push_service(store)
 
         result = svc.push(alias="prod", project_root=root, activate_schedules=True)
@@ -692,6 +965,8 @@ class TestPushWiring:
         root = tmp_path / "project"
         root.mkdir()
         store = _pulled_tree(tmp_config_dir, root)
+        _mark_on_disk(root, "sch-2")
+        _edit_local(root, "sch-1")
         svc, _storage, scheduler, _built = _push_service(store)
 
         result = svc.push(alias="prod", project_root=root, dry_run=True, activate_schedules=True)
@@ -757,24 +1032,23 @@ def test_manifest_pr_mode_round_trips_and_is_written_only_while_true(tmp_path: P
 # ---------------------------------------------------------------------------
 
 
-def test_unchanged_registered_schedule_reports_zero_new(tmp_config_dir: Path) -> None:
-    """An apply with nothing new: 0 new, 1 already registered -- on every run."""
+def test_an_updated_registered_schedule_reports_zero_new(tmp_config_dir: Path) -> None:
+    """An update of a schedule already registered: 0 new, 1 already registered."""
     env = _Env(tmp_config_dir)
     env.storage.list_component_configs.return_value = [_sched_cfg("sch-1", "Paused", "disabled")]
-    manifest = _manifest([(SCHED, "sch-1", "s/a", PROD_ID)])
-    for _ in range(2):
-        result: dict[str, Any] = {"errors": []}
-        env.sync().reconcile(result, manifest)
-        assert result["schedules_summary"] == {
-            "new": 0,
-            "already_registered": 1,
-            "unknown": 0,
-            "deregistered": 0,
-        }
-        assert "activated" not in result["schedules_summary"]
-        assert result["schedules_activated"][0]["registration"] == "existing"
-    # Still re-applied every time (idempotent): it repairs a stale mirror.
-    assert env.scheduler.activate_schedule.call_count == 2
+    manifest = _mark(_manifest([(SCHED, "sch-1", "s/a", PROD_ID)]))
+    result: dict[str, Any] = {"errors": []}
+    env.sync().reconcile(result, manifest)
+    assert result["schedules_summary"] == {
+        "new": 0,
+        "already_registered": 1,
+        "unknown": 0,
+        "deregistered": 0,
+    }
+    assert result["schedules_activated"][0]["registration"] == "existing"
+    # The next run has nothing left to activate.
+    env.sync().reconcile({"errors": []}, manifest)
+    assert env.scheduler.activate_schedule.call_count == 1
 
 
 def _applied_result(status: str) -> dict[str, Any]:
@@ -805,7 +1079,7 @@ def test_headline_names_new_and_reapplied(status: str, would: str) -> None:
 
     headline = push_summary(_applied_result(status))
     assert headline.endswith(
-        f"Schedules{would}: 1 new, 1 already registered (re-applied), 0 deregistered."
+        f"Schedules{would}: 1 new, 1 already registered (updated), 0 deregistered."
     )
     assert "activated" not in headline
 
@@ -823,7 +1097,7 @@ def test_human_lines_do_not_call_reapplied_schedules_activated() -> None:
     print_schedule_sync(formatter, _applied_result("no_changes"))
     text = buffer.getvalue()
 
-    assert "1 new, 1 already registered (re-applied)" in text
-    assert "= keboola.scheduler/sch-1  Paused (already registered, re-applied, paused)" in text
+    assert "1 new, 1 already registered (updated)" in text
+    assert "= keboola.scheduler/sch-1  Paused (already registered, updated, paused)" in text
     assert "+ keboola.scheduler/sch-2  Nightly (new)" in text
     assert "activated" not in text

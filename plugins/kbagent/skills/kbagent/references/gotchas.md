@@ -1819,6 +1819,7 @@ The stable release calls it **PR mode**. The old names are refused, never read a
 
 - **`kbagent token create --project P --description D [--bucket-write B ...]
   [--bucket-read B ...] [--component-access ID ...] [--can-read-all-file-uploads]
+  [--can-manage-buckets] [--can-manage-dev-branches] *(the last two since vNEXT)*
   [--expires-in N]`** mints a NEW Storage token scoped by bucket permissions,
   `token refresh --token-id ID` rotates the secret in place, `token delete
   --token-id ID` revokes. All three back the SDK facade
@@ -8313,8 +8314,9 @@ request and revision history; the result shape is the same; `serve`'s
   creates it takes no change description (`warnings[]` `change_description_first_version`). Blank text, an empty file or both options at once: `INVALID_ARGUMENT`, exit 2.
 - **A schedule pushed from git does not fire by itself.** Writing a `keboola.scheduler`
   config is not enough; the Scheduler service must activate it. `--activate-schedules`
-  activates every scheduler config of the tree after the push, also when there was
-  nothing to push (a retry). `schedule.state: disabled` stays registered but paused (like
+  activates the scheduler configs THIS push created or updated, and those whose activation
+  failed in an earlier push (manifest mark `schedule_activation_pending`; also when there was
+  nothing to push). `schedule.state: disabled` stays registered but paused (like
   the UI's pause); to stop a schedule for good, delete its config with `--force`, which
   deregisters it first (if that fails it is not deleted). A schedule whose new target id
   could not be linked is not activated. A failure is an `errors[]` item and exit 1, never
@@ -8324,16 +8326,41 @@ request and revision history; the result shape is the same; `serve`'s
   An ignored `keboola.scheduler` (`ignoredComponents`) is never touched. Always explicit:
   `prMode: true` does not turn it on. A policy denying `flow.schedule` blocks it.
   `sync clone` never activates.
-- **A tracked schedule nobody registered starts to run.** Every activation carries
+- **A schedule the push did not write is never touched** *(since vNEXT; BREAKING: the 1.5.0 betas
+  re-applied every tracked schedule on every push, so the first apply registered all of them)*.
+  To register one, change its config in the same push, or use the Keboola UI. A push without the
+  option leaves nothing behind for a later one to activate. Every push with the option names the
+  ones that do not run as their files say in one top-level `SCHEDULE_NOT_REGISTERED` warning
+  (`schedules[]`: `config_id`, `name`, `path`, `problem`); it never activates them.
+- **Activation needs an admin token with the project role admin or share** *(since vNEXT: the error
+  says so)*; the Scheduler service refuses every limited token (`ACCESS_DENIED`).
+- **A new schedule starts to run.** Every activation carries
   `registration` `new` / `existing` / `unknown` (one `GET /schedules`); a `new` enabled
   schedule fires from now on. Run `--dry-run --activate-schedules` first and read
   `schedules_summary.new`. `unknown` + `warnings[]` `SCHEDULE_LIST_UNAVAILABLE` = the list
   could not be read (or hit its 1,000-item page).
 - Read `schedules_activated` / `schedules_deregistered` in the result; `--dry-run` lists
-  them from the local files and only reads `GET /schedules` (no write). Every tracked
-  schedule is re-applied on every push, so judge a run by `schedules_summary.new`, not by
-  the length of `schedules_activated`: an unchanged tree reports `0 new, M already
-  registered (re-applied)`.
+  them from the local files and only reads `GET /schedules` (no write).
+
+## PR mode: a red apply, and push / pull on a change branch
+
+*(since vNEXT)*
+
+- **The apply fails for a merged change it did not apply.** A production `sync push` in a PR-mode
+  tree lists each config or row it holds back because Keboola changed it too in `errors[]`
+  (`SYNC_CONFLICT`, `change_type: conflict`) and exits 1. Before, it only counted them in
+  `skipped_conflicts` and ended green. A tree without PR mode is unchanged. The receipt says
+  `partial` exactly when the push has `errors[]`. No Drift PR brings such a config: run
+  `sync reconcile` for it (git wins) or revert the merged change (Keboola wins). Also an error: an
+  edited config or row deleted in Keboola (`remote_deleted`), and an edit of only an encrypted
+  value (`secret_edit`; diff does not see it, so change something else in the file too).
+- **`sync push` and `sync pull` on a `kbagent change` branch are `CHANGE_REFUSED`** (exit 1, dry run
+  too), unless the target is a dev branch. Before, the push wrote the unreviewed change to
+  production and the pull overwrote the change. Run `change finish`; pull on the base branch.
+- **`ACCESS_DENIED` before anything was pushed** is the apply record: a limited token needs
+  `canManageDevBranches`. Mint one with `token create --can-manage-buckets --can-manage-dev-branches`,
+  without `--component-access` (that hides every other component from kbagent). Schedules need an
+  admin token. See pr-mode-workflow.md, "What each token must be allowed to do".
 
 ## `sync validate` / `sync plan`: the read-only PR checks of a PR-mode tree
 
@@ -8408,7 +8435,8 @@ request and revision history; the result shape is the same; `serve`'s
   default. `--open-pr` refuses anywhere but a clean checkout of the base branch equal to
   `origin/<base>`.
 - A config changed in Keboola AND in the tree (or in one of its rows) is a `DRIFT_CONFLICT` warning,
-  never a Drift PR. Apply the base branch first.
+  never a Drift PR. Apply the base branch first; a change both sides made never applies
+  (`SYNC_CONFLICT`): `sync reconcile` keeps git's version, reverting the merge Keboola's.
 - Versions written by the PR-mode workflows (change description `PR #N `,
   `deletions approved by `, or `sync reconcile`'s own `Drift rejected: PR #N (kbagent sync reconcile)` /
   `kbagent sync reconcile`) and versions older than the config directory's last commit are not

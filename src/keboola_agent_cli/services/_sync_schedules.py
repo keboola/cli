@@ -6,10 +6,13 @@ when the configuration is activated (``POST /schedules``). ``sync push``
 writes the Storage configuration, so a schedule pushed from git never fires
 until someone activates it. With the option, push does that after the writes:
 
-* every ``keboola.scheduler`` configuration of the pushed tree is activated,
-  whatever its ``schedule.state``: the service applies the configuration's own
-  state, so a ``disabled`` one stays registered but paused -- the platform's
-  (and the UI's) pause, keboola/connection ``ScheduleStateApplier``;
+* every ``keboola.scheduler`` configuration **this push created or updated**
+  is activated, whatever its ``schedule.state``: the service applies the
+  configuration's own state, so a ``disabled`` one stays registered but paused
+  -- the platform's (and the UI's) pause, keboola/connection
+  ``ScheduleStateApplier``;
+* a schedule an earlier push wrote but did not activate (the activation
+  failed, or the push was cancelled first) is activated too;
 * a scheduler configuration that push deletes (``--force``) is deregistered
   (``DELETE /configurations/{id}``, a 404 = not registered) BEFORE its
   Storage delete, like ``flow schedule-remove``; when that fails the
@@ -19,14 +22,20 @@ until someone activates it. With the option, push does that after the writes:
 A component in the manifest's ``ignoredComponents`` (or always ignored) is out
 of scope, as for diff: an ignored ``keboola.scheduler`` is never touched.
 
-Activation is an idempotent update of an existing schedule, so push activates
-every schedule on every run instead of first listing ``GET /schedules``: that
-retries a schedule whose earlier activation failed (also when push itself had
-nothing to write), and two pushes from two checkouts converge. The service
-reads the configuration from Storage at activation time, so the last write
-wins, never a stale copy. Push lists the scheduler configurations once after
-the writes to skip ids Storage does not have (a failed create) and to report
-names and states; a dry run reads the local files instead.
+A schedule the push did not touch is never registered nor re-applied: a merge
+changes production only by what the pull request showed (#1065). What is still
+to activate is a mark in the manifest entry (``schedule_activation_pending``):
+:meth:`ScheduleSync.begin` sets it before an update is sent,
+:meth:`ScheduleSync.mark_written` for everything written, and
+:meth:`ScheduleSync.reconcile` clears it after the activation, so a failed
+activation or a cancelled run leaves it for the next push. A PR-mode apply
+also keeps the ids in its record in Keboola (``schedules_pending``), for the
+run whose commit-back never reached git.
+
+The service reads the configuration from Storage at activation time, so the
+last write wins, never a stale copy. Push lists the scheduler configurations
+once after the writes to skip ids Storage does not have and to report names
+and states; a dry run reads the local files instead.
 
 Activating a tracked config that is not registered yet starts it (an enabled
 one fires), so every result -- the dry run first of all -- says for each
@@ -35,8 +44,8 @@ once (the Scheduler service lists what is registered, by ``configurationId``;
 it has no paging and returns at most 1,000 items, so a full page or a failed
 read makes the answer ``unknown`` with a ``warnings[]`` entry
 ``SCHEDULE_LIST_UNAVAILABLE``). ``schedules_summary`` counts ``new``,
-``already_registered`` (re-applied, nothing changes), ``unknown`` and
-``deregistered``; it never calls a re-applied schedule "activated".
+``already_registered`` (updated), ``unknown`` and
+``deregistered``.
 
 A schedule whose target is a configuration created in the same push gets the
 new id written by the run-target backfill (Phase D) before this runs. When that
@@ -62,12 +71,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..constants import CONFIG_FILENAME
 from ..errors import ErrorCode, KeboolaApiError
 from ..scheduler_client import SchedulerClient
 from ..sync.branch_scope import same_branch
+from ..sync.ci_token_rights import SCHEDULE_RIGHTS
 from ..sync.config_format import local_config_to_api
-from ..sync.manifest import Manifest
-from ._sync_models import LINK_PENDING_KEY, SCHEDULER_COMPONENT_ID
+from ..sync.manifest import Manifest, ManifestConfiguration, load_manifest, save_manifest
+from ._sync_apply_record import UNKNOWN_OUTCOME_CODES
+from ._sync_models import LINK_PENDING_KEY, SCHEDULE_PENDING_KEY, SCHEDULER_COMPONENT_ID
 from ._sync_moves import relocate
 from ._sync_workspace import effective_ignored_components
 from .base import find_default_branch_id, make_session_aware_client_factory
@@ -92,6 +104,10 @@ LIST_UNAVAILABLE = "SCHEDULE_LIST_UNAVAILABLE"
 # GET /schedules has no paging; a page this long may be cut (keboola/connection
 # SchedulerApiConfig::LIST_PAGE_LIMIT), so the registrations are then unknown.
 SCHEDULE_LIST_PAGE_LIMIT = 1000
+# A tracked schedule this push did not activate does not run as the tree says.
+NOT_REGISTERED = "SCHEDULE_NOT_REGISTERED"
+# Schedules the warning's message names; its ``schedules`` key lists all.
+NOT_REGISTERED_SHOWN = 20
 
 
 def schedule_state(configuration: Any) -> str:
@@ -117,6 +133,132 @@ def _deleted_entry(change: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def _updated_schedules(changes: list[dict[str, Any]]) -> set[str]:
+    """The ids of the scheduler configs *changes* updates."""
+    return {
+        str(c.get("config_id", ""))
+        for c in changes
+        if c.get("change_type") == "modified" and _is_scheduler_config(c)
+    }
+
+
+def _registration_problem(schedule: Any, registered: Any) -> str:
+    """Why a tracked *schedule* does not run as its file says; empty when it does.
+
+    *registered* is the ``schedule`` the service lists for it, ``None`` when it
+    lists none. A disabled schedule only matters while the service runs it.
+    """
+    wanted = schedule if isinstance(schedule, dict) else {}
+    enabled = (wanted.get("state") or "enabled") == "enabled"
+    if registered is None:
+        return "not registered" if enabled else ""
+    known = registered if isinstance(registered, dict) else {}
+    if not enabled:
+        return "registered as enabled" if known.get("state") == "enabled" else ""
+    differs = [
+        f"{key} {known[key]!r} instead of {str(wanted[key])!r}"
+        for key in ("cronTab", "timezone")
+        if key in known and wanted.get(key) and str(known[key]).strip() != str(wanted[key]).strip()
+    ]
+    if "state" in known and known["state"] != "enabled":
+        differs.append(f"state {known['state']!r} instead of 'enabled'")
+    return f"registered with {', '.join(differs)}" if differs else ""
+
+
+def _not_registered_warning(found: list[dict[str, str]], *, pr_mode: bool) -> dict[str, Any]:
+    """The one ``SCHEDULE_NOT_REGISTERED`` entry (a top-level warning of ``sync push``)."""
+    shown = "; ".join(
+        f"{s['name'] or s['config_id']} ({s['config_id']}): {s['problem']}"
+        for s in found[:NOT_REGISTERED_SHOWN]
+    )
+    if len(found) > NOT_REGISTERED_SHOWN:
+        shown += f"; and {len(found) - NOT_REGISTERED_SHOWN} more"
+    fix = (
+        "To activate one, change it in a pull request: `kbagent change create TITLE`, `kbagent "
+        "config update --component-id keboola.scheduler --config-id ID --description TEXT`, "
+        "`kbagent change finish`; the apply after the merge activates it"
+        if pr_mode
+        else "To activate one, change its description in its _config.yml and run `kbagent sync "
+        "push --activate-schedules` again"
+    )
+    return {
+        "code": NOT_REGISTERED,
+        "message": (
+            f"{len(found)} schedule(s) of the tree do not run in Keboola as their files say, and "
+            f"this push did not touch them: {shown}. {fix}."
+        ),
+        "schedules": found,
+    }
+
+
+def _set_pending(entry: ManifestConfiguration, pending: bool) -> bool:
+    """Set or clear the activation mark of *entry*; True when that changed it."""
+    if bool(entry.metadata.get(SCHEDULE_PENDING_KEY)) == pending:
+        return False
+    if pending:
+        entry.metadata[SCHEDULE_PENDING_KEY] = True
+    else:
+        entry.metadata.pop(SCHEDULE_PENDING_KEY, None)
+    return True
+
+
+def pending_activations(manifest: Manifest, branch_id: int | None) -> list[str]:
+    """The schedules of *branch_id* that wait for their activation (for the apply record)."""
+    return sorted(
+        entry.id
+        for entry in manifest.configurations
+        if entry.component_id == SCHEDULER_COMPONENT_ID
+        and entry.metadata.get(SCHEDULE_PENDING_KEY)
+        and same_branch(manifest, entry.branch_id, branch_id)
+    )
+
+
+def restore_pending_activations(project_root: Path, branch_id: int | None, ids: Any) -> None:
+    """Mark the schedules an apply record says were never activated.
+
+    The tree normally holds the marks itself; they are missing when the
+    commit-back of that apply never reached git. An id the tree does not track
+    is ignored (*ids* comes from the record: anything else than a list is none).
+    """
+    wanted = {str(i) for i in ids} if isinstance(ids, list) else set()
+    if not wanted:
+        return
+    manifest = load_manifest(project_root)
+    changed = False
+    for entry in manifest.configurations:
+        if (
+            entry.component_id == SCHEDULER_COMPONENT_ID
+            and entry.id in wanted
+            and same_branch(manifest, entry.branch_id, branch_id)
+        ):
+            changed |= _set_pending(entry, True)
+    if changed:
+        save_manifest(project_root, manifest)
+
+
+def explain_denied(exc: Exception) -> Exception:
+    """*exc*, with what the Scheduler service wants when it refused the token.
+
+    The service checks the token's project ROLE (keboola/platform-libraries
+    ``CanModifySchedules``), so no permission of a limited token helps.
+    """
+    if not isinstance(exc, KeboolaApiError) or exc.error_code != ErrorCode.ACCESS_DENIED:
+        return exc
+    return KeboolaApiError(
+        message=f"{exc.message.rstrip('. ')}. The usual cause: {SCHEDULE_RIGHTS}",
+        status_code=exc.status_code,
+        error_code=exc.error_code,
+        retryable=exc.retryable,
+    )
+
+
+@dataclass
+class ActivationLog:
+    """Where a push reports the schedules it is about to update (an apply's record)."""
+
+    record: Callable[[list[str]], None] | None = None
+
+
 @dataclass
 class ScheduleSync:
     """One push's schedule reconciliation; built only when it is switched on."""
@@ -127,9 +269,73 @@ class ScheduleSync:
     activated: list[dict[str, str]] = field(default_factory=list)
     deregistered: list[dict[str, str]] = field(default_factory=list)
     ignored: frozenset[str] = frozenset()
-    # Config ids registered with the Scheduler service before this push;
+    # Config id -> schedule registered with the Scheduler service before this push;
     # ``None`` = could not be read (every activation is then ``unknown``).
-    registered: set[str] | None = None
+    registered: dict[str, dict[str, Any]] | None = None
+    list_read: bool = False
+    # Set by ``begin``: entries whose target link an earlier push left pending,
+    # and entries ``begin`` itself marked (not pending before this push).
+    unlinked: set[str] = field(default_factory=set)
+    premarked: set[str] = field(default_factory=set)
+
+    # ---- what is to be activated ---------------------------------------
+
+    def begin(
+        self,
+        manifest: Manifest,
+        changes: list[dict[str, Any]],
+        project_root: Path,
+        log: ActivationLog | None,
+    ) -> None:
+        """Before the first write: mark the schedules *changes* updates, and save the marks.
+
+        Saved before the write (an apply's record gets them too, through *log*),
+        the mark survives a run that is killed between the update and its
+        activation: a later diff finds nothing to push. A
+        created schedule needs none: its create checkpoint records
+        ``link_pending``, or the next push adopts it as new.
+        """
+        updated = _updated_schedules(changes)
+        for entry in self._tracked(manifest):
+            if entry.metadata.get(LINK_PENDING_KEY):
+                self.unlinked.add(entry.id)
+            if entry.id in updated and _set_pending(entry, True):
+                self.premarked.add(entry.id)
+        if not self.premarked:
+            return
+        save_manifest(project_root, manifest)
+        if log is not None and log.record is not None:
+            log.record(sorted(self.premarked))
+
+    def mark_written(
+        self,
+        manifest: Manifest,
+        pushed: list[dict[str, Any]],
+        errors: list[dict[str, Any]],
+    ) -> bool:
+        """After the writes: mark what this push wrote; True when the manifest changed.
+
+        *pushed* is the push's ``pushed_details``. A created schedule is found by
+        its folder (its change carries no id). An update that failed loses the
+        mark :meth:`begin` set, and the next push sends it -- unless its PUT may
+        have landed (*errors*: a timeout, a 5xx): then no later diff shows it.
+        """
+        updated = _updated_schedules(pushed)
+        paths = {
+            str(c.get("path", ""))
+            for c in pushed
+            if c.get("change_type") == "added" and _is_scheduler_config(c)
+        }
+        unsure = _updated_schedules(
+            [e for e in errors if str(e.get("error_code") or "") in UNKNOWN_OUTCOME_CODES]
+        )
+        changed = False
+        for entry in self._tracked(manifest):
+            if entry.id in updated or entry.path in paths or entry.id in self.unlinked:
+                changed |= _set_pending(entry, True)
+            elif entry.id in self.premarked - unsure:
+                changed |= _set_pending(entry, False)
+        return changed
 
     # ---- before a Phase A delete -------------------------------------
 
@@ -152,7 +358,7 @@ class ScheduleSync:
             raise KeboolaApiError(
                 message=(
                     f"Schedule {config_id} could not be deregistered from the Scheduler "
-                    f"service, so its configuration was not deleted: {exc.message}"
+                    f"service, so its configuration was not deleted: {explain_denied(exc)}"
                 ),
                 status_code=exc.status_code,
                 error_code=exc.error_code,
@@ -181,8 +387,16 @@ class ScheduleSync:
             if c.get("change_type") == "deleted" and _is_scheduler_config(c) and not ignored
         }
         deleted = set(deletes)
+        updated = _updated_schedules(changes)
         local: list[tuple[str, str]] = [
-            (entry.id, entry.path) for entry in self._tracked(manifest) if entry.id not in deleted
+            (entry.id, entry.path)
+            for entry in self._tracked(manifest)
+            if entry.id not in deleted
+            and (
+                entry.id in updated
+                or entry.metadata.get(SCHEDULE_PENDING_KEY)
+                or entry.metadata.get(LINK_PENDING_KEY)
+            )
         ]
         local += [
             (str(c.get("config_id", "")), str(c.get("path", "")))
@@ -207,31 +421,87 @@ class ScheduleSync:
 
     # ---- after the writes ----------------------------------------------
 
-    def reconcile(self, result: dict[str, Any], manifest: Manifest) -> None:
-        """Activate every tracked scheduler config whose target link is set."""
+    def reconcile(self, result: dict[str, Any], manifest: Manifest) -> bool:
+        """Activate the marked schedules whose target link is set; True = save the manifest."""
         errors: list[dict[str, str]] = result.setdefault("errors", [])
-        entries = self._tracked(manifest)
+        marked = [e for e in self._tracked(manifest) if e.metadata.get(SCHEDULE_PENDING_KEY)]
         broken = {
             str(e.get("config_id", ""))
             for e in errors
             if e.get("change_type") == TARGET_LINK_CHANGE
             and e.get("component_id") == SCHEDULER_COMPONENT_ID
         }
-        held = {e.id for e in entries if e.metadata.get(LINK_PENDING_KEY) or e.id in broken}
-        tracked = {e.id for e in entries}
-        if tracked:
+        held = {e.id for e in marked if e.metadata.get(LINK_PENDING_KEY) or e.id in broken}
+        changed = False
+        if marked:
             remote = self._list_remote(errors)
             if remote is not None:
-                self._apply(remote, tracked, held, result)
+                self._apply(remote, {e.id for e in marked}, held, result)
+                done = {entry["config_id"] for entry in self.activated}
+                for entry in marked:
+                    # Activated, or deleted in Keboola: nothing left to activate.
+                    if entry.id in done or entry.id not in remote:
+                        changed |= _set_pending(entry, False)
         self.report(result)
+        return changed
+
+    def warn_unregistered(
+        self,
+        result: dict[str, Any],
+        manifest: Manifest,
+        tree_dir: Path,
+        changes: list[dict[str, Any]],
+    ) -> None:
+        """Warn about tracked schedules this push left alone and that run otherwise than the tree says.
+
+        The safety net of "activate only what the push wrote": an enabled
+        schedule the Scheduler service does not know, or one it knows with
+        another cron, timezone or state (a stale copy). One warning, exit code
+        unchanged, nothing is activated. A schedule with a change of its own
+        (*changes*: drift, a conflict) or an error is reported there. No list,
+        no answer: ``SCHEDULE_LIST_UNAVAILABLE`` says so.
+        """
+        skip = {entry["config_id"] for entry in self.activated}
+        skip |= {str(c.get("config_id", "")) for c in changes if _is_scheduler_config(c)}
+        skip |= {
+            str(e.get("config_id", ""))
+            for e in result.get("errors") or []
+            if e.get("component_id") == SCHEDULER_COMPONENT_ID
+        }
+        local: list[tuple[ManifestConfiguration, str, dict[str, Any]]] = []
+        for entry in self._tracked(manifest):
+            data = (
+                None if entry.id in skip else self.service._read_config_file(tree_dir / entry.path)
+            )
+            if data is not None:
+                name, _description, configuration = local_config_to_api(data)
+                local.append((entry, name, configuration.get("schedule") or {}))
+        if not local:
+            return
+        if not self.list_read:
+            try:
+                with self._scheduler_client() as scheduler:
+                    self._read_registered(scheduler, result)
+            except Exception as exc:  # a warning must never fail a push that is done
+                self._unknown(result, f"the Scheduler service could not be read: {exc}")
+        if self.registered is None:
+            return
+        found = [
+            {"config_id": entry.id, "name": name, "path": f"{entry.path}/{CONFIG_FILENAME}"}
+            | {"problem": problem}
+            for entry, name, schedule in local
+            if (problem := _registration_problem(schedule, self.registered.get(entry.id)))
+        ]
+        if found:
+            result.setdefault("companion_warnings", []).append(
+                _not_registered_warning(found, pr_mode=manifest.pr_mode)
+            )
 
     def report(self, result: dict[str, Any]) -> None:
         result["schedules_activated"] = list(self.activated)
         result["schedules_deregistered"] = list(self.deregistered)
-        # Every tracked schedule is (re)applied on every push; only ``new`` ones
-        # change what runs. ``already_registered`` were registered before and are
-        # re-applied (idempotent), so an unchanged tree reports 0 new, not
-        # "N activated" (#1069 E2E finding).
+        # Only ``new`` ones start something that did not run before;
+        # ``already_registered`` ones were registered before and are updated.
         counts = {"existing": 0, "new": 0, "unknown": 0}
         for entry in self.activated:
             counts[entry["registration"]] += 1
@@ -244,7 +514,7 @@ class ScheduleSync:
 
     # ---- helpers ---------------------------------------------------------
 
-    def _tracked(self, manifest: Manifest) -> list[Any]:
+    def _tracked(self, manifest: Manifest) -> list[ManifestConfiguration]:
         # The same scope as diff: an ignored scheduler component is not synced,
         # so its schedules are left as they are (no activation, no deregistration).
         if SCHEDULER_COMPONENT_ID in effective_ignored_components(manifest):
@@ -319,7 +589,11 @@ class ScheduleSync:
                     # error) must be an errors[] item too, never a crash after
                     # the Storage writes already happened.
                     self.service._record_push_error(
-                        errors, ACTIVATION_CHANGE, SCHEDULER_COMPONENT_ID, config_id, exc
+                        errors,
+                        ACTIVATION_CHANGE,
+                        SCHEDULER_COMPONENT_ID,
+                        config_id,
+                        explain_denied(exc),
                     )
                     continue
                 state = schedule_state(cfg.get("configuration"))
@@ -342,6 +616,7 @@ class ScheduleSync:
 
     def _read_registered(self, scheduler: Any, result: dict[str, Any]) -> None:
         """Read ``GET /schedules`` once; on failure leave ``registered`` unknown."""
+        self.list_read = True
         try:
             listing = scheduler.list_schedules()
         except Exception as exc:
@@ -358,7 +633,9 @@ class ScheduleSync:
             )
             return
         self.registered = {
-            str(item.get("configurationId", "")) for item in listing if isinstance(item, dict)
+            str(item.get("configurationId", "")): item.get("schedule") or {}
+            for item in listing
+            if isinstance(item, dict)
         }
 
     def _unknown(self, result: dict[str, Any], reason: str) -> None:
@@ -391,28 +668,48 @@ def finish_schedules(
     changes: list[dict[str, Any]],
     manifest: Manifest,
     project_root: Path,
-    *,
     diff_result: dict[str, Any],
     dry_run: bool,
 ) -> None:
     """The reconciliation of a push that returns before its writes.
 
     A dry run lists what the real run would do; a push with nothing to write
-    still reconciles, which retries an activation that failed last time. The
+    still activates what an earlier push left to activate. The
     dry run reads each file at the path the diff found (a moved folder is read
     at its new place, as the real push does); the moves are applied to a copy,
     never saved.
     """
     if schedules is None:
         return
+    all_changes = diff_result.get("changes") or []
     if not dry_run:
-        schedules.reconcile(result, manifest)
+        # Read again: the push may have saved moved folders since *manifest* was read.
+        activate_written(schedules, result, load_manifest(project_root), project_root, all_changes)
         return
     manifest = manifest.model_copy(deep=True)
     relocate(manifest, diff_result)
     service = schedules.service
     branch_path = service._resolve_source_branch_path(manifest, project_root, schedules.branch_id)
     schedules.preview(result, changes, manifest, project_root / branch_path)
+    schedules.warn_unregistered(result, manifest, project_root / branch_path, all_changes)
+
+
+def activate_written(
+    schedules: ScheduleSync | None,
+    result: dict[str, Any],
+    manifest: Manifest,
+    project_root: Path,
+    changes: list[dict[str, Any]],
+) -> None:
+    """The end of a push: activate what it wrote, then the safety-net warning."""
+    if schedules is None:
+        return
+    if schedules.reconcile(result, manifest):
+        save_manifest(project_root, manifest)
+    branch_path = schedules.service._resolve_source_branch_path(
+        manifest, project_root, schedules.branch_id
+    )
+    schedules.warn_unregistered(result, manifest, project_root / branch_path, changes)
 
 
 def prepare_schedule_sync(
@@ -433,7 +730,7 @@ def prepare_schedule_sync(
     """
     if not requested:
         return None
-    if not _is_default_branch(service, alias, branch_id):
+    if not is_default_branch(service, alias, branch_id):
         raise KeboolaApiError(
             message=(
                 f"--activate-schedules works only for a push to the production branch; "
@@ -453,7 +750,7 @@ def prepare_schedule_sync(
     )
 
 
-def _is_default_branch(service: SyncService, alias: str, branch_id: int | None) -> bool:
+def is_default_branch(service: SyncService, alias: str, branch_id: int | None) -> bool:
     """True when *branch_id* is the project's default branch, by the API.
 
     ``None`` / ``0`` spell production. A numeric id is compared with the

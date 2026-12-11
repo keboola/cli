@@ -991,7 +991,7 @@ kbagent feature user-remove [--project ALIAS] --email EMAIL --feature NAME [--dr
 #   canManageTokens and are deliberately NOT guarded (RefreshTokenVoter also lets any token
 #   rotate itself), so rotating a leaked device token from an org-setup token keeps working.
 kbagent token list [--project NAME] [--with-last-used] [--column NAME ...]
-kbagent token create [--project NAME] --description DESC [--bucket-write BUCKET ...] [--bucket-read BUCKET ...] [--component-access ID ...] [--can-read-all-file-uploads] [--expires-in N]
+kbagent token create [--project NAME] --description DESC [--bucket-write BUCKET ...] [--bucket-read BUCKET ...] [--component-access ID ...] [--can-read-all-file-uploads] [--can-manage-buckets] [--can-manage-dev-branches] [--expires-in N]
 kbagent token delete [--project NAME] --token-id ID [--yes]
 kbagent token refresh [--project NAME] --token-id ID [--yes]
 # `token list` (issue #599): GET /v2/storage/tokens -- the only way to see what already exists and to
@@ -1474,8 +1474,15 @@ kbagent sync push [--project ALIAS] [--all-projects] [--dry-run] [--force] [--al
 #   (or -file, - = stdin) is the Storage changeDescription of every config/row create and update of that
 #   push (services/_sync_change_note.py, a ContextVar scoped to SyncService.push; cut to 65535 bytes,
 #   start kept); without it the fixed texts stay and creates send none. --activate-schedules: after the
-#   writes (also when nothing changed, so a failed activation is retried), every keboola.scheduler config
-#   tracked in the tree is activated (POST /schedules); the service applies the config's own
+#   writes the keboola.scheduler configs THIS push created or updated are activated (POST /schedules),
+#   and those an earlier push wrote but did not activate (manifest entry mark
+#   schedule_activation_pending, set before the update; also in the apply record as schedules_pending
+#   for a lost commit-back; retried also when nothing changed). A schedule the push did not write is
+#   never touched; one SCHEDULE_NOT_REGISTERED top-level warning names the tracked ones it left alone
+#   that are not registered, or with another cron/timezone/state (dry run too; the apply's job summary
+#   shows it). sync reconcile activates the schedules it writes back (needs flow.schedule allowed); a
+#   failed one joins schedules_pending of the apply record. The token needs an admin
+#   token with project role admin/share (sync/ci_token_rights.py). The service applies the config's own
 #   schedule.state, so a disabled one stays registered but paused (the UI's pause). Only a --force
 #   delete deregisters (before the delete; kept when that fails). A schedule whose target was created
 #   in the same push and whose new id could not be linked (schedule_target_link error, link_pending)
@@ -1489,7 +1496,7 @@ kbagent sync push [--project ALIAS] [--all-projects] [--dry-run] [--force] [--al
 #   --activate-schedules is always explicit. Each activation reports registration new|existing|unknown
 #   from one GET /schedules (no paging, 1000 max; a failed or full read = unknown + warnings[]
 #   SCHEDULE_LIST_UNAVAILABLE); schedules_summary {new, already_registered, unknown, deregistered} and the
-#   headline ("N new, M already registered (re-applied)") never call a re-applied schedule activated;
+#   headline ("N new, M already registered (updated)") never call a registered schedule activated;
 #   --dry-run reads the list too. POST /schedules
 #   is not retried (spec R3). A policy denying flow.schedule blocks --activate-schedules (exit 6).
 #   sync clone never activates. No serve route (filesystem-local).
@@ -1719,7 +1726,13 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   Checked projects: CLI --project (active project when omitted) + config clone --target-project;
 #   REST {project}, every ?project=, body project / target_project, form project, else the active one. Reads never read it; SDK / direct service calls are not checked.
 #   `prMode: true` changes no `sync push` default (spec S8): --activate-schedules stays explicit.
-#   In a PR-mode tree the sync commands resolve a `change create` branch with no dev-branch link to
+#   A production sync push in a PR-mode tree lists each change it holds back as a conflict in errors[]
+#   (change_type conflict, SYNC_CONFLICT, exit 1), and every other local change it cannot apply
+#   (edited and deleted in Keboola = remote_deleted, an encrypted value only = secret_edit, files it
+#   does not read = SYNC_LOCAL_FILE_INVALID; services/_sync_unapplied.py); the receipt is `partial`
+#   exactly when errors[] is non-empty. sync push / pull (dry run too) on a `change create` branch are
+#   CHANGE_REFUSED unless the target is a dev branch (_sync_branch_resolve.refuse_on_change_branch).
+#   In a PR-mode tree the read sync commands resolve a `change create` branch with no dev-branch link to
 #   production (sync/pr_mode.is_change_branch); other unlinked git branches stay refused, except
 #   by sync plan / sync validate, which treat every unlinked branch of a PR-mode tree as production
 #   and say so (plan warning UNLINKED_BRANCH_PRODUCTION, validate tree.chosen_by).

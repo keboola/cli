@@ -1147,9 +1147,13 @@ def sync_push(
     --force needs the destructive permission class: a forced delete of a SQL
     workspace also deletes its SQL editor sessions and their workspaces.
 
-    --activate-schedules registers the tree's keboola.scheduler configs with
-    the Scheduler service after the push (a deleted one is deregistered before
-    its delete); a failure is an error and exits 1. --change-description stamps
+    --activate-schedules registers the keboola.scheduler configs this push
+    created or updated with the Scheduler service after the push (a deleted one
+    is deregistered before its delete); a failure is an error, exits 1 and is
+    tried again by the next push. A tracked schedule that does not run as its
+    file says is named in a warning. In a PR-mode tree a push to production also
+    fails for a change it holds back because Keboola changed it too, and a push
+    on a 'kbagent change' branch is refused. --change-description stamps
     every config and row version this push writes.
     """
     formatter = get_formatter(ctx)
