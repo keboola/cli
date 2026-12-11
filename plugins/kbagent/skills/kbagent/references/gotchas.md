@@ -8539,7 +8539,8 @@ request and revision history; the result shape is the same; `serve`'s
   rename or delete it. Pass `--repo` (CI: `$GITHUB_REPOSITORY`) when the checkout has no origin.
 - The working tree and `.keboola/manifest.json` are never written (the push goes to a copy).
 - What runs is decided from the component ID only, never the folder. Transformations by default,
-  flows with `--run-flows`, extractors and writers never. At most 20 jobs
+  flows with `--run-flows` (never a flow with a data app task: in a dev branch it still names the
+  production app), extractors and writers never. At most 20 jobs
   (`PREVIEW_JOBS_CAPPED` warning).
 - A changed config the push did not write to the dev branch (conflict, remote change) is
   `not_pushed`, an error: kbagent never runs the version the branch inherited from production.
