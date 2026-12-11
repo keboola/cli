@@ -292,10 +292,10 @@ its absence is NOT a promise the entry is version-independent (see §1 Rule 6).
   `cross_project_triggers_checked` (always `false`) before calling a flow
   unscheduled. A flow job's `trigger_hint`: no matching cron is NOT proof of a
   manual run.
-- **A schedule fires only once activated**: `flow schedule` activates (confirm
-  `activated: true`; `false` + warning = dormant, token lacks the privilege);
-  `sync push` only with `--activate-schedules`. **VERSION GATE**: schedules
-  created by < 0.66.1 stay dormant until `flow schedule` is re-run on 0.66.1+.
+- **A schedule fires only once activated**: `flow schedule` activates it
+  (`activated: false` + warning = dormant), a plain
+  `sync push` does not. **VERSION GATE**: schedules
+  created by < 0.66.1 stay dormant until `flow schedule` is re-run.
 - **Never rebuild a body to duplicate a config** -- use `config clone` (0.84.2+):
   copying `parameters` alone drops `runtime`/`storage`/`authorization` siblings
   (silent parallelism 1). Cross-project needs a `--secret` per `KBC::` value.
@@ -352,7 +352,7 @@ its absence is NOT a promise the entry is version-independent (see §1 Rule 6).
   <= 0.90.1 delete-dir-then-push still deletes such a config in production.
   `"syncWorkspaces": true` (0.96.1+) syncs shared SQL workspaces; a `push
   --force` delete also deletes their SQL editor sessions -- `--dry-run --force`
-  first. gotchas.md. `syncSnapshots` (vNEXT+): `snapshots/*.json` is read-only, never pushed.
+  first. gotchas.md. `syncSnapshots` (vNEXT+): `snapshots/*.json` is never pushed.
 - **Native types**: `--column amount:NUMBER(18,2)` passes through; `BOOLEAN`
   defaults must be lowercase; `INTEGER(10)` is invalid (use `NUMBER(3,0)`);
   `--not-null-column` / `--default` must name a defined `--column`. In a dev branch
