@@ -19,6 +19,7 @@ from rich.markup import escape
 from ..errors import ConfigError, ErrorCode, KeboolaApiError, SyncConflictError, SyncInitError
 from ..services.sync_ci_service import ci_init
 from ._helpers import emit_api_error, get_service, map_error_to_exit_code
+from ._sync_ci_init import warn_shared_runner
 from ._sync_doctor import finish_doctor
 
 
@@ -66,6 +67,7 @@ def run_init_ci(
         _stop(formatter, done, "ci-init", exc)
         return
     done.append("ci-init")
+    warn_shared_runner(formatter, workflows["runs_on"])
     try:
         report = get_service(ctx, "sync_doctor_service").run(project_root, alias=alias)
     except (ConfigError, FileNotFoundError) as exc:

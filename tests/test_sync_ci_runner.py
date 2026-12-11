@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 
 from keboola_agent_cli.cli import app
 from keboola_agent_cli.config_store import ConfigStore
-from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
+from keboola_agent_cli.errors import ConfigError, ErrorCode, KeboolaApiError
 from keboola_agent_cli.services.sync_ci_service import ci_init
 from keboola_agent_cli.services.sync_doctor_service import SyncDoctorService
 from keboola_agent_cli.sync.ci_templates import WORKFLOWS, CiTemplateParams, is_runner_label
@@ -214,15 +214,37 @@ class TestOtherSyncDirectory:
         with pytest.raises(KeboolaApiError, match="'\\.'"):
             ci_init(nested, kbagent_version="1.5.0", force=True)
 
-    @pytest.mark.parametrize("form", ['"kbc"', "kbc", "kbc/", "'./kbc'  # ours"])
-    def test_hand_edited_directory_value(self, repo: Path, tree: Path, form: str) -> None:
+    @pytest.mark.parametrize(
+        "form",
+        [
+            'SYNC_DIR: "kbc"',
+            "SYNC_DIR: kbc",
+            "SYNC_DIR: kbc/",
+            "SYNC_DIR: './kbc'  # ours",
+            "\"SYNC_DIR\": 'kbc'",
+            "'SYNC_DIR' : kbc",
+        ],
+    )
+    def test_hand_edited_directory(self, repo: Path, tree: Path, form: str) -> None:
         second = _sync_tree(repo / "other")
         ci_init(tree, kbagent_version="1.5.0")
-        _edit(repo, lambda t: t.replace("SYNC_DIR: 'kbc'", f"SYNC_DIR: {form}"))
+        _edit(repo, lambda t: t.replace("SYNC_DIR: 'kbc'", form))
+        assert form in (repo / WORKFLOWS[0].path).read_text()
         with pytest.raises(KeboolaApiError, match="'kbc'"):
             ci_init(second, kbagent_version="1.5.0", force=True)
         # The directory itself may still repair its files.
         ci_init(tree, kbagent_version="1.5.0", force=True)
+
+    @pytest.mark.parametrize("env", ["{SYNC_DIR: kbc}", "{A: '1', \"SYNC_DIR\": \"kbc\", B: '2'}"])
+    def test_flow_style_env(self, repo: Path, tree: Path, env: str) -> None:
+        text = f"jobs:\n  check:\n    runs-on: ubuntu-latest\n    env: {env}\n"
+        assert yaml.safe_load(text)["jobs"]["check"]["env"]["SYNC_DIR"] == "kbc"
+        path = repo / WORKFLOWS[0].path
+        path.parent.mkdir(parents=True)
+        path.write_text(text)
+        second = _sync_tree(repo / "other")
+        with pytest.raises(KeboolaApiError, match="'kbc'"):
+            ci_init(second, kbagent_version="1.5.0", force=True)
 
     def test_a_renamed_directory_may_take_its_workflows_over(self, repo: Path, tree: Path) -> None:
         ci_init(tree, kbagent_version="1.5.0")
@@ -276,6 +298,11 @@ class TestDoctor:
         assert self._check(tmp_path, second, "kbagent_version")["status"] == "skip"
 
 
+def _shared_runner_warnings(result: Any) -> list[dict[str, Any]]:
+    warnings = json.loads(result.stdout).get("warnings") or []
+    return [w for w in warnings if w["code"] == "RUNNER_SHARED_WITH_PRODUCTION"]
+
+
 class TestCli:
     def _invoke(self, tmp_path: Path, *args: str) -> Any:
         return runner.invoke(app, ["--config-dir", str(tmp_path / "cfg"), *args])
@@ -293,6 +320,24 @@ class TestCli:
         assert data["runs_on"] == ["self-hosted", "linux"]
         assert data["runs_on_source"] == "option"
         assert all(value == ["self-hosted", "linux"] for value in _runners(repo))
+
+    @pytest.mark.parametrize("extra", [[], ["--dry-run"], ["--verify"]])
+    def test_runner_shared_with_production_warns(
+        self, tmp_path: Path, repo: Path, tree: Path, extra: list[str]
+    ) -> None:
+        result = self._ci_init(tmp_path, tree, "--runs-on", "kbc-runner", *extra)
+        (warning,) = _shared_runner_warnings(result)
+        assert warning["runs_on"] == ["kbc-runner"]
+        assert "ephemeral" in warning["message"]
+        if "--verify" not in extra:  # exit 1 there is the doctor's
+            assert result.exit_code == 0, result.output
+
+    def test_kept_runner_warns_again_and_the_default_never(
+        self, tmp_path: Path, repo: Path, tree: Path
+    ) -> None:
+        assert _shared_runner_warnings(self._ci_init(tmp_path, tree)) == []
+        ci_init(tree, kbagent_version="1.5.0", runs_on=["kbc-runner"], force=True)
+        assert len(_shared_runner_warnings(self._ci_init(tmp_path, tree))) == 1
 
     @pytest.mark.parametrize("value", ["", "a,b", "${{ vars.R }}", "x\n    steps: []"])
     def test_bad_label_exits_2(self, tmp_path: Path, repo: Path, tree: Path, value: str) -> None:
@@ -316,6 +361,7 @@ class TestCli:
         assert result.exit_code == 0, result.output
         text = " ".join(result.output.split())
         assert "Runner: kbc-runner (kept from the existing workflows)." in text
+        assert "Warning:" in text
         assert "ephemeral" in text
 
     def test_other_directory_exits_1(self, tmp_path: Path, repo: Path, tree: Path) -> None:
@@ -348,14 +394,14 @@ class TestCli:
         assert not (target / ".keboola").exists()
 
     def test_init_ci_passes_the_runner_on(
-        self, tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, repo: Path, tree: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """`sync init --pr-mode --ci --runs-on` hands the labels to its ci-init step."""
+        """`sync init --pr-mode --ci --runs-on` hands the labels to its ci-init step and warns."""
         seen: dict[str, Any] = {}
 
         def fake_ci_init(directory: Path, **kwargs: Any) -> Any:
             seen.update(kwargs)
-            raise KeboolaApiError(message="stop here", error_code=ErrorCode.ALREADY_EXISTS)
+            return ci_init(directory, kbagent_version="1.5.0", **kwargs)
 
         class FakeSync:
             def init_sync(self, **_kwargs: Any) -> dict[str, Any]:
@@ -364,14 +410,19 @@ class TestCli:
             def pull(self, **_kwargs: Any) -> dict[str, Any]:
                 return {}
 
+            def run(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:  # the doctor step
+                raise ConfigError("stop here")
+
         monkeypatch.setattr("keboola_agent_cli.commands._sync_init_ci.ci_init", fake_ci_init)
         for module in ("sync", "_sync_init_ci"):
             monkeypatch.setattr(
                 f"keboola_agent_cli.commands.{module}.get_service", lambda *_a: FakeSync()
             )
         result = self._invoke(
-            tmp_path, "--json", "sync", "init", "--project", "demo", "-d", str(repo),
+            tmp_path, "--json", "sync", "init", "--project", "demo", "-d", str(tree),
             "--pr-mode", "--ci", "--runs-on", "self-hosted", "--runs-on", "linux",
         )  # fmt: skip
         assert seen == {"runs_on": ("self-hosted", "linux")}
-        assert result.exit_code == 1
+        assert all(value == ["self-hosted", "linux"] for value in _runners(repo))
+        assert len(_shared_runner_warnings(result)) == 1
+        assert result.exit_code == 5, result.output

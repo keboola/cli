@@ -1352,7 +1352,8 @@ kbagent sync ci-init [--directory DIR] [--kbagent-version VERSION] [--environmen
 #   also with --force (result runs_on, runs_on_source option|workflows|default); mixed or unwritable
 #   runners = INVALID_ARGUMENT, exit 2 (sync/ci_existing.py). Workflows of another sync directory of the
 #   repository: ALREADY_EXISTS naming it, also with --force / --dry-run. sync doctor compares with that
-#   runner and puts --runs-on into its repair commands. Version gate in gotchas.md.
+#   runner and puts --runs-on into its repair commands. A runner other than ubuntu-latest adds the
+#   warning RUNNER_SHARED_WITH_PRODUCTION (also sync init --ci), exit 0. Version gate in gotchas.md.
 kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME]
 # sync doctor (#1065 W18, read, filesystem-local + gh, no serve route): PASS/WARN/FAIL/SKIP per check with
 #   the exact fix command: pr_mode, git_repository (origin on GitHub), github (gh can read

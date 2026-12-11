@@ -116,7 +116,8 @@ The stable release calls it **PR mode**. The old names are refused, never read a
 - **`sync ci-init --runs-on` puts pull request code on that runner** `(since vNEXT)`: the PR check
   runs there, and a pull request can edit the workflow, so anyone with push access runs any command
   on it. Never a self-hosted runner for a public repository, and only an ephemeral one: on a machine
-  that stays, a pull request can steal the production `KBC_TOKEN` of a later apply. A re-run without
+  that stays, a pull request can steal the production `KBC_TOKEN` of a later apply (warning
+  `RUNNER_SHARED_WITH_PRODUCTION`). A re-run without
   `--runs-on` keeps the runner of the existing workflows. `--force` never overwrites the workflows of
   another sync directory of the repository. See `pr-mode-workflow.md` > "Runners".
 - **The PR check runs `sync validate --changed` without `--strict`**: a schema violation is only a warning there; secrets, flow semantics, schedule rules and invalid files still fail it. **The PR check uses a read-only token** (secret `KBC_TOKEN_READONLY`, on the validate and plan steps only); the production `KBC_TOKEN` is used only by the apply workflows. A fork PR gets no token: `sync validate --changed --offline` only, no plan, no comment.

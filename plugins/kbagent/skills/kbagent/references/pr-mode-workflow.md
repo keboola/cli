@@ -1021,6 +1021,8 @@ command on that machine, before any review. Therefore:
 - make the runner **ephemeral** (a fresh machine or container per job). On a machine that stays,
   a pull request can leave a process behind that reads the production `KBC_TOKEN` of the next apply
   job, and the Environment's required reviewers do not stop that;
+  `sync ci-init` and `sync init --ci` add a `RUNNER_SHARED_WITH_PRODUCTION` warning whenever
+  the runner is not `ubuntu-latest`;
 - keep the machine away from other systems and credentials (cloud roles, SSH keys, an internal
   network).
 

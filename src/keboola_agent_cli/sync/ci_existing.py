@@ -22,8 +22,11 @@ import yaml
 
 from .ci_templates import is_runner_label
 
-# Read line by line, not as YAML, so a file GitHub cannot parse still has an owner.
-_SYNC_DIR = re.compile(r"""^\s*SYNC_DIR:\s*['"]?([^'"#\s]+)""", re.MULTILINE)
+# Read as text, not as YAML, so a file GitHub cannot parse still has an owner. The
+# key may be quoted and stand in a flow mapping (`env: {SYNC_DIR: kbc}`).
+_SYNC_DIR = re.compile(
+    r"""(?:^|[{,])\s*['"]?SYNC_DIR['"]?\s*:\s*['"]?([^'"#\s,}]+)""", re.MULTILINE
+)
 
 
 class UnknownRunnerError(ValueError):

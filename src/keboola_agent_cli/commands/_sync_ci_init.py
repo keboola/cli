@@ -29,6 +29,9 @@ _STATUS_LABEL = {
     "conflict": "Exists with other content (needs --force)",
 }
 
+# The warnings[] code for a runner other than the GitHub-hosted default.
+RUNNER_SHARED_CODE = "RUNNER_SHARED_WITH_PRODUCTION"
+
 
 def checked_runs_on(formatter: Any, values: list[str] | None) -> tuple[str, ...] | None:
     """The labels of a repeatable ``--runs-on`` (a bad one exits 2); None when not given."""
@@ -126,6 +129,7 @@ def sync_ci_init(
             plan_comment=not no_plan_comment,
             runs_on=runner,
         ).to_dict()
+    warn_shared_runner(formatter, result["runs_on"])
 
     if verify and not dry_run:
         report = run_doctor(ctx, formatter, directory, project, environment)
@@ -217,9 +221,20 @@ def _print_runner(formatter: Any, result: dict[str, Any]) -> None:
         return
     formatter.console.print(
         "  If it is self-hosted: Linux with bash, git, gh, jq, curl and python3, and network to "
-        "GitHub, PyPI and Keboola. A pull request can run any code on it: never use it for "
-        "a public repository, and make it ephemeral, or a pull request can steal "
-        f"{result['required_settings']['secret']} from a later apply on the same machine."
+        "GitHub, PyPI and Keboola, and never for a public repository."
+    )
+
+
+def warn_shared_runner(formatter: Any, labels: list[str]) -> None:
+    """Warn that pull requests and applies share a runner that may keep its state."""
+    if labels == [DEFAULT_RUNNER]:
+        return
+    formatter.warning(
+        f"Pull request checks and production applies both run on {', '.join(labels)}: a runner "
+        "that keeps its state between jobs lets a pull request reach the production token of "
+        "a later apply, so use ephemeral runners.",
+        code=RUNNER_SHARED_CODE,
+        runs_on=labels,
     )
 
 
