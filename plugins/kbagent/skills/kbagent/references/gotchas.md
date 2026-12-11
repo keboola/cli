@@ -3430,7 +3430,7 @@ delete. Pass `--yes` to all of them in scripts.
   active branch (via `branch use`) is set. (The earlier "rejected on
   production" claim was wrong -- verified live 2026-06-01: a default-branch
   swap succeeds and is the supported way to retype a prod table.)
-- **Aliases stay on the table ID.** *(updated vNEXT)* An alias of `A` is
+- **Aliases stay on the table ID.** *(updated 1.4.6)* An alias of `A` is
   still an alias of `A` after the swap, and it reads what `A` holds now:
   the data and the schema that were under `B` before the swap. Nothing
   is deleted or created again, and no alias moves to `B`. Check every
@@ -5192,7 +5192,7 @@ The trade-off is deliberate: one big call avoids the O(unique-parents) round-tri
 
 ## Flow: use `keboola.data-app-control` tasks for data apps
 
-*(since vNEXT)*
+*(since 1.4.6)*
 
 `flow new`, `flow update`, `config new --push`, `config update`, and
 `config clone` rewrite legacy `keboola.data-apps` tasks in flow bodies:

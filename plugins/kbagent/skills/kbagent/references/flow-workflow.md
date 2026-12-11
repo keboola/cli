@@ -111,7 +111,7 @@ the same broken bodies (since 1.4.1), but prefer the `flow` commands.
 
 ## Run a data app from a flow
 
-*(since vNEXT)*
+*(since 1.4.6)*
 
 Use a `keboola.data-app-control` job task with the **app ID** from
 `kbagent data-app list`, not the Storage configuration ID:
