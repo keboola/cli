@@ -62,9 +62,9 @@ email is **not** a selector in a new policy (an identity provider can assert any
 email), and `kbagent rls|cls create|update` refuse `principal` / `principals`
 with a usage error (exit 2) before anything is written. An administrator
 behind a Storage token (kbagent, MCP, a script) is `keboola|<user id>`. Your own
-subject: `kbagent rls subject --project <alias>` (the project token is enough;
-(since 1.4.3)); another member's id: the member `id` of `kbagent project member-list` (needs
-a Manage token). An
+subject: `kbagent rls subject --project <alias>` prints it from an administrator's own
+token, a personal one or a `kbagent auth login` session (since 1.4.3). Another member's id:
+the member `id` of `kbagent project member-list` (needs a Manage token). An
 app user is `<idp>|<sub>` exactly as apps-proxy sends it (for GitHub the login,
 which another account can take over after a rename: accepted risk K13 of the Query
 Service RFC); an author cannot read it off the identity provider, so **group rules
@@ -275,11 +275,12 @@ kbagent --json rls bind --project prod --workspace-id MCP_WS_ID --rls-policy ID 
   `keboola|<user id>`, an app user is `<idp>|<sub>`. An email is never matched by a
   1.2.0 policy; only stored 1.0.0 / 1.1.0 policies still match by email. **Write your
   own subject into the first policy** (`kbagent rls subject --project <alias>` prints
-  it from the project token, no Manage token needed), or a group or `["*"]` rule that
+  it from an administrator's own token, no Manage token needed), or a group or `["*"]` rule that
   covers you; otherwise you cannot read the table you protected. Another member's
   user id is the member `id` of `kbagent project member-list` (needs a Manage token).
-  An integration, data app or other non-administrator token has no identity and is
-  refused; `rls subject` then answers `subject: null` with a message.
+  A token that is not an administrator's own token (an integration or data-app token,
+  or a token created from an administrator's token) has no identity, and Query Service
+  refuses it. For a token without a user, `rls subject` answers `subject: null` with a message.
 - **Stack id.** `--stack-id` must equal Query Service's `QUERY_RLS_STACK_ID`
   (for example `dev-keboola-aws-eu-west-1`); no API exposes it.
 
