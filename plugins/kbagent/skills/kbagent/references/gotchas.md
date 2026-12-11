@@ -7986,6 +7986,23 @@ governed-workspace flow.
   `{"false": true}` sentinels. A `null` comparison value (or `null` in `values`) is refused: the
   enforcement renders `col = NULL`, which matches nothing -- use `is_null`. A principal with whitespace or
   control characters, or a group with control characters, is refused.
+- **Typed range conditions (since vNEXT, `rls-policy` schema 1.3.0).** On a policy of schema 1.3.0 or later
+  every `gt`/`gte`/`lt`/`lte` condition must say how the column is compared: `"type": "number" | "date" |
+  "text"`, and for `date` an optional `"format"` (`YYYY-MM-DD` when absent, `MM/DD/YYYY`, `DD.MM.YYYY`,
+  `ISO8601`). An untyped range is refused locally with a hint showing the typed form. The value is written
+  in the cells' own format: `number` a JSON number or a decimal string (`"-12.5"`, no exponent, at most 29
+  integer and 9 fraction digits, not a boolean); `date` a zero-padded value that is a real date
+  (`"01/05/2024"` for `MM/DD/YYYY`, `"02/30/2024"` is refused), or an ISO 8601 value (no offset = UTC);
+  `text` a string or `{"$identity": "email"}` (the placeholder is allowed with `text` only). The engine
+  casts each cell; a cell it cannot cast is NULL, so the row is hidden (fail-closed). `type`/`format` on
+  `eq`/`ne`/`in`/`not_in`/`is_null`/`is_not_null`, or `format` without `type: "date"`, are refused on every
+  version. The version is the policy's own: a create uses the stack's default schema, an `update` keeps the
+  stored version, so a policy stored at 1.2.0 refuses `type` (recreate it to use typed ranges) and keeps
+  comparing natively, and one stored at 1.3.0 requires it. When the schema cannot be read, both forms pass
+  the local checks (with the "Live schema validation was skipped" warning). `rls setup` asks `Compare as
+  (number/date/text)` and the date format for a range when the default schema is 1.3.0 or later. The
+  `--dry-run` preview shows the cast (`TRY_CAST(CAST("c" AS VARCHAR) AS DECIMAL(38, 9)) >= 2.5`,
+  `` SAFE.PARSE_DATE('%m/%d/%Y', CAST(`c` AS STRING)) >= CAST('2024-01-05' AS DATE) ``, ...).
 - **The `--dry-run` preview follows the enforcement's rendering but is not the enforcement.** Columns
   are quoted per dialect (`"col"` / `` `col` ``, so matching is case-exact), booleans render
   `TRUE`/`FALSE`, `$identity` placeholders `<identity.email>` / `(<identity.groups>)`, a default as
