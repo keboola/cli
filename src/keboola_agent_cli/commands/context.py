@@ -1084,7 +1084,7 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     schema on write (merge-aware; INVALID_FLOW_DEFINITION on failure; schema-fetch failure ->
     semantic-only + warning).
     Both flow new and flow update rewrite submitted legacy keboola.data-apps tasks into
-    keboola.data-app-control tasks and warn per rewrite (since vNEXT). Phase-only updates
+    keboola.data-app-control tasks and warn per rewrite (since 1.4.6). Phase-only updates
     leave existing tasks unchanged.
 
   flow delete
