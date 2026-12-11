@@ -124,8 +124,7 @@ class PushPlan:
         if self.skipped:
             report["skipped"] = len(self.skipped)
             report["skipped_reason"] = SKIPPED_REASON
-            # Local edits push holds back because Keboola changed them too: an
-            # apply receipt is `partial` then, so the PR is named again (#1065).
+            # Local edits push holds back because Keboola changed them too.
             conflicts = sum(1 for c in self.skipped if c.get("change_type") == "conflict")
             if conflicts:
                 report["skipped_conflicts"] = conflicts

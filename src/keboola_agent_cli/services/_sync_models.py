@@ -67,6 +67,10 @@ CREATED_FROM_KEY = "created_from_id"
 # the promote path whose references may still name placeholder ids: set in its
 # create checkpoint, cleared once every reference resolves (D9).
 LINK_PENDING_KEY = "link_pending"
+# Config metadata of a keboola.scheduler config `sync push --activate-schedules`
+# wrote but has not activated yet (its activation failed, or the push stopped
+# before it): the next push with the option activates it (#1065).
+SCHEDULE_PENDING_KEY = "schedule_activation_pending"
 # Config metadata of a config registered by its id (adopted): every row id its
 # local row dirs carried then, an ambiguous one included. A row dir that later
 # carries one of them alone is that row, never a new one (round 6).

@@ -14,6 +14,7 @@ this project and sync directory.
 
 from __future__ import annotations
 
+import logging
 import shutil
 import tempfile
 from collections.abc import Iterator
@@ -23,8 +24,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
+from ..sync.apply_receipt import STATUS_STARTED
 from ..sync.branch_scope import branch_tree_path, find_branch_entry
 from ..sync.manifest import Manifest, load_manifest
+from . import _sync_apply_record as record_ops
 from ._drift_github import GitHub, redact
 from ._drift_model import (
     DRIFT_COMMIT_PREFIX,
@@ -40,10 +43,15 @@ from ._drift_model import (
 )
 from ._drift_publish import commit, fetch_branch
 from ._drift_tree import apply_configs, reconcile_tree, remote_versions
+from ._sync_models import SCHEDULER_COMPONENT_ID
 from ._sync_project_guard import load_project_manifest
+from ._sync_schedules import ACTIVATION_CHANGE
 
 if TYPE_CHECKING:
     from .sync_drift_service import SyncDriftService
+
+
+logger = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -213,6 +221,11 @@ class ReconcilePlan:
                 **extra,
             }
         )
+
+    @property
+    def writes_schedules(self) -> bool:
+        """True when a config to write back is a schedule, which is then activated too."""
+        return any(split_key(key).component_id == SCHEDULER_COMPONENT_ID for key in self.ready)
 
     def to_dict(self, dry_run: bool = True) -> dict[str, Any]:
         """The plan as the ``--json`` payload: a dry run, or a real run that wrote nothing."""
@@ -550,7 +563,11 @@ def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str,
                 force=True,
                 branch_override=plan.branch_id,
                 guard_apply=False,
+                # The Scheduler service still runs what the rejected edit set:
+                # activate the schedules written back (#1065, A2).
+                activate_schedules=plan.writes_schedules,
             )
+        keep_activations(service, plan.options, pushed.get("errors") or [])
         errors += [_push_error(e) for e in pushed.get("errors") or []]
     failed = {e.get("config") for e in errors}
     # R6: a run whose push changed nothing (a repeat) is `unchanged`, never `reconciled`.
@@ -581,6 +598,48 @@ def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str,
             "refused": len(errors),
         },
     }
+
+
+def keep_activations(
+    service: SyncDriftService, options: ReconcileOptions, errors: list[dict[str, Any]]
+) -> None:
+    """Leave the schedules reconcile could not activate to the next apply; the error says so.
+
+    Their configurations are written back, so another reconcile or apply finds
+    nothing to push for them. Their ids join ``schedules_pending`` of the
+    apply record in Keboola. Without a finished record to add them to (no apply
+    yet, one running, a token that may not write it) the error names the manual fix.
+    """
+    failed = [e for e in errors if e.get("change_type") == ACTIVATION_CHANGE]
+    ids = [str(e.get("config_id") or "") for e in failed if e.get("config_id") != "*"]
+    if not ids:
+        return
+    next_step = (
+        "The configuration is written back, but the Scheduler service still runs the rejected "
+        "one, and running reconcile again finds nothing to write. Change the schedule's "
+        "description in a pull request: the apply after the merge activates it."
+    )
+    try:
+        project = service.resolve_projects([options.alias])[options.alias]
+        directory = record_ops.sync_directory(options.project_root)
+        client = service.client_factory(project.stack_url, project.token)
+        with client:
+            project_id = load_manifest(options.project_root).project.id
+            record = record_ops.read_record(client, directory, project_id)
+            if record is not None and record.get("status") != STATUS_STARTED:
+                waiting = record.get("schedules_pending")
+                known = [str(i) for i in waiting] if isinstance(waiting, list) else []
+                record["schedules_pending"] = sorted({*known, *ids})
+                record_ops.write_record(client, record)
+                next_step = (
+                    "The configuration is written back, but the Scheduler service still runs the "
+                    "rejected one. The next apply activates it (recorded in Keboola); running "
+                    "reconcile again finds nothing to write."
+                )
+    except KeboolaApiError as exc:
+        logger.warning("The unactivated schedules could not be recorded: %s", exc.message)
+    for error in failed:
+        error["message"] = f"{error.get('message', '')} {next_step}".strip()
 
 
 def _push_error(error: dict[str, Any]) -> dict[str, Any]:

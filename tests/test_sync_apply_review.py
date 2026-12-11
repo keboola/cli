@@ -21,6 +21,7 @@ from keboola_agent_cli.services._drift_scan import pick_versions
 from keboola_agent_cli.services._sync_apply_receipt import push_with_receipt, recovery_need
 from keboola_agent_cli.services._sync_models import PENDING_CREATES_KEY
 from keboola_agent_cli.services._sync_push_ops import PushPlan
+from keboola_agent_cli.services._sync_unapplied import unapplied_errors
 from keboola_agent_cli.sync import apply_receipt as receipts
 from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
 
@@ -365,19 +366,48 @@ class TestDevinFindings:
 
     def test_a_held_back_conflict_makes_the_apply_partial(self, tmp_path: Path) -> None:
         # 4786818733: a conflict skip left the PR's edit unapplied.
+        root = _tree(tmp_path / "kbc")
         plan = PushPlan(
             changes=[],
-            skipped=[{"change_type": "conflict", "component_id": "c"}],
+            skipped=[
+                {"change_type": "conflict", "component_id": "c", "config_id": "1", "path": "x/y"},
+                {"change_type": "remote_modified", "component_id": "c", "config_id": "2"},
+            ],
             skipped_deletions=[],
         )
         assert plan.report()["skipped_conflicts"] == 1
-        root = _tree(tmp_path / "kbc")
+
+        def unapplied(tree: Path, branch_id: int | None) -> list[dict[str, Any]]:
+            service = MagicMock()
+            service._resolve_source_branch_path.return_value = "main"
+            return unapplied_errors(service, plan, {}, load_manifest(tree), tree, branch_id)
+
+        errors = unapplied(root, None)
+        assert [(e["config_id"], e["error_code"]) for e in errors] == [("1", "SYNC_CONFLICT")]
+        # A dev branch, or a tree without PR mode, keeps its behaviour.
+        assert unapplied(root, 4242) == []
+        assert unapplied(_tree(tmp_path / "plain", False), None) == []
         client = FakeClient()
-        result = {"status": "pushed", "errors": [], "pushed_details": [], "skipped_conflicts": 1}
+        result = {"status": "no_changes", "errors": errors, "skipped_conflicts": 1}
         run, _ = _push(root, result=result)
         out = push_with_receipt(_svc(client), run, _request(root))
         assert out["receipt"]["status"] == "partial"
+        assert "sync reconcile" in out["errors"][0]["message"]
         assert receipts.last_successful(root) is None  # the PR is named again next time
+        data = json.loads((root / out["receipt"]["path"]).read_text("utf-8"))
+        assert [c["config_id"] for c in data["configs"]] == ["1"]  # the job summary names it
+
+    def test_another_branchs_files_do_not_make_the_apply_partial(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path / "kbc")
+        result = {
+            "status": "pushed",
+            "errors": [],
+            "pushed_details": [],
+            "orphaned": [{"component_id": "c", "config_id": "1"}],
+        }
+        run, _ = _push(root, result=result)
+        out = push_with_receipt(_svc(FakeClient()), run, _request(root))
+        assert out["receipt"]["status"] == "ok"
 
     def test_finalize_writes_only_the_file_it_read(self, tmp_path: Path) -> None:
         # 4786819676: the JSON names another destination; it is never written.

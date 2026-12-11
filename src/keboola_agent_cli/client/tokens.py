@@ -124,6 +124,8 @@ class _TokensMixin(_CoreClient):
         bucket_permissions: dict[str, str] | None = None,
         component_access: list[str] | None = None,
         can_read_all_file_uploads: bool = False,
+        can_manage_buckets: bool = False,
+        can_manage_dev_branches: bool = False,
         expires_in: int | None = None,
     ) -> dict[str, Any]:
         """Create a scoped Storage API token (``POST /v2/storage/tokens``).
@@ -160,6 +162,10 @@ class _TokensMixin(_CoreClient):
                 capture device that only uploads Files + streams OTLP).
             can_read_all_file_uploads: If True the token may read files uploaded
                 by other tokens (default False = only its own uploads).
+            can_manage_buckets: If True the token has full access to all buckets
+                and the configurations of every component.
+            can_manage_dev_branches: If True the token may create, change and
+                delete dev branches and write branch metadata (production's too).
             expires_in: Lifetime in seconds; ``None`` = never expires.
         """
         data: dict[str, Any] = {"description": description}
@@ -169,6 +175,10 @@ class _TokensMixin(_CoreClient):
             # Storage API reads this form field as truthy; omit it (=> default
             # false) rather than sending "0" so an unset scope stays minimal.
             data["canReadAllFileUploads"] = "1"
+        if can_manage_buckets:
+            data["canManageBuckets"] = "1"
+        if can_manage_dev_branches:
+            data["canManageDevBranches"] = "1"
         for bucket_id, permission in (bucket_permissions or {}).items():
             data[f"bucketPermissions[{bucket_id}]"] = permission
         if component_access:
