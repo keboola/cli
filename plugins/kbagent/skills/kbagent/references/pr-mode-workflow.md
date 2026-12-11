@@ -114,7 +114,7 @@ fail the pull request when a config it touches (a changed config, or a row of it
 | Code | Meaning | What to do |
 |---|---|---|
 | `OVERLAPS_OPEN_DRIFT` | the config is also in an open Drift PR of this project and sync directory (`drift_pr`, `drift_pr_url`) | merge or resolve the Drift PR first, update the branch, change the config again |
-| `REMOTE_CHANGED_SINCE_BASE` | the config changed in Keboola since the tree's baseline (a concurrent UI edit; the diff calls it a conflict or a remote change) | merge the Drift PR that brings it (or `sync pull` on the base branch), update the branch |
+| `REMOTE_CHANGED_SINCE_BASE` | the config changed in Keboola since the tree's baseline (a concurrent UI edit; the diff calls it a conflict or a remote change) | merge the Drift PR that brings it (or `sync pull` on the base branch; on the change branch it is refused), update the branch |
 
 - The open Drift PRs are read with `gh api --paginate` (every page, never cut at a limit; a
   listing that cannot be read whole is not a pass). Cross-repository PRs are never Drift PRs.
@@ -129,9 +129,16 @@ fail the pull request when a config it touches (a changed config, or a row of it
 - A touched config is any config whose files differ from the baseline, also one deleted in Keboola
   (an edit that cannot be applied is `REMOTE_CHANGED_SINCE_BASE`), and a row added in Keboola
   (`remote_only_rows`) counts on its config.
-- Immediately before the apply, `sync push` still updates with `If-Match`; a config changed in
-  Keboola after review is an `errors[]` `SYNC_CONFLICT` that says "Changed in Keboola after review;
-  a Drift PR will bring it". Merge or reject that Drift PR; the next apply retries.
+- **An apply that holds a merged change back fails** *(since vNEXT)*. A config or row changed in
+  Keboola after review is never overwritten: the diff calls it a conflict, or the update's `If-Match`
+  is refused. Either way it is an `errors[]` `SYNC_CONFLICT` item, the push exits 1, and the apply
+  run is red; its job summary lists the config as `NOT APPLIED (SYNC_CONFLICT)`. (The 1.5.0 betas
+  only counted a conflict in `skipped_conflicts` and ended green.) No Drift PR can bring such a
+  config: `sync drift` reports it as `DRIFT_CONFLICT`. Two ways out, the user decides:
+  - keep git's version: `kbagent sync reconcile --project ALIAS --component-id C --config-id ID` on a
+    checkout of the base branch -- destructive, it overwrites the change made in Keboola;
+  - keep Keboola's version: revert the merged change in a pull request; the next Drift PR then brings
+    Keboola's version, and the change can be made again on top of it.
 - When `sync drift` changes what an open Drift PR holds (new versions, a rebuild), it dismisses the
   PR's approvals and says so in a comment: an approval covers the versions it saw. A dismissal the
   token may not make is a `DRIFT_APPROVAL_NOT_DISMISSED` warning (the comment is still posted).
@@ -320,11 +327,20 @@ kbagent change finish                                  # encrypt secrets, commit
   `files_changed`). They run the same validation as before, on the LOCAL file.
   A new schedule or row is a folder without an id (`local:<path>`); `sync push`
   creates it. Nothing is activated until then (`sync push --activate-schedules`).
+  *(since vNEXT)* That option activates only the schedules the push created or updated,
+  plus those whose activation failed before.
   A deleted row is a removed folder: `sync push --force` deletes it in Keboola.
   A target the tree does not track is `NOT_FOUND`: merge the open Drift PR that
   brings it, or `sync pull` on the base branch, first. `flow schedule` refuses
   (`CHANGE_REFUSED`) when production already has an untracked schedule for the flow.
   `--change-description` is not kept in the files (`CHANGE_DESCRIPTION_IGNORED`).
+- **`sync push` and `sync pull` are refused on a change branch** *(since vNEXT)* (`CHANGE_REFUSED`,
+  exit 1, before anything is read or written; also with `--dry-run`, `--force` or
+  `--activate-schedules`): the branch works on the production tree, so a push would apply the change
+  with no review, and a pull would overwrite the change with production. Push: `change finish`, the
+  apply workflow pushes after the merge (`sync plan` previews it). Pull: on the base branch. A
+  linked dev branch (`--with-dev-branch`) or `--branch DEV_ID` still works, and so do `sync diff`,
+  `status`, `plan` and `validate`.
 - `change finish [--draft] [--no-pr] [--dry-run]` encrypts every plaintext `#` value in the
   changed `_config.yml` files (Encryption API; the ciphertext is written back),
   commits only `.keboola/` and the branch folders, pushes, and opens the PR with
@@ -657,13 +673,14 @@ same record in Keboola (branch metadata `KBC.kbagent.applyReceipt` on the defaul
 | `source_sha` | the commit the apply pushed |
 | `included_prs` | the PRs merged since the last receipt with status `ok` (`--included-pr`) |
 | `change_description` | the text every version of the apply carries |
-| `status` | `started` (written before the first write; stays when the run was killed), `ok`, `partial` (some configs failed, or a local edit was held back as a conflict: the PR is named again by the next apply), `failed` (the push raised or was interrupted) |
+| `status` | `started` (written before the first write; stays when the run was killed), `ok`, `partial` (something to apply was not applied: the push has `errors[]`, a held-back conflict included *(since vNEXT)*; the PR is named again by the next apply), `failed` (the push raised or was interrupted) |
 | `configs[]` | per config or row: `change_type`, `version_before`, resulting `version`, `schedule` (`new` / `existing` / `unknown`), `error` |
 | `versions` | `component/config` -> `[low, high]`: the versions this apply wrote (`low` exclusive); `sync drift` treats exactly these as git's |
 | `created[]` | configs and rows the apply created; `outcome: "unknown"` when the answer was lost but the id was recorded before the POST (#926: the next push reads that id and adopts the object) |
 | `unknown_outcome`, `unknown_creates[]` | a create whose answer was lost with no id recorded beforehand (a data app), or a push that raised part-way: recovery by name is required |
 | `directory` | the sync directory in the repository; each directory has its own record |
 | `state_persisted` | whether the commit-back carried this state into git |
+| `schedules_pending` | *(since vNEXT)* schedules written but not activated yet (the activation failed or the run was cancelled); the next push with `--activate-schedules` activates them |
 
 The workflow commits the receipt back with the state, shows it in the job summary and uploads it
 as the `kbagent-receipt` artifact. *(since vNEXT)* An apply with nothing to push (push status
@@ -716,7 +733,8 @@ directory at the repository root, `KBC.kbagent.applyReceipt.<hash>` otherwise), 
 project ID, and is cut to fit Storage's 65,535-character metadata value. A tree of another
 project is refused before any record is read or written. A config that also got new rows has a version above 1, so
 the next push stops with `SYNC_CONFLICT` for it instead of creating anything: then `sync pull`.
-Applying the `kbagent-state` patch by hand fixes it as well.
+Applying the `kbagent-state` patch by hand fixes it as well. Every `sync pull` named here runs on
+the base branch: on a change branch it is refused.
 
 - `sync drift` ignores exactly the versions a receipt or the record says an apply wrote, so a failed
   or partial apply never becomes a reverting Drift PR. Once a tree has receipts, a change
@@ -880,7 +898,7 @@ What it writes (into `<git root>/.github/workflows/`):
 | File | Trigger | What it does |
 |------|---------|--------------|
 | `kbagent-check.yml` | `pull_request` touching the sync directory | `sync validate --changed` (without `--strict`: a schema violation is a warning; a plaintext secret, a broken flow, a schedule rule or an invalid file fails the check), then `sync plan --format markdown`. Both steps get the READ-ONLY token `KBC_TOKEN_READONLY`; no other step and no job-level setting has a token. The plan becomes ONE PR comment whose first line is `<!-- kbagent-sync-plan -->`, updated on every push to the PR (via `gh api`, no third-party action), or with `--no-plan-comment` the job summary. A plan over 60 kB is cut on a UTF-8 character boundary and the full plan is uploaded as the `kbagent-plan` artifact, linked from the cut. A PR from a fork gets no token: `sync validate --changed --offline` only, no plan, no comment. |
-| `kbagent-apply.yml` | `push` to the base branch (`gitBranching.defaultBranch` from the manifest, default `main`) touching the sync directory | Runs in the GitHub Environment `--environment` (default `keboola-production`), one at a time per project (`concurrency: kbagent-apply-<project id>`, never cancelled in progress). Finds the merged PR of the commit and runs `sync push --activate-schedules --change-description "PR #N <sha> by <login>: <title>"`. It NEVER passes `--force`: the deletions push holds back are listed in the job summary. |
+| `kbagent-apply.yml` | `push` to the base branch (`gitBranching.defaultBranch` from the manifest, default `main`) touching the sync directory | Runs in the GitHub Environment `--environment` (default `keboola-production`), one at a time per project (`concurrency: kbagent-apply-<project id>`, never cancelled in progress). Finds the merged PR of the commit and runs `sync push --activate-schedules --change-description "PR #N <sha> by <login>: <title>"` (it activates only schedules this push created or updated, and those whose activation failed before *(since vNEXT)*). It fails when a merged change was not applied, also for a conflict with Keboola *(since vNEXT)*. It NEVER passes `--force`: the deletions push holds back are listed in the job summary. |
 | `kbagent-drift.yml` | `schedule` (hourly) + `workflow_dispatch` | One run at a time per project (`concurrency: kbagent-drift-<project id>`). Checks out the base branch and runs `sync drift --open-pr` with the READ-ONLY token: changes made outside git (Keboola UI) become Drift PRs (label `kbagent-drift`, branches `kbagent-drift/...`). |
 | `kbagent-drift-reject.yml` | `pull_request` `closed` | Only for an explicit rejection: a Drift PR closed WITHOUT merging that already carries both `kbagent-drift` and `kbagent-reject` when it is closed (head branch `kbagent-drift/...`, not from a fork). Until vNEXT `labeled` also triggered it, so "label, then close" started two runs and the second failed with `SYNC_CONFLICT`; now a label added after the close does nothing (reopen and close again). Job `preview` (read-only token, no environment, job permissions `contents: read` + `pull-requests: write`, checkout without persisted credentials) posts `sync reconcile --pr N --dry-run` as a PR comment; job `apply` (needs `preview`, in the production environment) runs `sync reconcile --pr N --yes` with the write token: Keboola goes back to what git holds. The PR number reaches the scripts through `env:`. No workflow-level concurrency: GitHub admits a run into a concurrency group before job `if:` filters, so a group shared with the apply would let any PR event replace a waiting apply run. The `apply` job has a job-level group per Drift PR (`kbagent-reject-<project id>-<PR>`); it may run beside an apply, and a config both write is refused by `If-Match` / the version guard, never overwritten. |
 | `kbagent-digest.yml` | `schedule` (Monday 06:00 UTC) + `workflow_dispatch` | One run at a time per project. Full history checkout (`fetch-depth: 0`), `sync report --days 7 --format markdown` with the READ-ONLY token, then `sync digest-publish` updates the pinned issue "kbagent weekly digest" (see "Weekly digest and PR labels"). Posts a one-line summary and the issue link to Slack when the secret `SLACK_WEBHOOK_URL` is set. A report that could not read part of Keboola is still published, then the job fails. |
@@ -892,6 +910,32 @@ The two apply workflows and the drift reject then ALWAYS -- also after a failed 
 back what the push rewrote (new IDs, ciphertext, manifest): only the files that
 changed under the sync directory during the push, plus its `.keboola/`, never
 the rest of the repository. The commit carries `[skip ci]`.
+
+### What each token must be allowed to do
+
+*(since vNEXT)* Read from the platform sources (keboola/connection, keboola/platform-libraries), not
+tried with a live token of each kind.
+
+| Workflow | Secret | What it calls | Least privilege |
+|---|---|---|---|
+| check, drift, digest, reject preview | `KBC_TOKEN_READONLY` | reads every configuration, branch metadata, versions, jobs, schedules | the token of a project member with the **read-only** role |
+| apply, deletions: the apply record | `KBC_TOKEN` | writes Storage branch metadata on the default branch before the first change | limited token: `canManageDevBranches`; admin token: any project role but read-only |
+| apply, deletions, reject: configurations and rows | `KBC_TOKEN` | creates, updates, deletes configurations of every component | limited token: `canManageBuckets` (Keboola has no narrower permission that reaches every component); admin token: role admin, share or guest |
+| apply, deletions, reject: **schedules** | `KBC_TOKEN` | Scheduler service: activates, deregisters | **an admin token with the project role admin or share**; a limited token is always refused (`Role "none" is insufficient`) |
+
+- No full admin token is needed for pull requests that change no schedule. Mint the limited one with a
+  master token: `kbagent token create --project ALIAS --description 'kbagent apply' --can-manage-buckets
+  --can-manage-dev-branches`. A token's permissions cannot be added later; mint a new one.
+- **Never give a CI token a component list (`--component-access`).** The Storage API then lists only
+  those components, so kbagent would see every other configuration as deleted in Keboola: the drift run
+  would open a PR that deletes their files.
+- Pull requests that change schedules need an admin token (best of a dedicated user with the role
+  share or admin). With a limited token the configuration is written, the activation fails
+  (`errors[]` `schedule_activation`, `ACCESS_DENIED`) and every later apply tries it again: replace
+  `KBC_TOKEN`, then run the apply workflow again.
+- A project with a protected default branch (SOX) refuses limited tokens in production and
+  `canManageDevBranches`; its schedules need the role production manager. PR mode there is unverified.
+- Unverified: whether a read-only member can be given a Storage token on every stack.
 
 Set up in the GitHub repository before the first run (the command prints these; `--verify`
 *(since vNEXT)* runs `sync doctor` right after writing and exits 1 when a check fails):
