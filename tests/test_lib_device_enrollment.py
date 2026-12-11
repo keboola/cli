@@ -79,6 +79,8 @@ class TestCreateScopedToken:
             bucket_permissions={"in.c-x": "read"},
             component_access=["keboola.wr-x"],
             can_read_all_file_uploads=True,
+            can_manage_buckets=False,
+            can_manage_dev_branches=False,
             expires_in=900,
         )
 
