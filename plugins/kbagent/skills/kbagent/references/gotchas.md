@@ -3430,10 +3430,20 @@ delete. Pass `--yes` to all of them in scripts.
   active branch (via `branch use`) is set. (The earlier "rejected on
   production" claim was wrong -- verified live 2026-06-01: a default-branch
   swap succeeds and is the supported way to retype a prod table.)
-- **Aliases are NOT transferred.** They keep pointing at the same
-  physical position, so after the swap they expose the OTHER table's
-  data. Plan downstream config rewrites if any aliased consumer relies
-  on schema, not data.
+- **Aliases stay on the table ID.** *(updated 1.4.6)* An alias of `A` is
+  still an alias of `A` after the swap, and it reads what `A` holds now:
+  the data and the schema that were under `B` before the swap. Nothing
+  is deleted or created again, and no alias moves to `B`. Check every
+  consumer of an alias as a consumer of `A`: it gets the new schema.
+  The Storage API refuses a swap in which `A` or `B` is itself an alias.
+  This is the same on Snowflake and BigQuery. With the project feature
+  `snowflake-persisted-alias-views` or `bigquery-persisted-alias-views`
+  the alias is a view in the warehouse that names the source table, and
+  Storage recreates it after the swap; a failed recreation is only
+  logged. Without the feature the alias has no object in the warehouse.
+  Source: the Connection code (2026-12), not a live run. The earlier
+  wording ("same physical position", "the OTHER table's data") meant
+  the same thing and did not describe a different behaviour.
 - **Dev-branch merge does NOT carry storage schema** (only configs), so a
   swap done inside a dev branch never reaches production via merge. The
   dev branch is a *rehearsal* -- profile the typeless table, build a typed
@@ -5184,6 +5194,28 @@ Why not always populate? Because `last_run_at` costs one `list_jobs(limit=1)` Qu
 Both commands issue one `list_components_with_configs(branch_id=...)` call per project. That endpoint returns **every** component's configurations + rows + full configuration bodies -- not just `keboola.scheduler`. For a 50-component x 5-config project that is 250 configurations on the wire per project just to extract a handful of scheduler configs + parent names.
 
 The trade-off is deliberate: one big call avoids the O(unique-parents) round-trip a smaller `list_component_configs("keboola.scheduler")` + per-parent `get_config_detail` path would cost, and the parent-name join happens in memory for free. For typical 14-project audits this finishes in seconds. If you encounter memory pressure on unusually large projects, split the audit per-project (`--project X`) instead of fanning out wide. `flow list --with-schedules` uses the lighter per-component path because it does not need the parent-name join that schedule-side audits do.
+
+## Flow: use `keboola.data-app-control` tasks for data apps
+
+*(since 1.4.6)*
+
+`flow new`, `flow update`, `config new --push`, `config update`, and
+`config clone` rewrite legacy `keboola.data-apps` tasks in flow bodies:
+they resolve the Storage configuration's `parameters.id` on the target
+branch, write it as a string in `configData.parameters.appId`, and remove
+the legacy `configId`. Each rewrite emits a warning. `flow update` rewrites
+only submitted tasks; phase-only updates leave existing tasks unchanged.
+`config update` rewrites every legacy task in the resulting body, also with
+`--set` or `--merge`.
+An unresolved reference fails with `INVALID_FLOW_DEFINITION`; `flow validate` does not
+check data-app references. For new tasks, use the app ID from
+`kbagent data-app list` directly; it is not the Storage configuration ID.
+`sync push` does not rewrite legacy data-app tasks: use the control task
+with the app ID of the target deployment in the definition you push.
+
+The control task starts the app (with `forceRestart: true` it restarts it) on
+its current deployment. It does not deploy a new configuration version.
+Use `kbagent data-app deploy` for that.
 
 ## Flow: `schedule` is an upsert (no `schedule-update`)
 

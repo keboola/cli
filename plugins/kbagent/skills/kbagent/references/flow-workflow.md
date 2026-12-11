@@ -111,6 +111,38 @@ the same broken bodies (since 1.4.1), but prefer the `flow` commands.
 Unlike `flow new`, `config new --push` does not infer a job's task type;
 include an explicit `type: job` when pushing with the generic command.
 
+## Run a data app from a flow
+
+*(since 1.4.6)*
+
+Use a `keboola.data-app-control` job task with the **app ID** from
+`kbagent data-app list`, not the Storage configuration ID:
+
+```yaml
+task:
+  type: job
+  mode: run
+  componentId: keboola.data-app-control
+  configData:
+    parameters:
+      appId: "123456"
+      forceRestart: true # optional
+```
+
+The control task starts the app (with `forceRestart: true` it restarts it) on
+its current deployment. It does not deploy a new configuration version.
+Use `kbagent data-app deploy` for that.
+
+`flow new`, `flow update`, `config new --push`, `config update`, and
+`config clone` rewrite legacy `keboola.data-apps` tasks in flow bodies
+using the referenced configuration in the target branch and warn for each
+rewrite. `flow update` rewrites only submitted tasks; phase-only updates
+do not rewrite existing data app references. `config update` rewrites every legacy task
+in the resulting body, also with `--set` or `--merge`.
+`flow validate` does not check data-app references.
+`sync push` does not rewrite legacy data-app tasks: use the control task
+with the app ID of the target deployment in the definition you push.
+
 ## Conditions cookbook
 
 Since vNEXT, `flow new`, `flow update`, and `flow validate` check conditions

@@ -1,6 +1,7 @@
 # Runbook: convert one BigQuery table to a partitioned and clustered layout
 
-Follow the sections in order. One run converts one table. Rules that hold in
+Follow the sections in order. One run converts one table; section 11 orders
+the runs of a list of tables. Rules that hold in
 every section are in [../SKILL.md](../SKILL.md), "Guardrails": every write
 waits for an explicit yes, `--json` on every call, a timeout is never answered
 with a re-run, a person runs every `bq` command that writes.
@@ -16,6 +17,22 @@ Two kinds of people act in this runbook:
   BigQuery access to the project's dataset for the `bq` steps.
 - **The owner** owns the table. The owner pauses and resumes the writers,
   changes writer configurations, and says yes to the drop on day 7.
+
+What a copy-and-swap conversion stops. Tell the owner before the owner agrees
+to a time; nothing here is paused by the skill:
+
+- **Writes** to the table stop from section 3 to section 7: the copy, the
+  validation and the swap. The owner pauses the writers and resumes them. On
+  path C this window can take days (section 3).
+- **Reads** go on during the copy and the validation. A read fails only
+  inside the swap, in the moment when no table has the name `T` (section 6).
+  The swap job of a 1.80 TiB table took 40 s on 2026-12-09; the part of it
+  without the name `T` was not measured.
+- **A rollback** (section 8) is a second swap, with a second pause of the
+  writers.
+
+The in-place clustering change of a cluster-only table has no copy and no
+swap, so it has neither window.
 
 ## 0. Inputs and naming
 
@@ -563,6 +580,22 @@ copy.
 These numbers come from one project and one table. The procedure below
 measures the table at hand; use the numbers above only where it says so.
 
+### Measured on 2026-12-09
+
+A path A copy of a 1.80 TiB (1,982 GB), 8.06 billion-row table into DAY
+partitioning with one clustering column ran as one BigQuery job of 151 s and
+55.4 slot-hours: 100.6 slot-s per GB, at an average of about 1,320 slots.
+Connection's own conversion command started it; it runs the same Storage
+copy as `create-table --source-table-id`. The table held generated data, on
+another stack and another reservation than the 2026-11-25 table.
+
+The rate is 3 times the 2026-11-25 rate, more than the factor 2 of the
+estimate below. The two runs differ in the table, the layout and the
+reservation, so the comparison does not show how the rate grows with the
+size. It does show that the rate of a 9 GB table is not the rate of every
+table: take the rate from the sample of the table at hand, never from this
+section.
+
 ### Sample copy
 
 The sample is one representative range of `B.T`, at least 10 GB: one recent
@@ -675,7 +708,8 @@ without it), `T_low` and `T_high`, and the path, and record them. Assumptions th
 
 - The time grows linearly with the bytes. The sample is about 1,000 times
   smaller than the table; the sort of a clustered multi-TiB copy can grow
-  faster than linearly.
+  faster than linearly. The only copy above 1 TiB measured so far cost 3
+  times the slot time per GB of the 9 GB table ("Measured on 2026-12-09").
 - The reservation is shared, probably by other projects of the stack. A
   copy of several hours holds its slots for that time and slows the other
   projects on it; the owner agrees on the time.
@@ -1827,3 +1861,84 @@ recorded in section 1:
 Record for the pilot: the copy duration, the swap duration, the row counts,
 and the layout before and after. Over 5 TiB also the size check and its
 estimate against the real copy time; on path C the range record.
+
+## 11. Several tables
+
+One run still converts one table. This section orders the runs of a list of
+tables and keeps one record for the list. It adds no command and changes no
+rule of the sections above.
+
+### The list
+
+The operator keeps one line per table and updates it after every section:
+
+```text
+Table ID | class | path | COL | granularity | clustering | data_size_bytes | owner | writers shared with (table IDs) | state | swap date | drop date
+```
+
+States: `listed`, `preflighted`, `refused` (with the rule that refused it),
+`copied`, `swapped`, `rolled back`, `dropped`, and `in place` for a
+cluster-only table whose clustering was changed in place.
+
+### Preflight every table before the first pause
+
+Run sections 1 and 2 for every table of the list before the owner pauses any
+writer. Section 1 writes nothing to a table; it creates one helper workspace
+per table, and a refused table ends with the deletion of its workspace. The
+owner then sees the whole list at once: which tables are refused, which path
+each of the others takes, and which tables share a writer.
+
+A preflight from an earlier day is not current. Before section 3 of such a
+table, run section 1 for it again (the table detail, the `bq` reads, the
+writers and readers) and stop on a difference from its record.
+
+### Order
+
+1. **Cluster-only tables converted in place.** No copy, no swap, no window.
+   They need only the owner's yes and can run at any time.
+2. **One pilot.** The smallest table that takes path A. Finish it through
+   section 7 and write its record (section 10) before the next table starts.
+   Its copy gives the first rate and concurrency measured on this project.
+3. **The other tables up to 5 TiB**, the smallest first.
+4. **Tables over 5 TiB**, each after its own size check (section 2a). The
+   check still measures a sample of that table; the pilot does not replace
+   it.
+5. **Path C tables last, one at a time.** A ranged copy can take days.
+
+### Windows
+
+- **One copy at a time.** The copies share the slots of one reservation. A
+  second copy that runs at the same time takes slots from the first, and the
+  estimates of section 2a no longer hold. Two concurrent copies were not
+  measured. Run them together only when the owner accepts that.
+- **Tables with a shared writer.** When one configuration or flow writes
+  several tables of the list, the owner pauses it once (section 3). Convert
+  those tables in that window, one after another, and let the owner resume
+  the writer (section 7) after the last of them passed the swap or the abort
+  step. The window is the sum of their copies, validations and swaps: tell
+  the owner that sum before the pause.
+- **Swap each table when its validation passes.** Do not hold validated
+  copies for one common swap: every table that waits keeps its writers
+  paused.
+
+### When one table stops
+
+- **Refused in the preflight, or aborted before the swap** (section 4d):
+  record the reason and go on with the next table. When the reason can hold
+  for other tables too (the reservation, a project feature, the token), tell
+  the owner before the next pause.
+- **A half-moved swap** (section 9): stop the whole list. Start no other
+  table until that one is recovered.
+- **A rollback** (section 8) concerns one table. The other tables stay as
+  they are.
+
+### Day 7 and the record
+
+Every table has its own drop date, 7 days after its own swap. Record it on
+the list, and run the drop of section 8 per table, each with the owner's yes.
+Until then the storage of every swapped table is doubled: tell the owner the
+sum over the list.
+
+The record of the list is one line per table: the path, the copy duration
+and its slot-hours, the swap duration, the time the writers were paused, the
+row counts before and after, and the drop date.

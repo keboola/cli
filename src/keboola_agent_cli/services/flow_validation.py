@@ -18,9 +18,11 @@ from .flow_run_selection import first_phase_ids, normalize_id
 
 def with_inferred_job_task_types(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Normalize implicit jobs on a copy, leaving explicitly typed tasks untouched."""
+    if not isinstance(tasks, list):
+        return tasks
     normalized = []
     for task in tasks:
-        inner = task.get("task")
+        inner = task.get("task") if isinstance(task, dict) else None
         if (
             isinstance(inner, dict)
             and "type" not in inner

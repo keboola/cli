@@ -28,6 +28,28 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
+    "1.4.6": [
+        "BREAKING (#1088): flow writes rewrite a legacy `keboola.data-apps` flow task into a "
+        "`keboola.data-app-control` task, as the Keboola MCP server does. This applies to "
+        "`flow new`, `flow update`, `config new --push`, `config update` and `config clone` "
+        "on `keboola.flow`, and to their `kbagent serve` routes. The new task gets `appId` from "
+        "the data app configuration. Each rewritten task adds a warning to the result. A "
+        "`flow update` that changes only phases keeps the existing tasks as they are. "
+        "`sync push` does not rewrite tasks yet (#1112).",
+        "BREAKING (#1088): a flow write refuses a legacy data app task whose configuration does "
+        "not exist or has no `parameters.id`. The error is `INVALID_FLOW_DEFINITION` (exit 1). "
+        "Such a task already failed when the flow ran.",
+        "Note (#1088): the `keboola.data-app-control` task starts the app on its current "
+        "deployment. It does not deploy a new configuration version. "
+        "Use `kbagent data-app deploy` for that.",
+        "Note (#1106): the BigQuery repartition skill describes how to convert several tables. "
+        "It gives the order of the runs, the rule for tables that share a writer, and a copy "
+        "measured on a 1.8 TiB table.",
+        "Note (#1107): the kbagent skill says that an alias stays on its table ID after "
+        "`storage swap-tables`. The alias then reads the data that was under the other table. "
+        "The typify table workflow no longer tells agents to delete and recreate the aliases "
+        "after the swap.",
+    ],
     "1.4.5": [
         "Change (#1101): `merge-request detail` explains in words why a merge request cannot be merged yet, in human output only. "
         "It names two new blockers from Connection: the project requires approvals and no review was requested, and another "
