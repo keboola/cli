@@ -172,7 +172,7 @@ def _number_text(value: Any) -> str | None:
         text = value
     else:
         return None
-    plain = format(abs(Decimal(text)), "f")
+    plain = format(Decimal(text).copy_abs(), "f")
     integer, _, fraction = plain.partition(".")
     if len(integer.lstrip("0")) > _MAX_INTEGER_DIGITS:
         return None

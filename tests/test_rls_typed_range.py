@@ -43,7 +43,19 @@ def _date(value: Any, date_format: str | None = None) -> dict[str, Any]:
 class TestNumberValues:
     @pytest.mark.parametrize(
         "value",
-        [10, -3, 2.5, 0, "10", "-12.5", "0.000000001", "1" * 29, "0" * 40 + "1", "1.100000000000"],
+        [
+            10,
+            -3,
+            2.5,
+            0,
+            "10",
+            "-12.5",
+            "0.000000001",
+            "1" * 29,
+            "0" * 40 + "1",
+            "1.100000000000",
+            "99999999999999999999999999999.5",
+        ],
     )
     def test_accepted(self, value: Any) -> None:
         assert validate_condition_ops(_range(value), typed_ranges=True) == []
@@ -65,6 +77,7 @@ class TestNumberValues:
             "abc",
             "1" * 30,
             "0.0000000001",
+            "12345678901234567890.1234567891",
             [1],
             {"$identity": "email"},
         ],
