@@ -354,7 +354,10 @@ def _clone_prepared(
         with bucket_client:
             bucket_result = create_buckets_from_export(bucket_client, target_path, bucket_map)
 
-    push_result = service.push(target_alias, target_path, branch_override=branch_override)
+    # A clone never activates schedules, also from a reference tree with gitops: true (#1065).
+    push_result = service.push(
+        target_alias, target_path, branch_override=branch_override, activate_schedules=False
+    )
     status = "no_changes" if push_result.get("status") == "no_changes" else "cloned"
     clone_warnings = collect_clone_warnings(
         service,

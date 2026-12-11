@@ -8157,3 +8157,37 @@ request and revision history; the result shape is the same; `serve`'s
   re-read with `semantic-layer show` before repeating an edit.
 - `import --overwrite` and `promote` still use a whole-record `PUT`: they make the
   target equal to the source, so do not run them while someone edits the target.
+
+## `sync push --change-description` and `--activate-schedules`
+
+*(since vNEXT)*
+
+- **`--change-description TEXT` / `--change-description-file PATH`** stamps every config and
+  row version that push creates or updates (the later link fixes too) with the text, for
+  example `PR #42 abc1234 by jane: ...`. Without it nothing changes: the fixed
+  "Updated via kbagent sync push" texts stay and creates send none. Over 65,535 bytes is cut
+  (start kept). A new data app's FIRST version stays unlabeled: the Data Science API that
+  creates it takes no change description (`warnings[]` `change_description_first_version`). Blank text, an empty file or both options at once: `INVALID_ARGUMENT`, exit 2.
+- **A schedule pushed from git does not fire by itself.** Writing a `keboola.scheduler`
+  config is not enough; the Scheduler service must activate it. `--activate-schedules`
+  activates every scheduler config of the tree after the push, also when there was
+  nothing to push (a retry). `schedule.state: disabled` stays registered but paused (like
+  the UI's pause); to stop a schedule for good, delete its config with `--force`, which
+  deregisters it first (if that fails it is not deleted). A schedule whose new target id
+  could not be linked is not activated. A failure is an `errors[]` item and exit 1, never
+  a warning.
+- **Production only**: on a dev branch the flag is `INVALID_ARGUMENT` (exit 2) before any
+  write; the default branch is the one Storage marks `isDefault`, not the manifest's first.
+  An ignored `keboola.scheduler` (`ignoredComponents`) is never touched. Always explicit:
+  `gitops: true` does not turn it on. A policy denying `flow.schedule` blocks it.
+  `sync clone` never activates.
+- **A tracked schedule nobody registered starts to run.** Every activation carries
+  `registration` `new` / `existing` / `unknown` (one `GET /schedules`); a `new` enabled
+  schedule fires from now on. Run `--dry-run --activate-schedules` first and read
+  `schedules_summary.new`. `unknown` + `warnings[]` `SCHEDULE_LIST_UNAVAILABLE` = the list
+  could not be read (or hit its 1,000-item page).
+- Read `schedules_activated` / `schedules_deregistered` in the result; `--dry-run` lists
+  them from the local files and only reads `GET /schedules` (no write). Every tracked
+  schedule is re-applied on every push, so judge a run by `schedules_summary.new`, not by
+  the length of `schedules_activated`: an unchanged tree reports `0 new, M already
+  registered (re-applied)`.
