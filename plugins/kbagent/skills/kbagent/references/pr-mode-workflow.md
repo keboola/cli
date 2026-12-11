@@ -988,7 +988,7 @@ Rules and pitfalls:
 runner. An organization that does not allow hosted runners passes its own label:
 
 ```bash
-kbagent sync ci-init --directory ./my-project --runs-on self-hosted --runs-on linux
+kbagent sync ci-init --project prod --directory ./my-project --runs-on self-hosted --runs-on linux
 ```
 
 Repeat `--runs-on` for several labels; a job then needs a runner that has all of them. A label has

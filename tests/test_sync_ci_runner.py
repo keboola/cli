@@ -272,7 +272,7 @@ class TestDoctor:
         check = self._check(tmp_path, second)
         assert check["status"] == "fail"
         assert "'kbc'" in check["message"]
-        assert "--force" not in check["fix"]
+        assert "--force" not in (check.get("fix") or "")
         assert self._check(tmp_path, second, "kbagent_version")["status"] == "skip"
 
 
