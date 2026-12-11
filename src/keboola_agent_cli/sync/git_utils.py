@@ -91,3 +91,25 @@ def get_default_branch(path: Path) -> str:
 
     # 5. Default
     return "main"
+
+
+def get_git_root(path: Path) -> Path | None:
+    """Return the top-level directory of the git working tree holding *path*.
+
+    ``None`` when *path* is not inside a working tree or ``git`` is not
+    installed (``sync ci-init`` refuses then; the caller words the error).
+    """
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    top = result.stdout.strip()
+    if result.returncode != 0 or not top:
+        return None
+    return Path(top).resolve()

@@ -57,6 +57,26 @@ These lists keep `error`, because their entries are not failed items with an err
 - **Removed short flags** (a usage error, exit 2): `-c` (`permissions list --category`, `lineage show --column`), `-r` (`search` and `config search --regex`, `project invite` and `project member-set-role --role`), `-d` on `http post/patch --body`, `permissions set --deny` and `token create --description`, `-f` on `lineage show --format`, `-l` on `search --limit` and `-n` on `changelog` and `kai history --limit` (use `-L`), `-m` on `permissions set --mode`, and `-v` on `changelog --full` (`-v` is the global `--verbose`).
 - **In documents and agent commands, use the long names.** They work on 0.x and 1.x.
 
+## Code-first: merge the open Drift PRs before changing the same objects
+
+*(since vNEXT)* (#1065)
+
+- **Merge every open Drift PR that touches the objects you want to change, then `git checkout main && git pull`, before `change create`.** A Drift PR adds what was created or changed in Keboola outside git. A change started from a tree without it does not know those configs: in the live run a schedule edited from such a tree was planned (and would have been applied) as a CREATE of a second schedule, not an UPDATE of the existing one. Check the open Drift PRs first (label `kbagent-drift`) and read the `sync plan` output: an unexpected CREATE of something that already exists in Keboola means the tree is stale.
+- **After the change PR is open, return to the base branch** (`git checkout main && git pull`): the change command leaves you on the change branch, and the next change or report would read the old tree.
+
+## `sync ci-init` writes CI workflows; deletions need a separate approved run
+
+*(since vNEXT)* (#1065)
+
+- **`sync ci-init` writes `.github/workflows/kbagent-check.yml`, `kbagent-apply.yml`, `kbagent-apply-deletions.yml`, `kbagent-drift.yml` and `kbagent-drift-reject.yml`** into the git repository holding the sync directory (local files only). A file that exists with other content is refused (`ALREADY_EXISTS`, exit 1, nothing written) unless `--force`; CRLF line endings alone are no difference. No git repository, or `.github` / `.github/workflows` / a workflow file that is a symbolic link, is `CONFIG_ERROR`, exit 5. See `code-first-workflow.md`.
+- **The PR check runs `sync validate --changed` without `--strict`**: a schema violation is only a warning there; secrets, flow semantics, schedule rules and invalid files still fail it. **The PR check uses a read-only token** (secret `KBC_TOKEN_READONLY`, on the validate and plan steps only); the production `KBC_TOKEN` is used only by the apply workflows. A fork PR gets no token: `sync validate --changed --offline` only, no plan, no comment.
+- **The plan comment shows configuration to everyone who can read the repository.** In a public repository pass `--no-plan-comment`: the plan goes to the job summary instead.
+- **The apply on merge never deletes.** Deletions are listed in its job summary; run the `kbagent-apply-deletions.yml` workflow by hand, the GitHub Environment's required reviewers approve it. A label on a PR cannot authorize a deletion: one apply run can cover several merges.
+- **Closing a Drift PR without merging writes git back to Keboola.** `kbagent-drift-reject.yml` runs `sync reconcile --from-pr N --yes` with the production token for a same-repository PR labelled `kbagent-drift` on a `kbagent-drift/...` branch; merge the Drift PR to keep the Keboola change instead. On a Drift PR opened with `github.token`, GitHub holds the `kbagent-check.yml` run as `action_required` (pending on the PR) until someone approves it in the Actions tab; set `KBAGENT_PUSH_TOKEN` for automatic checks. **With `github.token` the repository setting "Allow GitHub Actions to create and approve pull requests" (Settings > Actions > General, OFF by default) must be on**, or GitHub refuses the Drift PR after the branch was pushed; the drift run then fails with an error naming the setting and the secret.
+- **The apply and reject workflows commit back what `sync push` rewrote** (new IDs, ciphertext, manifest) with `[skip ci]`, also after a failed push. If branch protection blocks `github-actions[bot]`, allow it to push or set the optional secret `KBAGENT_PUSH_TOKEN`; otherwise the job fails and leaves a `kbagent-state` artifact: apply it by hand before the next merge, or the next apply creates the same configurations again.
+- **The workflows pin `--kbagent-version`** (default: the running version; a development build must pass it) and set `KBAGENT_AUTO_UPDATE=false`.
+- The plugin's `kbagent-cicd-migration` generator no longer claims that `sync push --dry-run` catches encryption problems: the dry run does not encrypt; only the real push fails with `ENCRYPTION_FAILED` (before its first write).
+
 ## Flow checks agree with the job queue: `job run` on a flow, `flow validate`, exact task ids
 
 *(since 1.4.1)*

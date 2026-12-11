@@ -2531,6 +2531,25 @@ remain branch-aware because modifying a dev branch is the expected intent.
     call. A project registered without project_id costs one token verification call. To
     copy configs between projects, use sync clone.
 
+  sync ci-init
+    (code-first, #1065) Writes five GitHub Actions workflows into the git repo holding the
+    sync dir. kbagent-check.yml (PR): sync validate --changed + sync plan --format
+    markdown with the READ-ONLY secret KBC_TOKEN_READONLY on those two steps only; the plan
+    is ONE PR comment marked <!-- kbagent-sync-plan --> (or the job summary with
+    --no-plan-comment: a comment shows configuration to every reader of the repository).
+    Fork PRs: validate --changed --offline only. kbagent-apply.yml (push to
+    gitBranching.defaultBranch): sync push --activate-schedules --change-description "PR #N
+    <sha> by <login>: <title>" in GitHub Environment --environment, NEVER --force (skipped
+    deletions listed in the job summary), then commits back what the push rewrote.
+    kbagent-apply-deletions.yml (run by hand, approved by the environment reviewers): sync
+    push --force. kbagent-drift.yml (hourly): sync drift --open-pr with the read-only
+    token. kbagent-drift-reject.yml: a Drift PR closed without merging runs sync reconcile
+    --from-pr N --yes with the write token. Local files only. Existing files with other content: ALREADY_EXISTS (exit
+    1) unless --force; no git repo or a symlinked .github: CONFIG_ERROR (exit 5). Tell the
+    user to set secrets KBC_TOKEN + KBC_TOKEN_READONLY, variable KBC_STORAGE_API_URL, the
+    environment's required reviewers, and to let github-actions[bot] push to the base
+    branch (or set secret KBAGENT_PUSH_TOKEN).
+
   sync status
     Show local changes since last pull (SHA256-based). LOCAL check only --
     it never contacts the API, so it cannot see remote drift; use sync diff
