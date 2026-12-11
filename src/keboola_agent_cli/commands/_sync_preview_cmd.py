@@ -146,7 +146,9 @@ def _print_preview(formatter: Any, result: dict[str, Any]) -> None:
             f"{_duration(job['duration_seconds'])} {escape(_tables(job))} {escape(job['url'])}"
         )
     for skipped in result["skipped"]:
-        console.print(f"  [dim]not run: {escape(skipped['config'])} ({skipped['reason']})[/dim]")
+        console.print(
+            f"  [dim]not run: {escape(skipped['config'])} ({escape(skipped['reason'])})[/dim]"
+        )
     for warning in result.get("warnings") or []:
         formatter.warning(escape(warning["message"]), code=warning["code"])
     for error in result["errors"]:
