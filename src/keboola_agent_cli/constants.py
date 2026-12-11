@@ -869,6 +869,9 @@ DEFAULT_SAMPLE_LIMIT: int = 100
 DEFAULT_MAX_SAMPLES: int = 50
 ENCRYPTED_COLUMN_PREFIX: str = "#"
 ENCRYPTED_COLUMN_MASK: str = "***ENCRYPTED***"
+# Read-only snapshots of objects sync does not govern (manifest ``syncSnapshots``):
+# table triggers, notification subscriptions, Storage tokens.
+SNAPSHOTS_DIR_NAME: str = "snapshots"
 
 # --- Ignored Components ---
 # Components that are always excluded from sync operations (pull/push/diff).
