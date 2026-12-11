@@ -5415,7 +5415,13 @@ class TestE2ESyncWorkflow:
             workflow = yaml.safe_load((self.project_dir / entry["path"]).read_text())
             assert workflow["jobs"]
 
-        _step(4, "re-run is unchanged; another version is refused without --force")
+        _step(4, "--runs-on sets the runner of every job; a re-run keeps it")
+        data = self._run_ok("sync", "ci-init", *args, "--runs-on", "kbc-runner", "--force")["data"]
+        assert data["runs_on"] == ["kbc-runner"]
+        data = self._run_ok("sync", "ci-init", *args)["data"]
+        assert (data["runs_on"], data["runs_on_source"]) == (["kbc-runner"], "workflows")
+
+        _step(5, "re-run is unchanged; another version is refused without --force")
         data = self._run_ok("sync", "ci-init", *args)["data"]
         assert {f["status"] for f in data["files"]} == {"unchanged"}
         result = self._run(

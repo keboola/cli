@@ -742,7 +742,7 @@ folder; started elsewhere, they work on another folder or none.
 
 *(since vNEXT)* Shortcut: `sync init --project ALIAS --directory DIR --pr-mode --ci` runs steps 1
 and 2 (init, pull, `sync ci-init`) and then `sync doctor`, which lists what step 3 still needs,
-each with the command that fixes it. A failed step stops the run and names the steps done.
+each with the command that fixes it. Own runners: add `--runs-on LABEL` (see "Runners" below). A failed step stops the run and names the steps done.
 
 1. `sync init --project ALIAS --directory DIR --pr-mode` -- the manifest gets `"prMode": true`, the
    PR-mode switch, and the project gets the PR-mode marker (`sync pr-mode-status --project
@@ -844,7 +844,7 @@ kbagent sync doctor --directory DIR [--project ALIAS] [--environment keboola-pro
 | `environment` | the Environment is missing or has no required reviewers | `gh api -X PUT .../environments/NAME` + reviewers |
 | `actions_pull_requests` | "Allow GitHub Actions to create and approve pull requests" off and no push token | `gh api -X PUT .../actions/permissions/workflow ...` |
 | `branch_protection` | `warn`: base branch unprotected, or protection / rulesets unreadable, or the push token unknown; `fail`: classic protection or a ruleset (pull request, status checks, signatures, merge queue, deployments, code scanning, workflows) stops `github-actions[bot]` pushing the state commit and no push token is set -- a ruleset bypass actor also fixes it (the API does not show bypass actors) | protect the branch / set the push token |
-| `workflows` | a file missing (`fail`) or not equal to what `sync ci-init` writes for its pinned version (`warn`) | `sync ci-init ... --force` |
+| `workflows` | a file missing, or the workflows belong to another sync directory (`fail`); not equal to what `sync ci-init` writes for its pinned version and runner, or no single runner in all of them (`warn`) | `sync ci-init ... --force` |
 | `kbagent_version` | (`warn`) pinned below the first release with PR mode (vNEXT; the doctor uses 1.5.0 until the release PR confirms it, and a pre-release of it counts) or older than the running kbagent | `sync ci-init --kbagent-version X --force` |
 | `project` | the token's project is not the manifest's project | register the right project |
 | `preview` | `KBC_TOKEN_PREVIEW` is a repository or organization secret (`fail`, also when preview is off); with `KBAGENT_PREVIEW=1`: the `kbagent-preview` Environment is missing, has no required reviewers, or lacks the secret (`fail`) | keep the token only in that Environment |
@@ -872,7 +872,7 @@ kbagent sync ci-init --project prod --directory ./my-project --dry-run
 
 # Write them (pins the running kbagent version unless --kbagent-version is given).
 kbagent sync ci-init --project prod --directory ./my-project [--kbagent-version 1.5.0] \
-  [--environment keboola-production] [--no-plan-comment]
+  [--environment keboola-production] [--plan-comment | --no-plan-comment] [--runs-on LABEL ...]
 ```
 
 What it writes (into `<git root>/.github/workflows/`):
@@ -943,6 +943,15 @@ Rules and pitfalls:
   (`ALREADY_EXISTS`, exit 1, `details.files`, nothing written) unless `--force`. A re-run with
   the same options reports `unchanged` (a CRLF checkout of the same content too). `--dry-run`
   marks a differing file `conflict`.
+- **A re-run keeps your choices** *(since vNEXT)*, also with `--force`: the runner (`--runs-on`),
+  the GitHub Environment (`--environment`) and where the plan goes (`--plan-comment` /
+  `--no-plan-comment`) stay as the existing workflows have them unless the option is given, and
+  the output says which were kept (`runs_on_source`, `environment_source`, `plan_comment_source`:
+  `option` / `workflows` / `default`). A silent reset of the Environment would name one without
+  reviewers, so the next apply would run unapproved. When the files disagree or do not say (an
+  apply job without an `environment`, a missing or broken file), the command refuses
+  (`INVALID_ARGUMENT`, exit 2, `details.options`) until each named option is given. The fix
+  commands of `sync doctor` repeat these choices.
 - **Refusals:** no `.keboola/manifest.json` = `NOT_INITIALIZED` (exit 1); the sync directory not
   inside a git repository, or `.github`, `.github/workflows` or a workflow file that is a
   symbolic link = `CONFIG_ERROR` (exit 5); a `--kbagent-version` that is not a release (`1.5.0`,
@@ -970,11 +979,61 @@ Rules and pitfalls:
   *(since vNEXT)* Until the state reaches git, the next apply refuses with
   `APPLY_RECOVERY_REQUIRED` instead of creating the configurations again (see "Apply receipts and
   recovery").
-- One sync directory per repository: the file names and secret names are fixed.
+- **One sync directory per repository**: the file names and secret names are fixed. *(since vNEXT)*
+  When the workflows in the repository belong to another sync directory (their `SYNC_DIR`, and
+  that directory still has a `.keboola/manifest.json`), `sync ci-init` refuses with
+  `ALREADY_EXISTS` (exit 1, `details.directories`), also with `--force` and `--dry-run`:
+  overwriting them would silently stop applying and watching that project. `sync doctor` run in
+  such a second directory reports `workflows` as `fail`. Use a separate repository. A renamed sync
+  directory takes its workflows over with `--force`.
 - **Rejecting a Drift PR changes Keboola.** Closing it without merging WITH the label
   `kbagent-reject` runs `sync reconcile` with the production token (after a preview comment and
   the environment's approval); merge it to keep the change made in Keboola. A close without the
   label changes nothing.
+
+### Runners: `--runs-on`
+
+*(since vNEXT)* Every job of every generated workflow runs on `ubuntu-latest`, a GitHub-hosted
+runner. An organization that does not allow hosted runners passes its own label:
+
+```bash
+kbagent sync ci-init --project prod --directory ./my-project --runs-on self-hosted --runs-on linux
+```
+
+Repeat `--runs-on` for several labels; a job then needs a runner that has all of them. A label has
+letters, digits, `.`, `_` and `-`; an expression (`${{ vars.RUNNER }}`) or a runner group is not
+supported. `sync init --pr-mode --ci --runs-on LABEL` takes it too. A later `sync ci-init` without
+the option keeps the runner of the existing workflows, also with `--force`, and says so
+(`runs_on`, `runs_on_source`: `option` / `workflows` / `default`). When the existing files use
+different runners (one was edited by hand) or a runner it cannot write, it refuses
+(`INVALID_ARGUMENT`, exit 2) until `--runs-on` names one for all.
+
+What a self-hosted runner needs, from what the workflows call:
+
+- Linux (the scripts use GNU `sort -z`, `comm -z` and `find`; macOS and Windows runners do not
+  work) and the Actions runner 2.327.1 or newer (the actions run on Node 24);
+- `bash`, `git`, `gh`, `jq`, `curl` and `python3` on the `PATH`. `uv` is installed by the
+  workflow, which installs kbagent (and a Python, if needed) into the home directory of the runner's
+  user: that user must have no other kbagent install, and two runners must not share one user;
+- network out to GitHub (`github.com`, `api.github.com`, `raw.githubusercontent.com`, release assets
+  on `*.githubusercontent.com`, Actions artifacts on `*.actions.githubusercontent.com` and
+  `*.blob.core.windows.net`), PyPI (`pypi.org`, `files.pythonhosted.org`) and the services of the
+  Keboola stack (`connection.`, `encryption.`, `ai.`, `scheduler.`, `queue.` and the others of its
+  domain); `hooks.slack.com` when the digest posts to Slack.
+
+**Security: a pull request runs code on the runner.** The check workflow runs on every pull
+request, and a pull request can change the workflow file, so anyone with push access can run any
+command on that machine, before any review. Therefore:
+
+- never use a self-hosted runner for a **public** repository: there anyone on the internet can open
+  a pull request;
+- make the runner **ephemeral** (a fresh machine or container per job). On a machine that stays,
+  a pull request can leave a process behind that reads the production `KBC_TOKEN` of the next apply
+  job, and the Environment's required reviewers do not stop that;
+  `sync ci-init` and `sync init --ci` add a `RUNNER_SHARED_WITH_PRODUCTION` warning whenever
+  the runner is not `ubuntu-latest`;
+- keep the machine away from other systems and credentials (cloud roles, SSH keys, an internal
+  network).
 
 ## Pull-request preview (`sync preview`)
 

@@ -122,7 +122,7 @@ def render_digest(params: CiTemplateParams) -> str:
         "  cancel-in-progress: false\n"
         "jobs:\n"
         "  digest:\n"
-        "    runs-on: ubuntu-latest\n"
+        f"    runs-on: {params.runs_on_yaml}\n"
         "    env:\n"
         f"{_base_env(params)}"
         "    steps:\n"

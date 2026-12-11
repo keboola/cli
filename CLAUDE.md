@@ -1377,7 +1377,7 @@ kbagent config new --component-id ID [--name NAME] [--project NAME] [--output-di
 #   Version gate in gotchas.md.
 
 # sync: GitOps -- configs as local files. init/pull/push/diff are filesystem-local (no serve REST surface).
-kbagent sync init [--project ALIAS] [--directory DIR] [--git-branching] [--adopt-existing] [--with-workspaces | --no-with-workspaces] [--with-snapshots | --no-with-snapshots] [--pr-mode [--ci] | --no-pr-mode]
+kbagent sync init [--project ALIAS] [--directory DIR] [--git-branching] [--adopt-existing] [--with-workspaces | --no-with-workspaces] [--with-snapshots | --no-with-snapshots] [--pr-mode [--ci [--runs-on LABEL ...]] | --no-pr-mode]
 # `sync init --pr-mode --ci` (#1065 W20): after init runs sync pull, sync ci-init (default options) and
 #   sync doctor, each with its own permission key; a failed step stops and names the steps done
 #   (commands/_sync_init_ci.py). --ci without --pr-mode is USAGE_ERROR (exit 2). Exit 1 when a doctor
@@ -1389,7 +1389,15 @@ kbagent sync pull [--project ALIAS] [--all-projects] [--force] [--theirs] [--dry
 # `sync pull --force` is conflict-aware (since 0.53.0): locally-modified config whose remote is UNCHANGED is preserved (delta stays pushable, never silently re-stamped); a true merge conflict (local AND remote both changed since last pull) aborts (exit 1, SYNC_CONFLICT, --json lists details.conflicts); local-untouched + remote-changed takes remote.
 # `sync pull --theirs` (0.72.0+) is the supported reconcile path for a drifted tree: remote wins everywhere -- overwrites locally-modified configs/rows, restores deleted/missing files, resolves conflicts by taking remote (no abort). Since 0.72.0 plain pull also re-materializes a tracked config whose local dir was deleted (manifest<->disk invariant), so delete-dir-then-pull refetches; config-level isDisabled round-trips as sparse `is_disabled: true` in _config.yml (pull/diff/push).
 kbagent sync status [--directory DIR]
-kbagent sync ci-init [--directory DIR] [--kbagent-version VERSION] [--environment NAME] [--no-plan-comment] [--force] [--dry-run] [--verify [--project ALIAS]]
+kbagent sync ci-init [--directory DIR] [--kbagent-version VERSION] [--environment NAME] [--runs-on LABEL ...] [--plan-comment | --no-plan-comment] [--force] [--dry-run] [--verify [--project ALIAS]]
+# sync ci-init --runs-on (#1065 b4): runner labels of every job in every workflow (default
+#   ubuntu-latest; sync init --ci takes it too). Omitted: the runner of the existing workflows is kept,
+#   also with --force (result runs_on, runs_on_source option|workflows|default); mixed or unwritable
+#   runners = INVALID_ARGUMENT, exit 2 (sync/ci_existing.py). Workflows of another sync directory of the
+#   repository: ALREADY_EXISTS naming it, also with --force / --dry-run. sync doctor compares with that
+#   runner and puts --runs-on into its repair commands. --environment and --plan-comment /
+#   --no-plan-comment are kept, refused (details.options) and repeated the same way. A runner other than ubuntu-latest adds the
+#   warning RUNNER_SHARED_WITH_PRODUCTION (also sync init --ci), exit 0. Version gate in gotchas.md.
 kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME]
 # sync doctor (#1065 W18, read, filesystem-local + gh, no serve route): PASS/WARN/FAIL/SKIP per check with
 #   the exact fix command: pr_mode, git_repository (origin on GitHub), github (gh can read
