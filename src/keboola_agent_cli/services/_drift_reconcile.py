@@ -622,7 +622,8 @@ def keep_activations(
     try:
         project = service.resolve_projects([options.alias])[options.alias]
         directory = record_ops.sync_directory(options.project_root)
-        with service.client_factory(project.stack_url, project.token) as client:
+        client = service.client_factory(project.stack_url, project.token)
+        with client:
             project_id = load_manifest(options.project_root).project.id
             record = record_ops.read_record(client, directory, project_id)
             if record is not None and record.get("status") != STATUS_STARTED:
