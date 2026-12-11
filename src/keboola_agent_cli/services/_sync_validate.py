@@ -18,9 +18,9 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
-from ..constants import CONFIG_FILENAME
 from ..errors import ErrorCode, KeboolaApiError
 from ..sync.code_extraction import merge_code_files
 from ..sync.config_format import local_config_to_api, local_row_to_api
@@ -30,7 +30,7 @@ from ._component_schema import (
     SchemaLookup,
     validate_body_against_schema,
 )
-from ._encryption import is_already_encrypted
+from ._encryption import holds_no_plaintext
 from ._flow_config_check import FLOW_COMPONENT_ID, check_flow_configuration
 from ._scheduler_rules import schedule_problems
 from ._sync_models import SCHEDULER_COMPONENT_ID
@@ -98,7 +98,7 @@ def config_body(config: TreeConfig, data: dict[str, Any]) -> dict[str, Any]:
 
 
 def plaintext_secret_keys(data: Any, prefix: str = "") -> list[str]:
-    """The paths of the ``#`` values of *data* that are not ``KBC::`` ciphertext.
+    """The paths of the ``#`` values of *data* that are plaintext secrets.
 
     The same values push encrypts (``collect_secrets``: a ``#`` key, or a
     ``{"name": "#x", "value": ...}`` list element), as the path a person
@@ -110,7 +110,7 @@ def plaintext_secret_keys(data: Any, prefix: str = "") -> list[str]:
         for key, value in data.items():
             path = f"{prefix}.{key}" if prefix else str(key)
             if str(key).startswith("#") and isinstance(value, str):
-                if value.strip() and not is_already_encrypted(value):
+                if value.strip() and not holds_no_plaintext(value):
                     found.append(path)
             else:
                 found += plaintext_secret_keys(value, path)
@@ -120,7 +120,7 @@ def plaintext_secret_keys(data: Any, prefix: str = "") -> list[str]:
             name = item.get("name") if isinstance(item, dict) else None
             value = item.get("value") if isinstance(item, dict) else None
             if isinstance(name, str) and name.startswith("#") and isinstance(value, str):
-                if value.strip() and not is_already_encrypted(value):
+                if value.strip() and not holds_no_plaintext(value):
                     found.append(f"{path}.{name}")
             else:
                 found += plaintext_secret_keys(item, path)
@@ -142,7 +142,8 @@ def check_secrets(
         message=(
             f"{file} holds plaintext secret(s) in {', '.join(keys)}. Encrypt them with "
             f"`kbagent encrypt values --component-id {config.component_id}` and commit only "
-            f"the KBC:: values."
+            f"the KBC:: values, or use a Vault variable: the whole value must be one "
+            f'"{{{{ vault.KEY }}}}" reference, nothing else.'
         ),
         file=file,
         secret_keys=keys,
@@ -352,6 +353,7 @@ def missing_target(findings: Findings, target: ScheduleTarget) -> None:
     )
 
 
-def row_file_label(branch_path: str, config: TreeConfig, row_dir_name: str) -> str:
+def row_file_label(branch_path: str, config: TreeConfig, row_file: Path) -> str:
     """The project-relative path of a row ``_config.yml`` (for messages)."""
-    return f"{branch_path}/{config.path}/rows/{row_dir_name}/{CONFIG_FILENAME}"
+    rel = row_file.relative_to(config.config_dir).as_posix()
+    return f"{branch_path}/{config.path}/{rel}"

@@ -47,7 +47,7 @@ from ..sync.pr_mode import (
     tree_matches_project,
 )
 from . import _change_status as change_status
-from ._encryption import collect_secrets, encrypt_secrets_in_config
+from ._encryption import collect_secrets, encrypt_secrets_in_config, holds_no_plaintext
 from ._gh_labels import CHANGE_LABEL, apply_labels, areas, label_update
 from ._sync_owners import (
     generate_codeowners,
@@ -954,7 +954,7 @@ def _string_secret_paths(data: Any) -> set[str]:
 
 
 def secret_paths(data: Any, prefix: str = "") -> list[str]:
-    """Key paths of every ``#`` key whose value is not ``KBC::`` ciphertext, any type.
+    """Key paths of every ``#`` key that holds a plaintext value, any type.
 
     A number, boolean or null under a ``#`` key is a secret too: the
     Encryption API takes strings only, so such a value would stay plaintext.
@@ -963,7 +963,7 @@ def secret_paths(data: Any, prefix: str = "") -> list[str]:
     if isinstance(data, dict):
         for key, value in data.items():
             path = f"{prefix}{key}"
-            encrypted = isinstance(value, str) and value.startswith("KBC::")
+            encrypted = holds_no_plaintext(value)
             nested = isinstance(value, dict | list)
             if isinstance(key, str) and key.startswith("#") and not encrypted and not nested:
                 found.append(path)
@@ -974,7 +974,7 @@ def secret_paths(data: Any, prefix: str = "") -> list[str]:
         for index, item in enumerate(data):
             name = item.get("name") if isinstance(item, dict) else None
             value = item.get("value") if isinstance(item, dict) else None
-            ciphertext = isinstance(value, str) and value.startswith("KBC::")
+            ciphertext = holds_no_plaintext(value)
             if isinstance(name, str) and name.startswith("#") and not ciphertext:
                 found.append(f"{prefix}[{index}].{name}")
             else:

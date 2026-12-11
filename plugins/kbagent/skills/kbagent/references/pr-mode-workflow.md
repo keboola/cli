@@ -169,7 +169,9 @@ Runs on the tree the commands would push from (the active / `--branch` branch, e
 - **A plaintext secret is an error, not something push fixes later.** `sync push`
   would encrypt it, but by then it is in git history. Encrypt it with
   `kbagent encrypt values` (see `encrypt-workflow.md`) and commit the `KBC::` value. The output
-  names the key paths, never the values.
+  names the key paths, never the values. A value that is exactly one Vault reference,
+  `"{{ vault.KEY }}"` (quoted in YAML), is not a secret *(since vNEXT)*: nothing reports, masks or
+  encrypts it. Text around the reference makes the whole value plaintext again.
 - Timezones are checked against the IANA list kbagent ships (the `tzdata` package),
   case-insensitive like the Scheduler, legacy names such as `US/Pacific` included -- the
   same answer on every host.

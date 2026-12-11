@@ -198,7 +198,7 @@ The stable release calls it **PR mode**. The old names are refused, never read a
 - **Leading whitespace and comments do not matter**: `  SELECT`, a newline, `-- note` + newline and `/* x */ SELECT` are all skipped (Snowflake since keboola/snowflake-transformation#42; a Snowflake component release before it still ran them). **What runs**: `WITH ... SELECT`, `CREATE TABLE ... AS SELECT`, `INSERT ... SELECT`, and a statement after a `//` comment (SqlFormatter does not remove `//`). On Snowflake `SELECT` must be a whole word (`SELECTT ...` runs and fails); BigQuery compares the first 6 characters (`SELECTT ...` is skipped).
 - **`transformation create` and `transformation edit` warn** (also with `--dry-run`): one `warnings[]` entry per skipped statement with `code: "SQL_SELECT_SKIPPED_BY_RUNTIME"`, `component_id`, `config_id` (edit), and `statement: {block, code, index, excerpt}` (`index` counts from 0 inside the code). Human mode prints a `Warning:` line on stderr. The write still happens. Over `kbagent serve` the entries are in the response body's `warnings` key.
 - **`sync push` warns the same way** for each SQL transformation config it creates or updates (also `--dry-run`), with `path` (the config directory) in the entry. Unchanged configs are not checked.
-- **A data check that must stop the job is `SET ABORT_TRANSFORMATION = (SELECT IFF(<ok>, '', '<message>') ...)`**, never `SELECT ... 1/0`: the SELECT form is skipped, so the job succeeds with bad data and sends no failure notification. Until Snowflake transformation 1.7.1 a comment or line break before the SELECT made such a check run by accident. `kbagent doctor --check skipped-selects` lists every skipped SELECT in the connected projects (production branch; a plain `doctor` only names this optional check and its command), `ran_before_fix: true` for those that ran until 1.7.1. Details: [transformation-workflow.md](transformation-workflow.md).
+- **A data check that must stop the job is `SET ABORT_TRANSFORMATION = (SELECT IFF(<ok>, '', '<message>') ...)`** (on BigQuery `IF` instead of `IFF`; the warning names the right one *(since vNEXT)*), never `SELECT ... 1/0`: the SELECT form is skipped, so the job succeeds with bad data and sends no failure notification. Until Snowflake transformation 1.7.1 a comment or line break before the SELECT made such a check run by accident. `kbagent doctor --check skipped-selects` lists every skipped SELECT in the connected projects (production branch; a plain `doctor` only names this optional check and its command), `ran_before_fix: true` for those that ran until 1.7.1. Details: [transformation-workflow.md](transformation-workflow.md).
 - **`config update` / `config row-update` do not check.** Other SQL transformation components (Synapse, Redshift, ...) are not checked: their runtime was not verified.
 
 ## `data-app git-change` moves an app between managed and external Git
@@ -8353,6 +8353,20 @@ request and revision history; the result shape is the same; `serve`'s
 - **A plaintext `#` value is an error** (`SYNC_PLAINTEXT_SECRET`) even though
   `sync push` would encrypt it: in a PR-mode repo it is already in git history.
   An empty value is not reported.
+- **A Vault reference in a `#` key is not a secret** *(since vNEXT)*. A value that is
+  exactly one reference, `"{{ vault.KEY }}"`, is never reported, masked or sent to the
+  Encryption API (sync, `change finish`, Drift PRs, every config write). Quote it in YAML.
+  A value that only contains one (`"user:{{ vault.KEY }}"`) is a plaintext secret: the
+  platform encrypts such a value whole and does not render it. Store the whole string
+  in the Vault variable instead. A config variable (`{{ name }}`) does not count either.
+- **A row with an empty name** *(since vNEXT)*: `sync pull` writes it to `rows/untitled/`.
+  An older kbagent wrote it to `rows/_config.yml`; for a `keboola.variables` values row
+  `sync plan` / `push` then refused that untouched file (top-level key `values`). Such a
+  file, and a row of a tree `kbc` made (`values/<row>/`), is now read as the row it is. Do
+  not move or edit the file to get rid of the old error. When such a row is deleted in
+  Keboola, pull deletes only its own file, never the rows beside it. A file whose
+  `_keboola` footer has a `row_id` and no `config_id` is never pushed as a new
+  configuration: to make one from a copied row file, remove the `row_id`.
 - **`sync plan` deletions are in `skipped_deletions`, not `changes`.** A plain push
   holds them back; only `sync push --force` (destructive) applies them.
 - **`sync plan --format markdown` on stdout is the whole comment.** The `Success:` /

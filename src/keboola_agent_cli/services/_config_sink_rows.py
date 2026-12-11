@@ -124,6 +124,13 @@ class LocalRowsMixin:
     ) -> None:
         """Remove the row directory; ``sync push --force`` deletes the row in Keboola."""
         row_dir = self._row_dir(component_id, config_id, row_id)
+        own_file = row_dir / CONFIG_FILENAME
+        if any(f != own_file for f in row_dir.rglob(CONFIG_FILENAME)):
+            # An unnamed row an older kbagent pulled into ``rows/`` itself: its
+            # sibling rows are below it, so only its own file goes.
+            self._record(own_file)
+            own_file.unlink()
+            return
         for path in sorted(p for p in row_dir.rglob("*") if p.is_file()):
             self._record(path)
         shutil.rmtree(row_dir)
