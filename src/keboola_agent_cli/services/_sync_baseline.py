@@ -477,6 +477,7 @@ def detect_force_pull_conflicts(
     existing_paths: dict[str, str],
     existing_metadata: dict[str, dict[str, Any]],
     existing_rows: dict[str, dict[str, str]],
+    row_naming: str,
 ) -> list[dict[str, str]]:
     """Return configs/rows a ``--force`` pull would clobber as conflicts.
 
@@ -542,7 +543,7 @@ def detect_force_pull_conflicts(
             # Row-level conflicts (same 3-way rule, per row), at the row's dir
             # NOW -- a moved row is found by its id, as pull itself finds it.
             config_dir = branch_dir / rel_path
-            dirs = scan_row_dirs(service, config_dir)
+            dirs = scan_row_dirs(service, config_dir, row_naming)
             prefix = f"{component_id}/{config_id}/"
             owned = {v["path"] for k, v in existing_rows.items() if k.startswith(prefix)}
             for row in cfg.get("rows", []):

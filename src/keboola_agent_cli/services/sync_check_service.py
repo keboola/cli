@@ -577,11 +577,11 @@ class _Run:
         self, config: TreeConfig, data: dict[str, Any], file: str
     ) -> checks.ScheduleTarget | None:
         checks.check_secrets(self.findings, config, data, file=file)
-        for row_file in row_files(config.config_dir):
+        for row_file in row_files(config):
             row = load_config_yaml(row_file).data
             if row is None:
                 continue
-            label = checks.row_file_label(self.tree.branch_path, config, row_file.parent.name)
+            label = checks.row_file_label(self.tree.branch_path, config, row_file)
             checks.check_secrets(self.findings, config, row, file=label)
             if problem := checks.extra_problem(row):
                 checks.invalid_file(self.findings, config, label, problem)

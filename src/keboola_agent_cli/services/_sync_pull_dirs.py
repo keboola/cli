@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 import yaml
@@ -441,27 +441,34 @@ def without_pending(
     return out
 
 
-def scan_row_dirs(service: SyncService, config_dir: Path) -> IdDirs:
-    """Row dirs of a config dir, by ``row_id``; ``paths`` holds every row dir.
+def _rows_parent(row_naming: str) -> str:
+    """The folder below a config that *row_naming* puts rows in (``rows``, ``values``, ``.``)."""
+    return PurePosixPath(f"{row_naming.split('{', 1)[0]}x").parent.as_posix()
 
-    Every existing row directory is reserved, with or without an id: a new
-    remote row named like a row authored locally (no id yet) must not be
-    written into it.
+
+def scan_row_dirs(service: SyncService, config_dir: Path, row_naming: str) -> IdDirs:
+    """Row dirs of a config dir, by ``row_id``; ``paths`` holds every directory there.
+
+    Read below ``rows/`` and below the folder the manifest's *row_naming*
+    uses (``values/`` in a tree ``kbc`` made). Every directory found is
+    reserved, with or without an id: a new remote row named like a row
+    authored locally (no id yet) must not be written into it.
     """
     found = IdDirs()
-    rows_dir = config_dir / "rows"
-    if not rows_dir.is_dir():
-        return found
-    for row_dir in sorted(rows_dir.iterdir()):
-        if not (row_dir / CONFIG_FILENAME).exists():
+    for parent in sorted({"rows", _rows_parent(row_naming)}):
+        parent_dir = config_dir / parent
+        if not parent_dir.is_dir():
             continue
-        rel = f"rows/{row_dir.name}"
-        meta = (service._read_config_file(row_dir) or {}).get("_keboola") or {}
-        row_id = str(meta.get("row_id") or "")
-        if row_id:
-            found.add(row_id, rel)
-        else:
-            found.paths.add(rel)
+        for row_dir in sorted(d for d in parent_dir.iterdir() if d.is_dir()):
+            rel = PurePosixPath(parent, row_dir.name).as_posix()
+            row_id = ""
+            if (row_dir / CONFIG_FILENAME).exists():
+                meta = (service._read_config_file(row_dir) or {}).get("_keboola") or {}
+                row_id = str(meta.get("row_id") or "")
+            if row_id:
+                found.add(row_id, rel)
+            else:
+                found.paths.add(rel)
     return found
 
 
@@ -581,7 +588,7 @@ def pull_config_rows(
     manifest row then has no baseline, so diff reports it ``modified``.
     """
     result = RowPullResult(rows=[])
-    dirs = scan_row_dirs(service, ctx.config_dir)
+    dirs = scan_row_dirs(service, ctx.config_dir, ctx.row_naming)
     if ctx.journal is not None:  # a pending row dir is reserved, never adopted (F5)
         dirs = without_pending(
             dirs,
@@ -596,7 +603,9 @@ def pull_config_rows(
     carried = _follow_moved_rows(ctx.config_dir, existing_rows, prefix, dirs)
     owned = {v["path"] for k, v in existing_rows.items() if k.startswith(prefix)}
     adopted = {rid: path for rid, path in dirs.by_id.items() if path not in owned}
-    used: set[str] = set()
+    # A new row never lands in a tracked row's folder, also when the listing
+    # names the new row first or the tracked row's folder is gone on disk.
+    used = dirs.paths | {PurePosixPath(path).as_posix() for path in owned}
     for row in remote_rows:
         row_id = str(row.get("id", ""))
         row_name = row.get("name", "untitled")
@@ -606,9 +615,7 @@ def pull_config_rows(
         elif row_id in adopted:
             row_rel_path = adopted[row_id]
         else:
-            row_rel_path = free_path(
-                config_row_path(ctx.row_naming, row_name), row_id[:8], used | dirs.paths
-            )
+            row_rel_path = free_path(config_row_path(ctx.row_naming, row_name), row_id[:8], used)
         used.add(row_rel_path)
         row_dir = ctx.config_dir / row_rel_path
         result.rows.append(

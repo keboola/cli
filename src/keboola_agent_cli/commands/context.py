@@ -2805,7 +2805,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
     schema that cannot be read or used is SCHEMA_UNAVAILABLE, an error with --strict;
     a component with no published schema is only noted), keboola.scheduler rules as the Scheduler applies them (5-field cron
     or @daily-style macro, timezone, state, target keys; the target in the tree or
-    the project: INVALID_SCHEDULE), a '#' key whose value is not KBC:: ciphertext
+    the project: INVALID_SCHEDULE), a '#' key whose value is neither KBC:: ciphertext
+    nor exactly one {{ vault.KEY }} reference
     (SYNC_PLAINTEXT_SECRET; key paths only, never values), and SELECT statements
     the runtime skips (warning), and a new keboola.scheduler config for a flow the
     project already schedules (DUPLICATE_SCHEDULE: a warning, an error with
@@ -3030,7 +3031,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
   when a table is missing. create / edit / `sync push` add a
   SQL_SELECT_SKIPPED_BY_RUNTIME warnings[] entry, `doctor --check
   skipped-selects` lists them in all connected projects. A data check that must stop the job is
-  SET ABORT_TRANSFORMATION = (SELECT IFF(<ok>, '', '<message>') ...),
+  SET ABORT_TRANSFORMATION = (SELECT IFF(<ok>, '', '<message>') ...)
+  (BigQuery: IF instead of IFF),
   never SELECT ... 1/0.
 """,
     "update": """\

@@ -658,6 +658,7 @@ class SyncService(BaseService):
                 existing_paths=existing_paths,
                 existing_metadata=existing_metadata,
                 existing_rows=existing_rows,
+                row_naming=manifest.naming.config_row,
             ) + remote_deleted_conflicts(stale)
             if conflicts:
                 raise SyncConflictError(conflicts)
