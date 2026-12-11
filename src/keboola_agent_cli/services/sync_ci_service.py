@@ -18,6 +18,11 @@ Rules:
   a re-run with the same options succeeds and writes nothing.
 - Each file is written to a temporary file and moved into place, with LF line
   endings on every OS. An existing file is compared with CRLF read as LF.
+- The runner (``--runs-on``) is the one the existing workflows use unless the
+  option names another; when that cannot be told, the option is required.
+- Workflows of another sync directory of the repository are never overwritten
+  (``ALREADY_EXISTS`` naming that directory, also under ``force`` / ``dry_run``):
+  that directory would silently lose its apply and drift runs.
 - ``.github``, ``.github/workflows`` or a workflow file that is a symbolic
   link is refused (``ConfigError``), also under ``dry_run``.
 """
@@ -28,6 +33,7 @@ import contextlib
 import os
 import re
 import tempfile
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,8 +43,10 @@ from pydantic import ValidationError
 
 from .. import __version__
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
+from ..sync.ci_existing import UnknownRunnerError, existing_runner, other_sync_directories
 from ..sync.ci_templates import (
     ACTIONS_PR_SETTING,
+    DEFAULT_RUNNER,
     DELETIONS_WORKFLOW_NAME,
     PUSH_TOKEN_SECRET,
     READONLY_TOKEN_SECRET,
@@ -47,6 +55,7 @@ from ..sync.ci_templates import (
     WORKFLOWS,
     WORKFLOWS_DIR,
     CiTemplateParams,
+    is_runner_label,
 )
 from ..sync.ci_templates_digest import SLACK_SECRET
 from ..sync.ci_templates_preview import (
@@ -103,7 +112,11 @@ class CiInitFile:
 
 @dataclass
 class CiInitResult:
-    """The result of ``sync ci-init``."""
+    """The result of ``sync ci-init``.
+
+    ``runs_on_source``: ``option`` (``--runs-on``), ``workflows`` (kept from the
+    existing files) or ``default``.
+    """
 
     git_root: str
     directory: str
@@ -112,6 +125,8 @@ class CiInitResult:
     environment: str
     dry_run: bool
     plan_comment: bool
+    runs_on: list[str]
+    runs_on_source: str
     files: list[CiInitFile] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     required_settings: dict[str, str] = field(default_factory=dict)
@@ -156,6 +171,69 @@ def _check_options(kbagent_version: str | None, environment: str) -> str:
             "--environment",
         )
     return version
+
+
+def check_runs_on(labels: Sequence[str]) -> tuple[str, ...]:
+    """The ``--runs-on`` labels, each checked; raise INVALID_ARGUMENT for a bad one."""
+    for label in labels:
+        if not is_runner_label(label):
+            raise _invalid(
+                f"--runs-on {label!r} is not a runner label (letters, digits, '.', '_' and '-'; "
+                "repeat --runs-on for several labels).",
+                "--runs-on",
+            )
+    return tuple(dict.fromkeys(labels))
+
+
+def _resolve_runs_on(
+    labels: Sequence[str] | None, existing: dict[str, str]
+) -> tuple[tuple[str, ...], str]:
+    """The runner labels and where they come from (``CiInitResult.runs_on_source``)."""
+    if labels:
+        return check_runs_on(labels), "option"
+    try:
+        kept = existing_runner(existing)
+    except UnknownRunnerError as exc:
+        raise _invalid(
+            f"Cannot keep the runner of the existing workflows: {exc}. Pass --runs-on with "
+            "the runner every workflow must use.",
+            "--runs-on",
+        ) from exc
+    return (kept, "workflows") if kept else ((DEFAULT_RUNNER,), "default")
+
+
+def _read_existing(git_root: Path) -> dict[str, str]:
+    """The text of each workflow file that exists, by its path in the repository."""
+    texts: dict[str, str] = {}
+    for template in WORKFLOWS:
+        target = git_root / template.path
+        if not target.is_file():
+            continue
+        try:
+            texts[template.path] = target.read_bytes().decode("utf-8-sig", errors="replace")
+        except OSError as exc:
+            raise ConfigError(f"Cannot read {target}: {exc}") from exc
+    return texts
+
+
+def _refuse_other_directory(existing: dict[str, str], git_root: Path, rel: str) -> None:
+    """Refuse to take over the workflows of another sync directory of the repository."""
+    owners = other_sync_directories(existing, git_root, rel)
+    if not owners:
+        return
+    names = ", ".join(f"'{name}'" for name in owners)
+    files = [path for paths in owners.values() for path in paths]
+    raise KeboolaApiError(
+        message=(
+            f"The kbagent workflows of this repository belong to the sync directory {names}, "
+            f"not to '{rel}'. A repository holds the workflows of one sync directory; "
+            "overwriting them would stop applying and watching that project. Use a separate "
+            f"repository for '{rel}', or delete those workflow files first if {names} must not "
+            "use them any more."
+        ),
+        error_code=ErrorCode.ALREADY_EXISTS,
+        details={"files": files, "directories": list(owners)},
+    )
 
 
 def _stack_url(api_host: str) -> str:
@@ -222,6 +300,7 @@ def ci_init(
     force: bool = False,
     dry_run: bool = False,
     plan_comment: bool = True,
+    runs_on: Sequence[str] | None = None,
 ) -> CiInitResult:
     """Write (or with ``dry_run`` only plan) the PR-mode workflows.
 
@@ -230,7 +309,8 @@ def ci_init(
         ConfigError: No git repository, a manifest value the workflows
             cannot carry, or a workflow file that cannot be read or written.
         KeboolaApiError: ``INVALID_ARGUMENT`` for a bad option value,
-            ``ALREADY_EXISTS`` for files that differ and no ``force``.
+            ``ALREADY_EXISTS`` for files that differ and no ``force``, or files
+            of another sync directory.
     """
     version = _check_options(kbagent_version, environment)
     root = directory.resolve()
@@ -254,6 +334,11 @@ def ci_init(
             "name the workflows can use."
         )
 
+    _refuse_symlinks(git_root)
+    existing = _read_existing(git_root)
+    _refuse_other_directory(existing, git_root, rel)
+    runner, runner_source = _resolve_runs_on(runs_on, existing)
+
     params = CiTemplateParams(
         directory=rel,
         base_branch=base_branch,
@@ -261,9 +346,9 @@ def ci_init(
         environment=environment,
         project_id=str(manifest.project.id),
         plan_comment=plan_comment,
+        runs_on=runner,
     )
 
-    _refuse_symlinks(git_root)
     planned: list[tuple[CiInitFile, Path, str]] = []
     conflicts: list[str] = []
     for template in WORKFLOWS:
@@ -313,6 +398,8 @@ def ci_init(
         environment=environment,
         dry_run=dry_run,
         plan_comment=plan_comment,
+        runs_on=list(runner),
+        runs_on_source=runner_source,
         files=[entry for entry, _, _ in planned],
         conflicts=conflicts if not force else [],
         required_settings={

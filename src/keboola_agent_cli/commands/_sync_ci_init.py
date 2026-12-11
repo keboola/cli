@@ -13,8 +13,9 @@ from typing import Any
 
 import typer
 
-from ..services.sync_ci_service import DEFAULT_ENVIRONMENT, ci_init
-from ._helpers import check_cli_operation, get_formatter
+from ..services.sync_ci_service import DEFAULT_ENVIRONMENT, check_runs_on, ci_init
+from ..sync.ci_templates import DEFAULT_RUNNER
+from ._helpers import check_cli_operation, get_formatter, split_multi
 from ._project_ref import PROJECT_HELP
 from ._sync_doctor import finish_doctor, run_doctor
 from ._sync_errors import sync_errors
@@ -27,6 +28,17 @@ _STATUS_LABEL = {
     "would_overwrite": "Would overwrite",
     "conflict": "Exists with other content (needs --force)",
 }
+
+
+def checked_runs_on(formatter: Any, values: list[str] | None) -> tuple[str, ...] | None:
+    """The labels of a repeatable ``--runs-on`` (a bad one exits 2); None when not given."""
+    if values is None:
+        return None
+    labels = split_multi(values, label="--runs-on")
+    if not labels:
+        raise typer.BadParameter("--runs-on needs a runner label.")
+    with sync_errors(formatter):
+        return check_runs_on(labels)
 
 
 def sync_ci_init(
@@ -46,6 +58,14 @@ def sync_ci_init(
         DEFAULT_ENVIRONMENT,
         "--environment",
         help="GitHub Environment the apply workflow runs in (add required reviewers there)",
+    ),
+    runs_on: list[str] | None = typer.Option(
+        None,
+        "--runs-on",
+        metavar="LABEL",
+        help="Label of the GitHub runner every job runs on, for example a self-hosted one; "
+        "repeat it for several labels (default: the runner the existing workflows use, else "
+        f"{DEFAULT_RUNNER})",
     ),
     force: bool = typer.Option(
         False, "--force", help="Overwrite workflow files that exist with other content"
@@ -85,10 +105,15 @@ def sync_ci_init(
     directory. Also kbagent-drift.yml (hourly: sync drift --open-pr with the
     read-only token) and kbagent-drift-reject.yml (a Drift PR closed without
     merging: sync reconcile --pr N --yes, then commit back). Only local
-    files are written. Existing files with other content need --force.
+    files are written. Existing files with other content need --force; the
+    workflows of another sync directory are never overwritten.
+    --runs-on sets the runner of every job, and a later run without it keeps
+    it. A pull request can run any code on that runner, so a self-hosted one
+    must be ephemeral and never serve a public repository.
     --verify then runs 'sync doctor' on the result.
     """
     formatter = get_formatter(ctx)
+    runner = checked_runs_on(formatter, runs_on)
     if verify and not dry_run:  # before anything is written
         check_cli_operation(ctx, "sync.doctor")
     with sync_errors(formatter):
@@ -99,6 +124,7 @@ def sync_ci_init(
             force=force,
             dry_run=dry_run,
             plan_comment=not no_plan_comment,
+            runs_on=runner,
         ).to_dict()
 
     if verify and not dry_run:
@@ -125,6 +151,7 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         f"\nkbagent {result['kbagent_version']}, base branch '{result['base_branch']}', "
         f"sync directory '{result['directory']}'."
     )
+    _print_runner(formatter, result)
     formatter.console.print("Set up in the GitHub repository before the first run:")
     formatter.console.print(
         f"  - secret {s['secret']}: a Storage API token of the project, as an ENVIRONMENT "
@@ -179,6 +206,21 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         formatter.success("Dry run: nothing written.")
     else:
         formatter.success("Workflows written. Commit them in a pull request.")
+
+
+def _print_runner(formatter: Any, result: dict[str, Any]) -> None:
+    """The runner of the workflows, and what a self-hosted one must be."""
+    labels = result["runs_on"]
+    kept = " (kept from the existing workflows)" if result["runs_on_source"] == "workflows" else ""
+    formatter.console.print(f"Runner: {', '.join(labels)}{kept}.")
+    if labels == [DEFAULT_RUNNER]:
+        return
+    formatter.console.print(
+        "  If it is self-hosted: Linux with bash, git, gh, jq, curl and python3, and network to "
+        "GitHub, PyPI and Keboola. A pull request can run any code on it: never use it for "
+        "a public repository, and make it ephemeral, or a pull request can steal "
+        f"{result['required_settings']['secret']} from a later apply on the same machine."
+    )
 
 
 def register(app: typer.Typer) -> None:

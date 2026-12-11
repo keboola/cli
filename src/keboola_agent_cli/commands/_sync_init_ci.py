@@ -2,13 +2,14 @@
 
 After ``sync init`` this runs, in order and with their own permission keys,
 ``sync pull`` (the tree's files), ``sync ci-init`` (the workflows, default
-options) and ``sync doctor``. A step that fails stops the run and says which
+options and ``--runs-on``) and ``sync doctor``. A step that fails stops the run and says which
 steps are done, so the user goes on with the next one by hand. Lives here for
 the file-size budget of ``commands/sync.py``.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,11 @@ def _stop(formatter: Any, done: list[str], step: str, exc: Exception) -> None:
 
 
 def run_init_ci(
-    ctx: typer.Context, formatter: Any, init_result: dict[str, Any], project_root: Path
+    ctx: typer.Context,
+    formatter: Any,
+    init_result: dict[str, Any],
+    project_root: Path,
+    runs_on: Sequence[str] | None = None,
 ) -> None:
     """Pull, write the workflows and run the doctor after a successful ``sync init``.
 
@@ -56,7 +61,7 @@ def run_init_ci(
         return
     done.append("pull")
     try:
-        workflows = ci_init(project_root).to_dict()
+        workflows = ci_init(project_root, runs_on=runs_on).to_dict()
     except (ConfigError, KeboolaApiError, FileNotFoundError) as exc:
         _stop(formatter, done, "ci-init", exc)
         return
@@ -90,6 +95,7 @@ def _print_steps(
     )
     for entry in workflows["files"]:
         console.print(f"Workflow {escape(entry['path'])}: {escape(entry['status'])}")
+    console.print(f"Workflow runner: {', '.join(workflows['runs_on'])}")
     console.print(
         "Next: commit the tree and the workflows to the base branch, then fix what the "
         "doctor reports.\n",

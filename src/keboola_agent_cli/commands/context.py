@@ -2569,7 +2569,11 @@ remain branch-aware because modifying a dev branch is the expected intent.
     only the close triggers it, a label on a closed PR does nothing): a preview comment (reconcile
     --dry-run), then after the environment approval sync reconcile --pr N --yes with the
     write token. kbagent-preview.yml / kbagent-preview-cleanup.yml: sync preview /
-    preview-delete, opt-in (variable KBAGENT_PREVIEW=1). Local files only. Existing files with other content: ALREADY_EXISTS (exit
+    preview-delete, opt-in (variable KBAGENT_PREVIEW=1). --runs-on LABEL (repeatable, since vNEXT):
+    the runner of every job (default ubuntu-latest); a re-run without it keeps the existing one.
+    A pull request runs code on that runner: a self-hosted one must be ephemeral, never for a
+    public repository; tell the user. Workflows of another sync directory of the repository are
+    refused, also with --force. Local files only. Existing files with other content: ALREADY_EXISTS (exit
     1) unless --force; no git repo or a symlinked .github: CONFIG_ERROR (exit 5). Tell the
     user to set secrets KBC_TOKEN + KBC_TOKEN_READONLY, variable KBC_STORAGE_API_URL, the
     environment's required reviewers, and to let github-actions[bot] push to the base

@@ -113,6 +113,12 @@ The stable release calls it **PR mode**. The old names are refused, never read a
 *(since vNEXT)* (#1065)
 
 - **`sync ci-init` writes `.github/workflows/kbagent-check.yml`, `kbagent-apply.yml`, `kbagent-apply-deletions.yml`, `kbagent-drift.yml` and `kbagent-drift-reject.yml`** into the git repository holding the sync directory (local files only). A file that exists with other content is refused (`ALREADY_EXISTS`, exit 1, nothing written) unless `--force`; CRLF line endings alone are no difference. No git repository, or `.github` / `.github/workflows` / a workflow file that is a symbolic link, is `CONFIG_ERROR`, exit 5. See `pr-mode-workflow.md`.
+- **`sync ci-init --runs-on` puts pull request code on that runner** `(since vNEXT)`: the PR check
+  runs there, and a pull request can edit the workflow, so anyone with push access runs any command
+  on it. Never a self-hosted runner for a public repository, and only an ephemeral one: on a machine
+  that stays, a pull request can steal the production `KBC_TOKEN` of a later apply. A re-run without
+  `--runs-on` keeps the runner of the existing workflows. `--force` never overwrites the workflows of
+  another sync directory of the repository. See `pr-mode-workflow.md` > "Runners".
 - **The PR check runs `sync validate --changed` without `--strict`**: a schema violation is only a warning there; secrets, flow semantics, schedule rules and invalid files still fail it. **The PR check uses a read-only token** (secret `KBC_TOKEN_READONLY`, on the validate and plan steps only); the production `KBC_TOKEN` is used only by the apply workflows. A fork PR gets no token: `sync validate --changed --offline` only, no plan, no comment.
 - **The plan comment shows configuration to everyone who can read the repository.** In a public repository pass `--no-plan-comment`: the plan goes to the job summary instead.
 - **The apply on merge never deletes.** Deletions are listed in its job summary; run the `kbagent-apply-deletions.yml` workflow by hand, the GitHub Environment's required reviewers approve it. A label on a PR cannot authorize a deletion: one apply run can cover several merges.

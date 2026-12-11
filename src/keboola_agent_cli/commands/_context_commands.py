@@ -1423,8 +1423,8 @@ Sync project configurations with local filesystem
     Remove the branch mapping for the current git branch.
 
   kbagent sync ci-init [--directory PATH] [--kbagent-version VERSION]
-      [--environment ENVIRONMENT] [--force] [--dry-run] [--verify]
-      [--project PROJECT] [--no-plan-comment]
+      [--environment ENVIRONMENT] [--runs-on ON ...] [--force] [--dry-run]
+      [--verify] [--project PROJECT] [--no-plan-comment]
     Write GitHub Actions workflows that check pull requests and apply merges.
 
   kbagent sync clone --source PATH --target TARGET --target-dir PATH
@@ -1452,6 +1452,7 @@ Sync project configurations with local filesystem
   kbagent sync init [--project PROJECT] [--directory PATH] [--git-branching]
       [--adopt-existing] [--with-workspaces/--no-with-workspaces]
       [--with-snapshots/--no-with-snapshots] [--pr-mode/--no-pr-mode] [--ci]
+      [--runs-on ON ...]
     Initialize a sync working directory for a Keboola project.
 
   kbagent sync owners generate-codeowners [--directory PATH] [--dry-run]
