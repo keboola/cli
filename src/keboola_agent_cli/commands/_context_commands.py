@@ -1424,7 +1424,7 @@ Sync project configurations with local filesystem
 
   kbagent sync ci-init [--directory PATH] [--kbagent-version VERSION]
       [--environment ENVIRONMENT] [--runs-on ON ...] [--force] [--dry-run]
-      [--verify] [--project PROJECT] [--no-plan-comment]
+      [--verify] [--project PROJECT] [--plan-comment/--no-plan-comment]
     Write GitHub Actions workflows that check pull requests and apply merges.
 
   kbagent sync clone --source PATH --target TARGET --target-dir PATH

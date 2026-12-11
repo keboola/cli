@@ -872,7 +872,7 @@ kbagent sync ci-init --project prod --directory ./my-project --dry-run
 
 # Write them (pins the running kbagent version unless --kbagent-version is given).
 kbagent sync ci-init --project prod --directory ./my-project [--kbagent-version 1.5.0] \
-  [--environment keboola-production] [--no-plan-comment] [--runs-on LABEL ...]
+  [--environment keboola-production] [--plan-comment | --no-plan-comment] [--runs-on LABEL ...]
 ```
 
 What it writes (into `<git root>/.github/workflows/`):
@@ -943,6 +943,15 @@ Rules and pitfalls:
   (`ALREADY_EXISTS`, exit 1, `details.files`, nothing written) unless `--force`. A re-run with
   the same options reports `unchanged` (a CRLF checkout of the same content too). `--dry-run`
   marks a differing file `conflict`.
+- **A re-run keeps your choices** *(since vNEXT)*, also with `--force`: the runner (`--runs-on`),
+  the GitHub Environment (`--environment`) and where the plan goes (`--plan-comment` /
+  `--no-plan-comment`) stay as the existing workflows have them unless the option is given, and
+  the output says which were kept (`runs_on_source`, `environment_source`, `plan_comment_source`:
+  `option` / `workflows` / `default`). A silent reset of the Environment would name one without
+  reviewers, so the next apply would run unapproved. When the files disagree or do not say (an
+  apply job without an `environment`, a missing or broken file), the command refuses
+  (`INVALID_ARGUMENT`, exit 2, `details.options`) until each named option is given. The fix
+  commands of `sync doctor` repeat these choices.
 - **Refusals:** no `.keboola/manifest.json` = `NOT_INITIALIZED` (exit 1); the sync directory not
   inside a git repository, or `.github`, `.github/workflows` or a workflow file that is a
   symbolic link = `CONFIG_ERROR` (exit 5); a `--kbagent-version` that is not a release (`1.5.0`,

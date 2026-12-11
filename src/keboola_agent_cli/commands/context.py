@@ -2570,7 +2570,9 @@ remain branch-aware because modifying a dev branch is the expected intent.
     --dry-run), then after the environment approval sync reconcile --pr N --yes with the
     write token. kbagent-preview.yml / kbagent-preview-cleanup.yml: sync preview /
     preview-delete, opt-in (variable KBAGENT_PREVIEW=1). --runs-on LABEL (repeatable, since vNEXT):
-    the runner of every job (default ubuntu-latest); a re-run without it keeps the existing one.
+    the runner of every job (default ubuntu-latest); a re-run without it keeps the existing one,
+    like --environment and --plan-comment / --no-plan-comment; when the files disagree it is
+    INVALID_ARGUMENT naming the option to pass (ask the user, never guess the environment).
     A pull request runs code on that runner: a self-hosted one must be ephemeral, never for a
     public repository; tell the user (any other runner adds warnings[] RUNNER_SHARED_WITH_PRODUCTION).
     Workflows of another sync directory of the repository are

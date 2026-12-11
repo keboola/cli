@@ -97,7 +97,7 @@ def _print_steps(
     )
     for entry in workflows["files"]:
         console.print(f"Workflow {escape(entry['path'])}: {escape(entry['status'])}")
-    console.print(f"Workflow runner: {', '.join(workflows['runs_on'])}")
+    console.print(f"Runner: {', '.join(workflows['runs_on'])}")
     console.print(
         "Next: commit the tree and the workflows to the base branch, then fix what the "
         "doctor reports.\n",

@@ -38,7 +38,15 @@ from pydantic import ValidationError
 from .. import __version__
 from ..constants import LEGACY_PR_MODE_MARKER_KEY, PR_MODE_MARKER_KEY
 from ..errors import ConfigError, KeboolaApiError
-from ..sync.ci_existing import UnknownRunnerError, existing_runner, other_sync_directories
+from ..sync.ci_existing import (
+    ENVIRONMENT,
+    PLAN_COMMENT,
+    RUNS_ON,
+    ExistingSettings,
+    existing_settings,
+    other_sync_directories,
+    same_workflow,
+)
 from ..sync.ci_templates import (
     APPLY_FILENAME,
     DEFAULT_RUNNER,
@@ -126,7 +134,13 @@ class SyncDoctorService(BaseService):
         base = manifest.git_branching.default_branch or "main"
         git_root = get_git_root(root)
         workflows = _read_workflows(git_root)
-        env = environment or _environment_of(workflows) or DEFAULT_ENVIRONMENT
+        texts = {t.path: text for t in WORKFLOWS if (text := workflows.get(t.name)) is not None}
+        settings = existing_settings(texts)
+        if environment:
+            settings.problems.pop(ENVIRONMENT, None)
+        env = (
+            environment or settings.environment or _environment_of(workflows) or DEFAULT_ENVIRONMENT
+        )
         repo = self._repo(git_root)
         report = DoctorReport(str(root), repo, base, env)
 
@@ -140,7 +154,9 @@ class SyncDoctorService(BaseService):
             check_actions_pr(report, gh, push_token.drift)
             check_protection(report, gh, base, push_token.apply)
             check_preview(report, gh)
-        self._check_workflows(report, git_root, workflows, manifest, rel, base, env)
+        self._check_workflows(
+            report, git_root, workflows, texts, settings, manifest, rel, base, env
+        )
         self._check_project(report, manifest, alias, repo, rel, root)
         return report.to_dict()
 
@@ -378,6 +394,8 @@ class SyncDoctorService(BaseService):
         report: DoctorReport,
         git_root: Path | None,
         workflows: dict[str, str | None],
+        texts: dict[str, str],
+        settings: ExistingSettings,
         manifest: Manifest,
         rel: str | None,
         base: str,
@@ -388,7 +406,6 @@ class SyncDoctorService(BaseService):
             report.add("kbagent_version", SKIP, "No workflows to read the version from.")
             return
         directory = report.directory
-        texts = {t.path: text for t in WORKFLOWS if (text := workflows.get(t.name)) is not None}
         others = other_sync_directories(texts, git_root, rel)
         if others:
             names = ", ".join(f"'{name}'" for name in others)
@@ -401,12 +418,8 @@ class SyncDoctorService(BaseService):
             )
             report.add("kbagent_version", SKIP, "The workflows belong to another sync directory.")
             return
-        runner, runner_problem = (DEFAULT_RUNNER,), ""
-        try:
-            runner = existing_runner(texts) or runner
-        except UnknownRunnerError as exc:
-            runner_problem = str(exc)
-        runs_on = _runs_on_option(runner, runner_problem)
+        runner = settings.runs_on or (DEFAULT_RUNNER,)
+        kept = _kept_options(settings, env)
         missing = [t.filename for t in WORKFLOWS if workflows.get(t.name) is None]
         pinned = sorted({v for t in workflows.values() if t for v in _PINNED_VERSION.findall(t)})
         version = pinned[0] if len(pinned) == 1 else __version__
@@ -415,7 +428,7 @@ class SyncDoctorService(BaseService):
             text = workflows.get(template.name)
             if text is None:
                 continue
-            rendered = {
+            rendered = [
                 template.render(
                     CiTemplateParams(
                         directory=rel,
@@ -428,8 +441,12 @@ class SyncDoctorService(BaseService):
                     )
                 )
                 for comment in (True, False)
-            }
-            if _lf(text.encode("utf-8")).decode("utf-8") not in rendered:
+            ]
+            found = _lf(text.encode("utf-8")).decode("utf-8")
+            if not any(
+                same_workflow(found, wanted, same_runner=settings.runs_on is not None)
+                for wanted in rendered
+            ):
                 stale.append(template.path)
         # A pin older than the renamed commands (a 1.5.0 beta) is never repeated:
         # the repair pins the running version instead (#1065).
@@ -443,16 +460,16 @@ class SyncDoctorService(BaseService):
                 "workflows",
                 FAIL,
                 f"Missing workflow file(s): {', '.join(f'{WORKFLOWS_DIR}/{m}' for m in missing)}.",
-                f"kbagent sync ci-init --directory {directory}{pin}{runs_on}",
+                f"kbagent sync ci-init --directory {directory}{pin}{kept}",
             )
-        elif runner_problem:
+        elif settings.problems:
             report.add(
                 "workflows",
                 WARN,
-                f"Cannot tell the runner of the workflows: {runner_problem}. 'sync ci-init' "
-                "writes one runner into every workflow.",
-                f"kbagent sync ci-init --directory {directory}{pin}{runs_on} --force  (LABEL = "
-                "the runner to use; review the diff before committing)",
+                f"'sync ci-init' cannot tell what to keep: {'; '.join(settings.problems.values())}.",
+                f"kbagent sync ci-init --directory {directory}{pin}{kept} --force  (put your "
+                "values for LABEL and NAME, and --plan-comment if plans may be public to every "
+                "reader; review the diff before committing)",
             )
         elif stale:
             report.add(
@@ -460,7 +477,7 @@ class SyncDoctorService(BaseService):
                 WARN,
                 f"{', '.join(stale)} differ from what 'sync ci-init' writes for kbagent {version} "
                 "(edited by hand, or written by another kbagent version).",
-                f"kbagent sync ci-init --directory {directory}{pin}{runs_on} --force  (review the diff "
+                f"kbagent sync ci-init --directory {directory}{pin}{kept} --force  (review the diff "
                 "before committing)",
             )
         else:
@@ -470,16 +487,27 @@ class SyncDoctorService(BaseService):
                 f"All {len(WORKFLOWS)} workflows match 'sync ci-init' (runner: "
                 f"{', '.join(runner)}).",
             )
-        _check_pinned(report, pinned, directory, runs_on)
+        _check_pinned(report, pinned, directory, kept)
 
 
-def _runs_on_option(runner: tuple[str, ...], problem: str) -> str:
-    """The ``--runs-on`` part of a repair command; empty for the default runner."""
-    if problem:
-        return " --runs-on LABEL"
-    if runner == (DEFAULT_RUNNER,):
-        return ""
-    return "".join(f" --runs-on {label}" for label in runner)
+def _kept_options(settings: ExistingSettings, environment: str) -> str:
+    """What a repair command must repeat: the runner, the Environment, the place of the plan.
+
+    A placeholder (or, for the plan, the choice that publishes nothing) where the
+    existing workflows do not say; nothing for a default.
+    """
+    options = ""
+    if RUNS_ON in settings.problems:
+        options += f" {RUNS_ON} LABEL"
+    elif settings.runs_on not in (None, (DEFAULT_RUNNER,)):
+        options += "".join(f" {RUNS_ON} {label}" for label in settings.runs_on or ())
+    if ENVIRONMENT in settings.problems:
+        options += f" {ENVIRONMENT} NAME"
+    elif environment != DEFAULT_ENVIRONMENT:
+        options += f" {ENVIRONMENT} {environment}"
+    if PLAN_COMMENT in settings.problems or settings.plan_comment is False:
+        options += " --no-plan-comment"
+    return options
 
 
 def _check_last_apply(
@@ -531,15 +559,13 @@ def _supported(pin: str) -> bool:
     )
 
 
-def _check_pinned(
-    report: DoctorReport, pinned: list[str], directory: str, runs_on: str = ""
-) -> None:
+def _check_pinned(report: DoctorReport, pinned: list[str], directory: str, kept: str = "") -> None:
     """Every pin against the minimum first; mixed pins only when all are supported."""
     if not pinned:
         report.add("kbagent_version", SKIP, "No workflow pins a kbagent version.")
         return
     fix = (
-        f"kbagent sync ci-init --directory {directory} --kbagent-version {__version__}{runs_on} "
+        f"kbagent sync ci-init --directory {directory} --kbagent-version {__version__}{kept} "
         "--force"
     )
     old = [pin for pin in pinned if not _supported(pin)]

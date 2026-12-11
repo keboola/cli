@@ -164,7 +164,7 @@ class TestRunsOn:
             (lambda t: t.replace("ubuntu-latest", "${{ vars.R }}"), None, "plain labels"),
             (lambda t: t.replace("ubuntu-latest", "{group: kbc}"), None, "plain labels"),
             (lambda t: t.replace("ubuntu-latest", "[]"), None, "plain labels"),
-            (lambda t: "<<<<<<< HEAD\n" + t, {"apply"}, "not valid YAML"),
+            (lambda t: "<<<<<<< HEAD\n" + t, {"digest"}, "not valid YAML"),
         ],
         ids=["mixed", "expression", "group", "empty", "broken"],
     )
@@ -178,7 +178,7 @@ class TestRunsOn:
         with pytest.raises(KeboolaApiError, match=reason) as exc:
             ci_init(tree, kbagent_version="1.5.0", force=True, dry_run=dry_run)
         assert exc.value.error_code == ErrorCode.INVALID_ARGUMENT
-        assert exc.value.details == {"option": "--runs-on"}
+        assert exc.value.details == {"options": ["--runs-on"]}
         assert _snapshot(repo) == before
         # The option repairs it.
         ci_init(tree, kbagent_version="1.5.0", force=True, runs_on=["kbc-runner"])
@@ -190,6 +190,168 @@ class TestRunsOn:
             ci_init(tree, kbagent_version="1.5.0", runs_on=["kbc-runner"])
         assert exc.value.error_code == ErrorCode.ALREADY_EXISTS
         assert set(_runners(repo)) == {"ubuntu-latest"}
+
+    @pytest.mark.parametrize("form", ['"kbc-runner"', "[kbc-runner]", "kbc-runner  # ours"])
+    def test_another_notation_of_the_same_runner_is_unchanged(
+        self, tmp_path: Path, repo: Path, tree: Path, form: str
+    ) -> None:
+        ci_init(tree, kbagent_version="1.5.0", runs_on=["kbc-runner"])
+        _edit(repo, lambda t: t.replace("runs-on: 'kbc-runner'", f"runs-on: {form}"))
+        result = ci_init(tree, kbagent_version="1.5.0")
+        assert {f.status for f in result.files} == {"unchanged"}
+        assert TestDoctor()._check(tmp_path, tree)["status"] == "pass"
+
+
+GATED = {"apply", "apply-deletions", "drift-reject"}
+
+
+def _environments(repo: Path) -> list[Any]:
+    return [
+        yaml.safe_load((repo / t.path).read_text(encoding="utf-8"))["jobs"]["apply"]["environment"]
+        for t in WORKFLOWS
+        if t.name in GATED
+    ]
+
+
+def _posts_comment(repo: Path) -> bool:
+    return "Post the plan comment" in (repo / WORKFLOWS[0].path).read_text(encoding="utf-8")
+
+
+class TestEnvironmentAndPlanAreKept:
+    """A reset Environment has no reviewers: the next apply would run unapproved."""
+
+    def test_force_keeps_both_and_says_so(self, repo: Path, tree: Path) -> None:
+        ci_init(tree, kbagent_version="1.5.0", environment="prod-gate", plan_comment=False)
+        result = ci_init(tree, kbagent_version="1.5.1", force=True)
+        assert _environments(repo) == ["prod-gate"] * 3
+        assert not _posts_comment(repo)
+        assert (result.environment, result.environment_source) == ("prod-gate", "workflows")
+        assert (result.plan_comment, result.plan_comment_source) == (False, "workflows")
+        assert result.required_settings["environment"] == "prod-gate"
+
+    def test_rerun_without_options_is_unchanged(self, repo: Path, tree: Path) -> None:
+        ci_init(tree, kbagent_version="1.5.0", environment="prod-gate", plan_comment=False)
+        result = ci_init(tree, kbagent_version="1.5.0")
+        assert {f.status for f in result.files} == {"unchanged"}
+
+    def test_the_options_change_both(self, repo: Path, tree: Path) -> None:
+        ci_init(tree, kbagent_version="1.5.0", environment="prod-gate", plan_comment=False)
+        result = ci_init(
+            tree, kbagent_version="1.5.0", environment="other", plan_comment=True, force=True
+        )
+        assert _environments(repo) == ["other"] * 3
+        assert _posts_comment(repo)
+        assert (result.environment_source, result.plan_comment_source) == ("option", "option")
+
+    def test_first_run_uses_the_defaults(self, repo: Path, tree: Path) -> None:
+        result = ci_init(tree, kbagent_version="1.5.0")
+        assert (result.environment, result.environment_source) == ("keboola-production", "default")
+        assert (result.plan_comment, result.plan_comment_source) == (True, "default")
+
+    @pytest.mark.parametrize("form", ["prod-gate", '"prod-gate"', "{name: prod-gate}"])
+    def test_hand_edited_notation(self, repo: Path, tree: Path, form: str) -> None:
+        ci_init(tree, kbagent_version="1.5.0", environment="prod-gate")
+        _edit(repo, lambda t: t.replace("environment: 'prod-gate'", f"environment: {form}"))
+        ci_init(tree, kbagent_version="1.5.0", force=True)
+        assert _environments(repo) == ["prod-gate"] * 3
+
+    @pytest.mark.parametrize(
+        ("change", "names"),
+        [
+            (lambda t: t.replace("'keboola-production'", "'prod-gate'"), {"apply"}),
+            (lambda t: t.replace("    environment: 'keboola-production'\n", ""), {"apply"}),
+            (lambda t: t.replace("    environment: 'keboola-production'\n", ""), GATED),
+            (lambda t: t.replace("'keboola-production'", "${{ vars.E }}"), GATED),
+            (lambda t: t.replace("'keboola-production'", "Prod gate"), GATED),
+        ],
+        ids=["mixed", "one-ungated", "all-ungated", "expression", "unwritable"],
+    )
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_an_environment_it_cannot_keep_needs_the_option(
+        self, repo: Path, tree: Path, change: Any, names: set[str], dry_run: bool
+    ) -> None:
+        ci_init(tree, kbagent_version="1.5.0")
+        _edit(repo, change, names)
+        before = _snapshot(repo)
+        with pytest.raises(KeboolaApiError, match="pass --environment") as exc:
+            ci_init(tree, kbagent_version="1.5.0", force=True, dry_run=dry_run)
+        assert exc.value.error_code == ErrorCode.INVALID_ARGUMENT
+        assert exc.value.details == {"options": ["--environment"]}
+        assert _snapshot(repo) == before
+        ci_init(tree, kbagent_version="1.5.0", force=True, environment="prod-gate")
+        assert _environments(repo) == ["prod-gate"] * 3
+
+    @pytest.mark.parametrize("remove", [False, True])
+    def test_a_plan_it_cannot_keep_needs_the_option(
+        self, repo: Path, tree: Path, remove: bool
+    ) -> None:
+        ci_init(tree, kbagent_version="1.5.0", plan_comment=False)
+        if remove:
+            (repo / WORKFLOWS[0].path).unlink()
+        else:
+            _edit(repo, lambda t: t.replace("Write the plan to the job", "Renamed"), {"check"})
+        with pytest.raises(KeboolaApiError, match="--plan-comment or --no-plan-comment") as exc:
+            ci_init(tree, kbagent_version="1.5.0", force=True)
+        assert exc.value.details == {"options": ["--plan-comment"]}
+        ci_init(tree, kbagent_version="1.5.0", force=True, plan_comment=False)
+        assert not _posts_comment(repo)
+
+    def test_missing_apply_workflows_need_the_environment(self, repo: Path, tree: Path) -> None:
+        ci_init(tree, kbagent_version="1.5.0", environment="prod-gate")
+        for template in WORKFLOWS:
+            if template.name in GATED:
+                (repo / template.path).unlink()
+        with pytest.raises(KeboolaApiError, match="pass --environment"):
+            ci_init(tree, kbagent_version="1.5.0")
+
+    def test_several_unknown_settings_are_named_at_once(self, repo: Path, tree: Path) -> None:
+        ci_init(tree, kbagent_version="1.5.0")
+        _edit(repo, lambda t: "<<<<<<< HEAD\n" + t)
+        with pytest.raises(KeboolaApiError) as exc:
+            ci_init(tree, kbagent_version="1.5.0", force=True)
+        wanted = ["--runs-on", "--environment", "--plan-comment"]
+        assert exc.value.details == {"options": wanted}
+
+    def test_doctor_repair_commands_repeat_both(
+        self, tmp_path: Path, repo: Path, tree: Path
+    ) -> None:
+        ci_init(tree, kbagent_version="1.5.0", environment="prod-gate", plan_comment=False)
+        check = TestDoctor()._check
+        _edit(repo, lambda t: t + "# edited\n", {"digest"})
+        wanted = "--environment prod-gate --no-plan-comment"
+        assert f"{wanted} --force" in check(tmp_path, tree)["fix"]
+        _edit(repo, lambda t: t.replace('"1.5.0"', '"1.4.0"'))
+        assert f"{wanted} --force" in check(tmp_path, tree, "kbagent_version")["fix"]
+
+    def test_doctor_asks_for_an_ungated_apply(self, tmp_path: Path, repo: Path, tree: Path) -> None:
+        ci_init(tree, kbagent_version="1.5.0")
+        _edit(repo, lambda t: t.replace("    environment: 'keboola-production'\n", ""), {"apply"})
+        check = TestDoctor()._check(tmp_path, tree)
+        assert check["status"] == "warn"
+        assert "--environment NAME" in check["fix"]
+
+    def test_cli_pair_and_verify(self, tmp_path: Path, repo: Path, tree: Path) -> None:
+        run = TestCli()._ci_init
+        run(tmp_path, tree, "--no-plan-comment", "--environment", "prod-gate")
+        result = run(tmp_path, tree, "--force", "--verify")
+        report = json.loads(result.stdout)["data"]["verify"]
+        assert report["environment"] == "prod-gate"
+        assert next(c for c in report["checks"] if c["check"] == "workflows")["status"] == "pass"
+        result = run(tmp_path, tree, "--force", "--plan-comment")
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["data"]["plan_comment_source"] == "option"
+        assert _posts_comment(repo)
+
+    def test_human_output_says_what_was_kept(self, tmp_path: Path, repo: Path, tree: Path) -> None:
+        ci_init(tree, kbagent_version="1.5.0", environment="prod-gate", plan_comment=False)
+        result = runner.invoke(
+            app,
+            ["--config-dir", str(tmp_path / "cfg"), "sync", "ci-init", "-d", str(tree),
+             "--kbagent-version", "1.5.0"],
+        )  # fmt: skip
+        text = " ".join(result.output.split())
+        assert "Environment: prod-gate (kept from the existing workflows)." in text
+        assert "Plan: the job summary (kept from the existing workflows)." in text
 
 
 class TestOtherSyncDirectory:
@@ -284,7 +446,7 @@ class TestDoctor:
         check = self._check(tmp_path, tree)
         assert check["status"] == "warn"
         assert "different runners" in check["message"]
-        assert "--runs-on LABEL --force" in check["fix"]
+        assert "--runs-on LABEL" in check["fix"]
 
     def test_workflows_of_another_directory_fail(
         self, tmp_path: Path, repo: Path, tree: Path

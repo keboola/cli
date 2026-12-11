@@ -176,6 +176,15 @@ DEFAULT_RUNNER = "ubuntu-latest"
 _RUNNER_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 
 
+# GitHub Environment names; also safe inside single quotes in YAML.
+_ENVIRONMENT_NAME = re.compile(r"[A-Za-z0-9._-]{1,255}")
+
+
+def is_environment_name(name: str) -> bool:
+    """Whether *name* can go into a workflow as a GitHub Environment."""
+    return _ENVIRONMENT_NAME.fullmatch(name) is not None
+
+
 def is_runner_label(label: str) -> bool:
     """Whether *label* can go into a workflow: no YAML syntax, no ``${{ }}`` expression."""
     return _RUNNER_LABEL.fullmatch(label) is not None
@@ -345,6 +354,7 @@ def _truncation_note() -> str:
 # looks for it: the plan goes into a PR body only when the check workflow
 # posts plan comments (one switch, `sync ci-init --no-plan-comment`, governs both).
 PLAN_COMMENT_STEP = "Post the plan comment"
+PLAN_SUMMARY_STEP = "Write the plan to the job summary"
 
 
 def plan_comments_enabled(git_root: Path) -> bool:
@@ -360,7 +370,7 @@ def _publish_plan_step(params: CiTemplateParams) -> str:
     """The plan in the job summary (check job) or as ONE PR comment (publish job)."""
     if not params.plan_comment:
         return (
-            "      - name: Write the plan to the job summary\n"
+            f"      - name: {PLAN_SUMMARY_STEP}\n"
             f"        if: {_PUBLISH_IF}\n"
             "        env:\n"
             f"          MARKER: '{PLAN_MARKER}'\n"

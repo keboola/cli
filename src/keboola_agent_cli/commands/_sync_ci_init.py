@@ -57,10 +57,11 @@ def sync_ci_init(
         "--kbagent-version",
         help="kbagent version the workflows install (default: the running version)",
     ),
-    environment: str = typer.Option(
-        DEFAULT_ENVIRONMENT,
+    environment: str | None = typer.Option(
+        None,
         "--environment",
-        help="GitHub Environment the apply workflow runs in (add required reviewers there)",
+        help="GitHub Environment the apply workflow runs in, with required reviewers "
+        f"(default: the one the existing workflows use, else {DEFAULT_ENVIRONMENT})",
     ),
     runs_on: list[str] | None = typer.Option(
         None,
@@ -88,11 +89,12 @@ def sync_ci_init(
         "-p",
         help=f"{PROJECT_HELP}; used only by --verify (the token and marker checks)",
     ),
-    no_plan_comment: bool = typer.Option(
-        False,
-        "--no-plan-comment",
-        help="Write the plan to the job summary instead of a PR comment "
-        "(a comment shows configuration to everyone who can read the repository)",
+    plan_comment: bool | None = typer.Option(
+        None,
+        "--plan-comment/--no-plan-comment",
+        help="Post the plan as a PR comment, which shows configuration to everyone who can read "
+        "the repository, or write it to the job summary (default: what the existing workflows "
+        "do, else a comment)",
     ),
 ) -> None:
     """Write GitHub Actions workflows that check pull requests and apply merges.
@@ -110,9 +112,9 @@ def sync_ci_init(
     merging: sync reconcile --pr N --yes, then commit back). Only local
     files are written. Existing files with other content need --force; the
     workflows of another sync directory are never overwritten.
-    --runs-on sets the runner of every job, and a later run without it keeps
-    it. A pull request can run any code on that runner, so a self-hosted one
-    must be ephemeral and never serve a public repository.
+    --runs-on, --environment and --plan-comment / --no-plan-comment stay as
+    the existing workflows have them when left out. A pull request can run any code
+    on the runner, so a self-hosted one must be ephemeral and never serve a public repository.
     --verify then runs 'sync doctor' on the result.
     """
     formatter = get_formatter(ctx)
@@ -126,13 +128,13 @@ def sync_ci_init(
             environment=environment,
             force=force,
             dry_run=dry_run,
-            plan_comment=not no_plan_comment,
+            plan_comment=plan_comment,
             runs_on=runner,
         ).to_dict()
     warn_shared_runner(formatter, result["runs_on"])
 
     if verify and not dry_run:
-        report = run_doctor(ctx, formatter, directory, project, environment)
+        report = run_doctor(ctx, formatter, directory, project, result["environment"])
         result["verify"] = report
         if not formatter.json_mode:
             _print_result(formatter, result)
@@ -155,7 +157,7 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         f"\nkbagent {result['kbagent_version']}, base branch '{result['base_branch']}', "
         f"sync directory '{result['directory']}'."
     )
-    _print_runner(formatter, result)
+    _print_choices(formatter, result)
     formatter.console.print("Set up in the GitHub repository before the first run:")
     formatter.console.print(
         f"  - secret {s['secret']}: a Storage API token of the project, as an ENVIRONMENT "
@@ -212,17 +214,23 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         formatter.success("Workflows written. Commit them in a pull request.")
 
 
-def _print_runner(formatter: Any, result: dict[str, Any]) -> None:
-    """The runner of the workflows, and what a self-hosted one must be."""
+def _print_choices(formatter: Any, result: dict[str, Any]) -> None:
+    """The choices a re-run keeps, and what a self-hosted runner must be."""
+
+    def kept(name: str) -> str:
+        source = result[f"{name}_source"]
+        return " (kept from the existing workflows)" if source == "workflows" else ""
+
     labels = result["runs_on"]
-    kept = " (kept from the existing workflows)" if result["runs_on_source"] == "workflows" else ""
-    formatter.console.print(f"Runner: {', '.join(labels)}{kept}.")
-    if labels == [DEFAULT_RUNNER]:
-        return
-    formatter.console.print(
-        "  If it is self-hosted: Linux with bash, git, gh, jq, curl and python3, and network to "
-        "GitHub, PyPI and Keboola, and never for a public repository."
-    )
+    plan = "a PR comment" if result["plan_comment"] else "the job summary"
+    formatter.console.print(f"Runner: {', '.join(labels)}{kept('runs_on')}.")
+    formatter.console.print(f"Environment: {result['environment']}{kept('environment')}.")
+    formatter.console.print(f"Plan: {plan}{kept('plan_comment')}.")
+    if labels != [DEFAULT_RUNNER]:
+        formatter.console.print(
+            "  If the runner is self-hosted: Linux with bash, git, gh, jq, curl and python3, and "
+            "network to GitHub, PyPI and Keboola, and never for a public repository."
+        )
 
 
 def warn_shared_runner(formatter: Any, labels: list[str]) -> None:
