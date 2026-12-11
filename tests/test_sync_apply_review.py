@@ -21,6 +21,7 @@ from keboola_agent_cli.services._drift_scan import pick_versions
 from keboola_agent_cli.services._sync_apply_receipt import push_with_receipt, recovery_need
 from keboola_agent_cli.services._sync_models import PENDING_CREATES_KEY
 from keboola_agent_cli.services._sync_push_ops import PushPlan
+from keboola_agent_cli.services._sync_unapplied import unapplied_errors
 from keboola_agent_cli.sync import apply_receipt as receipts
 from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
 
@@ -375,11 +376,17 @@ class TestDevinFindings:
             skipped_deletions=[],
         )
         assert plan.report()["skipped_conflicts"] == 1
-        errors = plan.conflict_errors(load_manifest(root), None)
+
+        def unapplied(tree: Path, branch_id: int | None) -> list[dict[str, Any]]:
+            service = MagicMock()
+            service._resolve_source_branch_path.return_value = "main"
+            return unapplied_errors(service, plan, {}, load_manifest(tree), tree, branch_id)
+
+        errors = unapplied(root, None)
         assert [(e["config_id"], e["error_code"]) for e in errors] == [("1", "SYNC_CONFLICT")]
         # A dev branch, or a tree without PR mode, keeps its behaviour.
-        assert plan.conflict_errors(load_manifest(root), 4242) == []
-        assert plan.conflict_errors(load_manifest(_tree(tmp_path / "plain", False)), None) == []
+        assert unapplied(root, 4242) == []
+        assert unapplied(_tree(tmp_path / "plain", False), None) == []
         client = FakeClient()
         result = {"status": "no_changes", "errors": errors, "skipped_conflicts": 1}
         run, _ = _push(root, result=result)

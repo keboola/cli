@@ -20,6 +20,7 @@ from ..errors import ErrorCode
 from ..services.sync_drift_service import DriftOptions, ReconcileOptions
 from ._helpers import (
     _confirm_or_abort,
+    check_cli_operation,
     finish_items,
     get_formatter,
     get_service,
@@ -223,6 +224,8 @@ def register(app: typer.Typer) -> None:
             # Escaped for Rich only: in --json an escape would leave a backslash.
             text = warning["message"] if formatter.json_mode else escape(warning["message"])
             formatter.warning(text, code=warning["code"])
+        if plan.writes_schedules:  # activates them, like `sync push --activate-schedules`
+            check_cli_operation(ctx, "flow.schedule")
         if dry_run or not plan.ready:
             result = plan.to_dict(dry_run=dry_run)
         else:

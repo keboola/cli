@@ -30,6 +30,7 @@ from keboola_agent_cli.sync.ci_templates import (
     PLAN_MARKER,
     RECEIPT_SUMMARY_JQ,
     TRUNCATE_PLAN_PY,
+    UNREGISTERED_SUMMARY_JQ,
     WORKFLOWS,
     CiTemplateParams,
 )
@@ -463,6 +464,29 @@ class TestApplyReceiptSteps:
         keep = _job_step(wf, "Keep the apply receipt")
         assert keep["uses"] == "actions/upload-artifact@v4"
         assert keep["with"]["name"] == "kbagent-receipt"
+
+    @pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
+    def test_schedules_that_do_not_run_go_to_the_job_summary(self, tmp_path: Path) -> None:
+        step = _step(_render("apply"), "List the schedules that do not run")
+        assert step["if"] == "${{ !cancelled() }}" and "GITHUB_STEP_SUMMARY" in step["run"]
+        schedules = [{"config_id": "9", "name": "Night`ly\n# x", "problem": "not registered"}]
+        envelope = {
+            "status": "ok",
+            "warnings": [
+                {"code": "OTHER", "message": "x"},
+                {"code": "SCHEDULE_NOT_REGISTERED", "message": "m", "schedules": schedules},
+            ],
+        }
+        path = tmp_path / "push.json"
+        for payload, expected in ((envelope, "- `9` Night ly # x: not registered"), ({}, "")):
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            out = subprocess.run(
+                ["jq", "-r", UNREGISTERED_SUMMARY_JQ, str(path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            assert expected in out and ("1 schedule(s)" in out) is bool(expected)
 
     @pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
     def test_receipt_summary_jq_renders(self, tmp_path: Path) -> None:

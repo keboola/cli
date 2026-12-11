@@ -16,10 +16,10 @@ from typing import Any
 from rich.markup import escape
 
 from ..services._sync_local_files import INVALID_CHANGE_TYPE
-from ..services._sync_push_ops import HELD_CONFLICT
+from ..services._sync_unapplied import HELD_TYPES
 
 # errors[] entries of changes the plan holds back: never a refused create.
-_HELD_TYPES = frozenset({INVALID_CHANGE_TYPE, HELD_CONFLICT})
+_HELD_TYPES = HELD_TYPES | {INVALID_CHANGE_TYPE}
 
 # Remote-side change types in the diff, labelled for human output.
 REMOTE_CHANGE_LABELS = {
@@ -210,7 +210,7 @@ def dry_run_counts(result: dict[str, Any]) -> DryRunCounts:
 def invalid_file_count(result: dict[str, Any]) -> int:
     """The ``errors[]`` entries of configs the push plan already left out.
 
-    Held by an unusable ``_config.yml``, or (PR mode) by a conflict with Keboola.
+    Held by an unusable ``_config.yml``, or (PR mode) by a change made in Keboola.
     """
     return sum(1 for e in result.get("errors", []) if e.get("change_type") in _HELD_TYPES)
 

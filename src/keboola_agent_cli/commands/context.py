@@ -2677,7 +2677,10 @@ remain branch-aware because modifying a dev branch is the expected intent.
     --dry-run first. Always explicit (prMode: true does not set it); needs flow.schedule.
     PR-mode tree: a production push exits 1 for each merged change it holds back because
     Keboola changed it too (errors[] SYNC_CONFLICT: sync reconcile keeps git's version,
-    reverting the merge Keboola's). sync push / sync pull on a `kbagent change` branch:
+    reverting the merge Keboola's), for an edited config or row deleted in Keboola, and for an
+    edit of only an encrypted value (diff cannot see it: change something else in the file too).
+    Warning SCHEDULE_NOT_REGISTERED names tracked schedules the push left alone that do not run
+    as their files say; tell the user. sync push / sync pull on a `kbagent change` branch:
     CHANGE_REFUSED (push: change finish; pull: on the base branch).
     Every secret is encrypted BEFORE the first write (since 0.99.0, #792 F): an
     ENCRYPTION_FAILED stops the push before anything reaches the remote (message ends

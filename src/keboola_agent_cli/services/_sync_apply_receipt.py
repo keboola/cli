@@ -29,6 +29,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -41,7 +42,8 @@ from . import _sync_apply_record as record_ops
 from ._drift_github import GitHub
 from ._sync_project_guard import load_project_manifest
 from ._sync_push_update import RESOLVE_STEPS
-from ._sync_schedules import pending_activations, restore_pending_activations
+from ._sync_schedules import ActivationLog, pending_activations, restore_pending_activations
+from ._sync_unapplied import CONFLICT_HINT, HELD_TYPES
 
 if TYPE_CHECKING:
     from .sync_service import SyncService
@@ -78,16 +80,8 @@ class ReceiptRequest:
     # False for `sync reconcile`: it pushes a scratch copy of the base branch,
     # creates nothing and must run while an apply waits for recovery.
     guard: bool = True
-
-
-# A config changed on both sides never goes into a Drift PR (`sync drift` calls it
-# DRIFT_CONFLICT), so the two ways out are the two commands below.
-CONFLICT_HINT = (
-    "Changed in Keboola after review, so this merged change was not applied. To keep git's "
-    "version, run `kbagent sync reconcile --component-id C --config-id ID` (it overwrites the "
-    "change made in Keboola). To keep Keboola's version, revert the merged change in a pull "
-    "request; the next Drift PR then brings Keboola's version, and you can change it again."
-)
+    # Where the push reports the schedules it is about to update.
+    activation_log: ActivationLog | None = None
 
 
 def push_with_receipt(
@@ -169,6 +163,10 @@ def _run_recorded(
         raise ConfigError(f"The apply receipt cannot be written: {exc}.") from None
     # Before the first config write: a run killed from here on leaves `started`.
     write_record(client, compact_record(receipt))
+    if request.activation_log is not None:
+        # The schedules this push updates join the record before their update: a run
+        # killed in between leaves them for the next apply.
+        request.activation_log.record = partial(_record_schedules, client, receipt)
     # Versions before the writes: every version up to the one after them is the apply's (NB-7).
     before_versions = _versions(client, branch_id, receipt)
     try:
@@ -216,6 +214,14 @@ def _run_recorded(
         "created": len(receipt["created"]),
     }
     return result
+
+
+def _record_schedules(client: Any, receipt: dict[str, Any], ids: list[str]) -> None:
+    """Add *ids* to the ``schedules_pending`` of the ``started`` record."""
+    earlier = receipt.get("schedules_pending")
+    known = [str(i) for i in earlier] if isinstance(earlier, list) else []
+    receipt["schedules_pending"] = sorted({*known, *ids})
+    write_record(client, compact_record(receipt))
 
 
 def _close(
@@ -434,10 +440,14 @@ def _annotate_conflicts(result: dict[str, Any]) -> None:
 
     The steps push itself gives (`sync pull --theirs`, push again) are for a
     tree without pull requests, so the hint replaces them. A refused create
-    (its recorded id changed, `sync recover`) keeps its own message.
+    (its recorded id changed, `sync recover`) keeps its own message, and so does a
+    change the plan held back (:mod:`._sync_unapplied`).
     """
     for error in result.get("errors") or []:
-        if error.get("change_type") == "added" and not error.get("parent_config_id"):
+        change_type = error.get("change_type")
+        if change_type in HELD_TYPES or (
+            change_type == "added" and not error.get("parent_config_id")
+        ):
             continue
         if str(error.get("error_code") or "") == ErrorCode.SYNC_CONFLICT.value:
             message = str(error.get("message") or "").replace(RESOLVE_STEPS, "")

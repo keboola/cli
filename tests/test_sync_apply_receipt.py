@@ -38,6 +38,7 @@ from keboola_agent_cli.services._sync_apply_receipt import (
 )
 from keboola_agent_cli.services._sync_apply_record import AppliedVersions
 from keboola_agent_cli.services._sync_models import PENDING_CREATES_KEY
+from keboola_agent_cli.services._sync_schedules import ActivationLog
 from keboola_agent_cli.services.sync_receipt_service import SyncReceiptService
 from keboola_agent_cli.services.sync_report_service import _PR_IN_DESCRIPTION
 from keboola_agent_cli.sync import apply_receipt as receipts
@@ -379,6 +380,22 @@ class TestReceipt:
         assert exc.value.error_code == ErrorCode.ACCESS_DENIED
         assert "canManageDevBranches" in exc.value.message
         assert "kbagent token create" in exc.value.message
+
+    def test_a_killed_run_leaves_the_schedules_it_was_updating(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path / "kbc")
+        client = FakeClient()
+        log = ActivationLog()
+        seen: list[Any] = []
+
+        def run() -> dict[str, Any]:
+            assert log.record is not None and client.record is not None
+            log.record(["s1"])  # before the first PUT; the runner dies after it
+            seen.append((client.record["status"], client.record["schedules_pending"]))
+            return {"status": "no_changes", "errors": []}
+
+        request = ReceiptRequest("prod", root, None, "PR #1 a by b: c", activation_log=log)
+        push_with_receipt(_svc(client), run, request)
+        assert seen == [("started", ["s1"])]
 
     def test_unactivated_schedules_survive_a_lost_commit_back(self, tmp_path: Path) -> None:
         root = _tree(tmp_path / "kbc")

@@ -139,6 +139,23 @@ fail the pull request when a config it touches (a changed config, or a row of it
     checkout of the base branch -- destructive, it overwrites the change made in Keboola;
   - keep Keboola's version: revert the merged change in a pull request; the next Drift PR then brings
     Keboola's version, and the change can be made again on top of it.
+- **What else makes an apply red** *(since vNEXT)*. An apply is never green when a merged change
+  did not reach Keboola. Besides a conflict and every failed write:
+  - an edited config or row that was deleted in Keboola after review (`remote_deleted`,
+    `SYNC_CONFLICT`). A config: `config restore` it and run the apply again; a row: add it as a new
+    row; or accept the deletion by merging its Drift PR. A deletion in Keboola of something the tree
+    did not change is drift and stays green;
+  - an edit of ONLY an encrypted value (`secret_edit`, `SYNC_CONFLICT`): diff compares every
+    encrypted value as one placeholder, so it cannot see it and cannot tell which side is newer.
+    **To rotate a secret through a pull request, change something else in the same file too** (its
+    description, for example); push then sends the whole file. `sync diff` lists such files under
+    `secret_edits`; `sync plan` and the pull-request check do not see them;
+  - a file push would not read as written (`SYNC_LOCAL_FILE_INVALID`): a `_config.yml` in a `rows/`
+    folder of no configuration, a config whose id the manifest tracks on another branch only, a
+    `_description.md` and an inline description that differ, an unreadable `pyproject.toml`.
+  - Green by design: deletions (they wait for the deletions workflow), components in
+    `ignoredComponents`, files that are no configuration (`storage/`, `snapshots/`, an unowned code
+    file), and schedules the push did not write (they get a `SCHEDULE_NOT_REGISTERED` warning).
 - When `sync drift` changes what an open Drift PR holds (new versions, a rebuild), it dismisses the
   PR's approvals and says so in a comment: an approval covers the versions it saw. A dismissal the
   token may not make is a `DRIFT_APPROVAL_NOT_DISMISSED` warning (the comment is still posted).
@@ -328,7 +345,10 @@ kbagent change finish                                  # encrypt secrets, commit
   A new schedule or row is a folder without an id (`local:<path>`); `sync push`
   creates it. Nothing is activated until then (`sync push --activate-schedules`).
   *(since vNEXT)* That option activates only the schedules the push created or updated,
-  plus those whose activation failed before.
+  plus those whose activation failed before. A tracked schedule that does not run as its file
+  says (not registered, or registered with another cron, timezone or state) is named by one
+  `SCHEDULE_NOT_REGISTERED` warning and in the apply's job summary; change it in a pull request
+  (its description is enough) to activate it.
   A deleted row is a removed folder: `sync push --force` deletes it in Keboola.
   A target the tree does not track is `NOT_FOUND`: merge the open Drift PR that
   brings it, or `sync pull` on the base branch, first. `flow schedule` refuses
@@ -680,7 +700,7 @@ same record in Keboola (branch metadata `KBC.kbagent.applyReceipt` on the defaul
 | `unknown_outcome`, `unknown_creates[]` | a create whose answer was lost with no id recorded beforehand (a data app), or a push that raised part-way: recovery by name is required |
 | `directory` | the sync directory in the repository; each directory has its own record |
 | `state_persisted` | whether the commit-back carried this state into git |
-| `schedules_pending` | *(since vNEXT)* schedules written but not activated yet (the activation failed or the run was cancelled); the next push with `--activate-schedules` activates them |
+| `schedules_pending` | *(since vNEXT)* schedules written but not activated yet (the activation failed or the run was cancelled); the next push with `--activate-schedules` activates them. Written before the first update, so a killed run leaves them too; a rejection (`sync reconcile`) whose activation failed adds its schedules |
 
 The workflow commits the receipt back with the state, shows it in the job summary and uploads it
 as the `kbagent-receipt` artifact. *(since vNEXT)* An apply with nothing to push (push status

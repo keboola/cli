@@ -706,6 +706,18 @@ RECEIPT_PRS_WARNINGS_JQ = (
 )
 
 
+# The SCHEDULE_NOT_REGISTERED warning of `sync push` as job-summary Markdown. Names come
+# from configurations: control characters and the Markdown that ends a code span go.
+UNREGISTERED_SUMMARY_JQ = (
+    r'def cell: tostring | gsub("[[:cntrl:]`|<>]+"; " ") | .[0:200]; '
+    r'.warnings // [] | .[] | select(.code == "SCHEDULE_NOT_REGISTERED") | '
+    r'"### \(.schedules | length) schedule(s) do not run as their files say\n", '
+    r'(.schedules[] | "- `\(.config_id | cell)` \(.name | cell): \(.problem | cell)"), '
+    r'"\nThis apply did not change them. To activate one, change it in a pull request '
+    r'(its description is enough).\n"'
+)
+
+
 def _render_apply(params: CiTemplateParams) -> str:
     trigger = (
         f"  push:\n    branches:\n      - '{params.base_branch}'\n{_paths_block(params, '    ')}"
@@ -736,6 +748,11 @@ def _render_apply(params: CiTemplateParams) -> str:
         '+ (if .is_row then " (row)" else "" end) + " \\(.config_name // "")"\' "$f"\n'
         '} >> "$GITHUB_STEP_SUMMARY"\n'
     )
+    unregistered = (
+        'f="$RUNNER_TEMP/push.json"\n'
+        '[ -s "$f" ] || exit 0\n'
+        f'jq -r \'{UNREGISTERED_SUMMARY_JQ}\' "$f" >> "$GITHUB_STEP_SUMMARY" || true\n'
+    )
     return (
         _apply_header(
             params,
@@ -762,6 +779,10 @@ def _render_apply(params: CiTemplateParams) -> str:
         "        if: ${{ !cancelled() }}\n"
         "        run: |\n"
         f"{_indent(skipped, 10)}"
+        "      - name: List the schedules that do not run\n"
+        "        if: ${{ !cancelled() }}\n"
+        "        run: |\n"
+        f"{_indent(unregistered, 10)}"
         f"{_commit_back_steps()}"
     )
 

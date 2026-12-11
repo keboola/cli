@@ -367,7 +367,13 @@ kbagent --json sync push --project prod --activate-schedules --dry-run   # what 
   written but not activated (the activation failed, the run was cancelled) keeps the
   manifest mark `schedule_activation_pending`; the next push with the option, also
   one with nothing to write, activates it and removes the mark. A push WITHOUT the
-  option leaves no mark: a later push does not activate what it wrote. With
+  option leaves no mark: a later push does not activate what it wrote.
+  The same holds for a tree made by `sync clone` and for schedules tracked before: to
+  register one, change its config (its description is enough) and push with the option.
+  Every push with the option, dry run too, warns once (`SCHEDULE_NOT_REGISTERED`, exit
+  code unchanged) about the tracked schedules it left alone that do not run as their
+  files say: an enabled one that is not registered, or one registered with another cron,
+  timezone or state. With
   `--force`, a scheduler config push deletes is
   deregistered **before** its delete; if that fails the config is not deleted.
   A schedule whose target is a config created in the same push gets the new id

@@ -20,6 +20,7 @@ from keboola_agent_cli.constants import CONFIG_FILENAME
 from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
 from keboola_agent_cli.models import TokenVerifyResponse
 from keboola_agent_cli.services._sync_schedules import (
+    ActivationLog,
     ScheduleSync,
     prepare_schedule_sync,
     schedule_state,
@@ -171,6 +172,28 @@ class TestPrepare:
         env = _Env(tmp_config_dir)
         assert prepare_schedule_sync(env.service, "prod", _manifest([]), None, True) is not None
         assert env.storage_built == 0
+
+
+def test_the_apply_record_gets_the_ids_before_the_update(
+    tmp_config_dir: Path, tmp_path: Path
+) -> None:
+    env = _Env(tmp_config_dir)
+    manifest = _manifest([(SCHED, "sch-1", "s/a", PROD_ID), (SCHED, "sch-2", "s/b", PROD_ID)])
+    recorded: list[list[str]] = []
+    changes = [{"change_type": "modified", "component_id": SCHED, "config_id": "sch-2"}]
+    env.sync().begin(manifest, changes, tmp_path, ActivationLog(recorded.append))
+    assert recorded == [["sch-2"]]
+    assert _marked(load_manifest(tmp_path)) == {"sch-2"}
+
+
+def test_an_adopted_schedule_is_marked(tmp_config_dir: Path) -> None:
+    """`sync recover`: the next push adopts the created schedule, and activates it."""
+    env = _Env(tmp_config_dir)
+    manifest = _manifest([(SCHED, "sch-9", "s/new", PROD_ID)])
+    adopted: dict[str, Any] = {"change_type": "added", "component_id": SCHED, "config_id": "sch-9"}
+    adopted |= {"path": "s/new", "adopted_pending": True}
+    assert env.sync().mark_written(manifest, [adopted], []) is True
+    assert _marked(manifest) == {"sch-9"}
 
 
 def test_schedule_state_reads_the_body_defensively() -> None:
@@ -730,8 +753,94 @@ class TestPushWiring:
         result = svc.push(alias="prod", project_root=root, activate_schedules=True)
 
         scheduler.activate_schedule.assert_not_called()
-        assert built == []
         assert result["schedules_activated"] == []
+        # sch-1 is registered, sch-2 is disabled: the safety net names neither.
+        assert built == [1] and "companion_warnings" not in result
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    @pytest.mark.parametrize("pr_mode", [False, True])
+    def test_a_schedule_that_does_not_run_is_named(
+        self, tmp_config_dir: Path, tmp_path: Path, dry_run: bool, pr_mode: bool
+    ) -> None:
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root, pr_mode=pr_mode)
+        svc, storage, scheduler, _built = _push_service(store)
+        storage.list_branch_metadata.return_value = []
+        scheduler.list_schedules.return_value = []
+
+        result = svc.push(alias="prod", project_root=root, dry_run=dry_run, activate_schedules=True)
+
+        scheduler.activate_schedule.assert_not_called()
+        assert result["errors"] == []
+        (warning,) = result["companion_warnings"]
+        assert warning["code"] == "SCHEDULE_NOT_REGISTERED"
+        assert [(s["config_id"], s["problem"]) for s in warning["schedules"]] == [
+            ("sch-1", "not registered")
+        ]
+        wanted = "kbagent change create" if pr_mode else "kbagent sync push --activate-schedules"
+        assert wanted in warning["message"]
+
+    @pytest.mark.parametrize(
+        ("config_id", "registered", "problem"),
+        [
+            (
+                "sch-1",
+                {"cronTab": "0 9 * * *", "timezone": "UTC", "state": "enabled"},
+                "registered with cronTab '0 9 * * *' instead of '0 6 * * *'",
+            ),
+            (
+                "sch-1",
+                {"cronTab": "0 6 * * *", "timezone": "Europe/Prague", "state": "disabled"},
+                (
+                    "registered with timezone 'Europe/Prague' instead of 'UTC', "
+                    "state 'disabled' instead of 'enabled'"
+                ),
+            ),
+            ("sch-2", {"cronTab": "0 6 * * *", "state": "enabled"}, "registered as enabled"),
+        ],
+    )
+    def test_a_stale_registration_is_named(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        config_id: str,
+        registered: dict[str, str],
+        problem: str,
+    ) -> None:
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root)
+        svc, _storage, scheduler, _built = _push_service(store)
+        known = {"sch-1": {"cronTab": "0 6 * * *", "timezone": "UTC", "state": "enabled"}}
+        known[config_id] = registered
+        scheduler.list_schedules.return_value = [
+            {"configurationId": key, "schedule": value} for key, value in known.items()
+        ]
+        result = svc.push(alias="prod", project_root=root, activate_schedules=True)
+        (warning,) = result["companion_warnings"]
+        assert [(s["config_id"], s["problem"]) for s in warning["schedules"]] == [
+            (config_id, problem)
+        ]
+
+    @pytest.mark.parametrize(
+        "listing",
+        [
+            KeboolaApiError("boom", status_code=500, error_code=ErrorCode.API_ERROR),
+            [{"configurationId": f"c{i}"} for i in range(1000)],
+        ],
+    )
+    def test_without_a_whole_list_no_schedule_is_named(
+        self, tmp_config_dir: Path, tmp_path: Path, listing: Any
+    ) -> None:
+        root = tmp_path / "project"
+        root.mkdir()
+        store = _pulled_tree(tmp_config_dir, root)
+        svc, _storage, scheduler, _built = _push_service(store)
+        scheduler.list_schedules.side_effect = [listing]
+        result = svc.push(alias="prod", project_root=root, activate_schedules=True)
+        assert "companion_warnings" not in result and result["errors"] == []
+        assert [w["code"] for w in result["warnings"]] == ["SCHEDULE_LIST_UNAVAILABLE"]
 
     def test_a_failed_update_leaves_no_mark(self, tmp_config_dir: Path, tmp_path: Path) -> None:
         """A refused update (412) is pushed again: the schedule is not activated meanwhile."""

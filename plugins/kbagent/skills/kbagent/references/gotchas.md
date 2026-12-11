@@ -8207,7 +8207,9 @@ request and revision history; the result shape is the same; `serve`'s
 - **A schedule the push did not write is never touched** *(since vNEXT; BREAKING: the 1.5.0 betas
   re-applied every tracked schedule on every push, so the first apply registered all of them)*.
   To register one, change its config in the same push, or use the Keboola UI. A push without the
-  option leaves nothing behind for a later one to activate.
+  option leaves nothing behind for a later one to activate. Every push with the option names the
+  ones that do not run as their files say in one top-level `SCHEDULE_NOT_REGISTERED` warning
+  (`schedules[]`: `config_id`, `name`, `path`, `problem`); it never activates them.
 - **Activation needs an admin token with the project role admin or share** *(since vNEXT: the error
   says so)*; the Scheduler service refuses every limited token (`ACCESS_DENIED`).
 - **A new schedule starts to run.** Every activation carries
@@ -8227,7 +8229,9 @@ request and revision history; the result shape is the same; `serve`'s
   (`SYNC_CONFLICT`, `change_type: conflict`) and exits 1. Before, it only counted them in
   `skipped_conflicts` and ended green. A tree without PR mode is unchanged. The receipt says
   `partial` exactly when the push has `errors[]`. No Drift PR brings such a config: run
-  `sync reconcile` for it (git wins) or revert the merged change (Keboola wins).
+  `sync reconcile` for it (git wins) or revert the merged change (Keboola wins). Also an error: an
+  edited config or row deleted in Keboola (`remote_deleted`), and an edit of only an encrypted
+  value (`secret_edit`; diff does not see it, so change something else in the file too).
 - **`sync push` and `sync pull` on a `kbagent change` branch are `CHANGE_REFUSED`** (exit 1, dry run
   too), unless the target is a dev branch. Before, the push wrote the unreviewed change to
   production and the pull overwrote the change. Run `change finish`; pull on the base branch.

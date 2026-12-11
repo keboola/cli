@@ -20,7 +20,7 @@ Read from the platform sources (not tried with a live token):
 from __future__ import annotations
 
 SCHEDULE_RIGHTS = (
-    "The Scheduler service changes a schedule only for an admin token whose project role is "
+    "the Scheduler service changes a schedule only for an admin token whose project role is "
     "admin or share (production manager in a project with a protected default branch); it "
     "refuses every limited token."
 )
@@ -36,11 +36,12 @@ RECORD_RIGHTS = (
     f"`{MINT_APPLY_TOKEN}` and store it as the KBC_TOKEN secret."
 )
 
-# The write token: apply, deletions and reject workflows.
+# The write token: apply, deletions and reject workflows (the reject activates the
+# schedules it writes back).
 APPLY_TOKEN_RIGHTS = (
     "canManageBuckets (writes every component's configurations) and canManageDevBranches (the "
-    "apply record); when pull requests change schedules, instead an admin token with the "
-    "project role admin or share. Never restrict it to single components: their list would hide "
+    "apply record); when pull requests or rejected Drift PRs change schedules, instead an admin "
+    "token with the project role admin or share. Never restrict it to single components: their list would hide "
     "every other configuration from kbagent"
 )
 

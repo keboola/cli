@@ -1140,7 +1140,8 @@ def sync_push(
     --activate-schedules registers the keboola.scheduler configs this push
     created or updated with the Scheduler service after the push (a deleted one
     is deregistered before its delete); a failure is an error, exits 1 and is
-    tried again by the next push. In a PR-mode tree a push to production also
+    tried again by the next push. A tracked schedule that does not run as its
+    file says is named in a warning. In a PR-mode tree a push to production also
     fails for a change it holds back because Keboola changed it too, and a push
     on a 'kbagent change' branch is refused. --change-description stamps
     every config and row version this push writes.

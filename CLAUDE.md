@@ -1427,7 +1427,10 @@ kbagent sync push [--project ALIAS] [--all-projects] [--dry-run] [--force] [--al
 #   and those an earlier push wrote but did not activate (manifest entry mark
 #   schedule_activation_pending, set before the update; also in the apply record as schedules_pending
 #   for a lost commit-back; retried also when nothing changed). A schedule the push did not write is
-#   never touched; sync reconcile activates the schedules it writes back. The token needs an admin
+#   never touched; one SCHEDULE_NOT_REGISTERED top-level warning names the tracked ones it left alone
+#   that are not registered, or with another cron/timezone/state (dry run too; the apply's job summary
+#   shows it). sync reconcile activates the schedules it writes back (needs flow.schedule allowed); a
+#   failed one joins schedules_pending of the apply record. The token needs an admin
 #   token with project role admin/share (sync/ci_token_rights.py). The service applies the config's own
 #   schedule.state, so a disabled one stays registered but paused (the UI's pause). Only a --force
 #   delete deregisters (before the delete; kept when that fails). A schedule whose target was created
@@ -1673,7 +1676,9 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   REST {project}, every ?project=, body project / target_project, form project, else the active one. Reads never read it; SDK / direct service calls are not checked.
 #   `prMode: true` changes no `sync push` default (spec S8): --activate-schedules stays explicit.
 #   A production sync push in a PR-mode tree lists each change it holds back as a conflict in errors[]
-#   (change_type conflict, SYNC_CONFLICT, exit 1; PushPlan.conflict_errors); the receipt is `partial`
+#   (change_type conflict, SYNC_CONFLICT, exit 1), and every other local change it cannot apply
+#   (edited and deleted in Keboola = remote_deleted, an encrypted value only = secret_edit, files it
+#   does not read = SYNC_LOCAL_FILE_INVALID; services/_sync_unapplied.py); the receipt is `partial`
 #   exactly when errors[] is non-empty. sync push / pull (dry run too) on a `change create` branch are
 #   CHANGE_REFUSED unless the target is a dev branch (_sync_branch_resolve.refuse_on_change_branch).
 #   In a PR-mode tree the read sync commands resolve a `change create` branch with no dev-branch link to
