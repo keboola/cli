@@ -762,6 +762,17 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     Delete the app: stops its deployments, Storage config to the trash.
     URL is permanently retired. Confirmation prompt unless --yes.
 
+  Draft workflow
+    Use the production app's --app-id; the Git branch must already exist
+    on the remote. A draft serves pushes without a deploy. Use draft-list
+    to find the draft ID for preview and cleanup. For a legacy draft, pass
+    the legacy draft's own --app-id and omit --draft-id.
+    Don't run draft-create in parallel for the same Git branch: the duplicate
+    check runs only in the client, so use draft-list to find duplicates and
+    draft-delete to remove them.
+    A preview URL is a temporary login credential: open it only in a browser
+    before it expires. Never include it in messages, files or logs.
+
   data-app password
     Give the user the password of a password-protected app WITHOUT printing
     it (0.96.1+; older versions printed it and needed a Manage API token).
