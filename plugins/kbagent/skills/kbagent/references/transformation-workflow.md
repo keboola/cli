@@ -90,8 +90,9 @@ SET ABORT_TRANSFORMATION = (
   fails with `Transformation aborted with message "<value>"`, which sends the
   usual failure notification.
 - Snowflake (`keboola.snowflake-transformation`) and BigQuery
-  (`keboola.google-bigquery-transformation`) both support it. BigQuery declares
-  the variable itself, so use `SET`, not `DECLARE`.
+  (`keboola.google-bigquery-transformation`) both support it. On BigQuery write
+  `IF` instead of `IFF` and quote the table with backticks. The component
+  declares the variable itself, so use `SET`, not `DECLARE`.
 - **Never write the check as `SELECT ... 1/0`** (or a failing cast). The runtime
   never runs a statement that starts with `SELECT`, so such a check never stops
   the job. Until Snowflake transformation 1.7.1 a comment or a line break before

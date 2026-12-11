@@ -50,6 +50,7 @@ from ..sync.manifest import (
     save_manifest,
 )
 from ._drift_model import split_key
+from ._encryption import holds_no_plaintext
 
 LOCK_DIR = "lock"
 # Row path of a remote-only row in a reconcile copy: no directory exists there,
@@ -115,7 +116,6 @@ class MaskedSecret:
 
 
 MASK_PLACEHOLDER = DRIFT_MASK_PLACEHOLDER
-_ENCRYPTED_PREFIX = "KBC::"
 
 
 def _mask(value: Any, path: str, found: list[str]) -> Any:
@@ -127,7 +127,7 @@ def _mask(value: Any, path: str, found: list[str]) -> Any:
                 str(key).startswith("#")
                 and isinstance(item, str)
                 and item
-                and not item.startswith(_ENCRYPTED_PREFIX)
+                and not holds_no_plaintext(item)
             ):
                 found.append(child)
                 out[key] = MASK_PLACEHOLDER
@@ -142,8 +142,8 @@ def _mask(value: Any, path: str, found: list[str]) -> Any:
 def mask_plaintext_secrets(directory: Path, root: Path) -> list[MaskedSecret]:
     """Replace plaintext ``#`` values in the ``_config.yml`` files under ``directory``.
 
-    Storage returns encrypted values as ciphertext (``KBC::...``); a plaintext
-    value under a ``#`` key pulled from production must never be committed to a
+    Storage returns encrypted values as ciphertext (``KBC::...``) and a Vault
+    reference as it is; a plaintext value under a ``#`` key pulled from production must never be committed to a
     Drift PR. ``root`` makes the reported paths relative.
     """
     masked: list[MaskedSecret] = []

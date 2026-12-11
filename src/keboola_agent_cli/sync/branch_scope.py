@@ -749,7 +749,10 @@ def find_untracked_configs(
     in_scope_branch_ids: set[int] = set()
     for cfg in manifest.configurations:
         branch_path = branch_tree_path(manifest, cfg.branch_id)
-        tracked_paths.add(str(project_root / branch_path / cfg.path))
+        config_dir = project_root / branch_path / cfg.path
+        tracked_paths.add(str(config_dir))
+        # A tracked row can sit outside ``rows/`` (a tree ``kbc`` made).
+        tracked_paths.update(str(config_dir / row.path) for row in cfg.rows)
         in_scope_branch_ids.add(cfg.branch_id)
 
     # Default branch is always in scope -- pushing a brand-new config

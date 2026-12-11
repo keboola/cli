@@ -1570,7 +1570,7 @@ kbagent sync plan [--project ALIAS] [--directory DIR] [--branch ID] [--format te
 #   package (a runtime dependency; never the host tz database), state, required target keys, no
 #   unknown keys) plus the
 #   target in the tree (a moved config keeps its id) or the project (INVALID_SCHEDULE), a '#' key with
-#   a non-empty non-KBC:: value (SYNC_PLAINTEXT_SECRET, paths only), local_select_skips (warning).
+#   a plaintext value (not KBC::, not exactly one {{ vault.KEY }}; SYNC_PLAINTEXT_SECRET, paths only), local_select_skips (warning).
 #   A new keboola.scheduler config whose target the project already schedules is DUPLICATE_SCHEDULE
 #   (one scheduler listing; a warning, an error with --strict; plan adds it to warnings[]).
 #   An unknown component is a skipped_checks note. --changed: only configs whose files differ from the

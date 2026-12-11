@@ -13,6 +13,7 @@ import logging
 from typing import Any, TypeGuard
 
 from ..errors import ErrorCode, KeboolaApiError
+from ..sync.secrets import is_vault_reference
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,16 @@ def is_already_encrypted(value: Any) -> bool:
     return isinstance(value, str) and value.startswith(_ENCRYPTED_PREFIX)
 
 
+def holds_no_plaintext(value: Any) -> bool:
+    """True if a ``#`` value is safe as it is: ciphertext, or one Vault reference.
+
+    The one test of "is this ``#`` value a plaintext secret" for every check,
+    mask and encryption step. A Vault reference (``{{ vault.KEY }}``) is
+    not a secret and must stay as it is, or the platform cannot render it.
+    """
+    return is_already_encrypted(value) or is_vault_reference(value)
+
+
 def _is_secret_name_value_pair(item: Any) -> TypeGuard[dict[str, str]]:
     """True if ``item`` is a row-hoisted secret entry like ``{"name": "#x", "value": "..."}``.
 
@@ -57,7 +68,9 @@ def _is_secret_name_value_pair(item: Any) -> TypeGuard[dict[str, str]]:
 
 
 def collect_secrets(obj: Any, path_prefix: str, result: dict[str, str]) -> None:
-    """Recursively collect unencrypted ``#``-prefixed secret values.
+    """Recursively collect the plaintext ``#``-prefixed secret values.
+
+    Ciphertext and Vault references are left out (:func:`holds_no_plaintext`).
 
     Builds a flat dict of ``{#path.key: plaintext_value}`` suitable for the
     Encryption API. The Encryption API requires every key to start with
@@ -70,7 +83,7 @@ def collect_secrets(obj: Any, path_prefix: str, result: dict[str, str]) -> None:
     """
     if isinstance(obj, dict):
         for key, value in obj.items():
-            if is_secret_key(key) and isinstance(value, str) and not is_already_encrypted(value):
+            if is_secret_key(key) and isinstance(value, str) and not holds_no_plaintext(value):
                 encrypt_key = f"#{path_prefix}{key}" if path_prefix else key
                 result[encrypt_key] = value
             elif isinstance(value, (dict, list)):
@@ -78,7 +91,7 @@ def collect_secrets(obj: Any, path_prefix: str, result: dict[str, str]) -> None:
                 collect_secrets(value, child_prefix, result)
     elif isinstance(obj, list):
         for i, item in enumerate(obj):
-            if _is_secret_name_value_pair(item) and not is_already_encrypted(item["value"]):
+            if _is_secret_name_value_pair(item) and not holds_no_plaintext(item["value"]):
                 encrypt_key = f"#{path_prefix}[{i}].{item['name']}"
                 result[encrypt_key] = item["value"]
             else:
@@ -90,7 +103,7 @@ def apply_encrypted(obj: Any, path_prefix: str, encrypted: dict[str, str]) -> No
     if isinstance(obj, dict):
         for key in list(obj.keys()):
             value = obj[key]
-            if is_secret_key(key) and isinstance(value, str) and not is_already_encrypted(value):
+            if is_secret_key(key) and isinstance(value, str) and not holds_no_plaintext(value):
                 encrypt_key = f"#{path_prefix}{key}" if path_prefix else key
                 if encrypt_key in encrypted:
                     obj[key] = encrypted[encrypt_key]
@@ -99,7 +112,7 @@ def apply_encrypted(obj: Any, path_prefix: str, encrypted: dict[str, str]) -> No
                 apply_encrypted(value, child_prefix, encrypted)
     elif isinstance(obj, list):
         for i, item in enumerate(obj):
-            if _is_secret_name_value_pair(item) and not is_already_encrypted(item["value"]):
+            if _is_secret_name_value_pair(item) and not holds_no_plaintext(item["value"]):
                 encrypt_key = f"#{path_prefix}[{i}].{item['name']}"
                 if encrypt_key in encrypted:
                     item["value"] = encrypted[encrypt_key]
