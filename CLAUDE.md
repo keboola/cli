@@ -1693,7 +1693,13 @@ kbagent rls subject --project P
 #   (column/op/value comparisons, in/not_in, is_null/is_not_null, and/or nesting, {"true": true}
 #   or {"false": true}) -- never a free-text predicate; a null comparison is refused (use
 #   is_null); `value: {"$identity": "email"}` / `values: {"$identity": "groups"}` are resolved
-#   per reader by the enforcement. `update` reads the policy, validates the MERGED result, then PATCHes
+#   per reader by the enforcement. Typed ranges (policy schema 1.3.0+, services/_rls_typed_range.py):
+#   gt/gte/lt/lte need `type` number|date|text (date: optional `format` YYYY-MM-DD default,
+#   MM/DD/YYYY, DD.MM.YYYY, ISO8601) and a value written like the cells, checked locally exactly as
+#   the engine does; an uncastable cell hides the row. The version is the policy's: create = the
+#   default schema, update = the stored one; below 1.3.0 `type`/`format` are refused, unknown
+#   (schema unreadable) = only the present keys are checked. `rls setup` asks the type for a range
+#   on 1.3.0+. Version gate lives in gotchas.md. `update` reads the policy, validates the MERGED result, then PATCHes
 #   only the changed keys (grants first; when the PATCH then fails the old grants are put back and
 #   the error says whether that worked); the result is re-read. `delete` is destructive-class.
 #   `--dry-run` previews with columns quoted like the enforcement (the Query Service policy

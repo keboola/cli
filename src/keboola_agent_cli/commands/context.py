@@ -1714,7 +1714,11 @@ identified reader and is how a table is opened to everyone under default deny.
 In a governed workspace (the platform denies by default, admins never exempt)
 a table with no policy (rls or cls) is refused, while a cls-policy alone opens
 the table for the readers it names (all rows, its columns). An optional policy `default` covers an
-identified reader no rule matches (absent = no rows for an ordinary reader, the 403 for an administrator). Same metastore/master-token
+identified reader no rule matches (absent = no rows for an ordinary reader, the 403 for an administrator).
+From policy schema 1.3.0 a gt/gte/lt/lte condition needs `type` (number|date|text; a date
+also `format`: YYYY-MM-DD default, MM/DD/YYYY, DD.MM.YYYY, ISO8601) and a value written like
+the cells; a cell that cannot be cast hides the row; an update keeps the policy's stored
+version (below 1.3.0 `type`/`format` are refused). Same metastore/master-token
 requirements as Semantic Layer.
 **Scope**: `targeted` by default (the owning project plus --target-project
 grants); `--scope organization` governs the table in EVERY project of the

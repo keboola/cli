@@ -32,6 +32,9 @@ import re
 from enum import StrEnum
 from typing import Any
 
+from . import _rls_typed_range
+from ._rls_typed_range import IDENTITY_EMAIL, RANGE_OPS
+
 # The condition operators of the policy schema, checked locally so a typo gets a specific error
 # even when the live schema is unavailable. COMPARISON_SQL also renders the preview.
 COMPARISON_SQL = {"eq": "=", "ne": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
@@ -77,8 +80,8 @@ WILDCARD_MIN_SCHEMA_VERSION = (1, 1, 0)
 # `subjects` exist from schema 1.2.0; an older metastore would refuse the key (or, worse, never match it).
 SUBJECTS_MIN_SCHEMA_VERSION = (1, 2, 0)
 
-# The `$identity` placeholders: `value` may be the reader's email, `values` the reader's groups.
-IDENTITY_EMAIL = {"$identity": "email"}
+# The `$identity` placeholders: `value` may be the reader's email (IDENTITY_EMAIL), `values` the reader's
+# groups.
 IDENTITY_GROUPS = {"$identity": "groups"}
 
 # How each dialect quotes an identifier. The enforcement compiles columns quoted (case-exact), so the
@@ -97,13 +100,18 @@ def _is_scalar(value: Any) -> bool:
     return isinstance(value, str | int | float | bool)
 
 
-def validate_condition_ops(condition: Any) -> list[str]:
+def validate_condition_ops(condition: Any, *, typed_ranges: bool | None = None) -> list[str]:
     """Recursively check every operator name used in ``condition`` is known.
 
     A defensive pre-check ahead of the (possibly unavailable) live schema
     fetch: an unknown ``op`` typo gets a specific error here instead of a
     generic Draft7 "not valid under any of the given schemas" once it does
     reach structural validation. Returns human-readable error strings.
+
+    ``type`` / ``format`` (schema 1.3.0 typed ranges, see ``_rls_typed_range``) are checked wherever
+    they appear. ``typed_ranges=True`` (the policy's schema is 1.3.0 or later) also requires ``type`` on
+    every range op; ``False`` / ``None`` (older or unknown) leaves an untyped range as before. Whether
+    the keys are allowed at all on the policy's version is checked once per policy by the service.
     """
     errors: list[str] = []
     if not isinstance(condition, dict):
@@ -128,7 +136,7 @@ def validate_condition_ops(condition: Any) -> list[str]:
             errors.append(f"'{key}' requires at least 2 nested conditions")
             return errors
         for clause in clauses:
-            errors.extend(validate_condition_ops(clause))
+            errors.extend(validate_condition_ops(clause, typed_ranges=typed_ranges))
         return errors
     op = condition.get("op")
     if not isinstance(op, str) or op not in RLS_CONDITION_OPS:
@@ -147,6 +155,8 @@ def validate_condition_ops(condition: Any) -> list[str]:
             errors.append(
                 f"condition with op {op!r} cannot compare to null; use op 'is_null' / 'is_not_null'"
             )
+        elif op in RANGE_OPS and any(key in condition for key in _rls_typed_range.TYPED_RANGE_KEYS):
+            errors.extend(_rls_typed_range.typed_range_errors(op, condition))
         elif not _is_scalar(condition["value"]) and condition["value"] != IDENTITY_EMAIL:
             errors.append(
                 f"condition with op {op!r} needs a string, number or boolean 'value', "
@@ -168,7 +178,11 @@ def validate_condition_ops(condition: Any) -> list[str]:
             errors.append(f"condition with op {op!r} needs string, number or boolean 'values'")
     # No keys beyond the op's own shape (the schema forbids additional properties): a stray `values` on an
     # `eq`, or a `value` on an `in`, is an authoring mistake that would otherwise be silently ignored.
-    allowed = {"column", "op"} | (
+    if typed_ranges and op in RANGE_OPS and "type" not in condition and "format" not in condition:
+        errors.append(_rls_typed_range.missing_type_error(op))
+    if misplaced := _rls_typed_range.misplaced_typed_keys_error(op, condition):
+        errors.append(misplaced)
+    allowed = {"column", "op", *_rls_typed_range.TYPED_RANGE_KEYS} | (
         {"value"} if op in RLS_COMPARISON_OPS else {"values"} if op in RLS_MEMBERSHIP_OPS else set()
     )
     if extra := sorted(set(condition) - allowed):
@@ -283,7 +297,7 @@ def rule_selector(rule: dict[str, Any]) -> dict[str, Any]:
     return {key: rule[key] for key in ALL_SELECTORS if key in rule}
 
 
-def validate_rules_local(rules: Any) -> list[str]:
+def validate_rules_local(rules: Any, *, typed_ranges: bool | None = None) -> list[str]:
     """Semantic checks on ``rules`` that hold regardless of schema availability.
 
     Runs even when the live schema fetch degraded (see ``RlsService._fetch_schema``): each rule names
@@ -303,14 +317,18 @@ def validate_rules_local(rules: Any) -> list[str]:
         if condition is None:
             errors.append(f"rules[{index}] is missing 'condition'")
             continue
-        errors.extend(f"rules[{index}].{err}" for err in validate_condition_ops(condition))
+        errors.extend(
+            f"rules[{index}].{err}"
+            for err in validate_condition_ops(condition, typed_ranges=typed_ranges)
+        )
     return errors
 
 
 def compile_condition_preview(condition: dict[str, Any], dialect: str) -> str:
     """Render ``condition`` as a human-readable ``WHERE``-clause-shaped string.
 
-    Preview only -- see module docstring. Raises ``ValueError`` on a
+    Preview only -- see module docstring. A typed range (``type``, schema 1.3.0) renders the cast the
+    enforcement compiles (``_rls_typed_range.typed_range_preview``); an untyped one compares natively. Raises ``ValueError`` on a
     condition shape this renderer doesn't recognize (callers should already
     have run it through :func:`validate_condition_ops` / structural
     validation first; this function stays strict rather than silently
@@ -341,6 +359,8 @@ def compile_condition_preview(condition: dict[str, Any], dialect: str) -> str:
 
     quote = _QUOTE.get(dialect, '"')
     column = f"{quote}{column}{quote}"
+    if op in RANGE_OPS and "type" in condition:
+        return _rls_typed_range.typed_range_preview(column, COMPARISON_SQL[op], condition, dialect)
     if op in COMPARISON_SQL:
         return f"{column} {COMPARISON_SQL[op]} {_preview_literal(condition.get('value'))}"
     if op in RLS_MEMBERSHIP_OPS:

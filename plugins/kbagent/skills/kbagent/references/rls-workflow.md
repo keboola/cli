@@ -399,6 +399,7 @@ live, authoritative JSON Schema; this is the quick-reference version.
 
 ```jsonc
 // Comparison: eq | ne | gt | gte | lt | lte   (value: string, number or boolean)
+// (from schema 1.3.0 gt/gte/lt/lte also need "type", see "Typed range conditions" below)
 {"column": "status", "op": "eq", "value": "active"}
 
 // Membership: in | not_in
@@ -424,6 +425,52 @@ live, authoritative JSON Schema; this is the quick-reference version.
 
 - `"value": null` (or `null` inside `values`) is refused: the enforcement would
   render `col = NULL`, which matches no row. Use `is_null` / `is_not_null`.
+
+### Typed range conditions (schema 1.3.0)
+
+*(since vNEXT)*
+
+On a policy of `rls-policy` schema 1.3.0 or later, every range condition
+(`gt` / `gte` / `lt` / `lte`) declares how the column is compared:
+
+- `type` (required): `number`, `date` or `text`.
+- `format` (only with `type: "date"`): `YYYY-MM-DD` (the default when absent),
+  `MM/DD/YYYY`, `DD.MM.YYYY` or `ISO8601`.
+
+Write the value in the **same format as the cells**: the engine parses each
+cell with the declared type and format and compares the parsed values. A cell
+that cannot be cast (a `n/a` in a number column, a date in another format)
+becomes NULL, so the comparison is not true and the row is hidden
+(fail-closed).
+
+```jsonc
+// number: a JSON number, or a decimal string without exponent ("-12.5");
+// at most 29 integer and 9 fraction digits; a boolean is refused
+{"column": "amount", "op": "gte", "type": "number", "value": 10}
+
+// date in the cells' format: zero-padded and a real date ("02/30/2024" is refused)
+{"column": "order_date", "op": "lt", "type": "date", "format": "MM/DD/YYYY", "value": "01/05/2024"}
+
+// ISO 8601 date or timestamp; a value without an offset is UTC
+{"column": "created_at", "op": "gte", "type": "date", "format": "ISO8601", "value": "2024-01-05T10:00:00+02:00"}
+
+// text: a string (compared as text, "10" < "9"), or {"$identity": "email"} -- text only
+{"column": "code", "op": "gt", "type": "text", "value": "M"}
+```
+
+- `type` / `format` on `eq`, `ne`, `in`, `not_in`, `is_null` or `is_not_null`,
+  and `format` without `type: "date"`, are refused on every schema version.
+- The version is the policy's own: `rls create` uses the stack's default
+  schema, `rls update` keeps the version the policy is stored at. On 1.3.0 or
+  later an untyped range is refused with a hint showing the typed form. A
+  policy below 1.3.0 compares the column natively and refuses both keys
+  (recreate it to use typed ranges). When the schema cannot be read, both forms
+  pass the local checks and the live-schema check is skipped with a warning.
+- `rls setup` asks `Compare as (number/date/text)` (and the date format) for a
+  range when the stack's default schema is 1.3.0 or later.
+- The `--dry-run` preview shows the cast the engine compiles, for example
+  `TRY_CAST(CAST("amount" AS VARCHAR) AS DECIMAL(38, 9)) >= 10` (Snowflake) or
+  `` SAFE.PARSE_DATE('%m/%d/%Y', CAST(`order_date` AS STRING)) < CAST('2024-01-05' AS DATE) `` (BigQuery).
 - Column names are matched **case-exactly**: the enforcement quotes them
   (`"region"` on Snowflake, `` `region` `` on BigQuery), and so does the preview.
 
