@@ -81,6 +81,7 @@ from .routers import (
     projects,
     rls,
     rls_bindings,
+    rls_subject,
     schedules,
     search,
     semantic_layer,
@@ -365,7 +366,7 @@ OPENAPI_TAGS: list[dict[str, str]] = [
             "Row-level security policies (metastore-backed `rls-policy` "
             "objects), authored at `targeted` scope unless `organization` is "
             "asked for -- never `project` scope. Mirrors `kbagent rls list|detail|schema|"
-            "create|update|delete|bind|unbind|bindings|bindings-sweep` (`rls setup`'s "
+            "create|update|delete|bind|unbind|bindings|bindings-sweep|subject` (`rls setup`'s "
             "interactive picker has no "
             "endpoint of its own, same carve-out as "
             "`auth register-projects`)."
@@ -993,11 +994,11 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error_handler(_request, exc: RequestValidationError):
-        # FastAPI's own handler, except for one case: a JSON body may carry
-        # Infinity or NaN (Python's json accepts both), the error echoes it as
-        # `input`, and JSONResponse cannot encode a non-finite float -- so the
-        # 422 crashed into a 500. Same body shape, the bad float as text.
-        detail = jsonable_encoder(exc.errors(), custom_encoder={float: _finite_or_text})
+        # `input` is left out: it can be the whole body, secrets included.
+        # A JSON body may carry Infinity or NaN, which JSONResponse cannot
+        # encode, so a non-finite float is sent as text.
+        errors = [{k: v for k, v in error.items() if k != "input"} for error in exc.errors()]
+        detail = jsonable_encoder(errors, custom_encoder={float: _finite_or_text})
         return JSONResponse(status_code=422, content={"detail": detail})
 
     @app.exception_handler(StarletteHTTPException)
@@ -1050,8 +1051,10 @@ def create_app(
     app.include_router(encrypt.router)
     app.include_router(search.router)
     app.include_router(semantic_layer.router)
-    # Before rls.router: GET /rls/{project}/{policy_id} would capture /rls/{project}/bindings.
+    # Before rls.router: GET /rls/{project}/{policy_id} would capture /rls/{project}/bindings
+    # and /rls/{project}/subject.
     app.include_router(rls_bindings.router)
+    app.include_router(rls_subject.router)
     app.include_router(rls.router)
     app.include_router(cls.router)
     app.include_router(transformation.router)

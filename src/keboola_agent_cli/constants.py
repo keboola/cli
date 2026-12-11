@@ -647,6 +647,8 @@ STORAGE_BRANCHES_FEATURE: str = "storage-branches"
 # stored description sent again) and for other validation failures, so the
 # code alone does not prove the request was a no-op.
 DEFINITION_VALIDATION_ERROR_CODE: str = "storage.tables.definitionUpdateValidationFailed"
+# Error `code` of the HTTP 422 Storage answers when it refuses a clustering change.
+CLUSTERING_UPDATE_NOT_ALLOWED_CODE: str = "storage.tables.clusteringUpdateNotAllowed"
 
 # --- Merge Requests (Branches 2.0) ---
 # Feature flag gating the non-SOX merge-request flow. Layer 3
@@ -668,14 +670,6 @@ BRANCHES_MERGE_REQUESTS_FEATURE: str = "branches-merge-requests"
 # not enabled" when wording its refusal -- the features cache is already
 # loaded at that point, so the distinction is free.
 PROTECTED_DEFAULT_BRANCH_FEATURE: str = "protected-default-branch"
-
-# --- Global Search ---
-# Feature flag that gates the Storage API ``GET /v2/storage/global-search``
-# endpoint used by ``kbagent search`` (textual mode). Projects without this
-# flag receive a 404; ``SearchService`` checks the flag pre-flight and
-# returns a descriptive per-project error rather than letting the raw 404
-# bubble up.
-GLOBAL_SEARCH_FEATURE: str = "global-search"
 
 # --- OAuth ---
 # Host of the Keboola-hosted OAuth wizard used by ``kbagent config oauth-url``.

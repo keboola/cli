@@ -245,6 +245,7 @@ OPERATION_REGISTRY: dict[str, str] = {
     "data-app.git-credentials": "read",
     "data-app.git-credentials-create": "write",
     "data-app.git-auth-set": "write",
+    "data-app.git-change": "destructive",
     # Developer Portal — identity sub-app leaves (composed by the
     # identity_app callback as "dev-portal.identity.<subcommand>")
     "dev-portal.identity.add": "write",
@@ -294,6 +295,7 @@ OPERATION_REGISTRY: dict[str, str] = {
     # Storage descriptions
     "storage.describe-bucket": "write",
     "storage.describe-table": "write",
+    "storage.clustering-set": "write",
     "storage.describe-column": "write",
     "storage.describe-batch": "write",
     "storage.describe-migrate": "write",
@@ -370,6 +372,7 @@ OPERATION_REGISTRY: dict[str, str] = {
     "rls.update": "admin",
     "rls.delete": "destructive",
     "rls.setup": "admin",
+    "rls.subject": "read",
     # Policy bindings (`rls bind` & co.): `bind` writes like `create`; `unbind` deletes;
     # `bindings-sweep` only reports unless --yes (FLAG_ESCALATIONS), which deletes.
     "rls.bind": "admin",

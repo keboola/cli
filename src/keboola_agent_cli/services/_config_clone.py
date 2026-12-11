@@ -42,6 +42,7 @@ from ..json_utils import set_nested_value
 from ..models import ProjectConfig
 from ._encryption import find_encrypted_secret_paths, find_unencryptable_secret_paths
 from ._flow_config_check import check_flow_configuration
+from ._flow_data_app_tasks import normalize_flow_config
 
 logger = logging.getLogger(__name__)
 
@@ -195,7 +196,7 @@ def _clone_same_project(
     return created
 
 
-def _clone_cross_project(
+def _clone_from_body(
     *,
     source_rows: list[dict[str, Any]],
     target_client: Any,
@@ -208,6 +209,7 @@ def _clone_cross_project(
     encrypt_fn: _EncryptFn,
     allow_plaintext_fallback: bool,
     row_secret_overrides: dict[int, dict[str, str]] | None = None,
+    copy_options: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the configuration in the target project, then copy its rows.
 
@@ -230,6 +232,7 @@ def _clone_cross_project(
         configuration=encrypted_body if encrypted_body is not None else {},
         description=description,
         branch_id=target_branch_id,
+        **(copy_options or {}),
     )
     new_id = str(created["id"])
 
@@ -392,10 +395,18 @@ def clone_config(
     planned_body = _apply_overrides(source_body, set_overrides)
     if cross_project:
         planned_body = _apply_secret_overrides(planned_body, parent_secrets)
+    warnings: list[str] = []
+    normalized_body = normalize_flow_config(
+        component_id,
+        target_client if cross_project else source_client,
+        target_branch_id if cross_project else branch_id,
+        planned_body,
+        warnings,
+    )
     # A keboola.flow copy whose body --set changes gets the `flow update` checks,
     # dry run too. A copy without --set is the source body as it is.
     if set_overrides:
-        check_flow_configuration(component_id, planned_body)
+        check_flow_configuration(component_id, normalized_body)
 
     if dry_run:
         return {
@@ -408,26 +419,30 @@ def clone_config(
             "source_version": source.get("version"),
             "name": name,
             "description": description,
-            "configuration": planned_body,
+            "configuration": normalized_body,
             "row_count": len(source_rows),
             "encrypted_paths": all_encrypted,
             "missing_secrets": missing,
             "branch_id": target_branch_id if cross_project else branch_id,
+            **({"warnings": warnings} if warnings else {}),
         }
 
-    if cross_project:
-        created = _clone_cross_project(
+    if cross_project or normalized_body != planned_body:
+        created = _clone_from_body(
             source_rows=source_rows,
             target_client=target_client,
             target_project=target_project,
             component_id=component_id,
-            configuration=planned_body,
+            configuration=normalized_body,
             name=name,
             description=effective_description,
-            target_branch_id=target_branch_id,
+            target_branch_id=target_branch_id if cross_project else branch_id,
             encrypt_fn=encrypt_fn,
             allow_plaintext_fallback=allow_plaintext_fallback,
             row_secret_overrides=row_secrets,
+            copy_options=None
+            if cross_project
+            else {"is_disabled": bool(source.get("isDisabled")), "folder": source.get("folder")},
         )
     else:
         created = _clone_same_project(
@@ -452,6 +467,8 @@ def clone_config(
     created["source_version"] = source.get("version")
     created["encrypted_paths"] = all_encrypted
     created.setdefault("copied_rows", [])
+    if warnings:
+        created["warnings"] = warnings
     return created
 
 

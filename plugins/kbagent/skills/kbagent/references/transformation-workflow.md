@@ -61,6 +61,35 @@ kbagent transformation edit --project prod --config-id 123456 \
   include EVERY input/output mapping you want to keep, not just the new ones.
 - `--dry-run` previews the resulting tree + op summary without any PUT.
 
+## Partitioned or clustered output table (BigQuery)
+
+`PARTITION BY` / `CLUSTER BY` in the SQL only shape the workspace table. The
+Storage table gets its layout from the output mapping:
+
+```bash
+kbagent --json transformation edit --project P --config-id CFG \
+  --change-description "Partition the output by day, cluster it by deal" \
+  --storage '{"input":{"tables":[]},"output":{"tables":[{
+    "source":"SALES_DAILY","destination":"out.c-sales.SALES_DAILY",
+    "time_partitioning":{"type":"DAY","field":"report_date"},
+    "clustering":{"fields":["deal_id"]}}]}}'
+```
+
+- `time_partitioning`: `type` `HOUR` / `DAY` / `MONTH` / `YEAR`, optional `field`
+  (a `DATE`, `DATETIME` or `TIMESTAMP` column; without it the table is partitioned
+  by ingestion time), optional `expiration_ms`.
+- `range_partitioning`: `field` (an integer column) and `range` with `start`,
+  `end`, `interval`. Only one of the two partitionings per table.
+- `clustering`: `fields`, 1 to 4 columns in clustering order.
+- Set the keys **before the first run**. They apply only when output mapping
+  creates the table; an existing table keeps its layout, and a load never
+  changes or drops it.
+- For a table that already exists, change the clustering with
+  `storage clustering-set` or convert the table with the
+  `kbagent-bigquery-repartition` skill.
+- Verify after the run: `kbagent --json storage table-detail --project P --table-id T`
+  -> `.definition.timePartitioning` / `.definition.clustering`.
+
 ## Gotchas
 
 - Show-before-edit is not optional: positional ids drift after every
