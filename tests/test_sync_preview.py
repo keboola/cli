@@ -278,6 +278,97 @@ class TestSelection:
         assert sorted(j["config_id"] for j in with_flows["jobs"]) == ["flow-1", "tr-1"]
         assert with_flows["skipped"] == []
 
+    @staticmethod
+    def _set_tasks(tree: Tree, flow: str, *tasks: dict[str, Any]) -> None:
+        tree.edit(flow, "_configuration_extra", {"phases": [], "tasks": list(tasks)})
+
+    @staticmethod
+    def _subflow(flow_id: str) -> dict[str, Any]:
+        return {"task": {"type": "job", "componentId": FLOW, "configId": flow_id}}
+
+    @staticmethod
+    def _add_flow(tree: Tree, flow_id: str) -> None:
+        """A second flow of the tree, under a tracked manifest entry."""
+        manifest = load_manifest(tree.root)
+        path = f"other/{FLOW}/{flow_id}"
+        manifest.configurations.append(
+            ManifestConfiguration(branchId=12345, componentId=FLOW, id=flow_id, path=path)
+        )
+        target = tree.root / "main" / path
+        target.mkdir(parents=True)
+        body = {"version": 2, "name": flow_id, "_keboola": {"component_id": FLOW}}
+        (target / CONFIG_FILENAME).write_text(yaml.safe_dump(body), encoding="utf-8")
+        save_manifest(tree.root, manifest)
+
+    @pytest.mark.parametrize("component_id", ["keboola.data-app-control", "keboola.data-apps"])
+    def test_a_flow_with_a_data_app_task_never_runs(self, tree: Tree, component_id: str) -> None:
+        """Its task keeps the PRODUCTION app ID in the dev branch."""
+        tree.edit("tr-1")
+        task = {"componentId": component_id, "configData": {"parameters": {"appId": "456"}}}
+        self._set_tasks(tree, "flow-1", {"id": "t", "task": task})
+
+        result = tree.service().preview(tree.options(run_flows=True))
+
+        # The push and the other jobs stay as they are.
+        tree.push_mock.assert_called_once()
+        assert [j["config_id"] for j in result["jobs"]] == ["tr-1"]
+        (skipped,) = result["skipped"]
+        assert skipped["config"] == f"{FLOW}/flow-1"
+        assert component_id in skipped["reason"]
+        assert "production app" in skipped["reason"]
+
+    def test_a_disabled_data_app_task_does_not_hold_the_flow(self, tree: Tree) -> None:
+        task = {"componentId": "keboola.data-app-control"}
+        self._set_tasks(tree, "flow-1", {"id": "t", "enabled": False, "task": task})
+
+        result = tree.service().preview(tree.options(run_flows=True))
+
+        assert [j["config_id"] for j in result["jobs"]] == ["flow-1"]
+        assert result["skipped"] == []
+
+    def test_a_data_app_task_of_a_sub_flow_holds_the_flow(self, tree: Tree) -> None:
+        self._add_flow(tree, "flow-2")
+        self._set_tasks(tree, "flow-1", self._subflow("flow-2"))
+        self._set_tasks(tree, "flow-2", {"task": {"componentId": "keboola.data-app-control"}})
+
+        result = tree.service().preview(tree.options(run_flows=True))
+
+        assert result["status"] == "nothing_to_run"
+        reasons = {s["config"]: s["reason"] for s in result["skipped"]}
+        assert "keboola.data-app-control" in reasons[f"{FLOW}/flow-1"]
+        tree.jobs.run_job.assert_not_called()
+
+    @pytest.mark.parametrize("component_id", [FLOW, "keboola.orchestrator"])
+    def test_a_sub_flow_the_tree_does_not_hold_holds_the_flow(
+        self, tree: Tree, component_id: str
+    ) -> None:
+        task = {"componentId": component_id, "configId": "elsewhere"}
+        self._set_tasks(tree, "flow-1", {"task": task})
+
+        result = tree.service().preview(tree.options(run_flows=True))
+
+        assert result["status"] == "nothing_to_run"
+        (skipped,) = result["skipped"]
+        assert f"{component_id}/elsewhere" in skipped["reason"]
+
+    def test_tasks_that_cannot_be_read_hold_the_flow(self, tree: Tree) -> None:
+        tree.edit("flow-1", "_configuration_extra", {"phases": [], "tasks": {"a": 1}})
+
+        result = tree.service().preview(tree.options(run_flows=True))
+
+        assert result["status"] == "nothing_to_run"
+        assert "cannot be read" in result["skipped"][0]["reason"]
+
+    def test_flows_that_run_each_other_do_not_loop(self, tree: Tree) -> None:
+        self._add_flow(tree, "flow-2")
+        self._set_tasks(tree, "flow-1", self._subflow("flow-2"))
+        self._set_tasks(tree, "flow-2", self._subflow("flow-1"))
+
+        result = tree.service().preview(tree.options(run_flows=True))
+
+        assert sorted(j["config_id"] for j in result["jobs"]) == ["flow-1", "flow-2"]
+        assert result["skipped"] == []
+
 
 # ---------------------------------------------------------------------------
 # Branch, push, jobs

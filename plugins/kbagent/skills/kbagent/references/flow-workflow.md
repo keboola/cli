@@ -109,6 +109,38 @@ with one `flow update` that carries the phases and their tasks together.
 `config new --push` / `config update` / `config clone` on `keboola.flow` refuse
 the same broken bodies (since 1.4.1), but prefer the `flow` commands.
 
+## Run a data app from a flow
+
+*(since 1.4.6)*
+
+Use a `keboola.data-app-control` job task with the **app ID** from
+`kbagent data-app list`, not the Storage configuration ID:
+
+```yaml
+task:
+  type: job
+  mode: run
+  componentId: keboola.data-app-control
+  configData:
+    parameters:
+      appId: "123456"
+      forceRestart: true # optional
+```
+
+The control task starts the app (with `forceRestart: true` it restarts it) on
+its current deployment. It does not deploy a new configuration version.
+Use `kbagent data-app deploy` for that.
+
+`flow new`, `flow update`, `config new --push`, `config update`, and
+`config clone` rewrite legacy `keboola.data-apps` tasks in flow bodies
+using the referenced configuration in the target branch and warn for each
+rewrite. `flow update` rewrites only submitted tasks; phase-only updates
+leave existing tasks unchanged. `config update` rewrites every legacy task
+in the resulting body, also with `--set` or `--merge`.
+`flow validate` does not check data-app references.
+`sync push` does not rewrite legacy data-app tasks: use the control task
+with the app ID of the target deployment in the definition you push.
+
 ## Conditions cookbook
 
 ```yaml

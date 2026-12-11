@@ -296,8 +296,8 @@ Rules:
   `branch use`. Any branch works, INCLUDING the default/production branch
   -- a default-branch swap is how the retype reaches prod (the earlier
   "rejected on production" claim was wrong).
-- Aliases keep pointing at the same physical position, i.e. they expose
-  the OTHER table's data after the swap. If your downstream relies on
+- Aliases stay on the table ID, i.e. an alias of `A` reads what `A`
+  holds after the swap (the data that was under `B`). If your downstream relies on
   alias-by-name, validate post-swap before applying in production.
 - The Storage API queues the swap as an async storage job
   (`operationName: tableSwap`); the kbagent client polls the job to
@@ -307,6 +307,14 @@ Rules:
   (or aborting the dev branch).
 
 ## BigQuery repartition via `create-table --source-table-id`
+
+**For a production table, do not run the two commands below on their own.**
+Follow the sibling skill
+[kbagent-bigquery-repartition](../../kbagent-bigquery-repartition/SKILL.md):
+it adds the preflight of the security objects (policy tags, table IAM
+bindings, row access policies, search indexes), the validation before the
+swap, the rollback and the recovery of a half-moved swap. This section
+describes the two building blocks and their flags.
 
 On **BigQuery** you can produce the repartitioned/re-clustered copy in a
 single call instead of hand-writing a CTAS transformation: `create-table`
@@ -390,3 +398,19 @@ kbagent storage job-detail --project prod --job-id <ID> --wait
 Then run step 3. Never re-issue the command: repeating a swap that already
 landed swaps the tables straight back, and repeating the create starts a
 second copy.
+
+## BigQuery clustering change in place
+
+*(since 1.4.2)* When only the clustering of a typed BigQuery table changes, no
+copy and no swap are needed:
+
+```bash
+kbagent --json storage clustering-set --project prod --table-id in.c-main.events \
+  --clustering-field country --clustering-field city
+kbagent --json storage clustering-set --project prod --table-id in.c-main.events --clear
+kbagent --json storage table-detail --project prod --table-id in.c-main.events \
+  | jq '.data.definition.clustering'
+```
+
+BigQuery clusters data written after the change; existing rows keep their order
+until rewritten. To recluster all rows now, use the copy + swap path above.

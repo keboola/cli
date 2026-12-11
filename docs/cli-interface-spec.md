@@ -192,7 +192,7 @@ Every rule serves at least one of these invariants.
 Terms:
 
 - **Active project** and **active branch**: the choice that `project use` and `branch use` save. JSON values use `active_project` and `active_branch`. The `config.json` fields `default_project` and `active_branch_id` keep their names, because older kbagent versions read the same file.
-- **Source values** of a target: `explicit` (a flag), `env` (`KBAGENT_PROJECT`), `active_project` or `active_branch` (the saved choice), `sole` (the only registered project), `all` (fan-out), `production`, `git_mapping`, `manifest`, `merge_request`, and `none` (the command chose no branch). `project_source`, `branch_source` and `warnings[].code` are open enums: an agent treats an unknown source like `active_project`.
+- **Source values** of a target: `explicit` (a flag), `env` (`KBAGENT_PROJECT`), `active_project` or `active_branch` (the saved choice), `sole` (the only registered project), `all` (fan-out), `production`, `git_mapping`, `manifest`, `merge_request`, `data_app` (the branch the data app is configured in), and `none` (the command chose no branch). `project_source`, `branch_source` and `warnings[].code` are open enums: an agent treats an unknown source like `active_project`.
 - **Categories**: `read`, `write`, `destructive` and `admin`, from `OPERATION_REGISTRY` in `permissions.py`. A category is a static property of the command, so a rule that depends on it can run before any network call. An unknown operation is `write` (fail-closed).
 - **Fan-out reads**: the 20 reads that can read several projects: `search`, `billing credits`, `component list`, `config list`, `config search`, `data-app list`, `job list`, `storage buckets`, `storage tables`, `sharing list`, `sharing edges`, `flow list`, `schedule list`, `schedule find`, `notification list`, `branch list`, `workspace list`, `project status`, `sync pull` and `sync diff`.
 - **T0** is the time when the GitHub release `v1.0.0` is published. **M**, the migration instant, is its `published_at` plus 28 days (28 × 86,400 seconds), in UTC.
@@ -615,7 +615,7 @@ A flag that raises the class is in `FLAG_ESCALATIONS` and is checked where the f
 - Checked by: review and unit tests.
 
 <a id="R3"></a>
-**R3 · MUST · now.** POST and PATCH are not repeated after a 5xx or a read timeout. PUT and DELETE are repeated, unless the endpoint is a state transition or changes meaning after success (`retry_safe=False`). When `merge-request merge` gets `MR_NOT_READY_TO_MERGE`, it reads the merge request: if it is merged, the command runs the local cleanup and returns `already_merged` with exit 0; if it is `in_merge`, the command answers `MR_MERGE_RUNNING` (exit 4, not retryable) and runs no cleanup.
+**R3 · MUST · now.** POST and PATCH are not repeated after a 5xx or a read timeout. PUT and DELETE are repeated, unless the endpoint is a state transition or changes meaning after success (`retry_safe=False`). When `merge-request merge` gets `MR_NOT_READY_TO_MERGE`, it reads the merge request: if it is merged, the command runs the local cleanup and returns `already_merged` with exit 0; if it is `in_merge`, the command answers `MR_MERGE_RUNNING` (exit 4, not retryable) and runs no cleanup. A merge call with an unclear outcome (5xx, read/write timeout, connection lost after sending) gets the same read; in any other state the original error stays, not retryable, with `details.outcome_unknown`.
 
 - Checked by: review and unit tests.
 

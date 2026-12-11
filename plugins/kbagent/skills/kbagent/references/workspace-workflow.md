@@ -127,7 +127,8 @@ does not list it: `workspace query` uses a Storage token, which a policy must se
 
 *(since 0.91.0, #687)* **Cheapest first**: skip the load entirely if you can
 (see "Don't load at all" below) > `clone` (zero-copy, seconds, any table
-size) > `view` (zero-storage, narrower eligibility) > `copy` (real data
+size) > `view` (zero-storage, narrower eligibility, `read_only: true`
+workspace only) > `copy` (real data
 movement, size-guarded). `workspace load` supports all three as
 `--load-type`. **Default (no `--load-type`)**: kbagent decides per table,
 mirroring the server's own eligibility rules -- zero-copy `clone` when the
@@ -149,7 +150,11 @@ given table fell back to `copy`.
 - **`--load-type view`** -- zero-storage, read-only view, no data movement
   at all. BigQuery: any same-backend bucket. Snowflake: only an
   external-schema bucket with the project feature
-  `input-mapping-read-only-storage`.
+  `input-mapping-read-only-storage`. On a `read_only: false` workspace
+  (`--no-read-only`, a limited token on a stack that enforces the workspace
+  rules, or a custom-role identity) Storage turns it into CLONE or COPY, the
+  result still says `load_type: view` and the 1 GiB guard does not run: use
+  `clone` or the default there.
 
 **Verify what actually happened**: read `tables[].load_type` and
 `tables[].data_size_bytes` in the JSON result rather than assume -- with
@@ -165,10 +170,12 @@ the error names the job id and how to poll it
 **Don't load at all for read-only analytics.** If you only need to query
 production data -- no writes, no need for a workspace-local copy -- a
 project with the read-only input-mapping feature exposes it directly to
-any workspace via the `KBC_<STACK>_<PROJECT>` shared database.
-`workspace query` runs against it with zero load and zero extra storage;
-reach for `workspace load` only when the data must actually live inside
-the workspace.
+a workspace with `read_only: true` (check `workspace detail`) via the
+`KBC_<STACK>_<PROJECT>` shared database. `workspace query` runs against it
+with zero load and zero extra storage; reach for `workspace load` only when
+the data must actually live inside the workspace, or when the workspace has
+`read_only: false` (`--no-read-only`, a limited token on a stack that
+enforces the workspace rules, or a custom-role identity on any stack).
 
 ## Option C: UI-visible workspace (`--ui`) -- currently NOT working for SQL backends
 

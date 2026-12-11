@@ -286,8 +286,8 @@ def _warn_marked_project(
     target = _object_label(params)
     formatter.warning(
         f"'kbagent {escape(command)}'{' on ' + escape(target) if target else ''} writes "
-        f"to Keboola directly: project '{escape(str(alias))}' is code "
-        f"first ({escape(marker.where())}), and this write is not reviewed in a pull request.",
+        f"to Keboola directly: project '{escape(str(alias))}' is in PR "
+        f"mode ({escape(marker.where())}), and this write is not reviewed in a pull request.",
         code=NOT_VIA_PR_CODE,
         operation=operation,
         object=target or None,

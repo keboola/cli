@@ -166,6 +166,7 @@ _TARGET_REASONS = {
     "git_mapping": "from .keboola/branch-mapping.json",
     "manifest": "from .keboola/manifest.json",
     "merge_request": "from the merge request",
+    "data_app": "from the data app",
     "production": "",
 }
 

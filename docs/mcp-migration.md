@@ -62,6 +62,17 @@ generated, authoritative list).
 | `get_shared_buckets` | `kbagent sharing list` | Data Catalog "Shared with me": buckets other projects share with this one, whether or not they are linked yet. `storage buckets` lists only buckets already in the project. |
 | `link_shared_bucket` | `kbagent sharing link` | `--source-project-id` + `--bucket-id` + `--name`. kbagent always links into the `in` stage; the MCP tool defaults to the source bucket's own stage and accepts a `target_stage` override. |
 
+**Data app tasks in flow writes (since 1.4.6):** `kbagent flow new` and
+`kbagent flow update` mirror MCP #908 by converting legacy
+`keboola.data-apps` tasks to `keboola.data-app-control`, with the resolved
+app ID as a string in `configData.parameters.appId` instead of a
+`configId`. `kbagent flow update` only rewrites submitted tasks; phase-only
+updates leave existing tasks unchanged. Each rewrite emits a warning,
+including when `config new --push`, `config update`, or `config clone`
+writes a flow body. Use
+`kbagent data-app deploy` to deploy a new configuration version,
+not `kbagent job run`.
+
 ## Still using keboola-mcp-server elsewhere (Claude Desktop, Cursor)?
 
 kbagent no longer updates it for you. Keep it fresh yourself:
