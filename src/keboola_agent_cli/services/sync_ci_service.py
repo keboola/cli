@@ -18,6 +18,12 @@ Rules:
   a re-run with the same options succeeds and writes nothing.
 - Each file is written to a temporary file and moved into place, with LF line
   endings on every OS. An existing file is compared with CRLF read as LF.
+- The runner (``--runs-on``), the GitHub Environment (``--environment``) and the
+  place of the plan (``--plan-comment``) are the ones the existing workflows use
+  unless the option is given; when one cannot be told, the option is required.
+- Workflows of another sync directory of the repository are never overwritten
+  (``ALREADY_EXISTS`` naming that directory, also under ``force`` / ``dry_run``):
+  that directory would silently lose its apply and drift runs.
 - ``.github``, ``.github/workflows`` or a workflow file that is a symbolic
   link is refused (``ConfigError``), also under ``dry_run``.
 """
@@ -28,6 +34,7 @@ import contextlib
 import os
 import re
 import tempfile
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,8 +44,18 @@ from pydantic import ValidationError
 
 from .. import __version__
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
+from ..sync.ci_existing import (
+    ENVIRONMENT,
+    PLAN_COMMENT,
+    RUNS_ON,
+    ExistingSettings,
+    existing_settings,
+    other_sync_directories,
+    same_workflow,
+)
 from ..sync.ci_templates import (
     ACTIONS_PR_SETTING,
+    DEFAULT_RUNNER,
     DELETIONS_WORKFLOW_NAME,
     PUSH_TOKEN_SECRET,
     READONLY_TOKEN_SECRET,
@@ -47,6 +64,8 @@ from ..sync.ci_templates import (
     WORKFLOWS,
     WORKFLOWS_DIR,
     CiTemplateParams,
+    is_environment_name,
+    is_runner_label,
 )
 from ..sync.ci_templates_digest import SLACK_SECRET
 from ..sync.ci_templates_preview import (
@@ -78,8 +97,6 @@ def supports_pr_mode_templates(version: str) -> bool:
         return False
 
 
-# GitHub Environment names; also safe inside single quotes in YAML.
-_ENVIRONMENT_RE = re.compile(r"^[A-Za-z0-9._-]{1,255}$")
 # A git branch name without characters that YAML or a shell would read.
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._/-]*$")
 # The sync directory relative to the git root (as the cicd-migration generator).
@@ -103,15 +120,23 @@ class CiInitFile:
 
 @dataclass
 class CiInitResult:
-    """The result of ``sync ci-init``."""
+    """The result of ``sync ci-init``.
+
+    ``*_source``: ``option`` (given), ``workflows`` (kept from the existing files)
+    or ``default``.
+    """
 
     git_root: str
     directory: str
     base_branch: str
     kbagent_version: str
     environment: str
+    environment_source: str
     dry_run: bool
     plan_comment: bool
+    plan_comment_source: str
+    runs_on: list[str]
+    runs_on_source: str
     files: list[CiInitFile] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     required_settings: dict[str, str] = field(default_factory=dict)
@@ -126,7 +151,7 @@ def _invalid(message: str, option: str) -> KeboolaApiError:
     )
 
 
-def _check_options(kbagent_version: str | None, environment: str) -> str:
+def _check_options(kbagent_version: str | None, environment: str | None) -> str:
     """Return the version to pin; raise INVALID_ARGUMENT for a bad option value."""
     version = kbagent_version or __version__
     if not _VERSION_RE.match(version):
@@ -149,13 +174,82 @@ def _check_options(kbagent_version: str | None, environment: str) -> str:
             "the running version.",
             "--kbagent-version",
         )
-    if not _ENVIRONMENT_RE.match(environment):
+    if environment is not None and not is_environment_name(environment):
         raise _invalid(
             f"--environment {environment!r} is not a valid GitHub Environment name "
             "(letters, digits, '.', '_' and '-').",
             "--environment",
         )
     return version
+
+
+def check_runs_on(labels: Sequence[str]) -> tuple[str, ...]:
+    """The ``--runs-on`` labels, each checked; raise INVALID_ARGUMENT for a bad one."""
+    for label in labels:
+        if not is_runner_label(label):
+            raise _invalid(
+                f"--runs-on {label!r} is not a runner label (letters, digits, '.', '_' and '-'; "
+                "repeat --runs-on for several labels).",
+                "--runs-on",
+            )
+    return tuple(dict.fromkeys(labels))
+
+
+def _refuse_unknown(existing: ExistingSettings, given: dict[str, object]) -> None:
+    """Refuse when an existing setting cannot be kept and its option is not given."""
+    missing = {opt: why for opt, why in existing.problems.items() if given.get(opt) is None}
+    if not missing:
+        return
+    shown = {PLAN_COMMENT: f"{PLAN_COMMENT} or --no-plan-comment"}
+    raise KeboolaApiError(
+        message="Cannot keep what the existing workflows use. "
+        + " ".join(f"{why}: pass {shown.get(opt, opt)}." for opt, why in missing.items()),
+        error_code=ErrorCode.INVALID_ARGUMENT,
+        details={"options": list(missing)},
+    )
+
+
+def _choose[T](given: T | None, kept: T | None, default: T) -> tuple[T, str]:
+    """The value of a setting and where it comes from (``CiInitResult.*_source``)."""
+    if given is not None:
+        return given, "option"
+    if kept is not None:
+        return kept, "workflows"
+    return default, "default"
+
+
+def _read_existing(git_root: Path) -> dict[str, str]:
+    """The text of each workflow file that exists, by its path in the repository."""
+    texts: dict[str, str] = {}
+    for template in WORKFLOWS:
+        target = git_root / template.path
+        if not target.is_file():
+            continue
+        try:
+            texts[template.path] = target.read_bytes().decode("utf-8-sig", errors="replace")
+        except OSError as exc:
+            raise ConfigError(f"Cannot read {target}: {exc}") from exc
+    return texts
+
+
+def _refuse_other_directory(existing: dict[str, str], git_root: Path, rel: str) -> None:
+    """Refuse to take over the workflows of another sync directory of the repository."""
+    owners = other_sync_directories(existing, git_root, rel)
+    if not owners:
+        return
+    names = ", ".join(f"'{name}'" for name in owners)
+    files = [path for paths in owners.values() for path in paths]
+    raise KeboolaApiError(
+        message=(
+            f"The kbagent workflows of this repository belong to the sync directory {names}, "
+            f"not to '{rel}'. A repository holds the workflows of one sync directory; "
+            "overwriting them would stop applying and watching that project. Use a separate "
+            f"repository for '{rel}', or delete those workflow files first if {names} must not "
+            "use them any more."
+        ),
+        error_code=ErrorCode.ALREADY_EXISTS,
+        details={"files": files, "directories": list(owners)},
+    )
 
 
 def _stack_url(api_host: str) -> str:
@@ -218,10 +312,11 @@ def ci_init(
     directory: Path,
     *,
     kbagent_version: str | None = None,
-    environment: str = DEFAULT_ENVIRONMENT,
+    environment: str | None = None,
     force: bool = False,
     dry_run: bool = False,
-    plan_comment: bool = True,
+    plan_comment: bool | None = None,
+    runs_on: Sequence[str] | None = None,
 ) -> CiInitResult:
     """Write (or with ``dry_run`` only plan) the PR-mode workflows.
 
@@ -230,9 +325,11 @@ def ci_init(
         ConfigError: No git repository, a manifest value the workflows
             cannot carry, or a workflow file that cannot be read or written.
         KeboolaApiError: ``INVALID_ARGUMENT`` for a bad option value,
-            ``ALREADY_EXISTS`` for files that differ and no ``force``.
+            ``ALREADY_EXISTS`` for files that differ and no ``force``, or files
+            of another sync directory.
     """
     version = _check_options(kbagent_version, environment)
+    labels = check_runs_on(runs_on) if runs_on else None
     root = directory.resolve()
     try:
         manifest = load_manifest(root)
@@ -254,16 +351,28 @@ def ci_init(
             "name the workflows can use."
         )
 
+    _refuse_symlinks(git_root)
+    existing = _read_existing(git_root)
+    _refuse_other_directory(existing, git_root, rel)
+    settings = existing_settings(existing)
+    _refuse_unknown(
+        settings, {RUNS_ON: labels, ENVIRONMENT: environment, PLAN_COMMENT: plan_comment}
+    )
+    runner, runner_source = _choose(labels, settings.runs_on, (DEFAULT_RUNNER,))
+    env, env_source = _choose(environment, settings.environment, DEFAULT_ENVIRONMENT)
+    comment, comment_source = _choose(plan_comment, settings.plan_comment, True)
+    same_runner = set(settings.runs_on or ()) == set(runner)
+
     params = CiTemplateParams(
         directory=rel,
         base_branch=base_branch,
         kbagent_version=version,
-        environment=environment,
+        environment=env,
         project_id=str(manifest.project.id),
-        plan_comment=plan_comment,
+        plan_comment=comment,
+        runs_on=runner,
     )
 
-    _refuse_symlinks(git_root)
     planned: list[tuple[CiInitFile, Path, str]] = []
     conflicts: list[str] = []
     for template in WORKFLOWS:
@@ -271,7 +380,11 @@ def ci_init(
         text = template.render(params)
         if target.exists():
             try:
-                same = target.is_file() and _lf(target.read_bytes()) == text.encode("utf-8")
+                same = target.is_file() and same_workflow(
+                    _lf(target.read_bytes()).decode("utf-8", errors="replace"),
+                    text,
+                    same_runner=same_runner,
+                )
             except OSError as exc:
                 raise ConfigError(f"Cannot read {target}: {exc}") from exc
             if same:
@@ -310,9 +423,13 @@ def ci_init(
         directory=rel,
         base_branch=base_branch,
         kbagent_version=version,
-        environment=environment,
+        environment=env,
+        environment_source=env_source,
         dry_run=dry_run,
-        plan_comment=plan_comment,
+        plan_comment=comment,
+        plan_comment_source=comment_source,
+        runs_on=list(runner),
+        runs_on_source=runner_source,
         files=[entry for entry, _, _ in planned],
         conflicts=conflicts if not force else [],
         required_settings={
@@ -321,7 +438,7 @@ def ci_init(
             "optional_push_secret": PUSH_TOKEN_SECRET,
             "variable": STACK_URL_VARIABLE,
             "variable_value": _stack_url(manifest.project.api_host),
-            "environment": environment,
+            "environment": env,
             "deletions_workflow": DELETIONS_WORKFLOW_NAME,
             "actions_pr_setting": ACTIONS_PR_SETTING,
             "optional_slack_secret": SLACK_SECRET,

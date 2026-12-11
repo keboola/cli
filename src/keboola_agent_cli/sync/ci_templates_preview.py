@@ -69,7 +69,7 @@ def _job_head(params: base.CiTemplateParams, condition: str) -> str:
     """Condition, runner, environment and env: the token of the environment only."""
     return (
         f"    if: ${{{{ {condition} }}}}\n"
-        "    runs-on: ubuntu-latest\n"
+        f"    runs-on: {params.runs_on_yaml}\n"
         "    # REQUIRED: required reviewers on this environment, and the token as its\n"
         "    # secret only. A pull request can edit this file; GitHub asks the reviewers\n"
         "    # before it exposes an environment secret to the job.\n"
