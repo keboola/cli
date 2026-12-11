@@ -1313,6 +1313,7 @@ class TestReconcile:
         assert result["errors"] == [] and result["summary"]["reconciled"] == 1
         _root, kwargs = sync.pushes[0]
         assert kwargs["force"] is True and kwargs["branch_override"] == 1
+        assert kwargs["activate_schedules"] is False  # no schedule among the configs
         assert sync.push_result["held"] == [TR]
         assert sync.pushed_files[f"main/{TRANSFORM}/_config.yml"]["parameters"]["v"] == "base"
         assert len(_git(repo, "worktree", "list").splitlines()) == 1
@@ -1689,6 +1690,29 @@ class TestReviewFixes:
         result = service.apply_reconcile(plan)
         assert result["status"] == "reconciled"
         assert [c["action"] for c in result["configs"]] == ["overwritten"]
+
+    def test_a_rejected_schedule_is_activated_again(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The Scheduler service runs what the rejected edit set, and an apply no
+        # longer re-applies a schedule it did not write.
+        from keboola_agent_cli.services import _drift_reconcile as ops
+        from keboola_agent_cli.services._drift_tree import ReconcileCopy
+
+        def scratch_tree(root: Path, target: Path, *_args: Any) -> Any:
+            shutil.copytree(root / ".keboola", target / ".keboola")
+            return ReconcileCopy()
+
+        monkeypatch.setattr(ops, "reconcile_tree", scratch_tree)
+        sync = FakeSync()
+        gh = FakeGh(views={42: _pr_view(42, _block({TR: 8}))})
+        service = _service(tmp_path, _client(), sync, gh)
+        plan = service.plan_reconcile(
+            ReconcileOptions(project_root=repo / "kbc", alias="prod", pr=42)
+        )
+        plan.ready = [TR, "keboola.scheduler/9"]
+        service.apply_reconcile(plan)
+        assert sync.pushes[0][1]["activate_schedules"] is True
 
     def test_drift_commands_are_read_class(self) -> None:
         from keboola_agent_cli.permissions import FLAG_ESCALATIONS, OPERATION_REGISTRY

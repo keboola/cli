@@ -40,6 +40,7 @@ from ._drift_model import (
 )
 from ._drift_publish import commit, fetch_branch
 from ._drift_tree import apply_configs, reconcile_tree, remote_versions
+from ._sync_models import SCHEDULER_COMPONENT_ID
 from ._sync_project_guard import load_project_manifest
 
 if TYPE_CHECKING:
@@ -550,6 +551,11 @@ def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str,
                 force=True,
                 branch_override=plan.branch_id,
                 guard_apply=False,
+                # The Scheduler service still runs what the rejected edit set:
+                # activate the schedules written back (#1065, A2).
+                activate_schedules=any(
+                    split_key(key).component_id == SCHEDULER_COMPONENT_ID for key in plan.ready
+                ),
             )
         errors += [_push_error(e) for e in pushed.get("errors") or []]
     failed = {e.get("config") for e in errors}

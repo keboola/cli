@@ -4446,7 +4446,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Push local configuration changes to a Keboola project.\n\nUse --project for a single project or --all-projects for all configured\nprojects in parallel.\n\n--force needs the destructive permission class: a forced delete of a SQL\nworkspace also deletes its SQL editor sessions and their workspaces.\n\n--activate-schedules registers the tree's keboola.scheduler configs with\nthe Scheduler service after the push (a deleted one is deregistered before\nits delete); a failure is an error and exits 1. --change-description stamps\nevery config and row version this push writes.",
+      "help": "Push local configuration changes to a Keboola project.\n\nUse --project for a single project or --all-projects for all configured\nprojects in parallel.\n\n--force needs the destructive permission class: a forced delete of a SQL\nworkspace also deletes its SQL editor sessions and their workspaces.\n\n--activate-schedules registers the keboola.scheduler configs this push\ncreated or updated with the Scheduler service after the push (a deleted one\nis deregistered before its delete); a failure is an error, exits 1 and is\ntried again by the next push. In a PR-mode tree a push to production also\nfails for a change it holds back because Keboola changed it too, and a push\non a 'kbagent change' branch is refused. --change-description stamps\nevery config and row version this push writes.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project; --all-projects for all projects)"},
         {"kind": "option", "name": "all_projects", "opts": ["--all-projects"], "type": "boolean", "is_flag": true, "default": false, "help": "Push all configured projects in parallel"},
@@ -4458,7 +4458,7 @@
         {"kind": "option", "name": "no_name_drift_warnings", "opts": ["--no-name-drift-warnings"], "type": "boolean", "is_flag": true, "default": false, "help": "Suppress the cosmetic name_drift_warnings array in the result envelope (the underlying detection still runs)."},
         {"kind": "option", "name": "change_description", "opts": ["--change-description"], "type": "text", "default": null, "help": "Version changeDescription of every config and row this push creates or updates (e.g. 'PR #42 abc1234: Move revenue to 06:00'). Longer than 65535 bytes is cut, keeping the start. Default: the fixed kbagent texts."},
         {"kind": "option", "name": "change_description_file", "opts": ["--change-description-file"], "type": "path", "default": null, "help": "Read the --change-description text from a UTF-8 file (- for stdin)."},
-        {"kind": "option", "name": "activate_schedules", "opts": ["--activate-schedules"], "type": "boolean", "is_flag": true, "default": false, "help": "After the push, activate every keboola.scheduler config of the tree with the Scheduler service (a disabled one stays registered, paused), also when nothing changed. A schedule not registered before is listed as new: an enabled one starts to run. Production branch only. Needs the flow.schedule permission."},
+        {"kind": "option", "name": "activate_schedules", "opts": ["--activate-schedules"], "type": "boolean", "is_flag": true, "default": false, "help": "After the push, activate the keboola.scheduler configs this push created or updated, and those whose activation failed in an earlier push, with the Scheduler service (a disabled one stays registered, paused). Any other schedule is left alone. A schedule not registered before is listed as new: an enabled one starts to run. Production branch only. Needs the flow.schedule permission and a token with the project role admin or share."},
         {"kind": "option", "name": "included_prs", "opts": ["--included-pr"], "type": "integer", "multiple": true, "default": null, "help": "A pull request this push applies (repeat for each). Recorded in the apply receipt a PR-mode tree writes; `sync receipt prs` lists them."}
       ]
     },
@@ -4569,7 +4569,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Mint a scoped Storage API token (secret shown once).\n\nGrants only what you pass: bucket read/write, component access, expiry. A\ntoken with just --bucket-write on one bucket can upload Files and write that\nbucket, nothing else -- the Keboola single-bucket-write pattern. Requires a\nmaster (admin) project token -- canManageTokens alone is not enough (issue\n#599); non-master tokens fail fast with MISSING_MASTER_TOKEN before any\nwrite.",
+      "help": "Mint a scoped Storage API token (secret shown once).\n\nGrants only what you pass: bucket read/write, component access, expiry. A\ntoken with just --bucket-write on one bucket can upload Files and write that\nbucket, nothing else -- the Keboola single-bucket-write pattern. The apply\nworkflow of a PR-mode repository needs --can-manage-buckets and\n--can-manage-dev-branches. Requires a\nmaster (admin) project token -- canManageTokens alone is not enough (issue\n#599); non-master tokens fail fast with MISSING_MASTER_TOKEN before any\nwrite.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "description", "opts": ["--description"], "type": "text", "required": true, "default": null, "help": "Human-readable token label"},
@@ -4577,6 +4577,8 @@
         {"kind": "option", "name": "bucket_read", "opts": ["--bucket-read"], "type": "text", "multiple": true, "default": null, "help": "Bucket ID the token may READ (repeatable)"},
         {"kind": "option", "name": "component_access", "opts": ["--component-access"], "type": "text", "multiple": true, "default": null, "help": "Component ID the token may run (repeatable)"},
         {"kind": "option", "name": "can_read_all_file_uploads", "opts": ["--can-read-all-file-uploads"], "type": "boolean", "is_flag": true, "default": false, "help": "Allow reading files uploaded by OTHER tokens (default: only its own)"},
+        {"kind": "option", "name": "can_manage_buckets", "opts": ["--can-manage-buckets"], "type": "boolean", "is_flag": true, "default": false, "help": "Full access to all buckets and every component's configurations"},
+        {"kind": "option", "name": "can_manage_dev_branches", "opts": ["--can-manage-dev-branches"], "type": "boolean", "is_flag": true, "default": false, "help": "Allow creating, changing and deleting dev branches and writing branch metadata"},
         {"kind": "option", "name": "expires_in", "opts": ["--expires-in"], "type": "integer", "default": null, "help": "Lifetime in seconds (omit = never expires)"}
       ]
     },

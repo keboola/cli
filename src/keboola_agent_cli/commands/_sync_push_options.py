@@ -48,11 +48,13 @@ ACTIVATE_SCHEDULES_OPTION = typer.Option(
     False,
     "--activate-schedules",
     help=(
-        "After the push, activate every keboola.scheduler config of the tree "
-        "with the Scheduler service (a disabled one stays registered, paused), "
-        "also when nothing changed. A schedule not registered before is listed "
-        "as new: an enabled one starts to run. Production branch only. Needs the "
-        "flow.schedule permission."
+        "After the push, activate the keboola.scheduler configs this push "
+        "created or updated, and those whose activation failed in an earlier "
+        "push, with the Scheduler service (a disabled one stays registered, "
+        "paused). Any other schedule is left alone. A schedule not registered "
+        "before is listed as new: an enabled one starts to run. Production "
+        "branch only. Needs the flow.schedule permission and a token with the "
+        "project role admin or share."
     ),
 )
 

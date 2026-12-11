@@ -7,10 +7,14 @@ the priority order.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..config_store import ConfigStore
 from ..errors import ConfigError
-from ..sync.manifest import Manifest
+from ..sync.manifest import Manifest, load_manifest
+
+if TYPE_CHECKING:
+    from .sync_service import SyncService
 
 
 def resolve_sync_branch_id(
@@ -78,6 +82,56 @@ def resolve_sync_branch_id(
     # Non git-branching: use active_branch_id or manifest fallback
     fallback = manifest.branches[0].id if manifest.branches else None
     return resolve_branch(config_store, alias, None, manifest_branch_id=fallback)
+
+
+def refuse_on_change_branch(
+    service: SyncService,
+    alias: str,
+    project_root: Path,
+    branch_override: int | None,
+    command: str,
+) -> None:
+    """Refuse ``sync push`` / ``sync pull`` of production on a ``kbagent change`` branch.
+
+    Such a branch reads the production tree (``sync plan``, ``diff``,
+    ``validate``), but a push from it would put a change into production that
+    nobody reviewed, and a pull would write production over the change. A
+    linked dev branch or ``--branch DEV_ID`` is not production: allowed. CI
+    runs on the base branch (or a detached HEAD), which is no change branch.
+
+    Raises:
+        KeboolaApiError: ``CHANGE_REFUSED``, before anything is read or written.
+    """
+    from ..sync.git_change import refused
+    from ..sync.git_utils import get_current_branch
+    from ..sync.pr_mode import is_change_branch
+    from ._sync_schedules import is_default_branch
+
+    manifest = load_manifest(project_root)
+    if not manifest.pr_mode:
+        return
+    git_branch = get_current_branch(project_root)
+    if not git_branch or not is_change_branch(manifest, project_root, git_branch):
+        return
+    target = service._resolve_branch_id(
+        alias, manifest, project_root, branch_override=branch_override
+    )
+    if not is_default_branch(service, alias, target):
+        return
+    base = manifest.git_branching.default_branch or "main"
+    why = (
+        "would write this change to production before anyone reviewed it. Run `kbagent change "
+        "finish`: it opens the pull request, and the apply workflow pushes it after the merge "
+        "(`kbagent sync plan` shows what it will do)"
+        if command == "sync push"
+        else "would write production over the files of this change. Run `kbagent change finish`, "
+        f"then pull on the base branch '{base}'"
+    )
+    raise refused(
+        f"'{command}' on the change branch '{git_branch}' {why}.",
+        branch=git_branch,
+        base_branch=base,
+    )
 
 
 UNLINKED_PRODUCTION_CODE = "UNLINKED_BRANCH_PRODUCTION"

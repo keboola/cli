@@ -14,6 +14,7 @@ from typing import Any
 import typer
 
 from ..services.sync_ci_service import DEFAULT_ENVIRONMENT, ci_init
+from ..sync.ci_token_rights import APPLY_TOKEN_RIGHTS, READONLY_TOKEN_RIGHTS
 from ._helpers import check_cli_operation, get_formatter
 from ._project_ref import PROJECT_HELP
 from ._sync_doctor import finish_doctor, run_doctor
@@ -129,10 +130,11 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
     formatter.console.print(
         f"  - secret {s['secret']}: a Storage API token of the project, as an ENVIRONMENT "
         f"secret of {s['environment']} (not a repository secret), so only the jobs that "
-        "environment admits (apply, deletions, reject) can read it"
+        f"environment admits (apply, deletions, reject) can read it. It needs: {APPLY_TOKEN_RIGHTS}"
     )
     formatter.console.print(
-        f"  - secret {s['readonly_secret']}: a READ-ONLY Storage token (pull request checks)"
+        f"  - secret {s['readonly_secret']}: a READ-ONLY Storage token (pull request checks, "
+        f"drift, digest): {READONLY_TOKEN_RIGHTS}"
     )
     formatter.console.print(f"  - variable {s['variable']}: {s['variable_value']}")
     formatter.console.print(

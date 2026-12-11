@@ -56,6 +56,7 @@ from ._sync_models import (
     REBIND_PENDING_KEY,
     RETIRED_DELETION_KEY,
     RETIRED_ROWS_KEY,
+    SCHEDULE_PENDING_KEY,
 )
 from ._sync_stale import sweep_stale_rows
 
@@ -516,6 +517,7 @@ def carry_promote_metadata(
         REBIND_PENDING_KEY,
         CREATED_FROM_KEY,
         LINK_PENDING_KEY,
+        SCHEDULE_PENDING_KEY,
         ADOPTED_ROW_IDS_KEY,
         AMBIGUOUS_ROW_PLACEHOLDERS_KEY,
         FALLBACK_LINKS_KEY,

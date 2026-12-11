@@ -16,6 +16,10 @@ from typing import Any
 from rich.markup import escape
 
 from ..services._sync_local_files import INVALID_CHANGE_TYPE
+from ..services._sync_push_ops import HELD_CONFLICT
+
+# errors[] entries of changes the plan holds back: never a refused create.
+_HELD_TYPES = frozenset({INVALID_CHANGE_TYPE, HELD_CONFLICT})
 
 # Remote-side change types in the diff, labelled for human output.
 REMOTE_CHANGE_LABELS = {
@@ -117,7 +121,7 @@ def print_schedule_sync(formatter: Any, result: dict[str, Any]) -> None:
     formatter.console.print(f"  Schedules {prefix}{schedule_summary_line(result)}")
     for entry in applied:
         # A new schedule is registered now (an enabled one starts to run: the
-        # line a reviewer must not miss); an existing one is only re-applied.
+        # line a reviewer must not miss); an existing one is updated.
         registration = entry.get("registration")
         marker, note = _REGISTRATION_MARKS.get(str(registration), ("?", "registration unknown"))
         notes = [note]
@@ -132,16 +136,16 @@ def print_schedule_sync(formatter: Any, result: dict[str, Any]) -> None:
 # registration -> (line marker, note) of an applied schedule.
 _REGISTRATION_MARKS = {
     "new": ("+", "[yellow]new[/yellow]"),
-    "existing": ("=", "already registered, re-applied"),
+    "existing": ("=", "already registered, updated"),
 }
 
 
 def schedule_summary_line(result: dict[str, Any]) -> str:
-    """``N new, M already registered (re-applied), ...``: never "N activated"."""
+    """``N new, M already registered (updated), ...``: never "N activated"."""
     summary = result.get("schedules_summary") or {}
     line = (
         f"{summary.get('new', 0)} new, "
-        f"{summary.get('already_registered', 0)} already registered (re-applied)"
+        f"{summary.get('already_registered', 0)} already registered (updated)"
     )
     if summary.get("unknown"):
         line += f", {summary['unknown']} registration unknown"
@@ -204,8 +208,11 @@ def dry_run_counts(result: dict[str, Any]) -> DryRunCounts:
 
 
 def invalid_file_count(result: dict[str, Any]) -> int:
-    """The ``errors[]`` entries of configs held by an unusable ``_config.yml``."""
-    return sum(1 for e in result.get("errors", []) if e.get("change_type") == INVALID_CHANGE_TYPE)
+    """The ``errors[]`` entries of configs the push plan already left out.
+
+    Held by an unusable ``_config.yml``, or (PR mode) by a conflict with Keboola.
+    """
+    return sum(1 for e in result.get("errors", []) if e.get("change_type") in _HELD_TYPES)
 
 
 def dry_run_line(result: dict[str, Any]) -> str:
@@ -225,7 +232,7 @@ def push_summary(result: dict[str, Any]) -> str:
     """The headline text of a single-project ``sync push``.
 
     With ``--activate-schedules`` it ends with the schedule counts, which never
-    call a re-applied (already registered) schedule "activated".
+    call an already registered schedule "activated".
     """
     text = _push_config_summary(result)
     if "schedules_summary" not in result:

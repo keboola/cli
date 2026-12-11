@@ -14823,6 +14823,7 @@ class TestE2EDeviceEnrollmentPrimitives:
             f"{RUN_ID} e2e device-enrollment token",
             "--expires-in",
             str(expires_in),
+            "--can-manage-dev-branches",
         ]
         if bucket_id is not None:
             _step(
@@ -14863,6 +14864,7 @@ class TestE2EDeviceEnrollmentPrimitives:
         rows = {str(row.get("id")): row for row in listed.get("tokens") or []}
         assert token_id in rows, "the freshly minted token must appear in the listing"
         assert rows[token_id].get("description", "").endswith("e2e device-enrollment token")
+        assert rows[token_id].get("canManageDevBranches") is True
         # The whole point of the strip: `create` is the only reveal, so not one
         # row -- not even another project token's -- may carry a value.
         assert all("token" not in row for row in rows.values()), (

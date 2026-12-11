@@ -24,6 +24,7 @@ from ..sync.branch_scope import (
     UNKNOWN_BASE_KEY,
     branch_tree_path,
     find_branch_entry,
+    is_production,
     same_branch,
 )
 from ..sync.code_extraction import merge_code_files, normalize_blocks_codes_script
@@ -85,6 +86,8 @@ logger = logging.getLogger(__name__)
 # The local-side change types push applies. ``remote_modified``, ``conflict``
 # and ``remote_deleted`` need a ``sync pull`` first.
 PUSHABLE_CHANGE_TYPES = frozenset({"added", "modified", "deleted"})
+# ``change_type`` of the errors[] item of a held-back conflict (PR mode).
+HELD_CONFLICT = "conflict"
 SKIPPED_REASON = "Remote changes detected. Run 'sync pull' first."
 SKIPPED_DELETIONS_REASON = (
     "Push deletes remote configs and rows only with --force. "
@@ -118,14 +121,49 @@ class PushPlan:
         """Number of ``deleted`` changes push applies."""
         return sum(1 for change in self.changes if change["change_type"] == "deleted")
 
+    def conflict_errors(self, manifest: Manifest, branch_id: int | None) -> list[dict[str, Any]]:
+        """One ``errors[]`` item per local change push holds back because Keboola changed too.
+
+        Only for a PR-mode push to production: a merged change that was not
+        applied must fail the apply. Any other push only counts them.
+        """
+        if not manifest.pr_mode or not is_production(manifest, branch_id):
+            return []
+        items: list[dict[str, Any]] = []
+        for change in self.skipped:
+            if change.get("change_type") != "conflict":
+                continue
+            owner = change.get("parent_config_id") if change.get("is_row") else ""
+            label = "/".join(
+                str(part) for part in (change["component_id"], owner, change["config_id"]) if part
+            )
+            reason = (
+                (change.get("details") or [""])[0]
+                if change.get("refused_delete")
+                else "it was also changed in Keboola since this tree last matched it"
+            )
+            item = {
+                key: change[key]
+                for key in ("component_id", "config_id", "parent_config_id", "is_row", "path")
+                if key in change
+            }
+            items.append(
+                item
+                | {
+                    "change_type": HELD_CONFLICT,
+                    "error_code": ErrorCode.SYNC_CONFLICT.value,
+                    "message": f"{label} was not applied: {reason.rstrip('. ')}.",
+                }
+            )
+        return items
+
     def report(self) -> dict[str, Any]:
         """Result keys that list what push does not apply."""
         report: dict[str, Any] = {}
         if self.skipped:
             report["skipped"] = len(self.skipped)
             report["skipped_reason"] = SKIPPED_REASON
-            # Local edits push holds back because Keboola changed them too: an
-            # apply receipt is `partial` then, so the PR is named again (#1065).
+            # Local edits push holds back because Keboola changed them too.
             conflicts = sum(1 for c in self.skipped if c.get("change_type") == "conflict")
             if conflicts:
                 report["skipped_conflicts"] = conflicts

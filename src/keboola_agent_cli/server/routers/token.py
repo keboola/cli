@@ -26,6 +26,8 @@ class CreateTokenBody(BaseModel):
     bucket_read: list[str] | None = None
     component_access: list[str] | None = None
     can_read_all_file_uploads: bool = False
+    can_manage_buckets: bool = False
+    can_manage_dev_branches: bool = False
     expires_in: int | None = None
 
 
@@ -93,6 +95,8 @@ def create_token(
         bucket_read=body.bucket_read,
         component_access=body.component_access,
         can_read_all_file_uploads=body.can_read_all_file_uploads,
+        can_manage_buckets=body.can_manage_buckets,
+        can_manage_dev_branches=body.can_manage_dev_branches,
         expires_in=body.expires_in,
     )
 

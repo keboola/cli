@@ -662,7 +662,7 @@ RECEIPT_SUMMARY_JQ = (
     '"### Apply receipt \\(.receipt)\\n\\nStatus: **\\(.status)**, commit '
     '\\(.source_sha[0:12]), PRs: \\(.included_prs | map("#\\(.)") | join(", ")), state '
     'persisted: \\(.state_persisted)\\n", (.configs[] | "- `\\(.component_id)/\\(.config_id)` '
-    '\\(.change_type) version \\(.version // "?")" + (if .error != "" then " -- error" else "" '
+    '\\(.change_type) version \\(.version // "?")" + (if .error != "" then " -- NOT APPLIED (\\(.error_code // "error"))" else "" '
     "end))"
 )
 

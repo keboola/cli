@@ -346,7 +346,7 @@ class TestReceipt:
         (item,) = data["configs"]
         assert item["config_id"] == "201" and item["version"] == 7
         assert item["error_code"] == "SYNC_CONFLICT" and item["error"]
-        # W15: in PR mode a 412 names the Drift PR that brings the change.
+        # W15: in PR mode a 412 names the two ways out (a Drift PR never brings it).
         assert result["errors"][0]["message"].startswith(CONFLICT_HINT)
         # A partial apply whose state reached git does not block the retry.
         assert recovery_need(client.record, load_manifest(root), None) is None
@@ -373,9 +373,45 @@ class TestReceipt:
     def test_record_that_cannot_be_written_stops_before_any_push(self, tmp_path: Path) -> None:
         root = _tree(tmp_path / "kbc")
         run, calls = _push(root)
-        with pytest.raises(KeboolaApiError):
+        with pytest.raises(KeboolaApiError) as exc:
             push_with_receipt(_svc(FakeClient(fail_write=True)), run, _request(root))
         assert calls == []
+        assert exc.value.error_code == ErrorCode.ACCESS_DENIED
+        assert "canManageDevBranches" in exc.value.message
+        assert "kbagent token create" in exc.value.message
+
+    def test_unactivated_schedules_survive_a_lost_commit_back(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path / "kbc")
+        manifest = _manifest(
+            extra=[{"branchId": 1, "componentId": "keboola.scheduler", "id": "s1", "path": "s/a"}]
+        )
+        save_manifest(root, manifest)
+        client = FakeClient()
+
+        def failed_activation() -> dict[str, Any]:
+            tree = load_manifest(root)
+            tree.configurations[-1].metadata["schedule_activation_pending"] = True
+            save_manifest(root, tree)
+            return {"status": "pushed", "errors": [], "pushed_details": []}
+
+        push_with_receipt(_svc(client), failed_activation, _request(root))
+        assert client.record is not None and client.record["schedules_pending"] == ["s1"]
+
+        save_manifest(root, manifest)  # the commit-back never reached git
+        seen: list[Any] = []
+
+        def killed() -> dict[str, Any]:
+            assert client.record is not None
+            seen.append(client.record["schedules_pending"])  # a killed run keeps it
+            seen.append(load_manifest(root).configurations[-1].metadata)
+            tree = load_manifest(root)
+            tree.configurations[-1].metadata.pop("schedule_activation_pending")
+            save_manifest(root, tree)
+            return {"status": "pushed", "errors": [], "pushed_details": []}
+
+        push_with_receipt(_svc(client), killed, _request(root))
+        assert seen == [["s1"], {"schedule_activation_pending": True}]
+        assert client.record is not None and "schedules_pending" not in client.record
 
     def test_without_change_description_only_the_guard_runs(self, tmp_path: Path) -> None:
         root = _tree(tmp_path / "kbc")

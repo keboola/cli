@@ -476,7 +476,7 @@ class TestApplyReceiptSteps:
                 {"component_id": "c", "config_id": "1", "change_type": "modified",
                  "version": 4, "error": ""},
                 {"component_id": "c", "config_id": "2", "change_type": "modified",
-                 "version": None, "error": "boom"},
+                 "version": None, "error": "boom", "error_code": "SYNC_CONFLICT"},
             ],
         }  # fmt: skip
         path = tmp_path / "r.json"
@@ -486,7 +486,7 @@ class TestApplyReceiptSteps:
         ).stdout
         assert "Status: **partial**, commit abcdef123456, PRs: #41, #42" in out
         assert "- `c/1` modified version 4" in out
-        assert "- `c/2` modified version ? -- error" in out
+        assert "- `c/2` modified version ? -- NOT APPLIED (SYNC_CONFLICT)" in out
 
     def test_check_steps_can_read_open_drift_prs(self) -> None:
         wf = _render("check")

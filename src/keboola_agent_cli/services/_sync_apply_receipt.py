@@ -40,6 +40,8 @@ from ..sync.manifest import Manifest, load_manifest
 from . import _sync_apply_record as record_ops
 from ._drift_github import GitHub
 from ._sync_project_guard import load_project_manifest
+from ._sync_push_update import RESOLVE_STEPS
+from ._sync_schedules import pending_activations, restore_pending_activations
 
 if TYPE_CHECKING:
     from .sync_service import SyncService
@@ -78,9 +80,13 @@ class ReceiptRequest:
     guard: bool = True
 
 
+# A config changed on both sides never goes into a Drift PR (`sync drift` calls it
+# DRIFT_CONFLICT), so the two ways out are the two commands below.
 CONFLICT_HINT = (
-    "Changed in Keboola after review; a Drift PR will bring it. Merge or reject that "
-    "Drift PR; the next apply then retries this change."
+    "Changed in Keboola after review, so this merged change was not applied. To keep git's "
+    "version, run `kbagent sync reconcile --component-id C --config-id ID` (it overwrites the "
+    "change made in Keboola). To keep Keboola's version, revert the merged change in a pull "
+    "request; the next Drift PR then brings Keboola's version, and you can change it again."
 )
 
 
@@ -117,10 +123,12 @@ def push_with_receipt(
             need = record_ops.drop_absent(client, branch_id, need)
         if need is not None and record is not None:
             raise recovery_error(record, need)
+        waiting = (record or {}).get("schedules_pending")
+        restore_pending_activations(root, branch_id, waiting)
         if request.change_description is None:
             result = run()
         else:
-            result = _run_recorded(client, run, request, manifest, branch_id, directory)
+            result = _run_recorded(client, run, request, manifest, branch_id, directory, waiting)
     _annotate_conflicts(result)
     return result
 
@@ -132,6 +140,7 @@ def _run_recorded(
     before: Manifest,
     branch_id: int | None,
     directory: str,
+    schedules_pending: Any = None,
 ) -> dict[str, Any]:
     root = request.project_root
     started = receipts.utc_now()
@@ -152,6 +161,8 @@ def _run_recorded(
         "created": [],
         "errors": [],
     }
+    if schedules_pending:  # until this run has tried them itself (a killed one has not)
+        receipt["schedules_pending"] = schedules_pending
     try:
         receipts.write_receipt(root, receipt)
     except ValueError as exc:  # a symbolic link in .keboola/receipts: nothing pushed
@@ -173,19 +184,17 @@ def _run_recorded(
         _close(client, receipt, root, before, branch_id)
         raise
     errors = list(result.get("errors") or [])
-    # A local edit push held back (a conflict with Keboola, another branch's
-    # tree) is not applied either: `partial`, so the next apply names the PR again.
-    unapplied = errors or result.get("skipped_conflicts") or result.get("orphaned")
-    receipt["status"] = receipts.STATUS_PARTIAL if unapplied else receipts.STATUS_OK
-    if result.get("skipped_conflicts"):
-        receipt["skipped_conflicts"] = result["skipped_conflicts"]
+    # Each thing to apply that was not applied is an error: a failed write, an
+    # unusable file, a conflict with Keboola. Then the next apply names the PR again.
+    # What was never this apply's (another branch's files, `orphaned`) is none.
+    receipt["status"] = receipts.STATUS_PARTIAL if errors else receipts.STATUS_OK
     receipt["errors"] = errors
     after_versions = _versions(client, branch_id, receipt)
     receipt["skipped_deletions"] = len(result.get("skipped_deletions") or [])
     # A push with nothing to apply leaves no receipt file (#1065 E2E O1): the
     # file is what the apply workflow commits back, and a no-op apply must
     # not add a state commit. The record in Keboola is still closed as `ok`.
-    noop = result.get("status") == "no_changes" and not unapplied
+    noop = result.get("status") == "no_changes" and not errors
     if noop:  # the record (not a file) is the start of the next apply's PR range (NB-4)
         receipt["no_op"] = True
     path = _close(
@@ -233,6 +242,7 @@ def _close(
         after = None
     if after is not None:
         receipt["created"] = created_objects(before, after, branch_id)
+        receipt["schedules_pending"] = pending_activations(after, branch_id)
     if result is not None and versions is not None:
         receipt["configs"] = config_items(result, versions, receipt["created"])
         receipt["versions"] = written_versions(receipt["configs"], receipt["created"], versions)
@@ -420,10 +430,17 @@ def unknown_creates(result: dict[str, Any], created: list[dict[str, Any]]) -> li
 
 
 def _annotate_conflicts(result: dict[str, Any]) -> None:
-    """In PR mode a 412 means: changed in Keboola after review (W15)."""
+    """In PR mode a conflict means: changed in Keboola after review (W15).
+
+    The steps push itself gives (`sync pull --theirs`, push again) are for a
+    tree without pull requests, so the hint replaces them. A refused create
+    (its recorded id changed, `sync recover`) keeps its own message.
+    """
     for error in result.get("errors") or []:
+        if error.get("change_type") == "added" and not error.get("parent_config_id"):
+            continue
         if str(error.get("error_code") or "") == ErrorCode.SYNC_CONFLICT.value:
-            message = str(error.get("message") or "")
+            message = str(error.get("message") or "").replace(RESOLVE_STEPS, "")
             if CONFLICT_HINT not in message:
                 error["message"] = f"{CONFLICT_HINT} {message}".strip()
 
