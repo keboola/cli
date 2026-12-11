@@ -182,3 +182,92 @@ def test_row_delete_in_a_change_keeps_the_sibling_rows(
     sink._record.assert_called_once_with(rows / CONFIG_FILENAME)
     assert not (rows / CONFIG_FILENAME).exists()
     assert (rows / "second" / CONFIG_FILENAME).is_file()
+
+
+def _rows_by_id(root: Path) -> dict[str, dict[str, Any]]:
+    """Every tracked row's file, by row id."""
+    entry = _entry(root)
+    return {
+        row.id: yaml.safe_load(
+            (root / "main" / entry.path / row.path / CONFIG_FILENAME).read_text(encoding="utf-8")
+        )
+        for row in entry.rows
+    }
+
+
+def _assert_own_folders(store: ConfigStore, root: Path, components: list[dict[str, Any]]) -> None:
+    """Every remote row has its own folder with its own content; the tree diffs clean."""
+    rows = components[0]["configurations"][0]["rows"]
+    paths = [r.path for r in _entry(root).rows]
+    assert len(set(paths)) == len(paths) == len(rows)
+    for row_id, data in _rows_by_id(root).items():
+        assert data["values"] == [{"name": "x", "value": row_id}]
+        assert data["_keboola"]["row_id"] == row_id
+    result = _diff(store, root, components)
+    assert result.get("errors", []) == []
+    assert result["changes"] == []
+    folder = root / "main" / _entry(root).path
+    assert len([f for f in folder.rglob(CONFIG_FILENAME) if f.parent != folder]) == len(rows)
+
+
+def _set_layout(root: Path, layout: str) -> None:
+    manifest = load_manifest(root)
+    manifest.naming.config_row = layout
+    save_manifest(root, manifest)
+
+
+LAYOUTS = ["rows/{config_row_name}", "values/{config_row_name}", "{config_row_name}"]
+# The new row and the tracked one get the same folder name; ids with one prefix.
+OLD, NEW = ("row-old-1", "Untitled"), ("row-old-2", "")
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("tracked", [True, False], ids=["tracked", "untracked"])
+@pytest.mark.parametrize("listing", [(OLD, NEW), (NEW, OLD)], ids=["old-first", "new-first"])
+def test_a_new_row_never_takes_an_existing_rows_folder(
+    tmp_path: Path, layout: str, tracked: bool, listing: tuple[tuple[str, str], ...]
+) -> None:
+    store, root = _pulled_tree(tmp_path, _variables())
+    _set_layout(root, layout)
+    svc, _ = _service(store, _variables(OLD))
+    svc.pull(alias="prod", project_root=root)
+    old_path = _entry(root).rows[0].path
+    if not tracked:  # the manifest lost the row; its file still carries the id
+        manifest = load_manifest(root)
+        next(c for c in manifest.configurations if c.id == "vars-1").rows = []
+        save_manifest(root, manifest)
+
+    svc, _ = _service(store, _variables(*listing))
+    svc.pull(alias="prod", project_root=root)
+
+    assert {r.id: r.path for r in _entry(root).rows}["row-old-1"] == old_path
+    _assert_own_folders(store, root, _variables(*listing))
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("listing", [(OLD, NEW), (NEW, OLD)], ids=["old-first", "new-first"])
+def test_two_new_rows_with_one_name_get_two_folders(
+    tmp_path: Path, layout: str, listing: tuple[tuple[str, str], ...]
+) -> None:
+    store, root = _pulled_tree(tmp_path, _variables())
+    _set_layout(root, layout)
+    svc, _ = _service(store, _variables(*listing))
+    svc.pull(alias="prod", project_root=root)
+
+    _assert_own_folders(store, root, _variables(*listing))
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_a_new_row_never_takes_a_tracked_rows_missing_folder(tmp_path: Path, layout: str) -> None:
+    store, root = _pulled_tree(tmp_path, _variables())
+    _set_layout(root, layout)
+    svc, _ = _service(store, _variables(OLD))
+    svc.pull(alias="prod", project_root=root)
+    entry = _entry(root)
+    (root / "main" / entry.path / entry.rows[0].path / CONFIG_FILENAME).unlink()
+    (root / "main" / entry.path / entry.rows[0].path).rmdir()
+
+    svc, _ = _service(store, _variables(NEW, OLD))
+    svc.pull(alias="prod", project_root=root)
+
+    _assert_own_folders(store, root, _variables(NEW, OLD))
