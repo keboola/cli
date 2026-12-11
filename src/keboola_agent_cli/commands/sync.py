@@ -127,6 +127,11 @@ def sync_init(
     with_workspaces: bool = typer.Option(
         False, "--with-workspaces", help="Also sync shared SQL workspaces (keboola.sandboxes)."
     ),
+    gitops: bool = typer.Option(
+        False,
+        "--gitops",
+        help="Code-first mode: writes go through 'kbagent change' (implies --git-branching).",
+    ),
 ) -> None:
     """Initialize a sync working directory for a Keboola project.
 
@@ -140,6 +145,11 @@ def sync_init(
     Use --with-workspaces to set syncWorkspaces in the manifest: pull, diff,
     push and clone then also handle shared SQL workspaces. With --adopt-existing
     it turns the key on in an existing manifest.
+
+    Use --gitops for code-first mode: the governed write commands then write
+    this tree inside a 'kbagent change', and Keboola gets the change through
+    a reviewed pull request and 'sync push'. With --adopt-existing it turns
+    gitops (and git-branching) on in an existing manifest.
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "sync_service")
@@ -152,6 +162,7 @@ def sync_init(
             git_branching=git_branching,
             adopt_existing=adopt_existing,
             sync_workspaces=with_workspaces,
+            gitops=gitops,
         )
     except ConfigError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
@@ -181,6 +192,10 @@ def sync_init(
         if result["git_branching"]:
             formatter.console.print(
                 f"  Git-branching: enabled (default branch: {result['default_branch']})"
+            )
+        if result.get("gitops"):
+            formatter.console.print(
+                "  Code-first (gitops): on -- start with 'kbagent change create'"
             )
         for f in result["files_created"]:
             formatter.console.print(f"  Created: {f}")
