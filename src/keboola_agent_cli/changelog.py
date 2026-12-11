@@ -28,6 +28,188 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
+    "1.4.6": [
+        "BREAKING (#1088): flow writes rewrite a legacy `keboola.data-apps` flow task into a "
+        "`keboola.data-app-control` task, as the Keboola MCP server does. This applies to "
+        "`flow new`, `flow update`, `config new --push`, `config update` and `config clone` "
+        "on `keboola.flow`, and to their `kbagent serve` routes. The new task gets `appId` from "
+        "the data app configuration. Each rewritten task adds a warning to the result. A "
+        "`flow update` that changes only phases keeps the existing tasks as they are. "
+        "`sync push` does not rewrite tasks yet (#1112).",
+        "BREAKING (#1088): a flow write refuses a legacy data app task whose configuration does "
+        "not exist or has no `parameters.id`. The error is `INVALID_FLOW_DEFINITION` (exit 1). "
+        "Such a task already failed when the flow ran.",
+        "Note (#1088): the `keboola.data-app-control` task starts the app on its current "
+        "deployment. It does not deploy a new configuration version. "
+        "Use `kbagent data-app deploy` for that.",
+        "Note (#1106): the BigQuery repartition skill describes how to convert several tables. "
+        "It gives the order of the runs, the rule for tables that share a writer, and a copy "
+        "measured on a 1.8 TiB table.",
+        "Note (#1107): the kbagent skill says that an alias stays on its table ID after "
+        "`storage swap-tables`. The alias then reads the data that was under the other table. "
+        "The typify table workflow no longer tells agents to delete and recreate the aliases "
+        "after the swap.",
+    ],
+    "1.4.5": [
+        "Change (#1101): `merge-request detail` explains in words why a merge request cannot be merged yet, in human output only. "
+        "It names two new blockers from Connection: the project requires approvals and no review was requested, and another "
+        "merge request of the project is being merged. The `Next:` line then says what to do: request a review, or wait and "
+        "merge again. While another merge runs, `merge-request merge` is no longer offered in the human output. JSON and exit "
+        "codes are unchanged: `merge` stays in `allowed_actions`, with `mergeable: false` and the blocker in `merge_blockers`.",
+        "BREAKING (#1090): `data-app git-auth-set` now uses the Data Science `git-repo/change` endpoint, so it can refuse calls that worked before. Before, it wrote the Storage configuration itself. There is no fallback to that write, so the command needs a stack that has the endpoint. The same applies to `PATCH /data-apps/{project}/{app_id}/git-auth` of `kbagent serve`.",
+        "BREAKING (#1090): `data-app git-auth-set` needs an admin Storage token whose role is not read-only. Use such a token. Another token gets `ACCESS_DENIED` (exit 1). The same answer comes when the token may not write to the branch of the app's configuration.",
+        "BREAKING (#1090): `data-app git-auth-set` fails if the organization connection cannot read the repository, or the Git branch does not exist. Before the switch, give the GitHub App of the organization access to the repository and push the branch. `error.details.reason` is `targetUnreachable` or `branchNotFound`.",
+        "BREAKING (#1090): `data-app git-auth-set` changes the app's own Storage branch and refuses a `--branch` that names another one. Omit `--branch`. The refusal is `VALIDATION_ERROR` (exit 2), also for `branch_id` over `kbagent serve`. Before, the command read and wrote the copy in the branch you named, or in production when you named none. Now an app in a dev branch is changed in that branch, and `targets` names it.",
+        "BREAKING (#1090): `data-app git-auth-set` cannot change the repository URL while the app has open drafts. Publish or delete the drafts first. This includes the change of a stored SSH URL to its HTTPS form. `error.details.reason` is `openDrafts`.",
+        "BREAKING (#1090): `data-app git-auth-set --dry-run` returns `request`, not `put_storage_config_preview`. Read `request` in your scripts. It is the body of the `git-repo/change` call. The old key previewed a Storage write that the command no longer makes.",
+        "BREAKING (#1090): the `git` block in the result of `data-app git-auth-set` has no `private` key. Do not read it; `git_auth` says how the app logs in. The service stores no such key after the switch. `data-app create --git-auth organization` still writes it.",
+        "BREAKING (#1090): a `kbagent serve` request validation error (HTTP 422) no longer has `detail[].input`. Find the bad field by `detail[].loc`. The input could be the whole request body, secrets included: `POST /data-apps/{project}` could answer with `git_pat_plaintext`.",
+        "New (#1090): `data-app git-change` switches an app between a Keboola-managed and an external Git repository. It also changes the Git branch, entrypoint or Git login of an app. It copies no code, and deploys only with `--deploy`, so copy the code first. A switch away from a managed repository deletes that repository and its credentials stop working at once; `--dry-run` warns about it. The command is destructive-class and needs an admin Storage token. Passwords and SSH keys come from a file, stdin or (password only) an environment variable. `kbagent serve` has `POST /data-apps/{project}/{app_id}/git-repo/change`.",
+        "Change (#1090): `data-app create`, `deploy` and `git-credentials-create` repeat a 409 `appBusy` answer up to 3 times. The waits are 1, 2 and 4 seconds. `git-change` and `git-auth-set` repeat `appBusy` and `configurationChanged` the same way.",
+        "Change (#1090): after a switch, `next_step` of `data-app git-auth-set` names the `--config-version` to deploy. A 5xx, a read or write timeout or a lost connection during the switch now says that it may be done: run the same command again (`details.outcome_unknown`). An app that differs from the wanted state only in `private` is `unchanged`.",
+        "Change (#1090): an API error that carries a reason now has it in `error.details.api_error_reason`. `git-change` and `git-auth-set` put the reason of an error they explain in `error.details.reason`. `targets` has the new `branch_source` value `data_app` for a dev branch that the command takes from the data app itself.",
+        "Note (#1090): to push to a Keboola-managed repository, use the repository name as the username and keep the token out of the URL. Git asks for the token as the password. The data app workflow of the kbagent skill said to put the token in the URL, which stores it in `.git/config` and the shell history.",
+    ],
+    "1.4.4": [
+        "Note (#1100): `kbagent context` says how to partition or cluster the output table of "
+        "a BigQuery transformation. Set `time_partitioning` or `range_partitioning`, and "
+        "`clustering`, on the table in the output mapping with `transformation edit --storage` "
+        "before the first run. `PARTITION BY` and `CLUSTER BY` in the SQL shape only the "
+        "workspace table, and an existing Storage table keeps its layout. The transformation "
+        "workflow of the kbagent skill says the same. Guidance text only, no change to a "
+        "command.",
+    ],
+    "1.4.3": [
+        "BREAKING (#1046): `merge-request merge` answers `already_merged` (exit 0) when its "
+        "answer was lost but the merge request it reads back is merged. "
+        "This covers a 5xx, a read or write timeout and a connection lost after the request was "
+        "sent. Before, the same call failed with `API_ERROR` (exit 1), `TIMEOUT` (exit 4) or, "
+        "for a lost connection, `INTERNAL_ERROR` (exit 1), although the merge had landed. The "
+        "merge PUT is still never repeated, and the local cleanup runs as after any merge.",
+        "BREAKING (#1046): a `merge-request merge` call whose answer was lost answers "
+        "`MR_MERGE_RUNNING` (exit 4) when the merge request is still being merged. Before, "
+        "it failed with the error of the lost call. Do not merge again; poll "
+        "`merge-request detail` until it is merged or back in `approved`.",
+        "BREAKING (#1046): a connection lost after `merge-request merge` sent its request is "
+        "`CONNECTION_ERROR` (exit 4, not retryable), not `INTERNAL_ERROR` (exit 1). This is "
+        "the answer when the merge request read back is neither merged nor being merged, or "
+        "cannot be read. The error then says that the merge may have started and carries "
+        "`details.outcome_unknown`; check `merge-request detail` before merging again. A 5xx "
+        "or a timeout keeps its code and exit code in this case and gains the same text and "
+        "details.",
+        "BREAKING (#1046): a polling failure after Storage accepted a `merge-request merge` "
+        "is never retryable. The merge did start, so kbagent reads the merge request back as "
+        "after a lost answer: merged is `already_merged` (exit 0), being merged is "
+        "`MR_MERGE_RUNNING` (exit 4). Otherwise the polling error keeps its code, a lost "
+        "connection becomes `CONNECTION_ERROR` (exit 4), and the error carries "
+        "`details.merge_started` and `details.job_id`.",
+        "BREAKING (#1046): a code-less merge 409 with no conflicts is `MR_NOT_READY_TO_MERGE` "
+        "(exit 1, retryable) when the live conflicts list is empty. "
+        "Before, it was always `MR_MERGE_CONFLICT`. kbagent reads `/conflicts` once: conflicts "
+        "make it `MR_MERGE_CONFLICT` with the list, and a failed read keeps the old answer. "
+        "The not-ready path then reads the merge request back, as for a coded not-ready 409.",
+        "BREAKING (#1046): `derived_state` is `unknown` for a merge request state kbagent does "
+        "not know, or a missing one. Before, it was the raw value itself. `state` keeps the "
+        "raw value, and such a merge request stays not mergeable, as since 1.4.2. Same rule as the Keboola MCP server.",
+        "BREAKING (#1046): a `derivedState` from Connection that kbagent does not know is "
+        "ignored, and `derived_state` is derived from `state` instead. Before, any value was "
+        "passed through. No Connection release sends such a value today.",
+        "BREAKING (#1098): textual `kbagent search` searches again and returns results. It "
+        "exits 0 where it exited 1. Before, it checked a `global-search` project feature that Connection has "
+        "removed, so it answered every project with `FEATURE_NOT_ENABLED` and exit 1 and never "
+        "searched. It now calls the global-search endpoint directly, also with `--regex`. A "
+        "403 or 404 from the endpoint is a per-project error that names "
+        "`--search-type config-based`. Ships at once under C4: the old result was always wrong.",
+        "New (#1064): `kbagent rls subject --project P` prints your own row-level security "
+        "subject, `keboola|<user id>`, read from the project token. Policy authors no longer "
+        "need a Manage token and `project member-list` to find their user ID. A token without "
+        "a user gets `subject: null` and a message, exit 0. `kbagent serve` has "
+        "`GET /rls/{project}/subject`.",
+        "Change (#1061): `workspace delete` explains the refusal of another token's workspace. "
+        "Connection (DMD-3171) refuses a limited token (no admin rights, no "
+        "`canManageBuckets`) that deletes a workspace another token created, on a stack that "
+        "enforces these rules and always for a custom-role identity. The `ACCESS_DENIED` error "
+        "(exit 1) now names the creator token in the message and in `details.creator_token_id`, "
+        "and says to use that token or an admin token. `workspace gc` and the REST route give "
+        "the same message. The docs say that such a token gets `read_only: false` from "
+        "`workspace create` and that `workspace load --load-type view` loads a copy there.",
+        "Fix (#1095): `merge-request merge` refused because the merge request lacks approvals "
+        "is no longer retryable. Connection answers it with `MR_NOT_READY_TO_MERGE`, either "
+        "`has X of Y required approvals` or, after the project raised the count, `branch is "
+        "in in_review state`. kbagent said that a retry would clear it. The code, exit "
+        "code 1 and HTTP 409 stay, the server's text is kept, and the error says to get the "
+        "approvals first. A merge lock stays retryable.",
+        "Security (#1092): the locked filelock version moves from 4.2.4 to 4.3.0. The binaries "
+        "and the release checks use it. It fixes the advisories published for 4.2.4, "
+        "among them GHSA-j77v-qg7h-37qr, GHSA-6hxh-7x44-pwfg, GHSA-57mc-wxv7-332q and "
+        "GHSA-hjx8-83j4-9x3q. They concern soft and reader-writer locks, which kbagent does "
+        "not use. The package still accepts filelock 3.30 or newer.",
+        "Note (#1097): the nightly E2E suite is green again. Its tests still used forms that "
+        "1.0.0 removed or changed on purpose (`--text`, the serve PUT for semantic-layer items, "
+        "a sole project as the default of `flow validate` and `flow schema --full`), and they "
+        "failed every night since 2026-10-21. Test code only, no change to kbagent.",
+    ],
+    "1.4.2": [
+        "BREAKING (#993): `merge-request merge` reports a merge that is still running as the new "
+        "error `MR_MERGE_RUNNING` (exit 4, not retryable). Before, a repeated `merge` that found "
+        "the merge request in state `in_merge` answered `MR_NOT_READY_TO_MERGE` (exit 1, "
+        "retryable), as if the merge was refused. No second merge is started and no local "
+        "cleanup runs, because the merge can still fail. Poll `merge-request detail` until the "
+        "merge request is merged or back in `approved`, and do not call `merge` again. Over "
+        "`kbagent serve` the error is HTTP 409.",
+        "New (#1040): `kbagent storage clustering-set` changes the clustering of a BigQuery table "
+        "in place, with no copy and no swap. `--clustering-field` (repeat it, in order) sets the "
+        "new clustering and `--clear` removes it. It works on typed BigQuery tables only. A table "
+        "that Storage cannot change, such as an alias, a table in an external bucket or a table "
+        "on another backend, is `INVALID_ARGUMENT` (exit 2). Data written after the change is "
+        "clustered; existing rows keep their order until they are rewritten, for example by a "
+        "full load. When the table already has the requested clustering, the result is "
+        "`status: unchanged` and nothing is written. A wait timeout is `STORAGE_JOB_TIMEOUT` "
+        "(exit 4, not retryable): the job keeps running, so follow it with "
+        "`storage job-detail --wait` instead of running the command again. `kbagent serve` has "
+        "`PUT /storage/tables/{project}/{table_id}/clustering`.",
+        "New (#991, #1042): `storage upload-table` and `storage load-file` take "
+        "`--import-method auto|single_statement|multi_statement` for Snowflake tables. The "
+        "method is sent to Storage with the import. `auto`, the default, sends nothing, so the "
+        "platform default applies. Another value on a table of another backend is "
+        "`INVALID_ARGUMENT` (exit 2). `upload-table` reads the bucket's backend first and then "
+        "creates and uploads nothing; `load-file` gets Storage's refusal before the import. The "
+        "result adds `import_method`. `kbagent serve` takes `import_method` on the upload and "
+        "load-to-table routes, and the SDK `Client.upload_table(import_method=...)` refuses the "
+        "same way.",
+        "New (#990, #1047, #1050, #1044): the plugin skill `kbagent-bigquery-repartition` "
+        "converts a production BigQuery table to a new partitioning or clustering. Its runbook "
+        "covers the preflight, the copy and swap, validation, a 7-day rollback window and the "
+        "recovery of a half-moved swap. Every write waits for the owner's yes. A table that "
+        "needs only a new clustering is changed in place with `storage clustering-set` (#1044). "
+        "A table over 5 TiB is measured first and copied in ranges when one copy would take too "
+        "long (#1047). An integer column, such as an autoincrement `id`, can be the key of "
+        "integer-range partitioning (#1050). A table with a row access policy is not copied and "
+        "swapped.",
+        "Fix (#993): `merge-request detail` gives the reason why a merge request in an unknown "
+        "or missing state cannot be merged. `merge_blockers` then contains `state`, as in the "
+        "Keboola MCP server. Before, the list was empty, and `mergeable` was already false.",
+        "Fix (#1041): `merge-request detail` adds `conflicts` to the merge blockers that "
+        "Connection sends when the live conflicts list is not empty. Every name in the server "
+        "list is kept, also a kind that kbagent does not know yet. Before, an empty server list "
+        "hid live conflicts and the merge request read `mergeable: true`. Without the server "
+        "list nothing changes.",
+        "Note (#1039): the docs say that a data app deploy with row-level or column-level "
+        "security policies needs the project feature `row-level-security`. Before, they said "
+        "that only the MCP server reads this feature. During the free public beta (until "
+        "28 February 2027) a project admin enables it in Project settings. Governed workspaces "
+        "are documented for Snowflake and BigQuery, not Snowflake only.",
+        "Note (#1051): the data app docs and `kbagent context` say how to start or restart a "
+        "data app from a flow. Add a `keboola.data-app-control` task "
+        "(`configData.parameters.appId`, optional `forceRestart`), and do not run "
+        "`keboola.data-apps` as a job.",
+        "Note (#992, #1027): the data app gotchas drop two stale items. The example `runtime` "
+        "block no longer shows the backend type `e2bSandbox`, because data apps run only on "
+        "Kubernetes. The removed project feature `data-apps-storage-workspace` is no longer "
+        "mentioned.",
+        "Note (#984, #985): dependency updates in the web UI and its backend: fastify 5.12.6 (a "
+        "security release), and mermaid 12 with katex 0.18.",
+    ],
     "1.4.1": [
         "Fix (#1026, #725): `config update --merge` with an empty body no longer erases the "
         "configuration. `--configuration '{}'` with `--merge` (also on `config row-update`) now "

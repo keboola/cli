@@ -32,7 +32,14 @@ if TYPE_CHECKING:
     from .models import ProjectConfig
 
 BranchSource = Literal[
-    "explicit", "active_branch", "git_mapping", "manifest", "merge_request", "production", "none"
+    "explicit",
+    "active_branch",
+    "git_mapping",
+    "manifest",
+    "merge_request",
+    "data_app",
+    "production",
+    "none",
 ]
 # Where the project came from: a flag, KBAGENT_PROJECT, the saved active
 # project (`project use`), the only registered project, or --all-projects.

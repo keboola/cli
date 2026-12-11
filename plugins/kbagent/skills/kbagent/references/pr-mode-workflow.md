@@ -1040,6 +1040,14 @@ Rules and pitfalls:
 
 - **It costs.** It writes Keboola and spends job time on every push to a labelled PR. Remove the
   label to stop previewing a PR.
+- **A flow with a data app task never runs** *(since vNEXT)*, also with `--run-flows`: an enabled
+  `keboola.data-app-control` (or `keboola.data-apps`) task, in the flow or in a flow it runs,
+  puts it under `skipped`. Such a task names its app by app ID, and a push into a dev branch
+  remaps configuration IDs only, so the task keeps the PRODUCTION app ID there: running the flow
+  would act on the production app. A sub-flow that the tree does not hold, or a task list that
+  cannot be read, holds the flow too. The flow is still pushed. A manual `sync push --branch ID`
+  has the same limitation, in a tree without PR mode too: before you run such a flow in a dev
+  branch yourself, check the `appId` of its tasks.
 - **Jobs are never killed.** `--timeout` (default 1800 seconds) is the budget for all jobs
   together; the first job always starts (with at least 10 seconds). A job still running at the
   end is reported `timeout` (`QUEUE_JOB_TIMEOUT`) and keeps running; the jobs after it are
