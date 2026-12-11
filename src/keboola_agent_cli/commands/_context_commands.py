@@ -394,6 +394,15 @@ Keboola data-app lifecycle (create, deploy, manage)
       [--dry-run]
     Switch a data app's external GitHub repo to organization auth.
 
+  kbagent data-app git-change [--project PROJECT] --app-id ID
+      [--git-repo REPO] [--managed] [--git-branch BRANCH]
+      [--entrypoint ENTRYPOINT] [--git-auth AUTH] [--git-username USERNAME]
+      [--git-pat-file PATH] [--git-pat-stdin] [--git-pat-env ENV]
+      [--git-ssh-key-file PATH] [--git-ssh-key-stdin] [--dry-run] [--deploy]
+      [--yes]
+    Switch a data app between a Keboola-managed and an external Git
+    repository.
+
   kbagent data-app git-credentials [--project PROJECT] --app-id ID
     List the credentials of a data app's MANAGED git repository.
 
@@ -959,6 +968,9 @@ gated as admin -- see CONTRIBUTING.md.
       [--target-project PROJECT ...] [--yes]
     Guided RLS setup: pick tables, build a condition, preview, then write.
 
+  kbagent rls subject [--project PROJECT]
+    Show your own RLS subject, for the 'subjects' list of a policy rule.
+
   kbagent rls unbind [--project PROJECT] --workspace-id N [--stack-id ID]
       [--dry-run] [--yes]
     Delete the policy binding of a workspace: it then gets every policy of the
@@ -1250,6 +1262,12 @@ Browse and manage storage buckets, tables, and files
       [--dry-run]
     Clone (pull) a production table into a development branch.
 
+  kbagent storage clustering-set [--project PROJECT] --table-id ID
+      [--clustering-field FIELD ...] [--clear] [--branch N] [--dry-run]
+      [--timeout N]
+    Set or remove the clustering of a BigQuery table in place (waits for the
+    job).
+
   kbagent storage create-bucket [--project PROJECT] --stage STAGE --name NAME
       [--description DESCRIPTION] [--backend BACKEND] [--branch N]
     Create a new storage bucket.
@@ -1423,8 +1441,8 @@ Sync project configurations with local filesystem
     Remove the branch mapping for the current git branch.
 
   kbagent sync ci-init [--directory PATH] [--kbagent-version VERSION]
-      [--environment ENVIRONMENT] [--force] [--dry-run] [--verify]
-      [--project PROJECT] [--no-plan-comment]
+      [--environment ENVIRONMENT] [--runs-on ON ...] [--force] [--dry-run]
+      [--verify] [--project PROJECT] [--plan-comment/--no-plan-comment]
     Write GitHub Actions workflows that check pull requests and apply merges.
 
   kbagent sync clone --source PATH --target TARGET --target-dir PATH
@@ -1452,6 +1470,7 @@ Sync project configurations with local filesystem
   kbagent sync init [--project PROJECT] [--directory PATH] [--git-branching]
       [--adopt-existing] [--with-workspaces/--no-with-workspaces]
       [--with-snapshots/--no-with-snapshots] [--pr-mode/--no-pr-mode] [--ci]
+      [--runs-on ON ...]
     Initialize a sync working directory for a Keboola project.
 
   kbagent sync owners generate-codeowners [--directory PATH] [--dry-run]

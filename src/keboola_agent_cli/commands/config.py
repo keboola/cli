@@ -771,6 +771,9 @@ def config_update(
         if not formatter.json_mode:  # nothing may follow the JSON envelope
             _emit_normalizations_warning(formatter, normalizations)
         return
+    # After report_pr_mode: it prints a local write's own warnings itself.
+    for warning in result.get("warnings", []):
+        formatter.warning(escape(warning))
 
     if result.get("dry_run"):
         changes = result.get("changes", [])
@@ -1565,6 +1568,8 @@ def _render_push_result_human(
     validation_errors = result.get("validation_errors", []) or []
     branch_info = f" (branch {result['branch_id']})" if result.get("branch_id") else ""
 
+    for warning in result.get("warnings", []) or []:
+        formatter.console.print(f"[yellow]⚠ {escape(warning)}[/yellow]")
     if result.get("dry_run"):
         formatter.console.print(
             f"\n[bold]Dry-run -- would POST {escape(component_id)} '{escape(name)}'{branch_info}[/bold]\n"
@@ -1595,8 +1600,6 @@ def _render_push_result_human(
             f"[dim]Files written to {escape(local_scaffold['directory'])} "
             f"({len(local_scaffold['files'])} file(s){id_note})[/dim]"
         )
-    for warning in result.get("warnings", []) or []:
-        formatter.console.print(f"[yellow]⚠ {escape(warning)}[/yellow]")
     if validation_status == "skipped":
         formatter.console.print(
             "[dim]Note: schema validation was skipped "

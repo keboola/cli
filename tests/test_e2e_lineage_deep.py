@@ -193,7 +193,7 @@ class TestE2ELineageDeep:
         """lineage info shows graph contents (projects, top tables)."""
         _step(2, "Info summary")
 
-        result = _invoke(self.config_dir, ["lineage", "info", "-l", str(self.cache_file)])
+        result = _invoke(self.config_dir, ["lineage", "info", "--file", str(self.cache_file)])
         assert result.exit_code == 0
         assert "Lineage Graph Contents" in result.output
         assert "Tables:" in result.output
@@ -215,7 +215,7 @@ class TestE2ELineageDeep:
                 "--json",
                 "lineage",
                 "show",
-                "-l",
+                "--file",
                 str(self.cache_file),
                 "--downstream",
                 table,
@@ -237,7 +237,16 @@ class TestE2ELineageDeep:
 
         result = _invoke(
             self.config_dir,
-            ["lineage", "show", "-l", str(self.cache_file), "--downstream", table, "--depth", "1"],
+            [
+                "lineage",
+                "show",
+                "--file",
+                str(self.cache_file),
+                "--downstream",
+                table,
+                "--depth",
+                "1",
+            ],
         )
         assert result.exit_code == 0
         assert "Downstream dependents" in result.output
@@ -253,7 +262,7 @@ class TestE2ELineageDeep:
 
         result = _invoke(
             self.config_dir,
-            ["--json", "lineage", "show", "-l", str(self.cache_file), "--upstream", table],
+            ["--json", "lineage", "show", "--file", str(self.cache_file), "--upstream", table],
         )
         data = _json_ok(result)
         edges = data["data"]["edges"]
@@ -277,7 +286,7 @@ class TestE2ELineageDeep:
             [
                 "lineage",
                 "show",
-                "-l",
+                "--file",
                 str(self.cache_file),
                 "--downstream",
                 table,
@@ -304,7 +313,7 @@ class TestE2ELineageDeep:
             [
                 "lineage",
                 "show",
-                "-l",
+                "--file",
                 str(self.cache_file),
                 "--downstream",
                 table,
@@ -331,7 +340,7 @@ class TestE2ELineageDeep:
                 "--json",
                 "lineage",
                 "show",
-                "-l",
+                "--file",
                 str(self.cache_file),
                 "--upstream",
                 "nonexistent:fake.table",
@@ -351,7 +360,7 @@ class TestE2ELineageDeep:
             [
                 "lineage",
                 "show",
-                "-l",
+                "--file",
                 str(self.cache_file),
                 "--downstream",
                 "nonexistent.table.xyz",
@@ -365,7 +374,7 @@ class TestE2ELineageDeep:
 
         result = _invoke(
             self.config_dir,
-            ["lineage", "show", "-l", str(self.cache_file)],
+            ["lineage", "show", "--file", str(self.cache_file)],
         )
         assert result.exit_code == 2
         assert "lineage info" in result.output
@@ -378,7 +387,7 @@ class TestE2ELineageDeep:
 
         result = _invoke(
             self.config_dir,
-            ["--json", "lineage", "show", "-l", "/tmp/does_not_exist_lineage.json"],
+            ["--json", "lineage", "show", "--file", "/tmp/does_not_exist_lineage.json"],
         )
         assert result.exit_code == 1
 
@@ -397,7 +406,7 @@ class TestE2ELineageDeep:
                 "--json",
                 "lineage",
                 "show",
-                "-l",
+                "--file",
                 str(self.cache_file),
                 "--downstream",
                 table,
@@ -411,7 +420,7 @@ class TestE2ELineageDeep:
                 "--json",
                 "lineage",
                 "show",
-                "-l",
+                "--file",
                 str(self.cache_file),
                 "--downstream",
                 table,
@@ -437,7 +446,7 @@ class TestE2ELineageDeep:
 
         result = _invoke(
             self.config_dir,
-            ["--json", "lineage", "info", "-l", str(self.cache_file)],
+            ["--json", "lineage", "info", "--file", str(self.cache_file)],
         )
         # If permission was missing, we'd get exit code 6
         assert result.exit_code == 0

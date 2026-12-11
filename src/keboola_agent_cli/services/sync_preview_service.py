@@ -55,7 +55,9 @@ from ._sync_preview_branch import (
     repo_identity,
     stamp,
 )
+from ._sync_preview_flows import flow_hold_reason
 from ._sync_preview_jobs import (
+    KIND_FLOW,
     JobContext,
     JobRun,
     PreviewTarget,
@@ -80,7 +82,10 @@ PREVIEW_NOTES = (
         "A preview runs the pull request's code with a write token: it must be approved by a "
         "reviewer of the kbagent-preview environment."
     ),
-    "Extractors and writers never run in a preview; flows only with --run-flows.",
+    (
+        "Extractors and writers never run in a preview; flows only with --run-flows, and never "
+        "a flow with a data app task (it names the production app)."
+    ),
     (
         "Without the project feature for branched storage, a dev-branch job reads production "
         "tables and writes branch-prefixed buckets, so row counts can differ from production."
@@ -205,13 +210,21 @@ class SyncPreviewService(BaseService):
         """The changed configs of the production tree (offline, as ``validate --changed``)."""
         branch_path = branch_tree_path(manifest, None)
         tree = read_local_tree(self._sync, manifest, options.project_root, branch_path)
-        targets = [
-            read_target(c.component_id, c.config_id, c.path, c.config_dir)
-            for c in tree.configs
-            if is_changed(self._sync, c)
-        ]
-        runnable = [t for t in targets if t.runs(options.run_flows)]
-        skipped = [_skipped(t, t.skip_reason()) for t in targets if not t.runs(options.run_flows)]
+        runnable: list[PreviewTarget] = []
+        skipped: list[dict[str, str]] = []
+        for config in tree.configs:
+            if not is_changed(self._sync, config):
+                continue
+            target = read_target(
+                config.component_id, config.config_id, config.path, config.config_dir
+            )
+            reason = None if target.runs(options.run_flows) else target.skip_reason()
+            if reason is None and target.kind == KIND_FLOW:
+                reason = flow_hold_reason(config.config_dir, tree.configs)
+            if reason is None:
+                runnable.append(target)
+            else:
+                skipped.append(_skipped(target, reason))
         selection = _Selection(run=runnable[:PREVIEW_MAX_JOBS], skipped=skipped)
         over = runnable[PREVIEW_MAX_JOBS:]
         if over:

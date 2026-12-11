@@ -32,6 +32,7 @@ from ..errors import ErrorCode, KeboolaApiError
 from ..models import ComponentDetail, ProjectConfig
 from ..scheduler_client import SchedulerClient
 from ._config_sink import SinkChoice, choose_sink, close_sink
+from ._flow_data_app_tasks import normalize_flow_config
 from .base import (
     BaseService,
     ClientFactory,
@@ -591,28 +592,34 @@ class FlowService(BaseService):
         effective_branch = resolve_branch(self._config_store, alias, branch_id)
 
         warnings: list[str] = []
-        if not scaffold:
-            fetch = self._fetch_flow_schema(project)
-            if fetch.schema is None:
-                warnings.append(f"structural schema validation skipped: {fetch.reason}")
-
-            definition_errors = validate_conditional_flow(phases, tasks, fetch.schema)
-            if definition_errors:
-                raise KeboolaApiError(
-                    message="Flow definition is invalid: " + "; ".join(definition_errors),
-                    status_code=400,
-                    error_code=ErrorCode.INVALID_FLOW_DEFINITION,
-                    retryable=False,
-                )
-            warnings.extend(
-                f"Phase '{pid}' is unreachable from the entry phase"
-                for pid in find_unreachable_phases(phases)
-            )
 
         configuration: dict[str, Any] = {"phases": phases, "tasks": tasks}
 
         client = self._client_factory(project.stack_url, project.token)
         try:
+            if not scaffold:
+                configuration = normalize_flow_config(
+                    FLOW_COMPONENT_ID, client, effective_branch, configuration, warnings
+                )
+                fetch = self._fetch_flow_schema(project)
+                if fetch.schema is None:
+                    warnings.append(f"structural schema validation skipped: {fetch.reason}")
+
+                definition_errors = validate_conditional_flow(
+                    phases, configuration["tasks"], fetch.schema
+                )
+                if definition_errors:
+                    raise KeboolaApiError(
+                        message="Flow definition is invalid: " + "; ".join(definition_errors),
+                        status_code=400,
+                        error_code=ErrorCode.INVALID_FLOW_DEFINITION,
+                        retryable=False,
+                    )
+                warnings.extend(
+                    f"Phase '{pid}' is unreachable from the entry phase"
+                    for pid in find_unreachable_phases(phases)
+                )
+
             result = client.create_config(
                 component_id=FLOW_COMPONENT_ID,
                 name=name,
@@ -677,7 +684,13 @@ class FlowService(BaseService):
                 )
                 current_body = _parse_configuration(current.get("configuration"))
                 merged_phases = phases if phases is not None else current_body.get("phases", [])
-                merged_tasks = tasks if tasks is not None else current_body.get("tasks", [])
+                if tasks is None:
+                    merged_tasks = current_body.get("tasks", [])
+                else:
+                    normalized = normalize_flow_config(
+                        FLOW_COMPONENT_ID, client, effective_branch, {"tasks": tasks}, warnings
+                    )
+                    merged_tasks = normalized["tasks"]
 
                 fetch = self._fetch_flow_schema(project)
                 if fetch.schema is None:

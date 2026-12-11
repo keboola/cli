@@ -203,3 +203,10 @@ def test_whitespace_and_word_boundary_are_ascii_like_pcre() -> None:
     letter after SELECT is not a word character."""
     assert is_skipped_by_runtime(SNOWFLAKE, "\xa0SELECT 1;") is False
     assert is_skipped_by_runtime(SNOWFLAKE, "SELECT\u00e9 1;") is True
+
+
+@pytest.mark.parametrize(("component_id", "function"), [(SNOWFLAKE, "IFF("), (BIGQUERY, "IF(")])
+def test_warning_suggests_the_dialect_of_the_component(component_id: str, function: str) -> None:
+    configuration = {"parameters": {"blocks": _blocks(["SELECT 1;"])}}
+    (entry,) = skipped_select_warnings(component_id, configuration)
+    assert f"SET ABORT_TRANSFORMATION = (SELECT {function}<ok>" in entry["message"]

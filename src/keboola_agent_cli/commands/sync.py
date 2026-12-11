@@ -24,6 +24,7 @@ from ._helpers import (
     resolve_project_alias,
 )
 from ._project_ref import PROJECT_HELP
+from ._sync_ci_init import checked_runs_on
 from ._sync_ci_init import register as _register_ci_init
 from ._sync_diff_render import (
     covered_suffix,
@@ -161,6 +162,13 @@ def sync_init(
         help="With --pr-mode: then pull, write the GitHub workflows (sync ci-init) and run "
         "sync doctor",
     ),
+    runs_on: list[str] | None = typer.Option(
+        None,
+        "--runs-on",
+        metavar="LABEL",
+        help="With --ci: label of the GitHub runner every workflow job runs on (repeatable, "
+        "see sync ci-init)",
+    ),
 ) -> None:
     """Initialize a sync working directory for a Keboola project.
 
@@ -200,9 +208,11 @@ def sync_init(
         check_cli_operation(ctx, "sync.init --pr-mode" if pr_mode else "sync.init --no-pr-mode")
     service = get_service(ctx, "sync_service")
     project_root = directory.resolve()
-    if ci and not pr_mode:
-        formatter.error(message="--ci goes with --pr-mode.", error_code=ErrorCode.USAGE_ERROR)
+    if (ci and not pr_mode) or (runs_on and not ci):
+        message = "--ci goes with --pr-mode." if ci else "--runs-on goes with --ci."
+        formatter.error(message=message, error_code=ErrorCode.USAGE_ERROR)
         raise typer.Exit(code=2)
+    runner = checked_runs_on(formatter, runs_on)  # before the first write
     if ci:  # every step's permission before the first write (no half-done setup)
         for operation in ("sync.pull", "sync.ci-init", "sync.doctor"):
             check_cli_operation(ctx, operation)
@@ -231,7 +241,7 @@ def sync_init(
     if ci:
         from ._sync_init_ci import run_init_ci
 
-        run_init_ci(ctx, formatter, result, project_root)
+        run_init_ci(ctx, formatter, result, project_root, runner)
         return
     if formatter.json_mode:
         formatter.output(result)

@@ -154,8 +154,8 @@ async def warn_pr_mode_project(
         if marker is None:
             continue
         add_warning(
-            f"{request.method} {path} writes to Keboola directly: project '{alias}' is code "
-            f"first ({marker.where()}), and this write is not reviewed in a pull request.",
+            f"{request.method} {path} writes to Keboola directly: project '{alias}' is in PR "
+            f"mode ({marker.where()}), and this write is not reviewed in a pull request.",
             code=NOT_VIA_PR_CODE,
             operation=operation,
             project=alias,

@@ -137,6 +137,7 @@ SERVE_COMMAND_MAP: dict[tuple[str, str], str] = {
     ("GET", "/rls/{project}"): "rls list",
     ("GET", "/rls/{project}/bindings"): "rls bindings",
     ("GET", "/rls/{project}/schema"): "rls schema",
+    ("GET", "/rls/{project}/subject"): "rls subject",
     ("GET", "/rls/{project}/{policy_id}"): "rls detail",
     ("GET", "/schedules"): "schedule list",
     ("GET", "/schedules/find/query"): "schedule find",
@@ -217,6 +218,7 @@ SERVE_COMMAND_MAP: dict[tuple[str, str], str] = {
     ("POST", "/data-apps/validate-repo"): "data-app validate-repo",
     ("POST", "/data-apps/{project}"): "data-app create",
     ("POST", "/data-apps/{project}/{app_id}/deploy"): "data-app deploy",
+    ("POST", "/data-apps/{project}/{app_id}/git-repo/change"): "data-app git-change",
     (
         "POST",
         "/data-apps/{project}/{app_id}/git-repo/credentials",
@@ -300,6 +302,7 @@ SERVE_COMMAND_MAP: dict[tuple[str, str], str] = {
     ("POST", "/storage/tables/{project}/{table_id}/pull"): "storage clone-table",
     ("POST", "/storage/tables/{project}/{table_id}/snapshots"): "storage snapshot-create",
     ("POST", "/storage/tables/{project}/{table_id}/swap"): "storage swap-tables",
+    ("PUT", "/storage/tables/{project}/{table_id}/clustering"): "storage clustering-set",
     ("POST", "/stream/{project}/create-source"): "stream create-source",
     ("POST", "/stream/{project}/delete"): "stream delete",
     ("POST", "/token/{project}/create"): "token create",

@@ -720,6 +720,18 @@ def stale_tree_record(
     }
 
 
+def is_row_file(data: Any) -> bool:
+    """Whether a parsed ``_config.yml`` is a row sync pulled, wherever it lies.
+
+    Its ``_keboola`` footer names a row and no configuration. Such a file is
+    never a new configuration: outside ``rows/`` (a tree ``kbc`` made) it is
+    what is left of a row deleted in Keboola, and creating it again would undo
+    that delete.
+    """
+    meta = data.get("_keboola") if isinstance(data, dict) else None
+    return isinstance(meta, dict) and bool(meta.get("row_id")) and not meta.get("config_id")
+
+
 def find_untracked_configs(
     project_root: Path,
     manifest: Manifest,
@@ -749,7 +761,10 @@ def find_untracked_configs(
     in_scope_branch_ids: set[int] = set()
     for cfg in manifest.configurations:
         branch_path = branch_tree_path(manifest, cfg.branch_id)
-        tracked_paths.add(str(project_root / branch_path / cfg.path))
+        config_dir = project_root / branch_path / cfg.path
+        tracked_paths.add(str(config_dir))
+        # A tracked row can sit outside ``rows/`` (a tree ``kbc`` made).
+        tracked_paths.update(str(config_dir / row.path) for row in cfg.rows)
         in_scope_branch_ids.add(cfg.branch_id)
 
     # Default branch is always in scope -- pushing a brand-new config
@@ -781,6 +796,8 @@ def find_untracked_configs(
                 continue
             if str(config_dir) not in tracked_paths:
                 local_data = read_config(config_dir)
+                if is_row_file(local_data):
+                    continue
                 keboola_meta = local_data.get("_keboola", {}) if local_data else {}
                 added.append(
                     {

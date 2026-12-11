@@ -120,12 +120,17 @@ def read_local_tree(
     return tree
 
 
-def row_files(config_dir: Path) -> list[Path]:
-    """The row ``_config.yml`` files of a config dir (``rows/<row>/_config.yml``)."""
-    rows_dir = config_dir / ROWS_DIR
-    if not rows_dir.is_dir():
-        return []
-    return sorted(p for p in rows_dir.glob(f"*/{CONFIG_FILENAME}") if p.is_file())
+def row_files(config: TreeConfig) -> list[Path]:
+    """The row ``_config.yml`` files of a config dir.
+
+    ``rows/<row>/_config.yml``, plus every row the manifest tracks at another
+    path: ``rows/`` itself (an empty row name, pulled by an older kbagent), or
+    ``values/<row>`` in a tree ``kbc`` made.
+    """
+    found = set((config.config_dir / ROWS_DIR).glob(f"*/{CONFIG_FILENAME}"))
+    if config.entry is not None:
+        found |= {config.config_dir / r.path / CONFIG_FILENAME for r in config.entry.rows}
+    return sorted(p for p in found if p.is_file())
 
 
 def is_changed(service: SyncService, config: TreeConfig) -> bool:
@@ -141,8 +146,8 @@ def is_changed(service: SyncService, config: TreeConfig) -> bool:
         return True
     if not local_unchanged(service, config.config_dir, entry.component_id, entry.metadata):
         return True
-    rows: dict[str, Any] = {row.path: row for row in entry.rows}
-    for row_file in row_files(config.config_dir):
+    rows: dict[str, Any] = {Path(row.path).as_posix(): row for row in entry.rows}
+    for row_file in row_files(config):
         row_path = row_file.parent.relative_to(config.config_dir).as_posix()
         row = rows.get(row_path)
         pull_hash = row.metadata.get("pull_hash", "") if row is not None else ""

@@ -61,6 +61,7 @@ from ..sync.pr_mode import (
 from ..sync.pyproject_identity import refresh_pyproject
 from ._config_sink_marker import outside_tree_choice
 from ._config_sink_rows import LocalRowsMixin
+from ._encryption import holds_no_plaintext
 
 if TYPE_CHECKING:
     from .base import BaseService
@@ -327,7 +328,7 @@ def _masked(detail: dict[str, Any]) -> dict[str, Any]:
                 key: MASK
                 if isinstance(key, str)
                 and key.startswith("#")
-                and not (isinstance(value, str) and value.startswith("KBC::"))
+                and not holds_no_plaintext(value)
                 and not isinstance(value, dict | list)
                 else walk(value)
                 for key, value in node.items()

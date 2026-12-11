@@ -75,7 +75,7 @@ reaches kbagent only as an environment variable; GitHub masks secrets.
 
 Values are interpolated into YAML and shell text, so the service checks each
 one against a strict pattern first (directory, branch, version,
-environment). Untrusted values (pull request titles, logins) never appear in
+environment, runner labels). Untrusted values (pull request titles, logins) never appear in
 ``${{ }}`` expressions inside ``run:`` scripts: they travel through ``env:``
 and step outputs, which the shell reads as data.
 
@@ -85,6 +85,7 @@ what runs next to the production token); ``actions/*`` by major version.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -170,6 +171,24 @@ with open(dst, "wb") as fh:
 print("true" if cut < len(data) else "false")
 """
 
+# The runner of every job unless `sync ci-init --runs-on` names another.
+DEFAULT_RUNNER = "ubuntu-latest"
+_RUNNER_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+
+
+# GitHub Environment names; also safe inside single quotes in YAML.
+_ENVIRONMENT_NAME = re.compile(r"[A-Za-z0-9._-]{1,255}")
+
+
+def is_environment_name(name: str) -> bool:
+    """Whether *name* can go into a workflow as a GitHub Environment."""
+    return _ENVIRONMENT_NAME.fullmatch(name) is not None
+
+
+def is_runner_label(label: str) -> bool:
+    """Whether *label* can go into a workflow: no YAML syntax, no ``${{ }}`` expression."""
+    return _RUNNER_LABEL.fullmatch(label) is not None
+
 
 @dataclass(frozen=True)
 class CiTemplateParams:
@@ -183,6 +202,7 @@ class CiTemplateParams:
         environment: The GitHub Environment the apply jobs run in.
         project_id: The Keboola project ID from the manifest (concurrency key).
         plan_comment: Post the plan as a PR comment (else the job summary).
+        runs_on: The runner labels of every job (a job needs a runner with all of them).
     """
 
     directory: str
@@ -191,6 +211,15 @@ class CiTemplateParams:
     environment: str
     project_id: str
     plan_comment: bool = True
+    runs_on: tuple[str, ...] = (DEFAULT_RUNNER,)
+
+    @property
+    def runs_on_yaml(self) -> str:
+        """The ``runs-on:`` value. Quoted, so a label like ``true`` stays a string."""
+        if self.runs_on == (DEFAULT_RUNNER,):
+            return DEFAULT_RUNNER
+        quoted = [f"'{label}'" for label in self.runs_on]
+        return quoted[0] if len(quoted) == 1 else f"[{', '.join(quoted)}]"
 
 
 @dataclass(frozen=True)
@@ -325,6 +354,7 @@ def _truncation_note() -> str:
 # looks for it: the plan goes into a PR body only when the check workflow
 # posts plan comments (one switch, `sync ci-init --no-plan-comment`, governs both).
 PLAN_COMMENT_STEP = "Post the plan comment"
+PLAN_SUMMARY_STEP = "Write the plan to the job summary"
 
 
 def plan_comments_enabled(git_root: Path) -> bool:
@@ -340,7 +370,7 @@ def _publish_plan_step(params: CiTemplateParams) -> str:
     """The plan in the job summary (check job) or as ONE PR comment (publish job)."""
     if not params.plan_comment:
         return (
-            "      - name: Write the plan to the job summary\n"
+            f"      - name: {PLAN_SUMMARY_STEP}\n"
             f"        if: {_PUBLISH_IF}\n"
             "        env:\n"
             f"          MARKER: '{PLAN_MARKER}'\n"
@@ -427,7 +457,7 @@ def _render_check(params: CiTemplateParams) -> str:
         "  cancel-in-progress: true\n"
         "jobs:\n"
         "  check:\n"
-        "    runs-on: ubuntu-latest\n"
+        f"    runs-on: {params.runs_on_yaml}\n"
         "    # pull-requests: read -- validate and plan list the open Drift PRs (W15).\n"
         "    permissions:\n"
         "      contents: read\n"
@@ -470,7 +500,7 @@ def _render_check(params: CiTemplateParams) -> str:
         "  publish:\n"
         "    needs: check\n"
         f"    if: {_PUBLISH_IF}\n"
-        "    runs-on: ubuntu-latest\n"
+        f"    runs-on: {params.runs_on_yaml}\n"
         "    permissions:\n"
         "      contents: read\n"
         "      issues: write\n"
@@ -547,7 +577,7 @@ def _apply_header(
         f"{job_condition}"
         f"{job_group}"
         f"{job_permissions}"
-        "    runs-on: ubuntu-latest\n"
+        f"    runs-on: {params.runs_on_yaml}\n"
         "    # Require reviewers on this environment to gate every apply.\n"
         f"    environment: '{params.environment}'\n"
         "    env:\n"
@@ -840,7 +870,7 @@ def _render_drift(params: CiTemplateParams) -> str:
         "  cancel-in-progress: false\n"
         "jobs:\n"
         "  drift:\n"
-        "    runs-on: ubuntu-latest\n"
+        f"    runs-on: {params.runs_on_yaml}\n"
         "    env:\n"
         f"{_base_env(params)}"
         f"      BASE_BRANCH: '{params.base_branch}'\n"
@@ -962,7 +992,7 @@ def _reject_preview_job(params: CiTemplateParams) -> str:
         "  # see what the rejection writes before they approve it.\n"
         "  preview:\n"
         f"    if: ${{{{ {_REJECTED} }}}}\n"
-        "    runs-on: ubuntu-latest\n"
+        f"    runs-on: {params.runs_on_yaml}\n"
         "    # Reads the repository, comments on the PR; nothing else.\n"
         "    permissions:\n"
         "      contents: read\n"

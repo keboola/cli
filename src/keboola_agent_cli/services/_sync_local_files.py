@@ -16,13 +16,14 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
 
 from ..constants import CONFIG_FILENAME, DRIFT_MASK_PLACEHOLDER
 from ..errors import ErrorCode
+from ..sync.branch_scope import is_row_file
 from ..sync.config_format import unknown_local_keys
 from ..sync.manifest import ManifestConfiguration, PendingPaths, under_pending
 
@@ -98,19 +99,37 @@ def load_config_yaml(config_file: Path) -> ConfigYaml:
     return ConfigYaml(data)
 
 
-def _owner(branch_dir: Path, rel_parts: tuple[str, ...], tracked: set[str]) -> FileOwner:
-    """The config a ``_config.yml`` dir belongs to, decided by structure.
+def _tracked_row_dirs(configs: list[ManifestConfiguration]) -> dict[str, str]:
+    """Every row dir the manifest tracks (relative to the branch dir) -> its config's path."""
+    return {PurePosixPath(c.path, r.path).as_posix(): c.path for c in configs for r in c.rows}
 
-    A row dir is ``<config dir>/rows/<row>``: its grandparent is a config --
-    tracked, or holding a ``_config.yml``. A ``rows`` segment alone says
+
+def _owner(
+    branch_dir: Path, rel_parts: tuple[str, ...], tracked: set[str], row_dirs: dict[str, str]
+) -> FileOwner:
+    """The config a ``_config.yml`` dir belongs to: by the manifest, else by structure.
+
+    A row the manifest tracks is a row wherever its dir is: ``rows/`` itself
+    (an empty row name, pulled by an older kbagent), or ``values/<row>`` in a
+    tree ``kbc`` made. Reading it as a config made sync refuse an untouched
+    ``keboola.variables`` row for its ``values`` key. Else a row dir is
+    ``<config dir>/rows/<row>``: its grandparent is a config -- tracked, or
+    holding a ``_config.yml``. A ``rows`` segment alone says
     nothing: a config named "Rows" lives in ``.../rows`` (Devin 4416004404).
     """
     path = "/".join(rel_parts)
-    if path in tracked or len(rel_parts) < 3 or rel_parts[-2] != _ROWS_DIR:
+    if path in tracked:
         return FileOwner(path, is_row=False)
-    parent = "/".join(rel_parts[:-2])
-    if parent in tracked or (branch_dir / parent / CONFIG_FILENAME).is_file():
-        return FileOwner(parent, is_row=True)
+    if path in row_dirs:
+        return FileOwner(row_dirs[path], is_row=True)
+    # <config dir>/rows/<row>; then <config dir>/rows, an unnamed row the
+    # manifest no longer tracks.
+    for depth in (2, 1):
+        if len(rel_parts) <= depth or rel_parts[-depth] != _ROWS_DIR:
+            continue
+        parent = "/".join(rel_parts[:-depth])
+        if parent in tracked or (branch_dir / parent / CONFIG_FILENAME).is_file():
+            return FileOwner(parent, is_row=True)
     return FileOwner(path, is_row=False)
 
 
@@ -166,20 +185,22 @@ def check_local_files(
     if not branch_dir.is_dir():
         return check
     tracked = {c.path: c for c in configs}
+    row_dirs = _tracked_row_dirs(configs)
     for config_file in sorted(branch_dir.rglob(CONFIG_FILENAME)):
         rel_parts = config_file.parent.relative_to(branch_dir).parts
         if not rel_parts:
             continue  # the branch-level _config.yml
         if pending is not None and under_pending("/".join(rel_parts), pending):
             continue
-        owner = _owner(branch_dir, rel_parts, set(tracked))
+        owner = _owner(branch_dir, rel_parts, set(tracked), row_dirs)
         identity = _identity(branch_dir, owner.path, tracked)
         if _is_ignored(owner.path, identity, ignored):
             continue
         parsed = load_config_yaml(config_file)
         problem = parsed.problem
         if parsed.data is not None:
-            unknown = unknown_local_keys(parsed.data, identity.component_id, is_row=owner.is_row)
+            is_row = owner.is_row or is_row_file(parsed.data)
+            unknown = unknown_local_keys(parsed.data, identity.component_id, is_row=is_row)
             if unknown:
                 problem = (
                     f"has top-level key(s) sync does not know: {', '.join(unknown)}. "
