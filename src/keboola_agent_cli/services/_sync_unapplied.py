@@ -27,7 +27,6 @@ from ..sync.branch_scope import (
 )
 from ..sync.diff_engine import ConfigChange
 from ..sync.manifest import Manifest, ManifestConfiguration, under_pending
-from ._encryption import is_already_encrypted
 from ._sync_companions import (
     COMPANION_UNREADABLE_CODE,
     DESCRIPTION_SHADOWED_CODE,
@@ -36,6 +35,7 @@ from ._sync_companions import (
 from ._sync_diff_report import DiffSides
 from ._sync_local_files import INVALID_CHANGE_TYPE, LOCAL_FILE_INVALID_CODE
 from ._sync_push_ops import PushPlan
+from ._sync_secret_edits import secret_pairs
 from ._sync_workspace import effective_ignored_components
 
 if TYPE_CHECKING:
@@ -100,8 +100,7 @@ def unapplied_errors(
             service, change, manifest, project_root / tree, branch_id
         ):
             items.append(_held(change, HELD_REMOTE_DELETED, _deleted_message(change, plan.skipped)))
-    for edit in diff_result.get(SECRET_EDITS_KEY) or []:
-        items.append(_held(edit, HELD_SECRET, _secret_message(edit)))
+    items += secret_edit_errors(diff_result)
     for orphan in diff_result.get("orphaned") or []:
         if orphan.get("reason") == REASON_STALE_TREE:
             items.append(_invalid(orphan, f"{tree}/{orphan['path']}", str(orphan.get("hint"))))
@@ -193,13 +192,26 @@ def _deleted_message(change: dict[str, Any], skipped: list[dict[str, Any]]) -> s
     )
 
 
+def secret_edit_errors(diff_result: dict[str, Any]) -> list[dict[str, Any]]:
+    """One ``errors[]`` item per edit of only an encrypted value that push holds back.
+
+    ``sync plan`` reports them too, so the pull request check is red before
+    the apply would be.
+    """
+    return [
+        _held(edit, HELD_SECRET, _secret_message(edit))
+        for edit in diff_result.get(SECRET_EDITS_KEY) or []
+    ]
+
+
 def _secret_message(edit: dict[str, Any]) -> str:
     return (
         f"{_label(edit)} was not applied: only an encrypted value differs from Keboola "
-        f"({', '.join(edit['keys'])}), and push cannot tell which side is newer. To use git's "
-        "value, change something else in the same file too (its description, for example) in a "
-        "pull request: push then sends the whole file. To use Keboola's value, copy it from "
-        "Keboola into the file."
+        f"({', '.join(edit['keys'])}), and Keboola's value is not the one this file had at the "
+        "last pull or push (it was changed in Keboola too, for example rotated in the UI), or "
+        "the file changed in other ways as well. To use git's value, change something else in "
+        "the same file too (its description, for example) in a pull request: push then sends "
+        "the whole file. To use Keboola's value, copy it from Keboola into the file."
     )
 
 
@@ -291,8 +303,10 @@ def note_secret_edits(
     twice never has the same ciphertext), so an edit of only an encrypted
     value is in no change and push would skip it without a word. It is listed
     when the file differs from its baseline and an encrypted value differs
-    from the one in Keboola. A config or row push sends anyway is left out.
-
+    from the one in Keboola. A config or row push sends anyway is left out,
+    an edit proven to be git's too (``_sync_secret_edits``: it is a
+    ``modified`` change by now), so what is listed is the edit whose side is
+    not known.
     """
     if not manifest.pr_mode:
         return
@@ -340,22 +354,6 @@ def note_secret_edits(
         report[SECRET_EDITS_KEY] = edits
 
 
-def _changed_secrets(local: Any, remote: Any, path: str = "") -> list[str]:
+def _changed_secrets(local: Any, remote: Any) -> list[str]:
     """Key paths whose values are both encrypted and differ (never the values)."""
-    if isinstance(local, dict) and isinstance(remote, dict):
-        return [
-            found
-            for key in local
-            if key in remote and key != "_keboola"
-            for found in _changed_secrets(
-                local[key], remote[key], f"{path}.{key}" if path else str(key)
-            )
-        ]
-    if isinstance(local, list) and isinstance(remote, list) and len(local) == len(remote):
-        return [
-            found
-            for index, (a, b) in enumerate(zip(local, remote, strict=True))
-            for found in _changed_secrets(a, b, f"{path}[{index}]")
-        ]
-    both = is_already_encrypted(local) and is_already_encrypted(remote)
-    return [path] if both and local != remote else []
+    return [path for path, _local, _remote in secret_pairs(local, remote)]

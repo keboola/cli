@@ -56,13 +56,16 @@ def ownership_markdown(
     ownership = result.get("ownership") or {}
     if not ownership.get("checked"):
         return []
+    changes = result.get("changes", [])
+    cross = ownership.get("cross_team", [])
+    if not changes and not cross:
+        return []  # no heading over nothing (#1065)
     lines = ["#### Owners", ""]
-    for change in result.get("changes", []):
+    for change in changes:
         owner = change.get("owner")
         handles = " ".join(owner.get("github") or []) if owner else ""
         reviewers = f" (reviewers: {cell(handles)})" if handles else ""
         lines.append(f"- {code(label(change))}: {cell(_owner_text(owner))}{reviewers}")
-    cross = ownership.get("cross_team", [])
     if cross:
         lines += ["", "**Cross-team impact:** a flow of one team runs a changed config of another."]
         for item in cross:

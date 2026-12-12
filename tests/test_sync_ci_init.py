@@ -158,6 +158,12 @@ class TestCheckWorkflow:
         # A nested sync dir: a CODEOWNERS-only change still runs the check (#1081 Devin).
         assert {".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"} <= set(paths)
 
+    def test_the_check_reads_the_base_branch(self) -> None:
+        # The plan's "Changes who must review" needs origin/<base>; a shallow
+        # checkout has none, so the line never reached the PR (#1065 b5 E2).
+        checkout = _render("check")["jobs"]["check"]["steps"][0]
+        assert checkout["with"]["fetch-depth"] == 0
+
     def test_permissions_and_concurrency(self) -> None:
         wf = _render("check")
         # Read-only by default; only the publish job (comment, labels) may write.

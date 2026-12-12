@@ -115,7 +115,15 @@ def plan_summary(result: dict[str, Any]) -> str:
         text += f", {s['remote_changes']} remote change(s) to pull"
     if s.get("remote_only"):
         text += f", {s['remote_only']} new in Keboola"
+    if s.get("errors"):
+        text += f", {s['errors']} error(s)"
     return text + "."
+
+
+def action_text(change: dict[str, Any]) -> str:
+    """The plan's word for a change; an edit of only encrypted values says so (#1065)."""
+    action = str(change["action"])
+    return f"{action}, encrypted value" if change.get("secret_only") else action
 
 
 def _impact_lines(impact: dict[str, Any]) -> list[str]:
@@ -166,7 +174,7 @@ def print_plan(formatter: Any, result: dict[str, Any]) -> None:
             symbol = _SYMBOLS.get(change["action"], "?")
             out.print(
                 f"  {symbol} {change['action'].upper():<6} {change_label(change)}  "
-                f"[{risk_text(change)}]",
+                f"[{risk_text(change)}]{' (encrypted value)' if change.get('secret_only') else ''}",
                 markup=False,
             )
     sections = (
@@ -241,7 +249,7 @@ def plan_markdown(result: dict[str, Any]) -> str:
             # The code span is already table-safe; escaping it again would show
             # literal backticks instead of inline code.
             label = _code(change_label(change)) + (f" {_cell(name)}" if name else "")
-            lines.append(f"| {label} | {change['action']} | {_cell(risk_text(change))} |")
+            lines.append(f"| {label} | {action_text(change)} | {_cell(risk_text(change))} |")
         lines.append("")
     else:
         lines += ["No changes for push to apply.", ""]
