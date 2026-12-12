@@ -266,8 +266,8 @@ def next_step(result: dict[str, Any]) -> str:
                 "runs. Tell the repository's maintainers."
             )
         if receipt and receipt.get("status") in (receipts.STATUS_PARTIAL, receipts.STATUS_FAILED):
-            message, fix = last_apply_warning(str(receipt["status"]), receipt)
-            return f"{message} {fix}" if fix else message
+            warning = last_apply_warning(str(receipt["status"]), receipt)
+            return f"{warning.message} {warning.fix}" if warning.fix else warning.message
         if receipt and receipt.get("state_persisted") is False:
             return "The apply's state commit did not reach git: the next apply recovers it first."
         return f"Merged. Return to the base branch: git checkout {base} && git pull"

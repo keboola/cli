@@ -269,7 +269,15 @@ def held_back(receipt: dict[str, Any] | None) -> list[str] | None:
     return sorted(set(keys))
 
 
-def last_apply_warning(status: str, record: dict[str, Any]) -> tuple[str, str | None]:
+@dataclass(frozen=True)
+class ApplyWarning:
+    """What ``sync doctor`` / ``change detail`` say about a partial or failed apply."""
+
+    message: str
+    fix: str | None = None
+
+
+def last_apply_warning(status: str, record: dict[str, Any]) -> ApplyWarning:
     """Message and fix of a partial or failed apply.
 
     A change held back as a conflict is never retried by the next apply (it
@@ -285,14 +293,16 @@ def last_apply_warning(status: str, record: dict[str, Any]) -> tuple[str, str | 
             "Keboola after review). The next apply does not apply them by itself."
         )
         more = " Then do the same for the others." if len(held) > 1 else ""
-        return message, conflict_way_out(component_id, config_id) + more
+        return ApplyWarning(message, conflict_way_out(component_id, config_id) + more)
     if held is None:
         message = (
             f"The last apply ended '{status}': read its receipt. A change held back as a "
             "conflict is not applied by the next apply."
         )
-        return message, None
-    return f"The last apply ended '{status}': the next apply retries what was not applied.", None
+        return ApplyWarning(message)
+    return ApplyWarning(
+        f"The last apply ended '{status}': the next apply retries what was not applied."
+    )
 
 
 def compact_record(receipt: dict[str, Any]) -> dict[str, Any]:

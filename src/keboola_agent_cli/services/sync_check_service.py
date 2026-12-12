@@ -54,7 +54,6 @@ from ._sync_tree import (
     read_local_tree,
     row_files,
 )
-from ._sync_unapplied import secret_edit_errors
 from .base import BaseService, ClientFactory, make_session_aware_client_factory
 from .sync_service import SyncService
 
@@ -331,7 +330,9 @@ class SyncCheckService(BaseService):
         )
         # An edit of only an encrypted value push would hold back fails the check too
         # (push holds it back on production only: the same gate).
-        held_secrets = secret_edit_errors(diff) if is_production(manifest, branch_id) else []
+        held_secrets = (
+            unapplied_ops.secret_edit_errors(diff) if is_production(manifest, branch_id) else []
+        )
         errors = list(diff.get("errors") or []) + refusals + held_secrets
         # A create push refuses (and the rows under it) is not something push
         # applies: listed apart, its reason is in errors[].
@@ -414,6 +415,8 @@ class SyncCheckService(BaseService):
                 for c in manifest.configurations
                 if c.path and entry_tree(manifest, c) == branch_path
             }
+            for held in held_secrets:
+                touched.setdefault(overlap_ops.config_key(held), "")
             touched = {key: path or dirs.get(key, "") for key, path in touched.items()}
             touched = overlap_ops.branch_touched(
                 project_root,
@@ -425,6 +428,11 @@ class SyncCheckService(BaseService):
             found = self.overlaps(project_root, manifest, touched, diff, production)
             errors += found.errors
             skipped_checks = found.skipped
+            # A held secret edit of a config this branch did not change (held back on
+            # the base branch) is a warning here, not this PR's error (#1120 review NB-1).
+            other = [e for e in held_secrets if overlap_ops.config_key(e) not in touched]
+            errors = [e for e in errors if not any(e is o for o in other)]
+            warnings += [{"code": e["error_code"], "message": e["message"]} for e in other]
         return {
             "branch_path": branch_path,
             "changes": changes,

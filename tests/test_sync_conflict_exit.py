@@ -24,12 +24,16 @@ from keboola_agent_cli.services import _sync_apply_record as record_ops
 from keboola_agent_cli.services import _sync_overlap as overlap
 from keboola_agent_cli.services._change_status import receipt_summary
 from keboola_agent_cli.services._drift_tree import reconcile_tree
-from keboola_agent_cli.services._sync_unapplied import _conflict_message, conflict_hint
+from keboola_agent_cli.services._sync_unapplied import (
+    _conflict_message,
+    conflict_hint,
+    secret_edit_errors,
+)
 from keboola_agent_cli.services.change_service import _checks_refusal
 from keboola_agent_cli.services.sync_drift_service import _conflict
 from keboola_agent_cli.sync.config_format import api_config_to_local
 from keboola_agent_cli.sync.diff_engine import config_hash
-from keboola_agent_cli.sync.manifest import load_manifest
+from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
 from test_sync_reconcile import (
     REMOTE_V1,
     REMOTE_V1_WITH_ROW,
@@ -363,17 +367,17 @@ class TestLastApply:
         assert record_ops.compact_record(self.RECEIPT)["held"] == ["keboola.flow/01m"]
 
     def test_a_held_back_conflict_is_never_called_retried(self) -> None:
-        message, fix = record_ops.last_apply_warning("partial", {"held": ["keboola.flow/01m"]})
-        assert "retries" not in message and "keboola.flow/01m" in message
-        assert fix and "--component-id keboola.flow --config-id 01m" in fix
+        warning = record_ops.last_apply_warning("partial", {"held": ["keboola.flow/01m"]})
+        assert "retries" not in warning.message and "keboola.flow/01m" in warning.message
+        assert warning.fix and "--component-id keboola.flow --config-id 01m" in warning.fix
 
     def test_without_a_conflict_the_next_apply_retries(self) -> None:
-        message, fix = record_ops.last_apply_warning("partial", {"held": []})
-        assert "retries" in message and fix is None
+        warning = record_ops.last_apply_warning("partial", {"held": []})
+        assert "retries" in warning.message and warning.fix is None
 
     def test_an_old_record_promises_nothing(self) -> None:
-        message, _ = record_ops.last_apply_warning("partial", {"status": "partial"})
-        assert "retries" not in message
+        warning = record_ops.last_apply_warning("partial", {"status": "partial"})
+        assert "retries" not in warning.message
 
     @pytest.mark.parametrize("data", [None, "x", {"configs": "x"}])
     def test_held_back_is_unknown_for_odd_input(self, data: Any) -> None:
@@ -495,8 +499,45 @@ class TestReviewFindings:
     def test_change_detail_names_the_held_back_config(self) -> None:
         summary = receipt_summary("r.json", TestLastApply.RECEIPT)
         assert summary["held"] == ["keboola.flow/01m"]
-        message, fix = record_ops.last_apply_warning("partial", summary)
-        assert "keboola.flow/01m" in message and fix and "--config-id 01m" in fix
+        warning = record_ops.last_apply_warning("partial", summary)
+        assert "keboola.flow/01m" in warning.message
+        assert warning.fix and "--config-id 01m" in warning.fix
         old = receipt_summary(None, {"status": "partial"})
         assert old["held"] is None
         assert record_ops.held_back(old) is None
+
+
+# ---------------------------------------------------------------------------
+# Reviewer follow-ups (kbagent-pr-reviewer on #1120 / #1121)
+# ---------------------------------------------------------------------------
+
+
+def test_a_pull_stamped_baseline_proves_a_later_git_secret_edit(
+    tmp_config_dir: Path, tmp_path: Path
+) -> None:
+    """#1120 NB-3: the stamp of an equal file is the baseline the secret-only proof needs."""
+    root = _root(tmp_path)
+    keboola = _remote("https://api.example.com", "KBC::ProjectSecure::one")
+    store = _init_and_pull(tmp_config_dir, root, keboola)
+    manifest = load_manifest(root)
+    manifest.pr_mode = True
+    save_manifest(root, manifest)
+    config_file = _config_yml(root, under_rows=False)
+    _edit_param(config_file, "baseUrl", "https://api-v2.example.com")
+    keboola_v2 = _remote("https://api-v2.example.com", "KBC::ProjectSecure::one")
+    _svc(store, keboola_v2).pull("prod", root)  # equal: stamped, not skipped
+
+    _edit_param(config_file, "#token", "KBC::ProjectSecure::git")
+    changes = _svc(store, keboola_v2).diff("prod", root)["changes"]
+
+    assert [(c["change_type"], c.get("secret_only")) for c in changes] == [("modified", True)]
+
+
+def test_the_secret_edit_message_names_reconcile_with_real_ids() -> None:
+    """#1120 NB-2: the git-wins way out of a rotated value."""
+    edit = {"component_id": "keboola.ex-http", "config_id": "cfg-1", "keys": ["#token"]}
+    (item,) = secret_edit_errors({"secret_edits": [edit]})
+    assert "sync reconcile --component-id keboola.ex-http --config-id cfg-1" in item["message"]
+    row = {**edit, "config_id": "r1", "is_row": True, "parent_config_id": "cfg-1"}
+    (row_item,) = secret_edit_errors({"secret_edits": [row]})
+    assert "--config-id cfg-1" in row_item["message"]

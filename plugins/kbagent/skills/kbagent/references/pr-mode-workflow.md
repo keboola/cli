@@ -133,7 +133,10 @@ fail the pull request when a config it touches (a changed config, or a row of it
   or not): a merged change the apply held back on the base branch no longer blocks every other
   change. When git cannot tell (no base ref, e.g. a shallow CI checkout) every config that differs
   from the baseline still counts. The finding names the config and the way out (Drift PR, or for a
-  held-back change `sync reconcile` / revert); `change finish` repeats each finding.
+  held-back change `sync reconcile` / revert); `change finish` repeats each finding. The same rule
+  applies to a held `secret_edit` in `sync plan`: one of a config the branch did not change is a
+  warning there, not an error (the apply still fails on it). Reconcile / revert advice is given for
+  a production target only.
   `sync plan` in a PR-mode tree lists each conflict with its way out (`hint`), not "run sync pull".
 - **An apply that holds a merged change back fails** *(since vNEXT)*. A config or row changed in
   Keboola after review is never overwritten: the diff calls it a conflict, or the update's `If-Match`

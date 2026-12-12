@@ -205,13 +205,17 @@ def secret_edit_errors(diff_result: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _secret_message(edit: dict[str, Any]) -> str:
+    component_id, config_id = owner_ids(edit)
     return (
         f"{_label(edit)} was not applied: only an encrypted value differs from Keboola "
         f"({', '.join(edit['keys'])}), and Keboola's value is not the one this file had at the "
         "last pull or push (it was changed in Keboola too, for example rotated in the UI), or "
         "the file changed in other ways as well. To use git's value, change something else in "
         "the same file too (its description, for example) in a pull request: push then sends "
-        "the whole file. To use Keboola's value, copy it from Keboola into the file."
+        "the whole file; or, when Keboola's value was changed there, run `kbagent sync reconcile "
+        f"--component-id {component_id} --config-id {config_id}` on an up-to-date checkout of "
+        "the base branch (it overwrites Keboola's value with git's). To use Keboola's value, "
+        "copy it from Keboola into the file."
     )
 
 

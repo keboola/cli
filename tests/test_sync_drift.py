@@ -1359,6 +1359,16 @@ class TestReconcile:
         assert result["status"] == "reconciled" and result["errors"] == []
         assert result["warnings"][0]["code"] == "BASELINE_NOT_REFRESHED"
 
+    def test_an_os_error_after_the_write_is_a_warning(self, repo: Path, tmp_path: Path) -> None:
+        """#1121 NB-3: production was already written; never a crash without a result."""
+        sync = FakeSync()
+        sync.refresh_error = OSError("read-only file system")
+        service = self._service(tmp_path, sync=sync)
+        result = service.apply_reconcile(self._plan(repo, service))
+        assert result["status"] == "reconciled"
+        assert result["baseline"] == {"refreshed": [], "not_refreshed": [TR]}
+        assert "read-only file system" in result["warnings"][0]["message"]
+
     def test_nothing_written_refreshes_nothing(self, repo: Path, tmp_path: Path) -> None:
         sync = FakeSync()
         sync.push_result = {"status": "no_changes", "errors": []}

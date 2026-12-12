@@ -425,3 +425,40 @@ class TestHeldBackConflictOnTheBase:
         (error,) = result["errors"]
         assert error["code"] == "REMOTE_CHANGED_SINCE_BASE" and error["config_id"] == "cfg-1"
         assert f"sync reconcile --component-id {EXTRACTOR} --config-id cfg-1" in error["message"]
+
+
+class TestHeldSecretEditOnTheBase:
+    """#1120 review NB-1: a held secret edit blocks only a change that touches its config."""
+
+    def _held(self, tmp_path: Path) -> Tree:
+        tree = Tree(tmp_path)
+        _pr_mode(tree)
+        # Merged into main; Keboola rotated the value too: unproven, held back.
+        tree.edit(
+            "cfg-1", lambda d: d["parameters"].update({"#password": "KBC::ProjectSecure::git"})
+        )
+        subprocess.run(["git", "commit", "-qam", "held"], cwd=tree.root, check=True)
+        params = tree.components[0]["configurations"][0]["configuration"]["parameters"]
+        params["#password"] = "KBC::ProjectSecure::ui"
+        subprocess.run(["git", "checkout", "-q", "-b", "change"], cwd=tree.root, check=True)
+        return tree
+
+    def test_an_unrelated_change_gets_a_warning_not_an_error(self, tmp_path: Path) -> None:
+        tree = self._held(tmp_path)
+        tree.edit("flow-1", lambda d: d.update({"description": "unrelated"}))
+
+        result = _checker(tree, FakeGh()).plan("prod", tree.root)
+
+        assert result["errors"] == []
+        assert any("cfg-1" in w["message"] for w in result["warnings"])
+
+    def test_a_change_that_touches_it_fails(self, tmp_path: Path) -> None:
+        tree = self._held(tmp_path)
+        tree.edit(
+            "cfg-1", lambda d: d["parameters"].update({"#password": "KBC::ProjectSecure::git2"})
+        )
+
+        result = _checker(tree, FakeGh()).plan("prod", tree.root)
+
+        assert [e["change_type"] for e in result["errors"]] == ["secret_edit"]
+        assert "sync reconcile" in result["errors"][0]["message"]

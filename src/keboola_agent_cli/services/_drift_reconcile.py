@@ -573,7 +573,7 @@ def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str,
     # R6: a run whose push changed nothing (a repeat) is `unchanged`, never `reconciled`.
     written = pushed.get("status") not in (None, "no_changes")
     done = [k for k in plan.ready if k not in failed] if written else []
-    baseline, warnings = refresh_after_reconcile(service, plan, done)
+    refresh = refresh_after_reconcile(service, plan, done)
 
     def action(item: dict[str, Any]) -> str:
         if item["config"] in failed:
@@ -598,28 +598,37 @@ def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str,
             "reconciled": len(done),
             "refused": len(errors),
         },
-        "baseline": baseline,
-        "warnings": warnings,
+        "baseline": refresh.baseline,
+        "warnings": refresh.warnings,
     }
 
 
 BASELINE_NOT_REFRESHED = "BASELINE_NOT_REFRESHED"
 
 
+@dataclass(frozen=True)
+class BaselineRefresh:
+    """What :func:`refresh_after_reconcile` did: the ``baseline`` result key and its warnings."""
+
+    baseline: dict[str, list[str]]
+    warnings: list[dict[str, str]]
+
+
 def refresh_after_reconcile(
     service: SyncDriftService, plan: ReconcilePlan, done: list[str]
-) -> tuple[dict[str, list[str]], list[dict[str, str]]]:
+) -> BaselineRefresh:
     """Stamp the baseline of the configs reconcile wrote, in the directory it ran in (#1065 b5 D1).
 
     The push ran on a scratch copy, so the working tree's manifest still holds
     the old baseline: the files equal Keboola now, but the next edit in Keboola
     would read as a conflict. A config whose files here equal what Keboola holds
     now gets a fresh baseline (:mod:`._sync_in_sync`); in CI the drift-reject
-    workflow commits it back. Never fails the reconcile: the write is done.
+    workflow commits it back. Never fails the reconcile: the write is done, so
+    any failure here (API, lock, a file or manifest that cannot be read or
+    written) is a ``BASELINE_NOT_REFRESHED`` warning.
     """
-    baseline: dict[str, list[str]] = {"refreshed": [], "not_refreshed": []}
     if not done:
-        return baseline, []
+        return BaselineRefresh({"refreshed": [], "not_refreshed": []}, [])
     root = plan.options.project_root
     try:
         project = service.resolve_projects([plan.options.alias])[plan.options.alias]
@@ -627,15 +636,18 @@ def refresh_after_reconcile(
         with client:
             listing = client.list_components_with_configs(branch_id=plan.branch_id)
         stamped = service.sync_service().refresh_baselines(root, done, listing)
-    except (ConfigError, KeboolaApiError) as exc:
-        reason = getattr(exc, "message", None) or str(exc)
-        baseline["not_refreshed"] = list(done)
-        return baseline, [_not_refreshed(done, plan.repo.base, f"it could not be read: {reason}")]
+    except Exception as exc:  # after the production write nothing may crash
+        reason = getattr(exc, "message", None) or str(exc) or type(exc).__name__
+        why = f"it could not be refreshed: {reason}"
+        return BaselineRefresh(
+            {"refreshed": [], "not_refreshed": list(done)},
+            [_not_refreshed(done, plan.repo.base, why)],
+        )
     baseline = {"refreshed": stamped.refreshed, "not_refreshed": stamped.not_refreshed}
     if not stamped.not_refreshed:
-        return baseline, []
+        return BaselineRefresh(baseline, [])
     why = "the files in this directory differ from what Keboola holds now"
-    return baseline, [_not_refreshed(stamped.not_refreshed, plan.repo.base, why)]
+    return BaselineRefresh(baseline, [_not_refreshed(stamped.not_refreshed, plan.repo.base, why)])
 
 
 def _not_refreshed(keys: list[str], base: str, why: str) -> dict[str, str]:
