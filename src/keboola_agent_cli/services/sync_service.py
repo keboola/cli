@@ -1334,7 +1334,11 @@ class SyncService(BaseService):
         )
         tree_dir = project_root / source_branch_path
         # An edit of only encrypted values that is provably git's is pushed (#1065).
-        changeset += git_secret_updates(manifest, tree_dir, scope.in_tree, changeset, sides)
+        # Held like every other change of a config with an invalid file.
+        changeset += drop_held(
+            git_secret_updates(manifest, tree_dir, scope.in_tree, changeset, sides),
+            bad.held_keys,
+        )
         report = diff_report(
             changeset,
             sides,

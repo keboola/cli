@@ -66,8 +66,11 @@ def secret_pairs(local: Any, remote: Any, path: str = "") -> list[tuple[str, str
 def made_in_git(config_file: Path, baseline: Any, pairs: list[tuple[str, str, str]]) -> bool:
     """True when the file with Keboola's ciphertexts put back is the baseline file, byte for byte.
 
-    Each local ciphertext must occur once in the file, or which occurrence
-    belongs to which key is not known: then nothing is proven.
+    Each local ciphertext must occur once in the file, and no two of them may
+    overlap, or which occurrence belongs to which key is not known: then
+    nothing is proven. All values are swapped at once, in the original bytes:
+    swapping one after another could turn one key's new value, equal to
+    another key's old value, into a false proof.
     """
     if not baseline or not pairs or not config_file.is_file():
         return False
@@ -75,9 +78,16 @@ def made_in_git(config_file: Path, baseline: Any, pairs: list[tuple[str, str, st
     swaps = {local.encode(): remote.encode() for _path, local, remote in pairs}
     if any(content.count(local) != 1 for local in swaps):
         return False
-    for local, remote in swaps.items():
-        content = content.replace(local, remote)
-    return hashlib.sha256(content).hexdigest() == baseline
+    spans = sorted((content.index(local), local) for local in swaps)
+    parts: list[bytes] = []
+    at = 0
+    for start, local in spans:
+        if start < at:
+            return False  # two ciphertexts overlap in the file
+        parts += [content[at:start], swaps[local]]
+        at = start + len(local)
+    parts.append(content[at:])
+    return hashlib.sha256(b"".join(parts)).hexdigest() == baseline
 
 
 def git_secret_updates(

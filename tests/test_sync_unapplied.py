@@ -7,6 +7,7 @@ way a pull writes them; Keboola is a mock.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -19,6 +20,7 @@ import yaml
 
 from keboola_agent_cli.commands._sync_check_render import plan_markdown, plan_summary
 from keboola_agent_cli.constants import CONFIG_HASH_VERSION
+from keboola_agent_cli.services._sync_secret_edits import made_in_git
 from keboola_agent_cli.services.sync_check_service import SyncCheckService
 from keboola_agent_cli.services.sync_service import SyncService
 from keboola_agent_cli.sync.config_format import api_config_to_local, api_row_to_local
@@ -94,7 +96,7 @@ class Tree:
     def push(self) -> dict[str, Any]:
         return self.service.push("demo", self.root)
 
-    def plan(self) -> dict[str, Any]:
+    def plan(self, branch: int | None = None) -> dict[str, Any]:
         def no_gh(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
             if args[0] == "gh":  # the Drift PR overlap check: not part of these tests
                 return subprocess.CompletedProcess(args, 1, "", "gh: not signed in")
@@ -107,7 +109,7 @@ class Tree:
             sync_service=self.service,
             runner=no_gh,
         )
-        return checker.plan("demo", self.root)
+        return checker.plan("demo", self.root, branch_override=branch)
 
     def errors(self) -> list[tuple[str, str, str]]:
         return [(e["change_type"], e["config_id"], e["error_code"]) for e in self.push()["errors"]]
@@ -224,6 +226,29 @@ class TestOnlyAnEncryptedValue:
         path = tree.config_dir / "_config.yml"
         path.write_text("# a comment\n" + path.read_text("utf-8"), "utf-8", newline="")
         assert tree.errors() == [("secret_edit", "321", "SYNC_CONFLICT")]
+
+    def test_an_invalid_configuration_file_holds_its_row_s_secret_edit(self, tree: Tree) -> None:
+        tree.edit(tree.row_dir, "#key", NEW)
+        (tree.config_dir / "_config.yml").write_text("parameters: [\n", "utf-8")
+        self._accept_updates(tree)
+        tree.client.get_config_detail.return_value = tree.config
+        errors = tree.errors()
+        assert ("invalid_local_file", "321", "SYNC_LOCAL_FILE_INVALID") in errors
+        tree.client.update_config_row.assert_not_called()
+
+    def test_on_a_dev_branch_plan_and_push_agree(
+        self, tree: Tree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The tree's branch 1 is a dev branch here: production is branch 7.
+        tree.manifest(lambda data: data["branches"].insert(0, {"id": 7, "path": "prod"}))
+        monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+        tree.edit(tree.config_dir, "#password", NEW)
+        rotated = {"parameters": {"#password": "KBC::ProjectSecure::rotated", "url": "https://x"}}
+        tree.keboola({**tree.config, "configuration": rotated})
+        pushed = tree.service.push("demo", tree.root, dry_run=True, branch_override=1)
+        assert pushed.get("errors") in (None, [])
+        planned = tree.plan(branch=1)
+        assert [e for e in planned["errors"] if e.get("change_type") == "secret_edit"] == []
 
     def test_a_ciphertext_used_twice_proves_nothing(self, tree: Tree) -> None:
         tree.edit(tree.config_dir, "#password", NEW)
@@ -362,3 +387,19 @@ class TestHeldBackInTheTree:
         errors = tree.push()["errors"]
         assert {e["error_code"] for e in errors} == {"SYNC_CONFLICT"}
         assert all("sync reconcile" not in e["message"] for e in errors)
+
+
+def test_ciphertexts_are_swapped_at_once(tmp_path: Path) -> None:
+    """Key 1's new value is key 2's old one: one swap after another would chain into a proof.
+
+    Baseline: both keys X. Keboola rotated key 1 to Y. Git set key 1 to Z and key 2 to Y.
+    Key 1 changed on both sides, so nothing may be proven.
+    """
+    x, y, z = (f"KBC::ProjectSecure::{v}" for v in ("x", "y", "z"))
+    baseline = f"parameters:\n  '#a': {x}\n  '#b': {x}\n".encode()
+    config_file = tmp_path / "_config.yml"
+    config_file.write_text(f"parameters:\n  '#a': {z}\n  '#b': {y}\n", "utf-8")
+    pairs: list[tuple[str, str, str]] = [("parameters.#a", z, y), ("parameters.#b", y, x)]
+    assert not made_in_git(config_file, hashlib.sha256(baseline).hexdigest(), pairs)
+    sequential = config_file.read_bytes().replace(z.encode(), y.encode())
+    assert sequential.replace(y.encode(), x.encode()) == baseline  # the false proof it prevents
