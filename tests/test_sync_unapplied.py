@@ -245,6 +245,8 @@ class TestOnlyAnEncryptedValue:
         tree.edit(tree.config_dir, "#password", NEW)
         rotated = {"parameters": {"#password": "KBC::ProjectSecure::rotated", "url": "https://x"}}
         tree.keboola({**tree.config, "configuration": rotated})
+        # Precondition: diff sees the held-back edit, so only the gate keeps it out of plan.
+        assert "secret_edits" in tree.service.diff("demo", tree.root, branch_override=1)
         pushed = tree.service.push("demo", tree.root, dry_run=True, branch_override=1)
         assert pushed.get("errors") in (None, [])
         planned = tree.plan(branch=1)
