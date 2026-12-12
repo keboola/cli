@@ -53,7 +53,7 @@ from ._sync_tree import (
     read_local_tree,
     row_files,
 )
-from ._sync_unapplied import secret_edit_errors
+from ._sync_unapplied import conflict_way_out, owner_ids, secret_edit_errors
 from .base import BaseService, ClientFactory, make_session_aware_client_factory
 from .sync_service import SyncService
 
@@ -171,6 +171,11 @@ class SyncCheckService(BaseService):
                 for c in targets
                 if c.config_id and c.path not in local.held_paths and is_changed(self._sync, c)
             }
+            # Only what this branch changed (b5 D2): a change held back on the base
+            # branch differs from the baseline here too, but is not this change's.
+            touched = overlap_ops.branch_touched(
+                project_root, manifest.git_branching.default_branch or "main", branch_path, touched
+            )
             if project is None or alias is None:
                 skipped += overlap_ops.offline_notes(skip_reason)
             else:
@@ -332,6 +337,8 @@ class SyncCheckService(BaseService):
         _add_placeholder_ids(changes, tree)
         skipped_deletions = [classify(c) for c in planned.skipped_deletions]
         conflicts = [c for c in planned.skipped if c["change_type"] == "conflict"]
+        if manifest.pr_mode:  # `sync pull` does not resolve it there (b5 D2)
+            conflicts = [{**c, "hint": conflict_way_out(*owner_ids(c))} for c in conflicts]
         remote = [c for c in planned.skipped if c["change_type"] in REMOTE_CHANGE_TYPES]
         run_configs = _run_configs(self._sync, tree)
         impact = run_impact(changes + skipped_deletions, run_configs)
@@ -389,6 +396,16 @@ class SyncCheckService(BaseService):
             for config in tree.configs:
                 if config.config_id and is_changed(self._sync, config):
                     touched.setdefault(f"{config.component_id}/{config.config_id}", config.path)
+            # A row change or a local delete names no directory: the manifest's.
+            dirs = {
+                f"{c.component_id}/{c.id}": c.path
+                for c in manifest.configurations
+                if c.path and entry_tree(manifest, c) == branch_path
+            }
+            touched = {key: path or dirs.get(key, "") for key, path in touched.items()}
+            touched = overlap_ops.branch_touched(
+                project_root, manifest.git_branching.default_branch or "main", branch_path, touched
+            )
             found = self.overlaps(project_root, manifest, touched, diff)
             errors += found.errors
             skipped_checks = found.skipped

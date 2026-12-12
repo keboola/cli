@@ -28,7 +28,7 @@ from typing import Any
 
 from ..config_store import ConfigStore
 from ..constants import DRIFT_GH_PR_LIMIT, DRIFT_VERSION_PAGE_SIZE
-from ..errors import ConfigError, KeboolaApiError
+from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..sync.branch_scope import branch_tree_path, find_branch_entry
 from ..sync.dir_lock import REFUSE, sync_dir_lock
 from ..sync.manifest import Manifest, load_manifest
@@ -69,6 +69,7 @@ from ._drift_scan import (
 )
 from ._drift_tree import copy_tree, remote_versions
 from ._sync_apply_record import applied_versions
+from ._sync_unapplied import conflict_way_out
 from .base import BaseService, ClientFactory
 
 __all__ = ["DriftOptions", "GuardedClient", "ReconcileOptions", "ReconcilePlan", "SyncDriftService"]
@@ -125,6 +126,21 @@ class DriftReading:
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _conflict(key: str) -> dict[str, str]:
+    """A config changed in Keboola and in the base branch tree, with its way out."""
+    component_id, _, config_id = key.partition("/")
+    return {
+        "config": key,
+        "code": "DRIFT_CONFLICT",
+        "error_code": ErrorCode.SYNC_CONFLICT.value,
+        "message": (
+            f"{key} changed in Keboola AND differs in the base branch tree from what was last "
+            "applied, so no Drift PR can carry it (it would overwrite git's version). "
+            + conflict_way_out(component_id, config_id)
+        ),
+    }
 
 
 def _warning(code: str, message: str) -> dict[str, str]:
@@ -187,14 +203,7 @@ class SyncDriftService(BaseService):
             prod = self.production_branch_id(client, options.alias)
             sync = self.sync_service()
             found = drifted_configs(sync.diff(options.alias, root, branch_override=prod))
-            warnings += [
-                _warning(
-                    "DRIFT_CONFLICT",
-                    f"{key}: changed in Keboola AND in the base branch tree; not put in a Drift "
-                    "PR. Apply the base branch (`sync push`) or resolve it by hand.",
-                )
-                for key in found.conflicts
-            ]
+            conflicts = [_conflict(key) for key in found.conflicts]
             reading = self._read(client, found.drifted, git, root, manifest, prod)
             if not reading.history_ok:
                 warnings.append(
@@ -223,6 +232,9 @@ class SyncDriftService(BaseService):
             "cascades": [c.to_dict() for c in cascades],
             "prs": outcome.prs,
             "errors": outcome.errors,
+            # Changed in Keboola AND in the base branch tree: no Drift PR can carry
+            # it, so the run fails while it lasts (#1065 b5 D3).
+            "conflicts": conflicts,
             "warnings": warnings,
             "summary": {
                 "configs": len({c.key for c in reading.changes}),

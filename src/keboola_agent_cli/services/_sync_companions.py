@@ -338,6 +338,19 @@ def write_pulled_config(
     )
 
 
+# The metadata keys that make up a config's baseline: what pull records, and
+# what a refreshed baseline replaces (:mod:`._sync_in_sync`).
+BASELINE_KEYS = (
+    "pull_hash",
+    "pull_config_hash",
+    "pull_extra_hashes",
+    COMPANION_VERSION_KEY,
+    COMPANION_CONFLICT_KEY,
+    CONFIG_HASH_VERSION_KEY,
+    DISABLED_BASELINE_KEY,
+)
+
+
 def preserved_baseline(old_metadata: dict[str, Any]) -> dict[str, Any]:
     """The baseline a pull records for a config it skipped as locally modified.
 
@@ -349,16 +362,7 @@ def preserved_baseline(old_metadata: dict[str, Any]) -> dict[str, Any]:
     The ``pulled_disabled`` record travels with its ``pull_hash``: dropped, a
     deleted ``is_disabled: true`` line kept by this pull would push nothing.
     """
-    keys = (
-        "pull_hash",
-        "pull_config_hash",
-        "pull_extra_hashes",
-        COMPANION_VERSION_KEY,
-        COMPANION_CONFLICT_KEY,
-        CONFIG_HASH_VERSION_KEY,
-        DISABLED_BASELINE_KEY,
-    )
-    return {key: old_metadata[key] for key in keys if key in old_metadata}
+    return {key: old_metadata[key] for key in BASELINE_KEYS if key in old_metadata}
 
 
 def pulled_baseline(file_hash: str, cfg_hash: str, pulled: PulledConfig) -> dict[str, Any]:

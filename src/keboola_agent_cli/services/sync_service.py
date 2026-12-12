@@ -126,6 +126,7 @@ from ._sync_data_app import (
 from ._sync_deletes import DeleteInputs, DeleteTarget, source_deletions, track_source_deletions
 from ._sync_diff_report import DiffExtras, DiffSides, diff_report
 from ._sync_disabled import file_disables
+from ._sync_in_sync import config_matches_remote, force_write, refresh_baselines
 from ._sync_link_pending import link_pending_entries, planned_row_refs
 from ._sync_link_recovery import resolve_transformation_links
 from ._sync_local_files import check_local_files, drop_held, load_config_yaml
@@ -785,6 +786,13 @@ class SyncService(BaseService):
                     and not theirs
                     and config_locally_modified(self, config_dir, component_id, old_metadata)
                 )
+                # Files that already equal the remote are in sync, whatever the
+                # stored baseline says (after `sync reconcile`, #1065 b5 D1):
+                # stamped below without a write, never skipped.
+                in_sync = locally_modified and config_matches_remote(
+                    self, config_dir, component_id, local_data
+                )
+                locally_modified = locally_modified and not in_sync
 
                 file_hash = ""
                 if locally_modified:
@@ -809,8 +817,7 @@ class SyncService(BaseService):
                     old_cfg_hash = existing_config_hashes.get(lookup_key, "")
                     remote_unchanged = bool(
                         not is_new
-                        and old_cfg_hash
-                        and old_cfg_hash == api_cfg_hash
+                        and (in_sync or (old_cfg_hash and old_cfg_hash == api_cfg_hash))
                         and (config_dir / CONFIG_FILENAME).exists()
                         and not type_needs_rewrite(component_id, da_type, on_disk_da_type)
                     )
@@ -955,6 +962,10 @@ class SyncService(BaseService):
             **({"companion_warnings": companion_warnings} if companion_warnings else {}),
             **snapshot_keys,
         }
+
+    # Stamp the production baseline of the configs whose files equal a listing
+    # read after a write: `sync reconcile` (#1065 b5 D1, :mod:`._sync_in_sync`).
+    refresh_baselines = locks_tree(outside=REFUSE)(refresh_baselines)
 
     # ------------------------------------------------------------------
     # status
@@ -1134,6 +1145,7 @@ class SyncService(BaseService):
                 local_override_hashes[key] = stored_cfg_hash
             # Always merge for local_data (needed for deep_diff details)
             merge_with_remote(cfg.component_id, local_data, config_dir, remote_configs.get(key))
+            force_write(local_override_hashes, key, cfg.metadata, local_data, remote_configs)
 
             local_configs.append(
                 {
@@ -1285,6 +1297,7 @@ class SyncService(BaseService):
                 if row_local is None:
                     # File missing -> "deleted" detected via tracked_row_keys.
                     continue
+                force_write(local_override_hashes, row_key, row.metadata, row_local, remote_rows)
                 local_rows.append(
                     {
                         "component_id": cfg.component_id,
@@ -1320,6 +1333,7 @@ class SyncService(BaseService):
                 for c in changeset
                 if c.change_type == "remote_deleted"
             },
+            local_override_hashes,  # row keys: an encrypted-value-only reconcile write
         )
         changeset.extend(drop_held(row_changeset + ambiguous_rows, bad.held_keys))
         # Remote-only configs and rows, three-way local deletes, summary (D1-D5).

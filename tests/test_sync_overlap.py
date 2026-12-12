@@ -389,3 +389,39 @@ class TestDismissApprovals:
         assert [w["code"] for w in outcome.warnings] == ["DRIFT_APPROVAL_NOT_DISMISSED"]
         (comment,) = [c for c in gh.calls if c[1:3] == ["pr", "comment"]]
         assert "could not be dismissed" in Path(comment[-1]).read_text("utf-8")
+
+
+class TestHeldBackConflictOnTheBase:
+    """#1065 b5 D2: a change the apply held back on main blocks only a change that touches it."""
+
+    def _held_back(self, tmp_path: Path) -> Tree:
+        tree = Tree(tmp_path)
+        _pr_mode(tree)
+        # Merged into main, never applied; Keboola changed too: a conflict on main.
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "git"}))
+        subprocess.run(["git", "commit", "-qam", "held"], cwd=tree.root, check=True)
+        tree.components[0]["configurations"][0]["configuration"]["parameters"]["db"] = "ui"
+        subprocess.run(["git", "checkout", "-q", "-b", "change"], cwd=tree.root, check=True)
+        return tree
+
+    def test_an_unrelated_change_is_not_blocked(self, tmp_path: Path) -> None:
+        tree = self._held_back(tmp_path)
+        tree.edit("flow-1", lambda d: d.update({"description": "unrelated"}))
+
+        result = _checker(tree, FakeGh()).plan("prod", tree.root)
+
+        assert [e["code"] for e in result["errors"]] == []
+        (conflict,) = result["conflicts"]
+        assert f"--component-id {EXTRACTOR} --config-id cfg-1" in conflict["hint"]
+        validated = _checker(tree, FakeGh()).validate(tree.root, alias="prod", changed_only=True)
+        assert "REMOTE_CHANGED_SINCE_BASE" not in {e["code"] for e in validated["errors"]}
+
+    def test_a_change_that_touches_it_names_it_and_the_way_out(self, tmp_path: Path) -> None:
+        tree = self._held_back(tmp_path)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "git-again"}))
+
+        result = _checker(tree, FakeGh()).plan("prod", tree.root)
+
+        (error,) = result["errors"]
+        assert error["code"] == "REMOTE_CHANGED_SINCE_BASE" and error["config_id"] == "cfg-1"
+        assert f"sync reconcile --component-id {EXTRACTOR} --config-id cfg-1" in error["message"]

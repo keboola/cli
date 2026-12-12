@@ -15,7 +15,17 @@ Two errors stop a pull request before review, in a PR-mode tree only
   Drift PR (NB-5).
 - ``REMOTE_CHANGED_SINCE_BASE``: a touched config changed in Keboola since the
   tree's baseline (a concurrent UI edit), i.e. the diff calls it a
-  ``conflict`` (or it was deleted in Keboola). A Drift PR brings that change.
+  ``conflict`` (or it was deleted in Keboola). The message names the config
+  and the ways out: a Drift PR, or for a merged change the apply held back,
+  ``sync reconcile`` (git wins) or a revert (Keboola wins).
+
+Touched means: changed by the checked-out branch, i.e. files that differ from
+the merge base of HEAD and ``origin/<base>`` (else ``<base>``), committed or not
+(:func:`branch_touched`, #1065 b5 D2). A merged change the apply held back on
+the base branch differs from the baseline on every branch made from it, and
+used to block every other change. When git cannot tell (no repository, no base
+ref in a shallow checkout) every config that differs from the baseline counts,
+as before: a check must not pass because it could not look.
 """
 
 from __future__ import annotations
@@ -30,10 +40,12 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
+from ..sync import git_change
 from ..sync.manifest import Manifest
 from ._drift_github import GitHub
 from ._drift_model import DriftScope
 from ._drift_reconcile import repo_context
+from ._sync_unapplied import conflict_way_out
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -132,11 +144,44 @@ def remote_changed(diff: dict[str, Any], touched: dict[str, str]) -> list[dict[s
                 "with `kbagent config restore`), update this branch, then change it again."
                 if change.get("change_type") == "remote_deleted" and not change.get("is_row")
                 else f"{key} changed in Keboola since this branch's baseline (an edit made "
-                "outside git). Merge the Drift PR that brings it (or `kbagent sync pull` on the "
-                "base branch), update this branch, then change it again."
+                "outside git). If an open Drift PR holds it, merge that PR, update this branch, "
+                "then change the config again. If the base branch holds a merged change the "
+                f"apply held back (`kbagent sync plan` on it lists {key} under conflicts), "
+                "resolve that first. " + conflict_way_out(component_id, config_id)
             ),
         }
     return list(errors.values())
+
+
+def branch_touched(
+    project_root: Path, base_branch: str, tree: str, touched: dict[str, str]
+) -> dict[str, str]:
+    """The configs of *touched* whose files the checked-out branch changed (b5 D2).
+
+    *touched* maps ``component/config`` to its directory under the branch tree
+    *tree*. Unchanged when git cannot tell what the branch changed; a config
+    without a directory is kept (nothing to compare).
+    """
+    try:
+        repo = git_change.toplevel(project_root)
+        rel = project_root.resolve().relative_to(repo).as_posix()
+        ref = next(
+            (r for r in (f"origin/{base_branch}", base_branch) if git_change.ref_exists(repo, r)),
+            None,
+        )
+        if ref is None:
+            return touched
+        base = git_change.output(repo, "merge-base", "HEAD", ref)
+        spec = tree if rel == "." else f"{rel}/{tree}"
+        changed = git_change.changed_since(repo, base, [spec])
+    except (KeboolaApiError, ValueError, OSError):
+        return touched
+    paths = [f.removeprefix(f"{spec}/") for f in changed]
+    return {
+        key: path
+        for key, path in touched.items()
+        if not path or any(p == path or p.startswith(f"{path}/") for p in paths)
+    }
 
 
 def drift_overlaps(

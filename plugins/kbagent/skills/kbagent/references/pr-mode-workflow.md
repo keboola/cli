@@ -128,7 +128,13 @@ fail the pull request when a config it touches (a changed config, or a row of it
   branch.
 - A touched config is any config whose files differ from the baseline, also one deleted in Keboola
   (an edit that cannot be applied is `REMOTE_CHANGED_SINCE_BASE`), and a row added in Keboola
-  (`remote_only_rows`) counts on its config.
+  (`remote_only_rows`) counts on its config. *(since vNEXT)* only when the checked-out branch
+  changed its files (against the merge base of HEAD and `origin/<base>`, else `<base>`, committed
+  or not): a merged change the apply held back on the base branch no longer blocks every other
+  change. When git cannot tell (no base ref, e.g. a shallow CI checkout) every config that differs
+  from the baseline still counts. The finding names the config and the way out (Drift PR, or for a
+  held-back change `sync reconcile` / revert); `change finish` repeats each finding.
+  `sync plan` in a PR-mode tree lists each conflict with its way out (`hint`), not "run sync pull".
 - **An apply that holds a merged change back fails** *(since vNEXT)*. A config or row changed in
   Keboola after review is never overwritten: the diff calls it a conflict, or the update's `If-Match`
   is refused. Either way it is an `errors[]` `SYNC_CONFLICT` item, the push exits 1, and the apply
@@ -136,7 +142,16 @@ fail the pull request when a config it touches (a changed config, or a row of it
   only counted a conflict in `skipped_conflicts` and ended green.) No Drift PR can bring such a
   config: `sync drift` reports it as `DRIFT_CONFLICT`. Two ways out, the user decides:
   - keep git's version: `kbagent sync reconcile --project ALIAS --component-id C --config-id ID` on a
-    checkout of the base branch -- destructive, it overwrites the change made in Keboola;
+    checkout of the base branch -- destructive, it overwrites the change made in Keboola. *(since
+    vNEXT)* the apply, `sync drift`, `sync plan` and `sync doctor` print the command with the
+    config's real ids. Reconcile also writes a difference in an encrypted value only (the diff
+    alone cannot see one). Afterwards it refreshes the baseline of what it wrote in the directory
+    it ran in (`baseline.refreshed`), when the files there equal Keboola; otherwise a
+    `BASELINE_NOT_REFRESHED` warning. Get that `.keboola/manifest.json` into the base branch: the
+    drift-reject workflow commits it back; on your machine carry it in a change (`change create`,
+    `change finish`). Until it is there, a new edit in Keboola reads as a conflict in CI. In any
+    tree `sync pull` gives a config (or row) whose files equal Keboola a fresh baseline instead of
+    skipping it as locally modified (not when an encrypted value differs);
   - keep Keboola's version: revert the merged change in a pull request; the next Drift PR then brings
     Keboola's version, and the change can be made again on top of it.
 - **What else makes an apply red** *(since vNEXT)*. An apply is never green when a merged change
@@ -589,7 +604,11 @@ How changes become PRs:
 - `sync drift` diffs production against the tree. A config whose remote changed
   (`remote_modified`, rows count on their config), a config deleted in Keboola
   (`remote_deleted`) and a config created in Keboola (`remote_added`) are drift. A config that
-  changed on BOTH sides (`conflict`) is a `DRIFT_CONFLICT` warning and never goes into a PR.
+  changed on BOTH sides (`conflict`) never goes into a PR. *(since vNEXT)* it is a `conflicts[]`
+  item (`code` `DRIFT_CONFLICT`, `error_code` `SYNC_CONFLICT`) that names the config and the two
+  ways out with its real ids, and the run exits 1 (the scheduled drift workflow stays red while it
+  lasts); "No drift" is never printed next to one. Before, it was a warning that advised `sync
+  push` and the run exited 0.
 - Each drifted config's version history gives the changes: version, author
   (`creatorToken.description`), time and change description. Versions older than the last
   commit of the config's directory are not drift; neither is a version a PR-mode workflow wrote

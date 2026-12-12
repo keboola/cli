@@ -52,12 +52,29 @@ SECRET_EDITS_KEY = "secret_edits"
 
 # A config changed on both sides never goes into a Drift PR (`sync drift` calls it
 # DRIFT_CONFLICT), so the two ways out are the two commands below.
-CONFLICT_HINT = (
-    "Changed in Keboola after review, so this merged change was not applied. To keep git's "
-    "version, run `kbagent sync reconcile --component-id C --config-id ID` (it overwrites the "
-    "change made in Keboola). To keep Keboola's version, revert the merged change in a pull "
-    "request; the next Drift PR then brings Keboola's version, and you can change it again."
-)
+CONFLICT_HINT = "Changed in Keboola after review, so this merged change was not applied."
+
+
+def conflict_way_out(component_id: str, config_id: str) -> str:
+    """The two ways out of a conflict, with the config's real ids (#1065 b5 D4)."""
+    return (
+        f"To keep git's version, run `kbagent sync reconcile --component-id {component_id} "
+        f"--config-id {config_id}` on an up-to-date checkout of the base branch (it overwrites "
+        "the change made in Keboola). To keep Keboola's version, revert the merged change in a "
+        "pull request; the next Drift PR then brings Keboola's version, and you can change it "
+        "again."
+    )
+
+
+def conflict_hint(component_id: str, config_id: str) -> str:
+    """What an apply says about a merged change it held back as a conflict."""
+    return f"{CONFLICT_HINT} {conflict_way_out(component_id, config_id)}"
+
+
+def owner_ids(change: dict[str, Any]) -> tuple[str, str]:
+    """``(component_id, config_id)`` of the configuration a change or error item is about."""
+    config_id = change.get("parent_config_id") if change.get("is_row") else change.get("config_id")
+    return str(change.get("component_id") or ""), str(config_id or "")
 
 
 def unapplied_errors(
@@ -148,7 +165,7 @@ def _conflict_message(change: dict[str, Any]) -> str:
     )
     if own_reason:
         return f"{_label(change)} was not applied: {detail}"
-    return f"{_label(change)} was not applied. {CONFLICT_HINT}"
+    return f"{_label(change)} was not applied. {conflict_hint(*owner_ids(change))}"
 
 
 def _deleted_message(change: dict[str, Any], skipped: list[dict[str, Any]]) -> str:

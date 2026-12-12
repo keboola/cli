@@ -48,6 +48,7 @@ from keboola_agent_cli.services._drift_tree import (
     mask_plaintext_secrets,
     reconcile_tree,
 )
+from keboola_agent_cli.services._sync_in_sync import RefreshedBaselines
 from keboola_agent_cli.services._sync_local_files import check_local_files
 from keboola_agent_cli.services.sync_drift_service import (
     DriftOptions,
@@ -851,6 +852,9 @@ class FakeSync:
         self.client_factory: Any = None
         self.diff_overrides: list[Any] = []
         self.push_result: dict[str, Any] = {"status": "pushed", "errors": []}
+        self.refreshes: list[tuple[Path, list[str]]] = []
+        self.refresh_error: Exception | None = None
+        self.not_in_sync: set[str] = set()
 
     def diff(self, alias: str, project_root: Path, branch_override: Any = None) -> dict[str, Any]:
         self.diff_overrides.append(branch_override)
@@ -866,6 +870,15 @@ class FakeSync:
             path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
         self.pulls.append((project_root, kwargs))
         return {"status": "pulled"}
+
+    def refresh_baselines(
+        self, project_root: Path, keys: list[str], components: list[dict[str, Any]]
+    ) -> RefreshedBaselines:
+        self.refreshes.append((project_root, list(keys)))
+        if self.refresh_error is not None:
+            raise self.refresh_error
+        stale = [k for k in keys if k in self.not_in_sync]
+        return RefreshedBaselines([k for k in keys if k not in stale], stale)
 
     def push(self, alias: str, project_root: Path, **kwargs: Any) -> dict[str, Any]:
         self.pushes.append((project_root, kwargs))
@@ -919,7 +932,11 @@ class TestDrift:
         assert [c["version"] for c in orders] == [4]
         assert orders[0]["author"] == "Alice"
         assert cascades[1]["changes"][0]["change_description"] == "tuned SQL"
-        assert "DRIFT_CONFLICT" in {w["code"] for w in result["warnings"]}
+        # A conflict is reported as one, with its way out (#1065 b5 D3).
+        (conflict,) = result["conflicts"]
+        assert conflict["config"] == "keboola.variables/401"
+        assert "--component-id keboola.variables --config-id 401" in conflict["message"]
+        assert "DRIFT_CONFLICT" not in {w["code"] for w in result["warnings"]}
         assert result["prs"] == []
 
     def test_production_is_the_is_default_branch(self, repo: Path, tmp_path: Path) -> None:
@@ -1317,6 +1334,37 @@ class TestReconcile:
         assert sync.push_result["held"] == [TR]
         assert sync.pushed_files[f"main/{TRANSFORM}/_config.yml"]["parameters"]["v"] == "base"
         assert len(_git(repo, "worktree", "list").splitlines()) == 1
+        # The working tree's baseline of what was written is refreshed (#1065 b5 D1).
+        assert sync.refreshes == [(repo / "kbc", [TR])]
+        assert result["baseline"] == {"refreshed": [TR], "not_refreshed": []}
+        assert result["warnings"] == []
+
+    def test_apply_names_a_baseline_it_could_not_refresh(self, repo: Path, tmp_path: Path) -> None:
+        sync = FakeSync()
+        sync.not_in_sync = {TR}
+        service = self._service(tmp_path, sync=sync)
+        result = service.apply_reconcile(self._plan(repo, service))
+        assert result["summary"]["reconciled"] == 1
+        assert result["baseline"]["not_refreshed"] == [TR]
+        (warning,) = result["warnings"]
+        assert warning["code"] == "BASELINE_NOT_REFRESHED" and TR in warning["message"]
+
+    def test_a_failed_refresh_never_fails_the_written_reconcile(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        sync = FakeSync()
+        sync.refresh_error = KeboolaApiError("busy", 409, ErrorCode.SYNC_DIRECTORY_BUSY)
+        service = self._service(tmp_path, sync=sync)
+        result = service.apply_reconcile(self._plan(repo, service))
+        assert result["status"] == "reconciled" and result["errors"] == []
+        assert result["warnings"][0]["code"] == "BASELINE_NOT_REFRESHED"
+
+    def test_nothing_written_refreshes_nothing(self, repo: Path, tmp_path: Path) -> None:
+        sync = FakeSync()
+        sync.push_result = {"status": "no_changes", "errors": []}
+        service = self._service(tmp_path, sync=sync)
+        result = service.apply_reconcile(self._plan(repo, service))
+        assert sync.refreshes == [] and result["baseline"]["refreshed"] == []
 
     def test_version_moved_before_the_push_stops_it(self, repo: Path, tmp_path: Path) -> None:
         client = _client()
@@ -1468,10 +1516,11 @@ class TestCli:
         result = self._invoke(
             service._config_store, "--json", "sync", "drift", "-p", "prod", "-d", str(repo / "kbc")
         )
-        assert result.exit_code == 0, result.output
+        # The conflict fails the run while it lasts (#1065 b5 D3).
+        assert result.exit_code == 1, result.output
         envelope = json.loads(result.stdout)
         assert envelope["data"]["summary"]["cascades"] == 2
-        assert "DRIFT_CONFLICT" in {w["code"] for w in envelope["warnings"]}
+        assert envelope["data"]["conflicts"][0]["code"] == "DRIFT_CONFLICT"
 
     def test_drift_human(self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         service = _service(tmp_path, _client(), FakeSync(), FakeGh())
@@ -1479,8 +1528,22 @@ class TestCli:
         result = self._invoke(
             service._config_store, "sync", "drift", "-p", "prod", "-d", str(repo / "kbc")
         )
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 1, result.output
         assert "Drift: 1 change by Alice" in result.stdout
+        assert "keboola.variables/401" in result.stdout and "No drift" not in result.stdout
+
+    def test_drift_conflict_alone_is_no_no_drift(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        only = {"changes": [DIFF["changes"][2]], "remote_only": [], "remote_only_rows": []}
+        service = _service(tmp_path, _client(), FakeSync(only), FakeGh())
+        self._patch(monkeypatch, service)
+        result = self._invoke(
+            service._config_store, "sync", "drift", "-p", "prod", "-d", str(repo / "kbc")
+        )
+        assert result.exit_code == 1, result.output
+        assert "No drift" not in result.stdout
+        assert "sync reconcile --component-id keboola.variables --config-id 401" in result.stdout
 
     def test_gap_minutes_must_be_positive(self, repo: Path, tmp_path: Path) -> None:
         result = self._invoke(
