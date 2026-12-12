@@ -240,6 +240,59 @@ def write_record(client: Any, record: dict[str, Any]) -> None:
         ) from exc
 
 
+def held_back(receipt: dict[str, Any] | None) -> list[str] | None:
+    """``component/config`` of each merged change an apply held back, or ``None`` when unknown.
+
+    Held back = a ``SYNC_CONFLICT`` item that is no refused create: changed in
+    Keboola after review (a conflict, deleted in Keboola, an encrypted value).
+    The next apply holds it back again, so it is never "retried". A receipt
+    has ``configs``; a record has ``held`` (records written before it have
+    neither: unknown).
+    """
+    if not isinstance(receipt, dict):
+        return None
+    if isinstance(receipt.get("held"), list):
+        return [str(key) for key in receipt["held"]]
+    configs = receipt.get("configs")
+    if not isinstance(configs, list):
+        return None
+    keys = [
+        f"{item.get('component_id')}/{item.get('config_id')}"
+        for item in configs
+        if isinstance(item, dict)
+        and item.get("error")
+        and item.get("error_code") == ErrorCode.SYNC_CONFLICT.value
+        and item.get("change_type") != "added"
+    ]
+    return sorted(set(keys))
+
+
+def last_apply_warning(status: str, record: dict[str, Any]) -> tuple[str, str | None]:
+    """Message and fix of a partial or failed apply.
+
+    A change held back as a conflict is never retried by the next apply (it
+    holds it back again): it is named with its way out (#1065 b5 D3).
+    """
+    from ._sync_unapplied import conflict_way_out  # it imports this module's importers
+
+    held = held_back(record)
+    if held:
+        component_id, _, config_id = held[0].partition("/")
+        message = (
+            f"The last apply ended '{status}': it held back {', '.join(held)} (changed in "
+            "Keboola after review). The next apply does not apply them by itself."
+        )
+        more = " Then do the same for the others." if len(held) > 1 else ""
+        return message, conflict_way_out(component_id, config_id) + more
+    if held is None:
+        message = (
+            f"The last apply ended '{status}': read its receipt. A change held back as a "
+            "conflict is not applied by the next apply."
+        )
+        return message, None
+    return f"The last apply ended '{status}': the next apply retries what was not applied.", None
+
+
 def compact_record(receipt: dict[str, Any]) -> dict[str, Any]:
     """What Keboola keeps of a receipt, cut to fit one metadata value.
 
@@ -268,6 +321,9 @@ def compact_record(receipt: dict[str, Any]) -> dict[str, Any]:
         record["schedules_pending"] = [str(i) for i in waiting[:APPLY_RECORD_MAX_ITEMS]]
     if receipt.get("no_op"):  # no receipt file: `sync receipt prs` starts from here
         record["no_op"] = True
+    held = held_back(receipt)
+    if held:  # the next apply does not apply them by itself (#1065 b5 D3)
+        record["held"] = held[:APPLY_RECORD_MAX_ITEMS]
     created = list(receipt.get("created") or [])
     record["created"] = created[:APPLY_RECORD_MAX_ITEMS]
     if len(created) > APPLY_RECORD_MAX_ITEMS:

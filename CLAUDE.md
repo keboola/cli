@@ -1889,7 +1889,8 @@ kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]
 #   change only git and GitHub; reconcile is destructive. The verbs are outside the N2 list (see PR).
 #   drift (--dry-run needs --open-pr): `sync
 #   diff` vs production; remote_modified / remote_deleted configs and rows and remote_only configs are
-#   drift. A config that also differs locally (config or any row) is DRIFT_CONFLICT, never in a PR.
+#   drift. A config that also differs locally (config or any row) is DRIFT_CONFLICT, never in a PR:
+#   a conflicts[] item naming `sync reconcile --component-id C --config-id I`, exit 1 (b5 D3).
 #   History (list_config_versions, shared with #1068): versions newer than the open PR's recorded
 #   version, else than the last commit of the config dir; "PR #N " / "deletions approved by " versions
 #   (#1069 / #1067 workflows) and reconcile's own "Drift rejected: PR #N (kbagent sync reconcile)" /
@@ -1919,7 +1920,10 @@ kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]
 #   unknown) is errors[] SYNC_CONFLICT; configs added/deleted in Keboola and configs with a row deleted
 #   in Keboola are refused (never deleted/restored/re-created); rows added in Keboola are deleted
 #   (the prompt says so). `sync push --force` on a scratch copy holding only those configs, the
-#   push's own listing re-checked (GuardedClient), If-Match.
+#   push's own listing re-checked (GuardedClient), If-Match. An encrypted-value-only difference is
+#   written too (scratch entries carry reconcile_write). Afterwards the working tree's baseline of
+#   what it wrote is refreshed where its files equal Keboola (result `baseline`, else warning
+#   BASELINE_NOT_REFRESHED; services/_sync_in_sync.py, the same rule sync pull applies) (b5 D1).
 #   drift-merge: copies the others' configs into the first PR's branch, unites
 #   the blocks (refused on two base versions or two scopes: SYNC_CONFLICT), edits the first PR,
 #   closes the others (a failed close is a DRIFT_PR_NOT_CLOSED warning; a re-run skips a closed PR

@@ -43,7 +43,7 @@ from ._drift_github import GitHub
 from ._sync_project_guard import load_project_manifest
 from ._sync_push_update import RESOLVE_STEPS
 from ._sync_schedules import ActivationLog, pending_activations, restore_pending_activations
-from ._sync_unapplied import CONFLICT_HINT, HELD_TYPES
+from ._sync_unapplied import CONFLICT_HINT, HELD_TYPES, conflict_hint, owner_ids
 
 if TYPE_CHECKING:
     from .sync_service import SyncService
@@ -452,7 +452,8 @@ def _annotate_conflicts(result: dict[str, Any]) -> None:
         if str(error.get("error_code") or "") == ErrorCode.SYNC_CONFLICT.value:
             message = str(error.get("message") or "").replace(RESOLVE_STEPS, "")
             if CONFLICT_HINT not in message:
-                error["message"] = f"{CONFLICT_HINT} {message}".strip()
+                hint = conflict_hint(*owner_ids(error))
+                error["message"] = f"{hint} {message}".strip()
 
 
 def head_sha(root: Path) -> str:

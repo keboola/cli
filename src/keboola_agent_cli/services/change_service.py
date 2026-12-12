@@ -993,8 +993,19 @@ _OVERLAP_HINTS = {
 
 
 def _checks_refusal(failed: int, checks: dict[str, Any] | None = None) -> str:
-    codes = ((checks or {}).get("validate") or {}).get("codes") or []
-    hints = [hint for code, hint in _OVERLAP_HINTS.items() if code in codes]
+    validate = (checks or {}).get("validate") or {}
+    codes = validate.get("codes") or []
+    # Each overlap finding names its config and its way out (b5 D2); the generic
+    # hint only for a code whose findings were cut from the record.
+    named = [
+        f"{str(e['message']).rstrip('.')} ({e['code']})"
+        for e in validate.get("errors") or []
+        if e.get("code") in _OVERLAP_HINTS and e.get("message")
+    ]
+    shown = {e.get("code") for e in validate.get("errors") or [] if e.get("message")}
+    hints = named + [
+        hint for code, hint in _OVERLAP_HINTS.items() if code in codes and code not in shown
+    ]
     return (
         f"sync validate --changed found errors in {failed} config(s); "
         + ("; ".join(hints) + ". Also f" if hints else "f")

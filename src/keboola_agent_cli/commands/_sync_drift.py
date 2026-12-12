@@ -48,6 +48,8 @@ def _print_drift(formatter: Any, result: dict[str, Any]) -> None:
     if not result["cascades"] and held:
         for number, keys in held.items():
             console.print(f"{len(keys)} config(s) already in open Drift PR #{number}.")
+    elif not result["cascades"] and result.get("conflicts"):
+        console.print("No Drift PR to open: the configs below are conflicts.")
     elif not result["cascades"]:
         console.print("[green]No drift.[/green] Production matches the base branch tree.")
     else:
@@ -81,6 +83,16 @@ def _print_reconcile(formatter: Any, result: dict[str, Any]) -> None:
         verb = "would overwrite" if result["status"] == "dry_run" else item["action"]
         console.print(
             f"  {escape(item['config'])}: {verb} (production version {item['remote_version']})"
+        )
+    refreshed = (result.get("baseline") or {}).get("refreshed") or []
+    if refreshed:
+        base = str(result.get("source") or "origin/<base>").split("@", 1)[0].removeprefix("origin/")
+        console = formatter.console
+        console.print(
+            f"  Baseline refreshed for {escape(', '.join(refreshed))} in this directory's "
+            f".keboola/manifest.json. Get it into {escape(base)} so the drift check sees it: the "
+            "drift-reject workflow commits it back; on your machine carry it in a change "
+            "('kbagent change create', then 'kbagent change finish')."
         )
     for error in result["errors"]:
         formatter.item_error(
@@ -143,7 +155,8 @@ def register(app: typer.Typer) -> None:
             result = service.drift(options)
         _emit_warnings(formatter, result)
         errors = result["errors"]
-        if not errors:
+        conflicts = result.get("conflicts") or []
+        if not errors and not conflicts:
             if formatter.json_mode:
                 formatter.output(result)
             else:
@@ -154,13 +167,16 @@ def register(app: typer.Typer) -> None:
             _print_drift(formatter, result)
             for error in errors:
                 formatter.item_error(error["branch"], f"{error['error_code']}: {error['message']}")
+            for conflict in conflicts:
+                formatter.item_error(conflict["config"], conflict["message"])
 
+        # A conflict fails the run while it lasts, so the scheduled workflow is red (b5 D3).
         finish_items(
             formatter,
             result,
-            failed=len(errors),
-            total=len(errors) + len(result["prs"]),
-            noun="Drift PRs",
+            failed=len(errors) + len(conflicts),
+            total=len(errors) + len(conflicts) + len(result["prs"]),
+            noun="items",
             summary=f"{len(result['prs'])} Drift PR(s) opened or updated.",
             render=render,
         )
@@ -240,6 +256,7 @@ def register(app: typer.Typer) -> None:
             )
             with sync_errors(formatter):
                 result = service.apply_reconcile(plan)
+        _emit_warnings(formatter, result)
         failed = len(result["errors"])
         done = result["summary"].get("reconciled", result["summary"].get("ready", 0))
         verb = "would be overwritten" if dry_run else "overwritten"

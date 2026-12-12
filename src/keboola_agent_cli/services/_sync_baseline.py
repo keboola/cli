@@ -46,6 +46,7 @@ from ..sync.config_format import BASE_CONFIG_HASH_KEY, api_config_to_local, api_
 from ..sync.diff_engine import config_hash
 from ..sync.manifest import Manifest
 from ._sync_companions import config_locally_modified, merge_with_remote
+from ._sync_in_sync import config_matches_remote, row_matches_remote
 from ._sync_local_files import UNREADABLE_SKIP_REASON
 from ._sync_pull_dirs import current_row_path, scan_row_dirs
 
@@ -520,7 +521,11 @@ def detect_force_pull_conflicts(
             remote_local = api_config_to_local(component_id, cfg, config_id)
             metadata = existing_metadata.get(lookup_key, {})
             if _is_conflict(
-                config_locally_modified(service, branch_dir / rel_path, component_id, metadata),
+                # Files equal to the remote are in sync, not a conflict (#1065 b5 D1).
+                config_locally_modified(service, branch_dir / rel_path, component_id, metadata)
+                and not config_matches_remote(
+                    service, branch_dir / rel_path, component_id, remote_local
+                ),
                 effective_stored_hash(
                     metadata,
                     component_id=component_id,
@@ -554,14 +559,16 @@ def detect_force_pull_conflicts(
                 row_rel_path = current_row_path(
                     config_dir, row_id, existing_row.get("path", ""), dirs, owned
                 ) or existing_row.get("path", "")
+                row_local = api_row_to_local(row, component_id)
                 if _is_conflict(
                     _row_locally_modified(
                         service,
                         config_dir / row_rel_path / CONFIG_FILENAME,
                         existing_row.get("pull_hash", ""),
-                    ),
+                    )
+                    and not row_matches_remote(service, config_dir / row_rel_path, row_local),
                     existing_row.get("pull_config_hash", ""),
-                    config_hash(api_row_to_local(row, component_id)),
+                    config_hash(row_local),
                 ):
                     conflicts.append(
                         {

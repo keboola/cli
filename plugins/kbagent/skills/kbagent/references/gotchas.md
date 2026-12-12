@@ -8434,9 +8434,19 @@ request and revision history; the result shape is the same; `serve`'s
 - `sync drift` measures drift against the CHECKED-OUT tree, on production = the branch Keboola marks
   default. `--open-pr` refuses anywhere but a clean checkout of the base branch equal to
   `origin/<base>`.
-- A config changed in Keboola AND in the tree (or in one of its rows) is a `DRIFT_CONFLICT` warning,
-  never a Drift PR. Apply the base branch first; a change both sides made never applies
-  (`SYNC_CONFLICT`): `sync reconcile` keeps git's version, reverting the merge Keboola's.
+- A config changed in Keboola AND in the tree (or in one of its rows) is never a Drift PR. A change
+  both sides made never applies (`SYNC_CONFLICT`): `sync reconcile` keeps git's version, reverting
+  the merge Keboola's. *(since vNEXT)* `sync drift` lists it in `conflicts[]` (`DRIFT_CONFLICT`)
+  with that command and the real ids and exits 1; it was a warning with exit 0 that advised
+  `sync push`. Doctor and `change detail` no longer say "the next apply retries" for a held-back
+  change (the apply record gains `held`).
+- *(since vNEXT)* Files equal to Keboola are in sync whatever a stale baseline says: `sync pull`
+  stamps them instead of skipping them as locally modified (never when an encrypted value
+  differs), and `sync reconcile` refreshes the baseline of what it wrote in its directory
+  (`baseline`, else `BASELINE_NOT_REFRESHED`). The refreshed manifest must reach the base branch
+  (the reject workflow commits it back; locally carry it in a change), or CI drift still calls the
+  next Keboola edit a conflict. `REMOTE_CHANGED_SINCE_BASE` / `OVERLAPS_OPEN_DRIFT` count only
+  configs the checked-out branch changed (git merge base), when git can tell.
 - Versions written by the PR-mode workflows (change description `PR #N `,
   `deletions approved by `, or `sync reconcile`'s own `Drift rejected: PR #N (kbagent sync reconcile)` /
   `kbagent sync reconcile`) and versions older than the config directory's last commit are not

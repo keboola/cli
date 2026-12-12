@@ -539,11 +539,7 @@ def _check_last_apply(
             f"{fix}  (on the base branch, up to date; then merge what it writes)",
         )
     elif status in ("partial", "failed"):
-        report.add(
-            "last_apply",
-            WARN,
-            f"The last apply ended '{status}': the next apply retries what was not applied.",
-        )
+        report.add("last_apply", WARN, *record_ops.last_apply_warning(status, record))
     else:
         report.add("last_apply", PASS, f"The last apply ended '{status}'.")
 

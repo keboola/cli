@@ -147,6 +147,13 @@ def _remote_only(result: dict[str, Any]) -> list[dict[str, Any]]:
     return entries
 
 
+def _conflicts_title(result: dict[str, Any], pull: str) -> str:
+    """A PR-mode conflict carries its own way out (``hint``); pull does not resolve it."""
+    if any(c.get("hint") for c in result.get("conflicts") or []):
+        return "Conflicts (changed in Keboola and in git)"
+    return f"Conflicts (both sides changed; run {pull})"
+
+
 def print_plan(formatter: Any, result: dict[str, Any]) -> None:
     """The human text plan on stdout; warnings on stderr; errors as ``Error:`` lines."""
     out = formatter.console
@@ -165,7 +172,7 @@ def print_plan(formatter: Any, result: dict[str, Any]) -> None:
     sections = (
         ("Creates push would refuse (see the errors)", result.get("refused_creates", [])),
         ("Deletions held back (need 'sync push --force')", result["skipped_deletions"]),
-        ("Conflicts (both sides changed; run 'sync pull')", result["conflicts"]),
+        (_conflicts_title(result, "'sync pull'"), result["conflicts"]),
         ("Remote changes (run 'sync pull')", result["remote_changes"]),
         ("New in Keboola, not in the tree (run 'sync pull')", _remote_only(result)),
     )
@@ -174,6 +181,8 @@ def print_plan(formatter: Any, result: dict[str, Any]) -> None:
             out.print(f"\n{title}:", markup=False)
             for change in entries:
                 out.print(f"  {change['change_type']}: {change_label(change)}", markup=False)
+                if change.get("hint"):
+                    out.print(f"    {change['hint']}", markup=False)
     impact = _impact_lines(result["impact"])
     if impact:
         out.print(f"\nImpact ({IMPACT_NOTE}):", markup=False)
@@ -244,14 +253,18 @@ def plan_markdown(result: dict[str, Any]) -> str:
     sections = (
         ("Creates push would refuse (see the errors)", result.get("refused_creates", [])),
         ("Deletions held back (need `sync push --force`)", result["skipped_deletions"]),
-        ("Conflicts (both sides changed; run `sync pull`)", result["conflicts"]),
+        (_conflicts_title(result, "`sync pull`"), result["conflicts"]),
         ("Remote changes (run `sync pull`)", result["remote_changes"]),
         ("New in Keboola, not in the tree (run `sync pull`)", _remote_only(result)),
     )
     for title, entries in sections:
         if entries:
             lines += [f"#### {title}", ""]
-            lines += [f"- {c['change_type']}: {_code(change_label(c))}" for c in entries]
+            lines += [
+                f"- {c['change_type']}: {_code(change_label(c))}"
+                + (f" -- {_cell(c['hint'])}" if c.get("hint") else "")
+                for c in entries
+            ]
             lines.append("")
     if result.get("errors"):
         lines += ["#### Errors", ""]

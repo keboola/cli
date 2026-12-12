@@ -567,11 +567,12 @@ class TestSecretMasking:
 
 
 class TestOverlapFindingsAreNamed:
+    # The finding's own message names the config and its way out (#1065 b5 D2).
     @pytest.mark.parametrize(
         ("code", "hint"),
         [
-            ("OVERLAPS_OPEN_DRIFT", "open Drift PR"),
-            ("REMOTE_CHANGED_SINCE_BASE", "changed in Keboola after this change started"),
+            ("OVERLAPS_OPEN_DRIFT", "m (OVERLAPS_OPEN_DRIFT)"),
+            ("REMOTE_CHANGED_SINCE_BASE", "m (REMOTE_CHANGED_SINCE_BASE)"),
         ],
     )
     def test_finish_names_the_overlap(

@@ -51,6 +51,7 @@ from ..sync.manifest import (
 )
 from ._drift_model import split_key
 from ._encryption import holds_no_plaintext
+from ._sync_in_sync import RECONCILE_WRITE_KEY
 
 LOCK_DIR = "lock"
 # Row path of a remote-only row in a reconcile copy: no directory exists there,
@@ -307,6 +308,7 @@ def _rebaseline(metadata: dict[str, Any], remote_hash: str) -> dict[str, Any]:
     kept = {k: v for k, v in metadata.items() if k == FOLDER_METADATA_KEY}
     kept["pull_config_hash"] = remote_hash
     kept[CONFIG_HASH_VERSION_KEY] = CONFIG_HASH_VERSION
+    kept[RECONCILE_WRITE_KEY] = True  # an encrypted-value-only difference is written too
     return kept
 
 
@@ -376,7 +378,8 @@ def reconcile_tree(
             remote_row = remote_rows.pop(row.id)
             row_clone = copy.deepcopy(row)
             row_clone.metadata = {
-                "pull_config_hash": config_hash(api_row_to_local(remote_row, component_id))
+                "pull_config_hash": config_hash(api_row_to_local(remote_row, component_id)),
+                RECONCILE_WRITE_KEY: True,
             }
             row_file = target_dir / row.path / CONFIG_FILENAME
             if remote_row.get("isDisabled") and row_file.is_file():
