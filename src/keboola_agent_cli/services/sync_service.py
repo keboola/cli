@@ -169,6 +169,7 @@ from ._sync_push_create import (
 from ._sync_push_ops import detect_name_drift, plan_push, push_create, record_push_error
 from ._sync_push_rows import RowPhase, push_rows
 from ._sync_push_update import ParentWrite, push_modified
+from ._sync_secret_edits import git_secret_updates
 from ._sync_snapshots import fetch_snapshots, with_not_via_pr
 from ._sync_stale import (
     apply_stale_sweep,
@@ -1331,6 +1332,9 @@ class SyncService(BaseService):
             tracked_row_keys,
             never_fetched_keys,
         )
+        tree_dir = project_root / source_branch_path
+        # An edit of only encrypted values that is provably git's is pushed (#1065).
+        changeset += git_secret_updates(manifest, tree_dir, scope.in_tree, changeset, sides)
         report = diff_report(
             changeset,
             sides,
@@ -1350,7 +1354,6 @@ class SyncService(BaseService):
             DiffExtras(never_fetched, orphaned, diff_warnings, bad.errors),
         )
         mark_pending_adoptions(report, manifest, branch_id, remote_raw)
-        tree_dir = project_root / source_branch_path
         note_secret_edits(report, self, manifest, tree_dir, scope.in_tree, changeset, sides)
         return with_not_via_pr(moves.report(report), project_root, manifest)
 

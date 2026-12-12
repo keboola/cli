@@ -53,6 +53,7 @@ from ._sync_tree import (
     read_local_tree,
     row_files,
 )
+from ._sync_unapplied import secret_edit_errors
 from .base import BaseService, ClientFactory, make_session_aware_client_factory
 from .sync_service import SyncService
 
@@ -316,7 +317,8 @@ class SyncCheckService(BaseService):
         refusals = push_ops.create_refusals(
             self._sync, planned.changes, manifest, project_root, branch_id
         )
-        errors = list(diff.get("errors") or []) + refusals
+        # An edit of only an encrypted value push would hold back fails the check too.
+        errors = list(diff.get("errors") or []) + refusals + secret_edit_errors(diff)
         # A create push refuses (and the rows under it) is not something push
         # applies: listed apart, its reason is in errors[].
         refused_keys = {_change_key(r) for r in refusals}

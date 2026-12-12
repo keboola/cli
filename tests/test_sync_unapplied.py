@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -16,7 +17,9 @@ from unittest.mock import MagicMock
 import pytest
 import yaml
 
+from keboola_agent_cli.commands._sync_check_render import plan_markdown, plan_summary
 from keboola_agent_cli.constants import CONFIG_HASH_VERSION
+from keboola_agent_cli.services.sync_check_service import SyncCheckService
 from keboola_agent_cli.services.sync_service import SyncService
 from keboola_agent_cli.sync.config_format import api_config_to_local, api_row_to_local
 from keboola_agent_cli.sync.diff_engine import config_hash
@@ -43,9 +46,9 @@ class Tree:
         self.client.__enter__ = MagicMock(return_value=self.client)
         self.client.__exit__ = MagicMock(return_value=False)
         self.client.list_branch_metadata.return_value = []
+        self.store = register_project(tmp_path / "cfg")
         self.service = SyncService(
-            config_store=register_project(tmp_path / "cfg"),
-            client_factory=lambda url, token: self.client,
+            config_store=self.store, client_factory=lambda url, token: self.client
         )
         row = {"id": "r1", "name": "Users", "description": "", "isDisabled": False}
         row["configuration"] = {"parameters": {"#key": OLD, "endpoint": "users"}}
@@ -90,6 +93,21 @@ class Tree:
 
     def push(self) -> dict[str, Any]:
         return self.service.push("demo", self.root)
+
+    def plan(self) -> dict[str, Any]:
+        def no_gh(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+            if args[0] == "gh":  # the Drift PR overlap check: not part of these tests
+                return subprocess.CompletedProcess(args, 1, "", "gh: not signed in")
+            return subprocess.run(args, **kwargs)  # noqa: PLW1510
+
+        checker = SyncCheckService(
+            config_store=self.store,
+            client_factory=lambda url, token: self.client,
+            ai_client_factory=lambda url, token: MagicMock(),
+            sync_service=self.service,
+            runner=no_gh,
+        )
+        return checker.plan("demo", self.root)
 
     def errors(self) -> list[tuple[str, str, str]]:
         return [(e["change_type"], e["config_id"], e["error_code"]) for e in self.push()["errors"]]
@@ -148,17 +166,98 @@ class TestDeletedInKeboola:
 
 
 class TestOnlyAnEncryptedValue:
-    """Diff compares encrypted values as one placeholder: it does not see such an edit."""
+    """Diff compares encrypted values as one placeholder; the baseline tells who changed one.
 
-    def test_in_a_config(self, tree: Tree) -> None:
+    ``pull_hash`` is the hash of the file pull wrote with Keboola's ciphertext:
+    the local file with Keboola's current ciphertext put back hashes to it
+    only when git made the edit and Keboola did not (#1065 b5 E1).
+    """
+
+    def _accept_updates(self, tree: Tree) -> list[dict[str, Any]]:
+        sent: list[dict[str, Any]] = []
+
+        def update(**kwargs: Any) -> dict[str, Any]:
+            sent.append(kwargs["configuration"])
+            return {**tree.config, "configuration": kwargs["configuration"], "version": 6}
+
+        tree.client.update_config.side_effect = update
+        tree.client.update_config_row.side_effect = update
+        return sent
+
+    def test_in_a_config_git_s_edit_is_pushed(self, tree: Tree) -> None:
         tree.edit(tree.config_dir, "#password", NEW)
+        sent = self._accept_updates(tree)
+        result = tree.push()
+        assert result["errors"] == []
+        assert sent[0]["parameters"]["#password"] == NEW
+
+    def test_in_a_row_git_s_edit_is_pushed(self, tree: Tree) -> None:
+        tree.edit(tree.row_dir, "#key", NEW)
+        sent = self._accept_updates(tree)
+        tree.client.get_config_detail.return_value = tree.config  # the row precheck reads it
+        assert tree.push()["errors"] == []
+        assert sent[0]["parameters"]["#key"] == NEW
+
+    def test_diff_lists_it_as_an_update_of_an_encrypted_value(self, tree: Tree) -> None:
+        tree.edit(tree.config_dir, "#password", NEW)
+        result = tree.service.diff("demo", tree.root)
+        (change,) = result["changes"]
+        assert (change["change_type"], change["config_id"]) == ("modified", "321")
+        assert change["secret_only"] is True
+        assert change["details"] == ["parameters.#password: encrypted value changed"]
+        assert "KBC::" not in json.dumps(result)
+        assert "secret_edits" not in result
+
+    def test_changed_in_keboola_too_is_a_conflict(self, tree: Tree) -> None:
+        tree.edit(tree.config_dir, "#password", NEW)
+        rotated = {"parameters": {"#password": "KBC::ProjectSecure::rotated", "url": "https://x"}}
+        tree.keboola({**tree.config, "configuration": rotated})
         (error,) = tree.push()["errors"]
         assert (error["change_type"], error["config_id"]) == ("secret_edit", "321")
+        assert error["error_code"] == "SYNC_CONFLICT"
         assert "parameters.#password" in error["message"] and "KBC::" not in error["message"]
+        assert "changed in Keboola too" in error["message"]
+        tree.client.update_config.assert_not_called()
 
-    def test_in_a_row(self, tree: Tree) -> None:
-        tree.edit(tree.row_dir, "#key", NEW)
-        assert tree.errors() == [("secret_edit", "r1", "SYNC_CONFLICT")]
+    def test_with_another_change_the_diff_cannot_see_it_is_a_conflict(self, tree: Tree) -> None:
+        tree.edit(tree.config_dir, "#password", NEW)
+        path = tree.config_dir / "_config.yml"
+        path.write_text("# a comment\n" + path.read_text("utf-8"), "utf-8", newline="")
+        assert tree.errors() == [("secret_edit", "321", "SYNC_CONFLICT")]
+
+    def test_a_ciphertext_used_twice_proves_nothing(self, tree: Tree) -> None:
+        tree.edit(tree.config_dir, "#password", NEW)
+        tree.edit(tree.config_dir, "note", NEW)  # the same text elsewhere in the file
+        tree.config["configuration"]["parameters"]["note"] = NEW
+        tree.keboola(tree.config)
+        assert ("secret_edit", "321", "SYNC_CONFLICT") in tree.errors()
+
+    def test_plan_shows_git_s_edit_as_an_update_of_an_encrypted_value(
+        self, tree: Tree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+        tree.edit(tree.config_dir, "#password", NEW)
+        result = tree.plan()
+        (change,) = result["changes"]
+        assert (change["action"], change["secret_only"]) == ("update", True)
+        markdown = plan_markdown(result)
+        assert "| update, encrypted value |" in markdown
+        assert "1 change(s) planned: 0 create, 1 update" in markdown
+        assert "KBC::" not in markdown
+
+    def test_plan_fails_on_a_conflict_of_an_encrypted_value(
+        self, tree: Tree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+        tree.edit(tree.config_dir, "#password", NEW)
+        rotated = {"parameters": {"#password": "KBC::ProjectSecure::rotated", "url": "https://x"}}
+        tree.keboola({**tree.config, "configuration": rotated})
+        result = tree.plan()
+        assert result["changes"] == []
+        (error,) = result["errors"]
+        assert (error["change_type"], error["config_id"]) == ("secret_edit", "321")
+        assert plan_summary(result).endswith(", 1 error(s).")
+        assert "KBC::" not in plan_markdown(result)
 
     def test_changed_in_keboola_only_is_no_error(self, tree: Tree) -> None:
         tree.config["configuration"] = {"parameters": {"#password": NEW, "url": "https://x"}}
@@ -168,20 +267,15 @@ class TestOnlyAnEncryptedValue:
     def test_with_another_edit_it_is_pushed(self, tree: Tree) -> None:
         tree.edit(tree.config_dir, "#password", NEW)
         tree.edit(tree.config_dir, "url", "https://merged")
-        sent: list[dict[str, Any]] = []
-
-        def update(**kwargs: Any) -> dict[str, Any]:
-            sent.append(kwargs["configuration"])
-            return {**tree.config, "configuration": kwargs["configuration"], "version": 6}
-
-        tree.client.update_config.side_effect = update
+        sent = self._accept_updates(tree)
         assert tree.push()["errors"] == []
         assert sent[0]["parameters"]["#password"] == NEW
 
     def test_without_pr_mode_diff_says_nothing(self, tmp_path: Path) -> None:
         tree = Tree(tmp_path, pr_mode=False)
         tree.edit(tree.config_dir, "#password", NEW)
-        assert "secret_edits" not in tree.service.diff("demo", tree.root)
+        diff = tree.service.diff("demo", tree.root)
+        assert "secret_edits" not in diff and diff["changes"] == []
         assert tree.push()["errors"] == []
 
 

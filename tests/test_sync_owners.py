@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 
 from keboola_agent_cli.cli import app
 from keboola_agent_cli.commands._sync_check_render import change_label, plan_markdown
-from keboola_agent_cli.commands._sync_owners_render import ownership_lines
+from keboola_agent_cli.commands._sync_owners_render import ownership_lines, ownership_markdown
 from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
 from keboola_agent_cli.services._sync_owners import (
     generate_codeowners,
@@ -443,6 +443,19 @@ class TestPlanOwnership:
         assert "@acme/ingest" not in text
         assert "no owner" in text
         assert ownership_lines(result, change_label)[0].endswith("ingest / CRM sync")
+
+
+class TestOwnersHeading:
+    """#1065 b5 E3: no ``#### Owners`` heading over an empty section."""
+
+    def test_no_heading_without_changes_or_cross_team_impact(self) -> None:
+        result = {"changes": [], "ownership": {"checked": True, "cross_team": []}}
+        assert ownership_markdown(result, change_label, str, str) == []
+
+    def test_heading_with_a_change(self) -> None:
+        change = {"component_id": "c", "config_id": "1", "owner": None}
+        result = {"changes": [change], "ownership": {"checked": True, "cross_team": []}}
+        assert ownership_markdown(result, change_label, str, str)[0] == "#### Owners"
 
 
 class TestOwnershipFilesChanged:

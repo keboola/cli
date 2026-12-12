@@ -1728,7 +1728,9 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   `prMode: true` changes no `sync push` default (spec S8): --activate-schedules stays explicit.
 #   A production sync push in a PR-mode tree lists each change it holds back as a conflict in errors[]
 #   (change_type conflict, SYNC_CONFLICT, exit 1), and every other local change it cannot apply
-#   (edited and deleted in Keboola = remote_deleted, an encrypted value only = secret_edit, files it
+#   (edited and deleted in Keboola = remote_deleted, an encrypted value only that git did not provably
+#   make = secret_edit, also in sync plan errors[]; a provable one is a modified change with
+#   secret_only, services/_sync_secret_edits.py; files it
 #   does not read = SYNC_LOCAL_FILE_INVALID; services/_sync_unapplied.py); the receipt is `partial`
 #   exactly when errors[] is non-empty. sync push / pull (dry run too) on a `change create` branch are
 #   CHANGE_REFUSED unless the target is a dev branch (_sync_branch_resolve.refuse_on_change_branch).
