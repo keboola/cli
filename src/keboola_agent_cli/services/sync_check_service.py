@@ -25,12 +25,13 @@ from ..constants import CONFIG_FILENAME
 from ..errors import KeboolaApiError
 from ..models import ProjectConfig
 from ..sync.branch_mapping import load_branch_mapping
-from ..sync.branch_scope import entry_tree, pending_removal_paths
+from ..sync.branch_scope import entry_tree, is_production, pending_removal_paths
 from ..sync.dir_lock import REFUSE, locks_tree
 from ..sync.git_utils import get_current_branch
 from ..sync.manifest import Manifest, load_manifest
 from . import _sync_overlap as overlap_ops
 from . import _sync_push_ops as push_ops
+from . import _sync_unapplied as unapplied_ops
 from . import _sync_validate as checks
 from . import _sync_workspace as sql_workspaces
 from ._component_schema import SchemaLookup, fetch_component_schema
@@ -53,7 +54,6 @@ from ._sync_tree import (
     read_local_tree,
     row_files,
 )
-from ._sync_unapplied import conflict_way_out, owner_ids
 from .base import BaseService, ClientFactory, make_session_aware_client_factory
 from .sync_service import SyncService
 
@@ -174,7 +174,11 @@ class SyncCheckService(BaseService):
             # Only what this branch changed (b5 D2): a change held back on the base
             # branch differs from the baseline here too, but is not this change's.
             touched = overlap_ops.branch_touched(
-                project_root, manifest.git_branching.default_branch or "main", branch_path, touched
+                project_root,
+                manifest.git_branching.default_branch or "main",
+                branch_path,
+                touched,
+                [c.path for c in tree.configs],
             )
             if project is None or alias is None:
                 skipped += overlap_ops.offline_notes(skip_reason)
@@ -191,7 +195,8 @@ class SyncCheckService(BaseService):
                         found,
                     )
                 else:
-                    found.errors += overlap_ops.remote_changed(diff, touched)
+                    production = is_production(manifest, choice.branch_id)
+                    found.errors += overlap_ops.remote_changed(diff, touched, production)
                 findings.errors += found.errors
                 skipped += found.skipped
         if alias is None and not offline:
@@ -283,10 +288,11 @@ class SyncCheckService(BaseService):
         manifest: Manifest,
         touched: dict[str, str],
         diff: dict[str, Any],
+        production: bool = True,
     ) -> overlap_ops.OverlapFindings:
         """W15 (PR mode only): touched configs in an open Drift PR, or changed in Keboola."""
         found = overlap_ops.drift_overlaps(project_root, manifest, touched, self._runner)
-        found.errors += overlap_ops.remote_changed(diff, touched)
+        found.errors += overlap_ops.remote_changed(diff, touched, production)
         return found
 
     def schema_lookup(self, project: ProjectConfig, component_id: str) -> SchemaLookup:
@@ -334,8 +340,13 @@ class SyncCheckService(BaseService):
         _add_placeholder_ids(changes, tree)
         skipped_deletions = [classify(c) for c in planned.skipped_deletions]
         conflicts = [c for c in planned.skipped if c["change_type"] == "conflict"]
-        if manifest.pr_mode:  # `sync pull` does not resolve it there (b5 D2)
-            conflicts = [{**c, "hint": conflict_way_out(*owner_ids(c))} for c in conflicts]
+        production = is_production(manifest, branch_id)
+        # PR mode: `sync pull` does not resolve it (b5 D2); reconcile writes production only.
+        if manifest.pr_mode and production:
+            conflicts = [
+                {**c, "hint": unapplied_ops.conflict_way_out(*unapplied_ops.owner_ids(c))}
+                for c in conflicts
+            ]
         remote = [c for c in planned.skipped if c["change_type"] in REMOTE_CHANGE_TYPES]
         run_configs = _run_configs(self._sync, tree)
         impact = run_impact(changes + skipped_deletions, run_configs)
@@ -401,9 +412,13 @@ class SyncCheckService(BaseService):
             }
             touched = {key: path or dirs.get(key, "") for key, path in touched.items()}
             touched = overlap_ops.branch_touched(
-                project_root, manifest.git_branching.default_branch or "main", branch_path, touched
+                project_root,
+                manifest.git_branching.default_branch or "main",
+                branch_path,
+                touched,
+                [*dirs.values(), *(c.path for c in tree.configs)],
             )
-            found = self.overlaps(project_root, manifest, touched, diff)
+            found = self.overlaps(project_root, manifest, touched, diff, production)
             errors += found.errors
             skipped_checks = found.skipped
         return {

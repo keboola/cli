@@ -29,7 +29,7 @@ from ..sync import apply_receipt as receipts
 from ..sync import git_change
 from ._drift_github import GitHub
 from ._drift_model import config_key
-from ._sync_apply_record import last_apply_warning
+from ._sync_apply_record import held_back, last_apply_warning
 
 CHECKS_KEY = "kbagentChangeChecks"
 # How many receipts `change detail` reads, newest first, to find the PR's one.
@@ -207,6 +207,8 @@ def receipt_summary(path: str | None, receipt: dict[str, Any]) -> dict[str, Any]
         "created": count("created"),
         "errors": count("errors"),
         "finished_at": receipt.get("finished_at"),
+        # What the apply held back (None: unknown), so next_step can name it (b5 D3).
+        "held": held_back(receipt),
     }
 
 

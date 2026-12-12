@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..constants import CONFIG_FILENAME
+from ..errors import KeboolaApiError
 from ..sync.branch_scope import UNKNOWN_BASE_KEY, branch_tree_path, find_branch_entry
 from ..sync.config_format import api_config_to_local, api_row_to_local
 from ..sync.diff_engine import config_hash
@@ -32,9 +33,10 @@ from ..sync.manifest import ManifestConfiguration, load_manifest, save_manifest
 from ..sync.secrets import is_encrypted_value
 from ._sync_companions import (
     BASELINE_KEYS,
+    PulledConfig,
+    current_companions,
     merge_with_remote,
     pulled_baseline,
-    write_pulled_config,
 )
 from ._sync_disabled import file_disables, record_disabled
 
@@ -58,12 +60,18 @@ def _secrets(data: Any, path: str = "") -> dict[str, str]:
 
 
 def same_content(local: dict[str, Any] | None, remote_local: dict[str, Any]) -> bool:
-    """True when *local* equals *remote_local* as ``sync diff`` compares them, ciphertexts included."""
+    """True when *local* equals *remote_local* as ``sync diff`` compares them, ciphertexts included.
+
+    A value the hash cannot serialize (an unquoted YAML date) is "not equal":
+    the caller keeps its old path (skip, conflict), never aborts.
+    """
     if local is None:
         return False
-    return config_hash(local) == config_hash(remote_local) and _secrets(local) == _secrets(
-        remote_local
-    )
+    try:
+        same = config_hash(local) == config_hash(remote_local)
+    except (TypeError, ValueError):
+        return False
+    return same and _secrets(local) == _secrets(remote_local)
 
 
 # Set by ``sync reconcile`` on the entries of its scratch copy (``_drift_tree``):
@@ -109,8 +117,25 @@ def config_matches_remote(
     local = service._read_config_file(config_dir)
     if local is None:
         return False
-    merge_with_remote(component_id, local, config_dir, remote_local)
+    try:
+        merge_with_remote(component_id, local, config_dir, remote_local)
+    except (OSError, ValueError, KeboolaApiError):  # an unreadable code file: not proven equal
+        return False
     return same_content(local, remote_local)
+
+
+def stamp_as_is(service: SyncService, config_dir: Path, component_id: str) -> PulledConfig:
+    """The hashes of a config's files as they are: a fresh baseline that writes nothing.
+
+    For files already equal to the remote (pull, reconcile): the layout the user
+    chose (an inline description, comments) stays exactly as it is.
+    """
+    return PulledConfig(
+        file_hash=service._file_hash(config_dir / CONFIG_FILENAME),
+        written=False,
+        extra_hashes=current_companions(service, config_dir, component_id),
+        disabled=file_disables(service._read_config_file(config_dir)),
+    )
 
 
 def row_matches_remote(service: SyncService, row_dir: Path, row_local: dict[str, Any]) -> bool:
@@ -175,21 +200,8 @@ def _refresh(
             return False
         local = service._read_config_file(row_dir)
         row_stamps.append((row, config_hash(row_local), file_disables(local)))
-    # A dry run of pull's own "remote unchanged" path: the hashes of the files
-    # as they are, or ``written`` when the code files on disk are not the set
-    # the remote implies (then it is not stamped).
-    pulled = write_pulled_config(
-        service,
-        config_dir,
-        entry.component_id,
-        remote_local,
-        entry.metadata,
-        remote_unchanged=True,
-        theirs=False,
-        dry_run=True,
-    )
-    if pulled.written:
-        return False
+    # Stamped as the files are: never rewritten, whatever their layout.
+    pulled = stamp_as_is(service, config_dir, entry.component_id)
     metadata = {k: v for k, v in entry.metadata.items() if k not in BASELINE_KEYS}
     metadata.update(pulled_baseline(pulled.file_hash, config_hash(remote_local), pulled))
     entry.metadata = metadata

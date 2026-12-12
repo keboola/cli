@@ -126,8 +126,13 @@ ACTIONS_PR_SETTING = (
     "Settings > Actions > General > Workflow permissions > "
     "Allow GitHub Actions to create and approve pull requests"
 )
+# Two causes fail the drift run (#1065 b5 D3): a conflict, or a refused Drift PR.
+# No backtick: the hint is inside a double-quoted shell echo.
 DRIFT_PR_FAILURE_HINT = (
-    "If the drift run failed creating or updating a Drift PR: GitHub refuses pull requests "
+    "If the log lists a configuration changed in Keboola AND in git (SYNC_CONFLICT), no "
+    "Drift PR can carry it: keep git's version with the 'kbagent sync reconcile' command "
+    "the log prints for it, or keep Keboola's by reverting the merged change in a pull "
+    "request. If the drift run failed creating or updating a Drift PR: GitHub refuses pull requests "
     f"from github.token unless '{ACTIONS_PR_SETTING}' is on. Turn it on, or set the "
     f"{PUSH_TOKEN_SECRET} secret to a GitHub App or fine-grained token that may open pull "
     "requests (then kbagent-check.yml runs on the Drift PRs without a manual approval). "

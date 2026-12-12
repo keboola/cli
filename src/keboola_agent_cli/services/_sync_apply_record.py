@@ -253,6 +253,8 @@ def held_back(receipt: dict[str, Any] | None) -> list[str] | None:
         return None
     if isinstance(receipt.get("held"), list):
         return [str(key) for key in receipt["held"]]
+    if receipt.get("held", False) is None:  # a summary that already said "unknown"
+        return None
     configs = receipt.get("configs")
     if not isinstance(configs, list):
         return None

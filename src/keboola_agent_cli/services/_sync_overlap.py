@@ -34,7 +34,7 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -115,7 +115,9 @@ def config_key(change: dict[str, Any]) -> str:
     return f"{component_id}/{config_id}" if component_id and config_id else ""
 
 
-def remote_changed(diff: dict[str, Any], touched: dict[str, str]) -> list[dict[str, Any]]:
+def remote_changed(
+    diff: dict[str, Any], touched: dict[str, str], production: bool = True
+) -> list[dict[str, Any]]:
     """A ``REMOTE_CHANGED_SINCE_BASE`` error per touched config Keboola changed since the baseline.
 
     Changed means: a conflict, a remote change, deleted in Keboola, or a row
@@ -145,22 +147,34 @@ def remote_changed(diff: dict[str, Any], touched: dict[str, str]) -> list[dict[s
                 if change.get("change_type") == "remote_deleted" and not change.get("is_row")
                 else f"{key} changed in Keboola since this branch's baseline (an edit made "
                 "outside git). If an open Drift PR holds it, merge that PR, update this branch, "
-                "then change the config again. If the base branch holds a merged change the "
-                f"apply held back (`kbagent sync plan` on it lists {key} under conflicts), "
-                "resolve that first. " + conflict_way_out(component_id, config_id)
+                "then change the config again."
+                + (
+                    " If the base branch holds a merged change the apply held back "
+                    f"(`kbagent sync plan` on it lists {key} under conflicts), resolve that "
+                    "first. " + conflict_way_out(component_id, config_id)
+                    if production  # reconcile writes production only (b5 review)
+                    else ""
+                )
             ),
         }
     return list(errors.values())
 
 
 def branch_touched(
-    project_root: Path, base_branch: str, tree: str, touched: dict[str, str]
+    project_root: Path,
+    base_branch: str,
+    tree: str,
+    touched: dict[str, str],
+    owners: Iterable[str] = (),
 ) -> dict[str, str]:
     """The configs of *touched* whose files the checked-out branch changed (b5 D2).
 
     *touched* maps ``component/config`` to its directory under the branch tree
-    *tree*. Unchanged when git cannot tell what the branch changed; a config
-    without a directory is kept (nothing to compare).
+    *tree*. A changed file belongs to the most specific config directory that
+    holds it, among *owners* (every config directory of the tree) and the
+    touched ones: a nested variables config is not its transformation. Unchanged
+    when git cannot tell what the branch changed; a config without a directory
+    is kept (nothing to compare).
     """
     try:
         repo = git_change.toplevel(project_root)
@@ -176,12 +190,15 @@ def branch_touched(
         changed = git_change.changed_since(repo, base, [spec])
     except (KeboolaApiError, ValueError, OSError):
         return touched
-    paths = [f.removeprefix(f"{spec}/") for f in changed]
-    return {
-        key: path
-        for key, path in touched.items()
-        if not path or any(p == path or p.startswith(f"{path}/") for p in paths)
-    }
+    dirs = {path for path in [*owners, *touched.values()] if path}
+    owned = {_owner(f.removeprefix(f"{spec}/"), dirs) for f in changed}
+    return {key: path for key, path in touched.items() if not path or path in owned}
+
+
+def _owner(path: str, dirs: set[str]) -> str:
+    """The deepest of *dirs* that is *path* or holds it ('' for none)."""
+    held = [d for d in dirs if path == d or path.startswith(f"{d}/")]
+    return max(held, key=len, default="")
 
 
 def drift_overlaps(

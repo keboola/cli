@@ -22,6 +22,7 @@ import pytest
 from keboola_agent_cli.constants import CONFIG_FILENAME
 from keboola_agent_cli.services import _sync_apply_record as record_ops
 from keboola_agent_cli.services import _sync_overlap as overlap
+from keboola_agent_cli.services._change_status import receipt_summary
 from keboola_agent_cli.services._drift_tree import reconcile_tree
 from keboola_agent_cli.services._sync_unapplied import _conflict_message, conflict_hint
 from keboola_agent_cli.services.change_service import _checks_refusal
@@ -387,3 +388,115 @@ def test_reconcile_scratch_entries_are_marked(tmp_config_dir: Path, tmp_path: Pa
     entry = _entry(copy_root)
     assert entry.metadata["reconcile_write"] is True
     assert all(row.metadata["reconcile_write"] is True for row in entry.rows)
+
+
+# ---------------------------------------------------------------------------
+# Review findings (Devin, PR #1121)
+# ---------------------------------------------------------------------------
+
+
+class TestReviewFindings:
+    def test_an_unquoted_yaml_date_keeps_the_skip_path(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        """A value the hash cannot serialize is "not equal", never an aborted pull."""
+        root = _root(tmp_path)
+        store = _init_and_pull(tmp_config_dir, root, REMOTE_V1)
+        config_file = _config_yml(root, under_rows=False)
+        text = config_file.read_text(encoding="utf-8")
+        config_file.write_text(
+            text.replace("parameters:\n", "parameters:\n  startDate: 2026-12-12\n", 1),
+            encoding="utf-8",
+        )
+
+        result = _svc(store, REMOTE_V1).pull("prod", root)
+        forced = _svc(store, REMOTE_V1).pull("prod", root, force=True)
+
+        for run in (result, forced):
+            assert [d["reason"] for d in run["details"] if d["action"] == "skipped"] == [
+                "locally modified"
+            ]
+
+    def test_stamping_never_rewrites_the_users_layout(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        """An inline description equal to Keboola's: stamped, the companion is not recreated."""
+        root = _root(tmp_path)
+        store = _init_and_pull(tmp_config_dir, root, REMOTE_V1)
+        config_file = _config_yml(root, under_rows=False)
+        companion = config_file.parent / "_description.md"
+        assert companion.is_file()
+        companion.unlink()
+        _edit_param(config_file, "baseUrl", "https://api-v2.example.com")
+        text = config_file.read_text(encoding="utf-8")
+        edited = f"# kept comment\n{text}description: Fetches data\n"
+        config_file.write_text(edited, encoding="utf-8")
+        remote_v2 = _remote("https://api-v2.example.com")
+
+        result = _svc(store, remote_v2).pull("prod", root)
+
+        assert not [d for d in result["details"] if d["action"] == "skipped"]
+        assert config_file.read_text(encoding="utf-8") == edited
+        assert not companion.exists()
+        assert _svc(store).status(root)["modified"] == []
+
+    def test_reconcile_refresh_stamps_the_users_layout_too(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        root = _root(tmp_path)
+        store = _init_and_pull(tmp_config_dir, root, REMOTE_V1)
+        config_file = _config_yml(root, under_rows=False)
+        (config_file.parent / "_description.md").unlink()
+        text = config_file.read_text(encoding="utf-8")
+        config_file.write_text(f"{text}description: Fetches data\n", encoding="utf-8")
+
+        stamped = _svc(store).refresh_baselines(root, [KEY], REMOTE_V1)
+
+        assert stamped.refreshed == [KEY]
+        assert not (config_file.parent / "_description.md").exists()
+        assert _svc(store).status(root)["modified"] == []
+
+    def test_a_nested_config_is_not_its_parent(self, repo: Path) -> None:
+        nested = repo / "kbc/main/flows/a/variables/v1" / CONFIG_FILENAME
+        nested.parent.mkdir(parents=True)
+        nested.write_text("name: v\n", encoding="utf-8")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "variables")
+        _git(repo, "checkout", "-q", "-b", "change")
+        nested.write_text("name: v2\n", encoding="utf-8")
+        touched = {**TOUCHED, "keboola.variables/v1": "flows/a/variables/v1"}
+
+        result = overlap.branch_touched(
+            repo / "kbc", "main", "main", touched, ["flows/a", "flows/b", "flows/a/variables/v1"]
+        )
+
+        assert result == {"keboola.variables/v1": "flows/a/variables/v1"}
+
+    def test_a_row_file_belongs_to_its_config(self, repo: Path) -> None:
+        row = repo / "kbc/main/flows/b/rows/r1" / CONFIG_FILENAME
+        row.parent.mkdir(parents=True)
+        _git(repo, "checkout", "-q", "-b", "change")
+        row.write_text("name: r\n", encoding="utf-8")
+
+        result = overlap.branch_touched(repo / "kbc", "main", "main", TOUCHED, ["flows/a"])
+
+        assert result == {"keboola.flow/b": "flows/b"}
+
+    def test_a_dev_branch_finding_never_advises_reconcile(self) -> None:
+        diff = {
+            "changes": [
+                {"change_type": "conflict", "component_id": "keboola.flow", "config_id": "9"}
+            ]
+        }
+        (error,) = overlap.remote_changed(diff, {"keboola.flow/9": "x"}, production=False)
+        assert "keboola.flow/9" in error["message"]
+        assert "reconcile" not in error["message"]
+
+    def test_change_detail_names_the_held_back_config(self) -> None:
+        summary = receipt_summary("r.json", TestLastApply.RECEIPT)
+        assert summary["held"] == ["keboola.flow/01m"]
+        message, fix = record_ops.last_apply_warning("partial", summary)
+        assert "keboola.flow/01m" in message and fix and "--config-id 01m" in fix
+        old = receipt_summary(None, {"status": "partial"})
+        assert old["held"] is None
+        assert record_ops.held_back(old) is None
