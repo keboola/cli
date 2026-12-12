@@ -145,11 +145,17 @@ fail the pull request when a config it touches (a changed config, or a row of it
     `SYNC_CONFLICT`). A config: `config restore` it and run the apply again; a row: add it as a new
     row; or accept the deletion by merging its Drift PR. A deletion in Keboola of something the tree
     did not change is drift and stays green;
-  - an edit of ONLY an encrypted value (`secret_edit`, `SYNC_CONFLICT`): diff compares every
-    encrypted value as one placeholder, so it cannot see it and cannot tell which side is newer.
-    **To rotate a secret through a pull request, change something else in the same file too** (its
-    description, for example); push then sends the whole file. `sync diff` lists such files under
-    `secret_edits`; `sync plan` and the pull-request check do not see them;
+  - an edit of ONLY an encrypted value that git did not provably make (`secret_edit`,
+    `SYNC_CONFLICT`). *(since vNEXT)* An edit of only encrypted values is pushed like any other
+    update when the file, with Keboola's current ciphertext put back, is byte for byte the file of
+    the last pull or push (its `pull_hash`): then nothing else changed and Keboola still holds the
+    old value. `sync diff` lists it as `modified` with `secret_only: true`, `sync plan` as
+    `update, encrypted value`. When Keboola's value changed too (a secret rotated in the UI), or the
+    file changed in other ways diff does not see (comments, formatting), it is held back: `sync
+    diff` lists it under `secret_edits`, and `sync plan` (so the pull-request check) and the apply
+    fail with it. Ways out: change something else in the same file too in a pull request (push
+    then sends the whole file, git wins), or copy Keboola's value into the file (Keboola wins).
+    Before vNEXT every such edit was held back, and `sync plan` and the check did not see it;
   - a file push would not read as written (`SYNC_LOCAL_FILE_INVALID`): a `_config.yml` in a `rows/`
     folder of no configuration, a config whose id the manifest tracks on another branch only, a
     `_description.md` and an inline description that differ, an unreadable `pyproject.toml`.

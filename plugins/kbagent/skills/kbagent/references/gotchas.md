@@ -8603,3 +8603,20 @@ request and revision history; the result shape is the same; `serve`'s
 - The PR comment never quotes job error messages; read them with `--json` or `job detail`.
 - Without branched storage, a dev-branch job reads production tables: row counts can be missing
   (`rows_count: null`) or differ from production.
+
+## PR mode: a change of only an encrypted value, and the plan comment
+
+- **A pull request that changes only an encrypted value is applied** *(since vNEXT)*. Before, the check was green,
+  the plan said "No changes" and the apply failed with `secret_edit`. Now such an edit is an update
+  ("update, encrypted value" in `sync plan`, `secret_only: true` in `sync diff`) when the file, with
+  Keboola's current ciphertext put back, equals the file of the last pull or push byte for byte
+  (`pull_hash`). No secret and no new hash is stored: the existing baseline is enough.
+- **Keboola changed it too** (a secret rotated in the UI), or the file changed in other ways diff
+  does not see (a comment, formatting): still held back (`secret_edit`, `SYNC_CONFLICT`), and now
+  an error of `sync plan` too, so the pull-request check fails before the apply. Change something
+  else in the same file too (git wins), or copy Keboola's value into the file (Keboola wins).
+- **A ciphertext pasted into two keys of one file proves nothing** and is held back.
+- **The check workflow checks out the full history** (`fetch-depth: 0`), so the plan comment says
+  "Changes who must review" when a PR edits `OWNERS.yml` / `CODEOWNERS`. Run `sync ci-init --force`
+  to get it; `sync doctor` reports the older workflow as different. The plan comment no longer
+  prints an empty "Owners" heading.
