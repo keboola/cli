@@ -31,6 +31,7 @@ from ..sync.git_utils import get_current_branch
 from ..sync.manifest import Manifest, load_manifest
 from . import _sync_overlap as overlap_ops
 from . import _sync_push_ops as push_ops
+from . import _sync_unapplied as unapplied_ops
 from . import _sync_validate as checks
 from . import _sync_workspace as sql_workspaces
 from ._component_schema import SchemaLookup, fetch_component_schema
@@ -53,7 +54,6 @@ from ._sync_tree import (
     read_local_tree,
     row_files,
 )
-from ._sync_unapplied import secret_edit_errors
 from .base import BaseService, ClientFactory, make_session_aware_client_factory
 from .sync_service import SyncService
 
@@ -171,6 +171,15 @@ class SyncCheckService(BaseService):
                 for c in targets
                 if c.config_id and c.path not in local.held_paths and is_changed(self._sync, c)
             }
+            # Only what this branch changed (b5 D2): a change held back on the base
+            # branch differs from the baseline here too, but is not this change's.
+            touched = overlap_ops.branch_touched(
+                project_root,
+                manifest.git_branching.default_branch or "main",
+                branch_path,
+                touched,
+                [c.path for c in tree.configs],
+            )
             if project is None or alias is None:
                 skipped += overlap_ops.offline_notes(skip_reason)
             else:
@@ -186,7 +195,8 @@ class SyncCheckService(BaseService):
                         found,
                     )
                 else:
-                    found.errors += overlap_ops.remote_changed(diff, touched)
+                    production = is_production(manifest, choice.branch_id)
+                    found.errors += overlap_ops.remote_changed(diff, touched, production)
                 findings.errors += found.errors
                 skipped += found.skipped
         if alias is None and not offline:
@@ -278,10 +288,11 @@ class SyncCheckService(BaseService):
         manifest: Manifest,
         touched: dict[str, str],
         diff: dict[str, Any],
+        production: bool = True,
     ) -> overlap_ops.OverlapFindings:
         """W15 (PR mode only): touched configs in an open Drift PR, or changed in Keboola."""
         found = overlap_ops.drift_overlaps(project_root, manifest, touched, self._runner)
-        found.errors += overlap_ops.remote_changed(diff, touched)
+        found.errors += overlap_ops.remote_changed(diff, touched, production)
         return found
 
     def schema_lookup(self, project: ProjectConfig, component_id: str) -> SchemaLookup:
@@ -319,7 +330,9 @@ class SyncCheckService(BaseService):
         )
         # An edit of only an encrypted value push would hold back fails the check too
         # (push holds it back on production only: the same gate).
-        held_secrets = secret_edit_errors(diff) if is_production(manifest, branch_id) else []
+        held_secrets = (
+            unapplied_ops.secret_edit_errors(diff) if is_production(manifest, branch_id) else []
+        )
         errors = list(diff.get("errors") or []) + refusals + held_secrets
         # A create push refuses (and the rows under it) is not something push
         # applies: listed apart, its reason is in errors[].
@@ -332,6 +345,13 @@ class SyncCheckService(BaseService):
         _add_placeholder_ids(changes, tree)
         skipped_deletions = [classify(c) for c in planned.skipped_deletions]
         conflicts = [c for c in planned.skipped if c["change_type"] == "conflict"]
+        production = is_production(manifest, branch_id)
+        # PR mode: `sync pull` does not resolve it (b5 D2); reconcile writes production only.
+        if manifest.pr_mode and production:
+            conflicts = [
+                {**c, "hint": unapplied_ops.conflict_way_out(*unapplied_ops.owner_ids(c))}
+                for c in conflicts
+            ]
         remote = [c for c in planned.skipped if c["change_type"] in REMOTE_CHANGE_TYPES]
         run_configs = _run_configs(self._sync, tree)
         impact = run_impact(changes + skipped_deletions, run_configs)
@@ -389,9 +409,30 @@ class SyncCheckService(BaseService):
             for config in tree.configs:
                 if config.config_id and is_changed(self._sync, config):
                     touched.setdefault(f"{config.component_id}/{config.config_id}", config.path)
-            found = self.overlaps(project_root, manifest, touched, diff)
+            # A row change or a local delete names no directory: the manifest's.
+            dirs = {
+                f"{c.component_id}/{c.id}": c.path
+                for c in manifest.configurations
+                if c.path and entry_tree(manifest, c) == branch_path
+            }
+            for held in held_secrets:
+                touched.setdefault(overlap_ops.config_key(held), "")
+            touched = {key: path or dirs.get(key, "") for key, path in touched.items()}
+            touched = overlap_ops.branch_touched(
+                project_root,
+                manifest.git_branching.default_branch or "main",
+                branch_path,
+                touched,
+                [*dirs.values(), *(c.path for c in tree.configs)],
+            )
+            found = self.overlaps(project_root, manifest, touched, diff, production)
             errors += found.errors
             skipped_checks = found.skipped
+            # A held secret edit of a config this branch did not change (held back on
+            # the base branch) is a warning here, not this PR's error (#1120 review NB-1).
+            other = [e for e in held_secrets if overlap_ops.config_key(e) not in touched]
+            errors = [e for e in errors if not any(e is o for o in other)]
+            warnings += [{"code": e["error_code"], "message": e["message"]} for e in other]
         return {
             "branch_path": branch_path,
             "changes": changes,

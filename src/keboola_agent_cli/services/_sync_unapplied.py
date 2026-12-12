@@ -52,12 +52,29 @@ SECRET_EDITS_KEY = "secret_edits"
 
 # A config changed on both sides never goes into a Drift PR (`sync drift` calls it
 # DRIFT_CONFLICT), so the two ways out are the two commands below.
-CONFLICT_HINT = (
-    "Changed in Keboola after review, so this merged change was not applied. To keep git's "
-    "version, run `kbagent sync reconcile --component-id C --config-id ID` (it overwrites the "
-    "change made in Keboola). To keep Keboola's version, revert the merged change in a pull "
-    "request; the next Drift PR then brings Keboola's version, and you can change it again."
-)
+CONFLICT_HINT = "Changed in Keboola after review, so this merged change was not applied."
+
+
+def conflict_way_out(component_id: str, config_id: str) -> str:
+    """The two ways out of a conflict, with the config's real ids (#1065 b5 D4)."""
+    return (
+        f"To keep git's version, run `kbagent sync reconcile --component-id {component_id} "
+        f"--config-id {config_id}` on an up-to-date checkout of the base branch (it overwrites "
+        "the change made in Keboola). To keep Keboola's version, revert the merged change in a "
+        "pull request; the next Drift PR then brings Keboola's version, and you can change it "
+        "again."
+    )
+
+
+def conflict_hint(component_id: str, config_id: str) -> str:
+    """What an apply says about a merged change it held back as a conflict."""
+    return f"{CONFLICT_HINT} {conflict_way_out(component_id, config_id)}"
+
+
+def owner_ids(change: dict[str, Any]) -> tuple[str, str]:
+    """``(component_id, config_id)`` of the configuration a change or error item is about."""
+    config_id = change.get("parent_config_id") if change.get("is_row") else change.get("config_id")
+    return str(change.get("component_id") or ""), str(config_id or "")
 
 
 def unapplied_errors(
@@ -148,7 +165,7 @@ def _conflict_message(change: dict[str, Any]) -> str:
     )
     if own_reason:
         return f"{_label(change)} was not applied: {detail}"
-    return f"{_label(change)} was not applied. {CONFLICT_HINT}"
+    return f"{_label(change)} was not applied. {conflict_hint(*owner_ids(change))}"
 
 
 def _deleted_message(change: dict[str, Any], skipped: list[dict[str, Any]]) -> str:
@@ -188,13 +205,17 @@ def secret_edit_errors(diff_result: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _secret_message(edit: dict[str, Any]) -> str:
+    component_id, config_id = owner_ids(edit)
     return (
         f"{_label(edit)} was not applied: only an encrypted value differs from Keboola "
         f"({', '.join(edit['keys'])}), and Keboola's value is not the one this file had at the "
         "last pull or push (it was changed in Keboola too, for example rotated in the UI), or "
         "the file changed in other ways as well. To use git's value, change something else in "
         "the same file too (its description, for example) in a pull request: push then sends "
-        "the whole file. To use Keboola's value, copy it from Keboola into the file."
+        "the whole file; or, when Keboola's value was changed there, run `kbagent sync reconcile "
+        f"--component-id {component_id} --config-id {config_id}` on an up-to-date checkout of "
+        "the base branch (it overwrites Keboola's value with git's). To use Keboola's value, "
+        "copy it from Keboola into the file."
     )
 
 

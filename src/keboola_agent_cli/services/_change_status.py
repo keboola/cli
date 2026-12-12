@@ -29,6 +29,7 @@ from ..sync import apply_receipt as receipts
 from ..sync import git_change
 from ._drift_github import GitHub
 from ._drift_model import config_key
+from ._sync_apply_record import held_back, last_apply_warning
 
 CHECKS_KEY = "kbagentChangeChecks"
 # How many receipts `change detail` reads, newest first, to find the PR's one.
@@ -206,6 +207,8 @@ def receipt_summary(path: str | None, receipt: dict[str, Any]) -> dict[str, Any]
         "created": count("created"),
         "errors": count("errors"),
         "finished_at": receipt.get("finished_at"),
+        # What the apply held back (None: unknown), so next_step can name it (b5 D3).
+        "held": held_back(receipt),
     }
 
 
@@ -263,10 +266,8 @@ def next_step(result: dict[str, Any]) -> str:
                 "runs. Tell the repository's maintainers."
             )
         if receipt and receipt.get("status") in (receipts.STATUS_PARTIAL, receipts.STATUS_FAILED):
-            return (
-                f"The apply ended '{receipt['status']}': read the receipt and the apply run; the "
-                "next apply retries what was not applied."
-            )
+            warning = last_apply_warning(str(receipt["status"]), receipt)
+            return f"{warning.message} {warning.fix}" if warning.fix else warning.message
         if receipt and receipt.get("state_persisted") is False:
             return "The apply's state commit did not reach git: the next apply recovers it first."
         return f"Merged. Return to the base branch: git checkout {base} && git pull"

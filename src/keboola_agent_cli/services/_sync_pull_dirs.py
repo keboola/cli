@@ -42,6 +42,7 @@ from ..sync.manifest import (
 )
 from ..sync.naming import config_row_path
 from ._sync_disabled import DISABLED_BASELINE_KEY, carry_disabled, file_disables, record_disabled
+from ._sync_in_sync import row_matches_remote
 from ._sync_local_files import UNREADABLE_SKIP_REASON
 from ._sync_models import (
     ADOPTED_ROW_IDS_KEY,
@@ -716,6 +717,15 @@ def _pull_row(
     # ``--theirs`` disables the preserve: remote wins.
     if not ctx.theirs and row_file.exists():
         if old_file_hash and service._file_hash(row_file) != old_file_hash:
+            if row_matches_remote(service, row_dir, row_local):
+                # Already equal to the remote: in sync, a fresh baseline (#1065 b5 D1).
+                return _row_entry(
+                    row,
+                    row_rel_path,
+                    service._file_hash(row_file),
+                    row_api_cfg_hash,
+                    disabled=file_disables(service._read_config_file(row_dir)),
+                )
             pull_details.append({**detail, "reason": "row locally modified"})
             entry = _row_entry(row, row_rel_path, old_file_hash, old_cfg_hash)
             carry_disabled(existing, entry.metadata)  # with the preserved pull_hash

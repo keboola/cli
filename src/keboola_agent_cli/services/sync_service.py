@@ -34,8 +34,6 @@ from ..sync.branch_registry import (
     resolve_scaffold_placement,
 )
 from ..sync.branch_scope import (
-    UNKNOWN_BASE_HASH,
-    UNKNOWN_BASE_KEY,
     VERDICT_CREATE,
     VERDICT_ORPHAN,
     branch_tree_has_configs,
@@ -80,7 +78,6 @@ from ._sync_apply_receipt import ReceiptRequest, push_with_receipt
 from ._sync_baseline import (
     adopted_skip_detail,
     detect_force_pull_conflicts,
-    effective_stored_hash,
 )
 from ._sync_bindings import resolve_run_target_bindings
 from ._sync_branch import (
@@ -105,12 +102,10 @@ from ._sync_bulk import (
 from ._sync_change_note import scoped_change_note
 from ._sync_clone import clone_project as _clone_project_impl
 from ._sync_companions import (
-    companion_conflict,
     companion_diagnostics,
     config_locally_modified,
     current_companions,
     kept_companion_warning,
-    local_unchanged,
     merge_with_remote,
     preserved_baseline,
     pulled_baseline,
@@ -123,9 +118,11 @@ from ._sync_data_app import (
     resolve_pull_type,
     type_needs_rewrite,
 )
-from ._sync_deletes import DeleteInputs, DeleteTarget, source_deletions, track_source_deletions
+from ._sync_deletes import DeleteInputs, DeleteTarget
+from ._sync_diff_local import add_tracked_rows, read_tracked_configs
 from ._sync_diff_report import DiffExtras, DiffSides, diff_report
 from ._sync_disabled import file_disables
+from ._sync_in_sync import config_matches_remote, refresh_baselines, stamp_as_is
 from ._sync_link_pending import link_pending_entries, planned_row_refs
 from ._sync_link_recovery import resolve_transformation_links
 from ._sync_local_files import check_local_files, drop_held, load_config_yaml
@@ -192,7 +189,6 @@ from ._sync_untracked import (
     UntrackedRows,
     collect_tracked_parent_rows,
     collect_untracked_rows,
-    component_change_problem,
     raise_on_component_change,
 )
 from ._sync_writeback import reconcile_promote_links
@@ -785,6 +781,13 @@ class SyncService(BaseService):
                     and not theirs
                     and config_locally_modified(self, config_dir, component_id, old_metadata)
                 )
+                # Files that already equal the remote are in sync, whatever the
+                # stored baseline says (after `sync reconcile`, #1065 b5 D1):
+                # stamped below without a write, never skipped.
+                in_sync = locally_modified and config_matches_remote(
+                    self, config_dir, component_id, local_data
+                )
+                locally_modified = locally_modified and not in_sync
 
                 file_hash = ""
                 if locally_modified:
@@ -814,15 +817,19 @@ class SyncService(BaseService):
                         and (config_dir / CONFIG_FILENAME).exists()
                         and not type_needs_rewrite(component_id, da_type, on_disk_da_type)
                     )
-                    pulled = write_pulled_config(
-                        self,
-                        config_dir,
-                        component_id,
-                        local_data,
-                        old_metadata,
-                        remote_unchanged=remote_unchanged,
-                        theirs=theirs,
-                        dry_run=dry_run,
+                    pulled = (
+                        stamp_as_is(self, config_dir, component_id)
+                        if in_sync
+                        else write_pulled_config(
+                            self,
+                            config_dir,
+                            component_id,
+                            local_data,
+                            old_metadata,
+                            remote_unchanged=remote_unchanged,
+                            theirs=theirs,
+                            dry_run=dry_run,
+                        )
                     )
                     file_hash = pulled.file_hash
                     companion_warnings.extend(
@@ -956,6 +963,10 @@ class SyncService(BaseService):
             **snapshot_keys,
         }
 
+    # Stamp the production baseline of the configs whose files equal a listing
+    # read after a write: `sync reconcile` (#1065 b5 D1, :mod:`._sync_in_sync`).
+    refresh_baselines = locks_tree(outside=REFUSE)(refresh_baselines)
+
     # ------------------------------------------------------------------
     # status
     # ------------------------------------------------------------------
@@ -1083,67 +1094,20 @@ class SyncService(BaseService):
         tracked_keys = scope.tracked_keys
         orphaned: list[dict[str, Any]] = list(scope.orphaned)
 
-        # Build local configs list from the in-tree manifest entries.
-        # For files unchanged since pull, use the stored pull_config_hash
-        # directly (avoids lossy code extraction roundtrip).
-        # For locally modified files, merge code back for real comparison.
-        local_configs: list[dict[str, Any]] = []
-        file_unchanged: dict[str, bool] = {}
-        local_override_hashes: dict[str, str] = {}
-        stored_hashes: dict[str, str] = {}
-        diff_warnings: list[dict[str, str]] = []
-        relabelled: list[str] = []
+        # Build local configs list from the in-tree manifest entries
+        # (:func:`._sync_diff_local.read_tracked_configs`).
+        tracked = read_tracked_configs(
+            self,
+            scope.in_tree,
+            project_root / source_branch_path,
+            bad.held_paths,
+            remote_configs,
+            remote_raw,
+        )
+        local_configs, file_unchanged = tracked.local_configs, tracked.file_unchanged
+        local_override_hashes, stored_hashes = tracked.override_hashes, tracked.stored_hashes
+        diff_warnings, relabelled = tracked.warnings, tracked.relabelled
         untracked_rows = UntrackedRows()
-        for cfg in scope.in_tree:
-            config_dir = project_root / source_branch_path / cfg.path
-            key = f"{cfg.component_id}/{cfg.id}"
-            # Baseline hash, leniently upgraded for entries written before the
-            # script-shape change (issue #686). Strict for versioned entries.
-            # Read before the file: a local delete is three-way too (D1).
-            stored_hashes[key] = stored_cfg_hash = effective_stored_hash(
-                cfg.metadata,
-                component_id=cfg.component_id,
-                config_id=cfg.id,
-                raw_remote=remote_raw.get(key),
-                remote_local=remote_configs.get(key),
-            )
-            held = cfg.path in bad.held_paths
-            local_data = None if held else self._read_config_file(config_dir)
-            if local_data is None:
-                continue
-            problem = component_change_problem(cfg.component_id, local_data, cfg.path)
-            if problem:
-                relabelled.append(problem)
-            diff_warnings += companion_diagnostics(
-                config_dir, cfg.component_id, cfg.path, local_data
-            )
-
-            # Check if ANY file of this config changed since pull: _config.yml
-            # and the companion set -- a new, deleted or edited companion (D2).
-            is_unchanged = local_unchanged(self, config_dir, cfg.component_id, cfg.metadata)
-            file_unchanged[key] = is_unchanged
-
-            # A companion pull kept although the remote cleared it: no
-            # baseline says which side is right, so a difference is a conflict.
-            if companion_conflict(config_dir, cfg.metadata):
-                stored_cfg_hash = UNKNOWN_BASE_HASH
-            stored_hashes[key] = stored_cfg_hash
-
-            if is_unchanged and stored_cfg_hash:
-                # All files match pull state -- use stored API hash
-                local_override_hashes[key] = stored_cfg_hash
-            # Always merge for local_data (needed for deep_diff details)
-            merge_with_remote(cfg.component_id, local_data, config_dir, remote_configs.get(key))
-
-            local_configs.append(
-                {
-                    "component_id": cfg.component_id,
-                    "config_id": cfg.id,
-                    "config_name": local_data.get("name", ""),
-                    "path": cfg.path,
-                    "data": local_data,
-                }
-            )
 
         # Also add untracked local configs (new files). Scan ONLY the branch
         # subtree push reads from -- scanning another branch's tree (e.g.
@@ -1261,40 +1225,18 @@ class SyncService(BaseService):
         local_rows: list[dict[str, Any]] = untracked_rows.local_rows
         tracked_row_keys: set[str] = untracked_rows.tracked_row_keys
         row_base_hashes: dict[str, str] = untracked_rows.base_hashes
-        # ``scope.in_tree`` already drops never-fetched parents (whose rows were
-        # never materialized either, so tracking them would plan remote row
-        # deletes -- issue #472) and parents tracked on another branch's tree
-        # (whose rows belong to that branch -- issue #649).
-        for cfg in scope.in_tree:
-            parent_dir = project_root / source_branch_path / cfg.path
-            if source_branch_path != branch_tree_path(manifest, branch_id):  # promote (D7)
-                deleted = source_deletions(manifest, cfg, branch_id)
-                track_source_deletions(deleted, cfg, remote_rows, tracked_row_keys, row_base_hashes)
-            for row in cfg.rows:
-                row_key = f"{cfg.component_id}/{cfg.id}/rows/{row.id}"
-                tracked_row_keys.add(row_key)
-                # The base first: a local delete of an unknown-base row must be
-                # a conflict too, never a DELETE (D22).
-                pch = row.metadata.get("pull_config_hash") if row.metadata else ""
-                if pch:
-                    row_base_hashes[row_key] = pch
-                elif row.metadata.get(UNKNOWN_BASE_KEY):
-                    row_base_hashes[row_key] = UNKNOWN_BASE_HASH  # D22: a difference conflicts
-                row_dir = parent_dir / row.path
-                row_local = self._read_config_file(row_dir)
-                if row_local is None:
-                    # File missing -> "deleted" detected via tracked_row_keys.
-                    continue
-                local_rows.append(
-                    {
-                        "component_id": cfg.component_id,
-                        "parent_config_id": cfg.id,
-                        "row_id": row.id,
-                        "row_name": row_local.get("name", ""),
-                        "path": row.path,
-                        "data": row_local,
-                    }
-                )
+        # Rows of the in-tree manifest entries (:func:`._sync_diff_local.add_tracked_rows`).
+        add_tracked_rows(
+            self,
+            untracked_rows,
+            scope.in_tree,
+            manifest,
+            branch_id,
+            project_root / source_branch_path,
+            source_branch_path != branch_tree_path(manifest, branch_id),
+            remote_rows,
+            local_override_hashes,
+        )
 
         # Also add untracked local rows (new row dirs under a tracked config).
         ambiguous_rows = collect_tracked_parent_rows(
@@ -1320,6 +1262,7 @@ class SyncService(BaseService):
                 for c in changeset
                 if c.change_type == "remote_deleted"
             },
+            local_override_hashes,  # row keys: an encrypted-value-only reconcile write
         )
         changeset.extend(drop_held(row_changeset + ambiguous_rows, bad.held_keys))
         # Remote-only configs and rows, three-way local deletes, summary (D1-D5).
