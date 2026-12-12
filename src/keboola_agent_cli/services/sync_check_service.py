@@ -25,7 +25,7 @@ from ..constants import CONFIG_FILENAME
 from ..errors import KeboolaApiError
 from ..models import ProjectConfig
 from ..sync.branch_mapping import load_branch_mapping
-from ..sync.branch_scope import entry_tree, pending_removal_paths
+from ..sync.branch_scope import entry_tree, is_production, pending_removal_paths
 from ..sync.dir_lock import REFUSE, locks_tree
 from ..sync.git_utils import get_current_branch
 from ..sync.manifest import Manifest, load_manifest
@@ -53,6 +53,7 @@ from ._sync_tree import (
     read_local_tree,
     row_files,
 )
+from ._sync_unapplied import secret_edit_errors
 from .base import BaseService, ClientFactory, make_session_aware_client_factory
 from .sync_service import SyncService
 
@@ -316,7 +317,10 @@ class SyncCheckService(BaseService):
         refusals = push_ops.create_refusals(
             self._sync, planned.changes, manifest, project_root, branch_id
         )
-        errors = list(diff.get("errors") or []) + refusals
+        # An edit of only an encrypted value push would hold back fails the check too
+        # (push holds it back on production only: the same gate).
+        held_secrets = secret_edit_errors(diff) if is_production(manifest, branch_id) else []
+        errors = list(diff.get("errors") or []) + refusals + held_secrets
         # A create push refuses (and the rows under it) is not something push
         # applies: listed apart, its reason is in errors[].
         refused_keys = {_change_key(r) for r in refusals}

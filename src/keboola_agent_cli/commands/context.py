@@ -2727,7 +2727,9 @@ remain branch-aware because modifying a dev branch is the expected intent.
     PR-mode tree: a production push exits 1 for each merged change it holds back because
     Keboola changed it too (errors[] SYNC_CONFLICT: sync reconcile keeps git's version,
     reverting the merge Keboola's), for an edited config or row deleted in Keboola, and for an
-    edit of only an encrypted value (diff cannot see it: change something else in the file too).
+    edit of only an encrypted value whose side is not proven (Keboola changed it too: change
+    something else in the file too). Such an edit that git provably made is an update
+    ("update, encrypted value" in sync plan) and is pushed.
     Warning SCHEDULE_NOT_REGISTERED names tracked schedules the push left alone that do not run
     as their files say; tell the user. sync push / sync pull on a `kbagent change` branch:
     CHANGE_REFUSED (push: change finish; pull: on the base branch).
