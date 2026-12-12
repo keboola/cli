@@ -29,12 +29,12 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
     "1.5.0b5": [
-        "Note (#1065): the fifth beta of PR mode, for the pilot; install it with "
+        "Note (#1065): the fifth beta of PR mode, for the pilot. Install it with "
         "`kbagent update --beta`, then run `kbagent sync ci-init --force` and commit the "
         "workflows. Stable installs, auto-update, PyPI, Homebrew, Chocolatey and WinGet do not "
         "get it.",
-        "BREAKING (#1121, #1065): `sync drift` exits 1 while a configuration is changed both in "
-        "git and in Keboola, and names it in `conflicts[]` (code `DRIFT_CONFLICT`, error "
+        "BREAKING (#1121, #1065): `sync drift` exits 1 on a conflict. While a configuration is "
+        "changed both in git and in Keboola, it names it in `conflicts[]` (code `DRIFT_CONFLICT`, error "
         '`SYNC_CONFLICT`) with the way out, instead of a `warnings[]` entry and "No drift".',
         "Fix (#1121, #1065): git and Keboola holding the same content are in sync. `sync pull` "
         "and `sync reconcile` refresh a stale baseline without rewriting your files, so a "
