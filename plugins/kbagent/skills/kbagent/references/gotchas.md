@@ -7261,6 +7261,7 @@ It carries the command name, the outcome, and the duration -- never argument val
   A failed read (403, 404 on an older stack, network) gives `available: false` with
   `unavailable_reason`, never an error. A terminal MR has `storage_changes: null` (not read). A
   branch created before tracking has `tables_tracked_since: null` and reports no removed tables.
+  A stack whose response has no `tablesTrackedSince` key gives `tracked: null` and no warning.
   Human mode only: a `Next:` line that recommends `merge-request merge` starts with the
   removed-in-production warnings; under `--json` read `storage_changes.warnings` yourself.
 - **`--reviewer-id` REPLACES the reviewer set** (never appends); `--description ""` /

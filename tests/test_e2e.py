@@ -15507,7 +15507,7 @@ class TestE2EMergeRequestLifecycle:
         assert storage["counts"]["removedInProduction"] == 0
         assert storage["cap"] == 20
         tracked_warning = [w["code"] for w in storage["warnings"]] == ["BRANCH_NOT_TRACKED"]
-        assert tracked_warning is (storage["tables_tracked_since"] is None), storage
+        assert tracked_warning is (storage["tracked"] is False), storage
 
         _step(8, "conflicts via --branch resolution", "the same MR, named by its branch")
         conflicts = self._run_ok(

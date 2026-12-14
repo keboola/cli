@@ -174,12 +174,14 @@ class TestSummarize:
         ]
         assert section["warnings"][0]["message"] == NOT_TRACKED_SENTENCE
 
-    def test_older_stack_without_the_key_is_untracked(self) -> None:
-        # Before storage-changes v2 the response had no tablesTrackedSince key.
+    def test_older_stack_without_the_key_is_unknown(self) -> None:
+        # Before storage-changes v2 the response had no tablesTrackedSince key:
+        # tracking is unknown, and the "created before tracking" sentence would be false.
         section = summarize({"tables": [_entry("in.c-a.t", "modified")]})
         assert section["available"] is True
-        assert section["tracked"] is False
-        assert [w["code"] for w in section["warnings"]] == ["BRANCH_NOT_TRACKED"]
+        assert section["tracked"] is None
+        assert section["tables_tracked_since"] is None
+        assert section["warnings"] == []
 
     def test_unknown_change_type_is_kept_without_warning(self) -> None:
         section = summarize(

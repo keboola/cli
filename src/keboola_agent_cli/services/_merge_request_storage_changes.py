@@ -129,7 +129,10 @@ def summarize(payload: Any) -> dict[str, Any]:
     # removedInProduction first, then deleted, each in the endpoint's order.
     order = {CODE_REMOVED_IN_PRODUCTION: 0, CODE_DELETED_IN_BRANCH: 1}
     warnings.sort(key=lambda w: order[w["code"]])
-    if since is None:
+    # Key present and null = an untracked branch. Key missing = the backend
+    # predates the field: tracking is unknown and nothing is claimed.
+    known = "tablesTrackedSince" in payload
+    if known and since is None:
         warnings.append(
             {"code": CODE_NOT_TRACKED, "table_id": None, "message": NOT_TRACKED_SENTENCE}
         )
@@ -137,7 +140,7 @@ def summarize(payload: Any) -> dict[str, Any]:
         "available": True,
         "unavailable_reason": None,
         "unavailable_error": None,
-        "tracked": since is not None,
+        "tracked": (since is not None) if known else None,
         "tables_tracked_since": since,
         "counts": counts,
         "tables": tables,

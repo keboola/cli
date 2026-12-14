@@ -324,7 +324,12 @@ def _print_storage_changes(console: Console, data: dict[str, Any]) -> None:
     counts: dict[str, int] = section.get("counts") or {}
     summary = ", ".join(f"{n} {escape(_STORAGE_LABEL.get(t, t))}" for t, n in counts.items())
     since = section.get("tables_tracked_since")
-    tracked = f"tracked since {escape(str(since))}" if since else "not tracked"
+    if since:
+        tracked = f"tracked since {escape(str(since))}"
+    elif section.get("tracked") is False:
+        tracked = "not tracked"
+    else:
+        tracked = "tracking unknown"
     console.print(f"[bold]Storage changes[/bold] ({tracked}): {summary or 'none'}")
     for change_type, ids in (section.get("tables") or {}).items():
         if not ids:
