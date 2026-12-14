@@ -45,6 +45,7 @@ from ..errors import (
 from ..http_base import _bound_error_params
 from ..json_utils import DiffEntry, compute_diff_entries
 from ..models import ProjectConfig
+from ._merge_request_storage_changes import read_storage_changes
 from .base import BaseService, find_default_branch_id
 
 logger = logging.getLogger(__name__)
@@ -557,7 +558,9 @@ class MergeRequestService(BaseService):
         the live ``conflicts`` list (skipped for published/canceled/in_merge,
         where the source branch is gone or locked and the readiness question
         is moot). The derivations are informational; the merge 409 stays the
-        authority.
+        authority. ``storage_changes`` (DMD-3542) is read in the same open
+        states and is ``None`` in the others; a failed read is a section with
+        ``available: false``, never an error of the detail.
         """
         project = self._project(alias)
         client = self._client_factory(project.stack_url, project.token)
@@ -566,8 +569,11 @@ class MergeRequestService(BaseService):
                 merge_request_id, include_activity_log=include_activity_log
             )
             conflicts: list[dict[str, Any]] | None = None
+            storage_changes: dict[str, Any] | None = None
             if (mr.get("state") or "") in self._OPEN_STATES:
                 conflicts = client.merge_requests.conflicts(merge_request_id)
+                # Informational, never fails the detail (DMD-3542).
+                storage_changes = read_storage_changes(client, mr)
             # The verify_token call exists only to anchor the viewer
             # polyfill (its admin block is the caller's identity). Note the
             # detail and conflicts endpoints themselves require an admin
@@ -600,6 +606,8 @@ class MergeRequestService(BaseService):
             "allowed_actions": derive_allowed_actions(mr),
             "viewer": derive_viewer(mr, admin_id),
             "feature_enabled": feature_enabled,
+            # null = not read: the MR is not open, its source branch is gone or locked.
+            "storage_changes": storage_changes,
         }
         if conflicts is not None:
             detail["conflicts"] = conflicts

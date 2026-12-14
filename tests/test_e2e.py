@@ -49,10 +49,12 @@ import csv
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
 import uuid
+import warnings
 from collections.abc import Generator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15384,6 +15386,8 @@ class TestE2EMergeRequestLifecycle:
         self.client = KeboolaClient(stack_url=self.url, token=self.token)
         self._created_branch_ids: list[int] = []
         self._production_config_ids: list[str] = []
+        self._created_bucket_ids: list[str] = []
+        self._storage_branch_ids: list[int] = []
 
         # The feature gate -- and ONLY the feature gate. `list` is ungated
         # server-side, so on a project without the feature it answers 200 + []
@@ -15408,7 +15412,72 @@ class TestE2EMergeRequestLifecycle:
         for branch_id in self._created_branch_ids:
             with contextlib.suppress(Exception):
                 self.client.delete_dev_branch(branch_id)
+        # The storage-changes test: every delete is confirmed, a failure is loud.
+        for branch_id in self._storage_branch_ids:
+            self._delete_loudly(f"dev branch {branch_id}", self.client.delete_dev_branch, branch_id)
+        for bucket_id in self._created_bucket_ids:
+            self._delete_loudly(
+                f"bucket {bucket_id}", self.client.delete_bucket, bucket_id, force=True
+            )
+        self._confirm_gone(set(self._storage_branch_ids), set(self._created_bucket_ids))
         self.client.close()
+
+    # Names the storage-changes test gives its objects; the sweep matches only these.
+    _SC_BUCKET = re.compile(r"^in\.c-e2e_\d+_sc$")
+    _SC_BRANCH = re.compile(r"^e2e-\d+-mr-storage$")
+
+    @staticmethod
+    def _cleanup_warning(message: str) -> None:
+        print(f"CLEANUP WARNING: {message}")
+        warnings.warn(f"E2E cleanup: {message}", stacklevel=2)
+
+    def _delete_loudly(self, label: str, delete: Any, *args: Any, **kwargs: Any) -> None:
+        try:
+            delete(*args, **kwargs)
+            print(f"cleanup: deleted {label}")
+        except KeboolaApiError as exc:
+            if exc.status_code == 404:
+                print(f"cleanup: {label} already gone")
+                return
+            self._cleanup_warning(f"could not delete {label}: {exc.error_code} {exc.message}")
+        except Exception as exc:
+            self._cleanup_warning(f"could not delete {label}: {type(exc).__name__}: {exc}")
+
+    def _confirm_gone(self, branch_ids: set[int], bucket_ids: set[str]) -> None:
+        if not branch_ids and not bucket_ids:
+            return
+        try:
+            live_branches = {int(b["id"]) for b in self.client.list_dev_branches()}
+            live_buckets = {b["id"] for b in self.client.list_buckets()}
+        except Exception as exc:
+            self._cleanup_warning(f"could not confirm the deletes: {type(exc).__name__}: {exc}")
+            return
+        for branch_id in sorted(branch_ids & live_branches):
+            self._cleanup_warning(f"dev branch {branch_id} still exists after its delete")
+        for bucket_id in sorted(bucket_ids & live_buckets):
+            self._cleanup_warning(f"bucket {bucket_id} still exists after its delete")
+
+    def _sweep_storage_changes_leftovers(self) -> None:
+        """Delete what an earlier run of the storage-changes test left behind
+        (killed run, failed teardown): only its own name patterns, each one logged."""
+        branches = [
+            b for b in self.client.list_dev_branches() if self._SC_BRANCH.match(str(b.get("name")))
+        ]
+        buckets = [b["id"] for b in self.client.list_buckets() if self._SC_BUCKET.match(b["id"])]
+        print(
+            f"sweep: leftover branches {[(b['id'], b['name']) for b in branches]}, buckets {buckets}"
+        )
+        for branch in branches:
+            self._delete_loudly(
+                f"leftover dev branch {branch['id']} ({branch['name']})",
+                self.client.delete_dev_branch,
+                int(branch["id"]),
+            )
+        for bucket_id in buckets:
+            self._delete_loudly(
+                f"leftover bucket {bucket_id}", self.client.delete_bucket, bucket_id, force=True
+            )
+        self._confirm_gone({int(b["id"]) for b in branches}, set(buckets))
 
     def _run(self, *args: str) -> Any:
         return _invoke(self.config_dir, ["--json", *args])
@@ -15426,6 +15495,100 @@ class TestE2EMergeRequestLifecycle:
             str(mr_id),
             *args,
         )["data"]
+
+    def test_storage_changes_of_a_tracked_branch(self) -> None:
+        """DMD-3542: `detail` reports a table deleted in the branch and one removed
+        in production (connection#10067, build 67c4b005e9+, branches created after
+        2026-12-14 are tracked). Its own bucket, branch and merge request; nothing
+        is merged."""
+        index = self.client._request("GET", "/v2/storage").json()
+        _step(0, "stack revision; sweep leftovers of earlier runs", str(index.get("revision")))
+        self._sweep_storage_changes_leftovers()
+
+        bucket_name = f"{RUN_ID.replace('-', '_')}_sc"[:40]
+        bucket_id = f"in.c-{bucket_name}"
+        kept, removed, deleted = (f"{bucket_id}.{n}" for n in ("kept", "removed", "deleted"))
+
+        _step(1, "production bucket + three tables")
+        self._run_ok(
+            "storage", "create-bucket", "--project", self.alias, "--stage", "in",
+            "--name", bucket_name,
+        )  # fmt: skip
+        self._created_bucket_ids.append(bucket_id)
+        for table_id in (kept, removed, deleted):
+            self._run_ok(
+                "storage", "create-table", "--project", self.alias, "--bucket-id", bucket_id,
+                "--name", table_id.rsplit(".", 1)[1], "--column", "id:VARCHAR(40)",
+            )  # fmt: skip
+
+        _step(2, "tracked dev branch; pull removed + deleted into it")
+        branch = self._run_ok(
+            "branch", "create", "--project", self.alias, "--name", f"{RUN_ID}-mr-storage"
+        )["data"]
+        branch_id = int(branch["branch_id"])
+        self._storage_branch_ids.append(branch_id)
+        for table_id in (removed, deleted):
+            self._run_ok(
+                "storage", "clone-table", "--project", self.alias, "--table-id", table_id,
+                "--branch", str(branch_id),
+            )  # fmt: skip
+
+        _step(3, "delete one table in the branch, the other in production")
+        self._run_ok(
+            "storage", "delete-table", "--project", self.alias, "--table-id", deleted,
+            "--branch", str(branch_id), "--yes",
+        )  # fmt: skip
+        # In production through the client: `branch create` made the branch the
+        # active one, so a kbagent command without --branch would hit the branch.
+        self.client.delete_table(removed)
+        prod_ids = {t["id"] for t in self.client.list_tables(bucket_id=bucket_id)}
+        assert removed not in prod_ids and deleted in prod_ids, prod_ids
+
+        raw = self.client.list_branch_table_changes(branch_id)
+        print(f"raw changes/tables: {json.dumps(raw)}")
+
+        _step(4, "merge-request create + detail --json")
+        mr_id = int(
+            self._run_ok(
+                "merge-request", "create", "--project", self.alias, "--branch", str(branch_id),
+                "--title", f"{RUN_ID} storage changes",
+            )["data"]["id"]
+        )  # fmt: skip
+        detail = self._mr("detail", mr_id)
+        storage = detail["storage_changes"]
+        print(f"storage_changes: {json.dumps(storage)}")
+        assert storage["available"] is True, storage
+        assert storage["tracked"] is True, storage
+        assert storage["tables_tracked_since"], storage
+        assert storage["tables"]["deleted"] == [deleted], storage
+        assert storage["tables"]["removedInProduction"] == [removed], storage
+        assert storage["counts"]["deleted"] == 1
+        assert storage["counts"]["removedInProduction"] == 1
+        assert all(kept not in ids for ids in storage["tables"].values())
+        codes = [(w["code"], w["table_id"]) for w in storage["warnings"]]
+        assert codes == [
+            ("TABLE_REMOVED_IN_PRODUCTION", removed),
+            ("TABLE_DELETED_IN_BRANCH", deleted),
+        ], storage
+        # Warning only.
+        assert "removedInProduction" not in json.dumps(detail["merge_blockers"])
+
+        _step(5, "detail (human): the Next line opens with the warning when it recommends merge")
+        human = _invoke(
+            self.config_dir,
+            ["merge-request", "detail", "--project", self.alias, "--merge-request-id", str(mr_id)],
+        )
+        assert human.exit_code == 0, human.output
+        out = " ".join(human.output.split())
+        assert f"Warning: Table {removed} was pulled from production" in out
+        next_line = out[out.index("Next:") :]
+        sentence = f"Next: Table {removed} was pulled from production and later deleted there."
+        if "`merge-request merge`" in next_line and set(detail["merge_blockers"]) <= {
+            "merge_in_progress"
+        }:
+            assert next_line.startswith(sentence), next_line
+        else:
+            assert not next_line.startswith(sentence), next_line
 
     def test_full_lifecycle_with_a_real_conflict(self, tmp_path: Path) -> None:
         _step(1, "config in PRODUCTION", "so the branch inherits it and a conflict is possible")
@@ -15498,6 +15661,16 @@ class TestE2EMergeRequestLifecycle:
         assert detail["viewer"]["is_creator"] is True
         assert detail["feature_enabled"] is True
         assert not (detail.get("changeLog") or {}).get("configurations")
+        # DMD-3542: the source branch's storage changes, read live. The branch
+        # touched no table, so nothing is new, deleted or removed in production;
+        # whether it is tracked depends on the stack's deploy, so it is not asserted.
+        storage = detail["storage_changes"]
+        assert storage["available"] is True, storage
+        assert storage["counts"]["deleted"] == 0
+        assert storage["counts"]["removedInProduction"] == 0
+        assert storage["cap"] == 20
+        tracked_warning = [w["code"] for w in storage["warnings"]] == ["BRANCH_NOT_TRACKED"]
+        assert tracked_warning is (storage["tracked"] is False), storage
 
         _step(8, "conflicts via --branch resolution", "the same MR, named by its branch")
         conflicts = self._run_ok(

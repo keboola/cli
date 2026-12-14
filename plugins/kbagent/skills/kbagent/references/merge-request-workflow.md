@@ -134,6 +134,16 @@ kbagent mr resolve --project P --component-id C --config-id I --resolved-file re
   (since 1.4.2).
 - The **change log is empty until the MR is sent for review** -- the backend writes it then.
   Not a gap; "what will this merge" is unavailable in `development`.
+- **Check `storage_changes` before a merge** *(since vNEXT)*. A merge moves configurations, never
+  tables. `storage_changes.counts.removedInProduction > 0` means a table the branch pulled was
+  deleted in production since: the merged configurations will not find it, so create it in
+  production first. `deleted` tables stay in production. Warning only: `mergeable` ignores it.
+  `available: false` (with `unavailable_reason`) means the read failed, not "no changes";
+  `tables_tracked_since: null` means the branch predates tracking and removed tables are not
+  reported.
+  ```bash
+  kbagent --json mr detail --project P --merge-request-id "$MR" | jq '.data.storage_changes | {available, counts, warnings}'
+  ```
 - `allowed_actions` are state-derived and **feature-blind** in `list`: on a project where the
   feature was later switched off, rows recommend writes that will fail `FEATURE_NOT_ENABLED`.
   `detail` carries `feature_enabled` (free there) and its hint-next respects it -- read the flag

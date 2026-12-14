@@ -1155,6 +1155,13 @@ kbagent merge-request resolve --component-id C --config-id I (--take ours|theirs
 #   where the feature was later switched OFF, `list` rows' `allowed_actions` still recommend writes that
 #   will fail FEATURE_NOT_ENABLED (state-derived, feature-blind); `detail` carries `feature_enabled` and
 #   its hint-next respects it.
+#   `detail` of an open MR adds `storage_changes` (DMD-3542): GET /v2/storage/branch/{id}/changes/tables
+#   summarised as counts / tables (20 ids per type) keyed by the backend changeType, tables_tracked_since
+#   and warnings[] (TABLE_REMOVED_IN_PRODUCTION, TABLE_DELETED_IN_BRANCH, BRANCH_NOT_TRACKED; wording shared
+#   with the MCP server). Warning only: mergeable and merge ignore it. A failed read is available: false +
+#   unavailable_reason, never an error; a terminal MR has storage_changes: null. In human mode a Next line
+#   that recommends `merge-request merge` starts with the removed-in-production warnings (at most 3).
+#   Version gate lives in gotchas.md.
 
 kbagent workspace create [--project ALIAS] [--name NAME] [--backend TYPE] [--ui] [--read-only/--no-read-only] [--governed]
 # workspace create --no-read-only (#835): sent as readOnlyStorageAccess false. --read-only (the default) sends
