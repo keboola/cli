@@ -150,6 +150,22 @@ def branch_not_found_blocker(branch: str, branches: Sequence[str]) -> dict[str, 
     }
 
 
+def empty_target_and_source_blocker() -> dict[str, str]:
+    """Blocker when both the managed source and target repositories have no branch."""
+    return {
+        "reason": "branchNotFound",
+        "message": (
+            "The current Keboola-managed repository has no code on any branch, and the new "
+            "repository has no branch either. The switch is refused until the new repository "
+            "has a branch."
+        ),
+        "fix": (
+            "Push a first commit to a branch of the new repository (there is no code to copy, "
+            "so any initial commit will do), then check again."
+        ),
+    }
+
+
 def map_git_check_blocker(
     exc: KeboolaApiError, *, repository: str, secrets: Sequence[str]
 ) -> dict[str, str] | None:
@@ -230,17 +246,25 @@ def build_check_result(
     blockers: list[dict[str, str]],
     repository_empty: bool | None,
     branches: list[str],
+    source_repository_empty: bool | None = None,
 ) -> dict[str, Any]:
     """Assemble the snake_case result of ``data-app git-check``."""
     can_change = not blockers
     hint_parts: list[str] = []
     if can_change:
         hint_parts.append("No blocker found.")
+        if source_repository_empty:
+            hint_parts.append(
+                "The current Keboola-managed repository has no code on any branch, so there is "
+                "nothing to copy. The app keeps its current deployment, if any. The empty "
+                "repository is deleted when the app switches. After the switch, the next deploy "
+                "builds from the new repository."
+            )
     else:
         hint_parts.append(
             "Resolve every blocker before copying code or confirming a managed repository deletion."
         )
-    if repository_empty:
+    if repository_empty and not source_repository_empty:
         hint_parts.append(
             "The repository is readable and empty. The branch is checked when you run "
             "`data-app git-change`, after the code is copied."
@@ -253,6 +277,7 @@ def build_check_result(
         "can_change": can_change,
         "blockers": blockers,
         "repository_empty": repository_empty,
+        "source_repository_empty": source_repository_empty,
         "branches": branches,
         "hint": " ".join(hint_parts),
     }

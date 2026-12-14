@@ -83,7 +83,9 @@ def data_app_git_check(
     missing GitHub connection or App coverage, unsupported host, unreachable
     repository, missing branch) with who can fix it and how. Run this before
     copying code or confirming the deletion of a Keboola-managed repository.
-    An empty repository is not a blocker: the branch is checked at `git-change`.
+    An empty target repository is allowed when there is code to copy (the branch
+    is checked at `git-change`), but blocks the switch when a python-js app's
+    Keboola-managed source repository is empty too (`source_repository_empty`).
     The probe mints a read token, so pending write-access approval on the GitHub
     App shows only on the first draft push. Read-only; secrets are sent once to
     the platform and scrubbed from any output.
@@ -147,6 +149,8 @@ def _print_check_result(console: Console, result: dict) -> None:
         for blocker in result.get("blockers") or []:
             console.print(f"  [bold]{blocker['reason']}[/bold]: {blocker['message']}")
             console.print(f"    [dim]Fix:[/dim] {blocker['fix']}")
+    if result.get("source_repository_empty") is True:
+        console.print("  [bold]Source repository:[/bold] empty (nothing to copy)")
     if result.get("repository_empty") is True:
         console.print("  [bold]Repository:[/bold] empty (readable)")
     elif result.get("branches"):

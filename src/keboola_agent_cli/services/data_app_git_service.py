@@ -49,6 +49,7 @@ from ._data_app_git_check import (
     build_check_result,
     collect_secrets,
     drafts_unknown_blocker,
+    empty_target_and_source_blocker,
     map_git_check_blocker,
     open_drafts_blocker,
     scrub_api_error,
@@ -278,9 +279,12 @@ class DataAppGitService(BaseService):
 
         Changes nothing. Reports every blocker at once (open or unreadable drafts,
         non-admin token, missing GitHub connection or App coverage, unsupported
-        host, unreachable repository, missing branch). An empty repository is not
-        a blocker. Secrets are sent once to ``POST /git/repository`` and scrubbed
-        from any message.
+        host, unreachable repository, missing branch). For a python-js app in a
+        Keboola-managed repository with ``target="external"``, also reports
+        ``source_repository_empty`` and blocks an empty target when the managed
+        source has no branch either (never set for Streamlit apps; an unreadable
+        source never blocks the switch). Secrets are sent once to
+        ``POST /git/repository`` and scrubbed from any message.
         """
         auth = validate_git_check_args(
             target=target,
@@ -295,6 +299,8 @@ class DataAppGitService(BaseService):
         blockers: list[dict[str, str]] = []
         branches: list[str] = []
         repository_empty: bool | None = None
+        source_repository_empty: bool | None = None
+        app: dict[str, Any] | None = None
         ds_client = self._ds_client_factory(project.stack_url, project.token)
         try:
             if app_id is not None:
@@ -317,6 +323,22 @@ class DataAppGitService(BaseService):
                     elif drafts is None:
                         blockers.append(drafts_unknown_blocker())
 
+            if (
+                target == "external"
+                and app_id is not None
+                and app is not None
+                and app.get("type") == "python-js"
+                and app.get("hasManagedGitRepo") is True
+            ):
+                try:
+                    source_repository_empty = not ds_client.list_app_git_branches(str(app_id))
+                except Exception:
+                    logger.warning(
+                        "Could not read the branches of the managed repository of data app %s",
+                        app_id,
+                        exc_info=True,
+                    )
+
             if target == "external":
                 assert repository is not None
                 assert auth is not None
@@ -330,7 +352,9 @@ class DataAppGitService(BaseService):
                     blockers.append(blocker)
                 else:
                     repository_empty = not branches
-                    if not repository_empty and branch and branch not in branches:
+                    if repository_empty and source_repository_empty:
+                        blockers.append(empty_target_and_source_blocker())
+                    elif not repository_empty and branch and branch not in branches:
                         blockers.append(branch_not_found_blocker(branch, branches))
         finally:
             ds_client.close()
@@ -342,6 +366,7 @@ class DataAppGitService(BaseService):
             repository=repository,
             blockers=blockers,
             repository_empty=repository_empty,
+            source_repository_empty=source_repository_empty,
             branches=branches,
         )
 

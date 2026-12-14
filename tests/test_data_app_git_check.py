@@ -27,6 +27,7 @@ from keboola_agent_cli.services.data_app_git_service import DataAppGitService
 TEST_TOKEN = "901-55555-fakeTestTokenDoNotUseXXXXXXXX"
 APP_URL = "https://data-science.keboola.com/v2/apps/42"
 DRAFTS_URL = "https://data-science.keboola.com/v2/apps/42/drafts"
+BRANCHES_URL = "https://data-science.keboola.com/v2/apps/42/git-repo/branches"
 PROBE_URL = "https://data-science.keboola.com/git/repository"
 REPO_URL = "https://github.com/acme/dashboard"
 SECRET = "s3cr3t+p@ss/do-not-leak"
@@ -68,6 +69,30 @@ class TestClientCheckGitRepository:
         httpx_mock.add_response(method="GET", url=DRAFTS_URL, json=drafts)
         with _client() as client:
             assert client.list_drafts("42") == drafts
+
+    @pytest.mark.parametrize(
+        ("response", "expected"),
+        [
+            (
+                {"defaultBranch": "main", "branches": [{"name": "main"}, {"name": "dev"}]},
+                ["main", "dev"],
+            ),
+            ({"defaultBranch": "main", "branches": []}, []),
+        ],
+    )
+    def test_list_app_git_branches_returns_names(self, httpx_mock, response, expected) -> None:
+        httpx_mock.add_response(method="GET", url=BRANCHES_URL, json=response)
+        with _client() as client:
+            assert client.list_app_git_branches("42") == expected
+
+    @pytest.mark.parametrize(
+        "response",
+        [{}, {"defaultBranch": "main"}, {"branches": None}, {"branches": {}}, [], "oops"],
+    )
+    def test_list_app_git_branches_refuses_unexpected_response(self, httpx_mock, response) -> None:
+        httpx_mock.add_response(method="GET", url=BRANCHES_URL, json=response)
+        with _client() as client, pytest.raises(ValueError, match="branches"):
+            client.list_app_git_branches("42")
 
     @pytest.mark.parametrize(
         ("auth", "expected_body"),
@@ -117,6 +142,7 @@ class TestServiceGitCheck:
         ds = MagicMock()
         ds.get_app.return_value = {"id": "42", "type": "python-js", "hasManagedGitRepo": True}
         ds.list_drafts.return_value = []
+        ds.list_app_git_branches.return_value = ["main"]
         ds.check_git_repository.return_value = ["main", "staging"]
 
         result = _make_service(tmp_path, ds).check_data_app_git_repository(
@@ -129,8 +155,10 @@ class TestServiceGitCheck:
         assert result["can_change"] is True
         assert result["blockers"] == []
         assert result["repository_empty"] is False
+        assert result["source_repository_empty"] is False
         assert result["branches"] == ["main", "staging"]
         assert "No blocker found" in result["hint"]
+        ds.list_app_git_branches.assert_called_once_with("42")
         ds.check_git_repository.assert_called_once_with(
             REPO_URL, branch="main", auth={"type": "organization"}
         )
@@ -380,6 +408,106 @@ class TestServiceGitCheck:
             )
         assert exc.value.error_code == ErrorCode.INVALID_ARGUMENT
 
+    @pytest.mark.parametrize(
+        ("source_branches", "target_branches", "expected_source_empty", "can_change"),
+        [
+            pytest.param([], ["main"], True, True, id="source_empty_target_has_branch"),
+            pytest.param([], [], True, False, id="both_empty_blocks"),
+            pytest.param(["main"], [], False, True, id="source_has_code_target_empty"),
+            pytest.param(RuntimeError("boom"), ["main"], None, True, id="source_unreadable"),
+            pytest.param(RuntimeError("boom"), [], None, True, id="source_unreadable_target_empty"),
+        ],
+    )
+    def test_managed_source_empty_and_target_combinations(
+        self,
+        tmp_path: Path,
+        source_branches,
+        target_branches: list[str],
+        expected_source_empty: bool | None,
+        can_change: bool,
+    ) -> None:
+        ds = MagicMock()
+        ds.get_app.return_value = {"id": "42", "type": "python-js", "hasManagedGitRepo": True}
+        ds.list_drafts.return_value = []
+        if isinstance(source_branches, Exception):
+            ds.list_app_git_branches.side_effect = source_branches
+        else:
+            ds.list_app_git_branches.return_value = source_branches
+        ds.check_git_repository.return_value = target_branches
+
+        result = _make_service(tmp_path, ds).check_data_app_git_repository(
+            alias="prod",
+            target="external",
+            app_id="42",
+            repository=REPO_URL,
+        )
+        assert result["can_change"] is can_change
+        assert result["source_repository_empty"] is expected_source_empty
+        assert result["repository_empty"] is (not target_branches)
+        ds.list_app_git_branches.assert_called_once_with("42")
+        if source_branches == [] and target_branches == []:
+            assert [b["reason"] for b in result["blockers"]] == ["branchNotFound"]
+            assert "no branch either" in result["blockers"][0]["message"]
+            assert "Push a first commit" in result["blockers"][0]["fix"]
+            assert "after the code is copied" not in result["hint"]
+        elif source_branches == []:
+            assert "nothing to copy" in result["hint"]
+            assert "next deploy builds from the new repository" in result["hint"]
+        elif target_branches == []:
+            assert "after the code is copied" in result["hint"]
+
+    @pytest.mark.parametrize(
+        ("app_record", "app_id", "target"),
+        [
+            pytest.param(
+                {"id": "42", "type": "streamlit", "hasManagedGitRepo": True},
+                "42",
+                "external",
+                id="streamlit_app",
+            ),
+            pytest.param(
+                {"id": "42", "type": "python-js", "hasManagedGitRepo": False},
+                "42",
+                "external",
+                id="external_python_js",
+            ),
+            pytest.param(
+                {"id": "42", "type": "python-js"},
+                "42",
+                "external",
+                id="managed_unknown",
+            ),
+            pytest.param(None, None, "external", id="no_app_id"),
+            pytest.param(
+                {"id": "42", "type": "python-js", "hasManagedGitRepo": True},
+                "42",
+                "managed",
+                id="target_managed",
+            ),
+        ],
+    )
+    def test_source_branches_not_read_when_not_applicable(
+        self,
+        tmp_path: Path,
+        app_record: dict | None,
+        app_id: str | None,
+        target: str,
+    ) -> None:
+        ds = MagicMock()
+        if app_record is not None:
+            ds.get_app.return_value = app_record
+        ds.list_drafts.return_value = []
+        ds.check_git_repository.return_value = ["main"]
+
+        result = _make_service(tmp_path, ds).check_data_app_git_repository(
+            alias="prod",
+            target=target,
+            app_id=app_id,
+            repository=REPO_URL if target == "external" else None,
+        )
+        assert result["source_repository_empty"] is None
+        ds.list_app_git_branches.assert_not_called()
+
 
 class TestCliGitCheck:
     def test_json_external_with_app_and_blockers(self, tmp_path: Path, httpx_mock) -> None:
@@ -393,6 +521,11 @@ class TestCliGitCheck:
             method="GET",
             url=DRAFTS_URL,
             json=[{"id": "d-1", "gitBranch": "feature-x"}],
+        )
+        httpx_mock.add_response(
+            method="GET",
+            url=BRANCHES_URL,
+            json={"defaultBranch": "main", "branches": [{"name": "main"}]},
         )
         httpx_mock.add_response(
             method="POST",
@@ -446,6 +579,46 @@ class TestCliGitCheck:
         assert result.exit_code == 0, result.output
         assert "Ready:" in result.output
         assert "empty (readable)" in result.output
+
+    def test_human_output_empty_managed_source(self, tmp_path: Path, httpx_mock) -> None:
+        _store(tmp_path)
+        httpx_mock.add_response(
+            method="GET",
+            url=APP_URL,
+            json={"id": "42", "type": "python-js", "hasManagedGitRepo": True},
+        )
+        httpx_mock.add_response(method="GET", url=DRAFTS_URL, json=[])
+        httpx_mock.add_response(
+            method="GET",
+            url=BRANCHES_URL,
+            json={"defaultBranch": "main", "branches": []},
+        )
+        httpx_mock.add_response(
+            method="POST",
+            url=PROBE_URL,
+            json={"repository": {"branches": [{"branch": "main"}]}},
+        )
+
+        result = runner.invoke(
+            app,
+            [
+                "--config-dir",
+                str(tmp_path),
+                "data-app",
+                "git-check",
+                "--project",
+                "prod",
+                "--app-id",
+                "42",
+                "--git-repo",
+                REPO_URL,
+                "--git-branch",
+                "main",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "Ready:" in result.output
+        assert "Source repository: empty (nothing to copy)" in result.output
 
     def test_human_output_blocked(self, tmp_path: Path, httpx_mock) -> None:
         _store(tmp_path)
