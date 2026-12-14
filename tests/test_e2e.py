@@ -49,10 +49,12 @@ import csv
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
 import uuid
+import warnings
 from collections.abc import Generator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15385,6 +15387,7 @@ class TestE2EMergeRequestLifecycle:
         self._created_branch_ids: list[int] = []
         self._production_config_ids: list[str] = []
         self._created_bucket_ids: list[str] = []
+        self._storage_branch_ids: list[int] = []
 
         # The feature gate -- and ONLY the feature gate. `list` is ungated
         # server-side, so on a project without the feature it answers 200 + []
@@ -15409,10 +15412,72 @@ class TestE2EMergeRequestLifecycle:
         for branch_id in self._created_branch_ids:
             with contextlib.suppress(Exception):
                 self.client.delete_dev_branch(branch_id)
+        # The storage-changes test: every delete is confirmed, a failure is loud.
+        for branch_id in self._storage_branch_ids:
+            self._delete_loudly(f"dev branch {branch_id}", self.client.delete_dev_branch, branch_id)
         for bucket_id in self._created_bucket_ids:
-            with contextlib.suppress(Exception):
-                self.client.delete_bucket(bucket_id, force=True)
+            self._delete_loudly(
+                f"bucket {bucket_id}", self.client.delete_bucket, bucket_id, force=True
+            )
+        self._confirm_gone(set(self._storage_branch_ids), set(self._created_bucket_ids))
         self.client.close()
+
+    # Names the storage-changes test gives its objects; the sweep matches only these.
+    _SC_BUCKET = re.compile(r"^in\.c-e2e_\d+_sc$")
+    _SC_BRANCH = re.compile(r"^e2e-\d+-mr-storage$")
+
+    @staticmethod
+    def _cleanup_warning(message: str) -> None:
+        print(f"CLEANUP WARNING: {message}")
+        warnings.warn(f"E2E cleanup: {message}", stacklevel=2)
+
+    def _delete_loudly(self, label: str, delete: Any, *args: Any, **kwargs: Any) -> None:
+        try:
+            delete(*args, **kwargs)
+            print(f"cleanup: deleted {label}")
+        except KeboolaApiError as exc:
+            if exc.status_code == 404:
+                print(f"cleanup: {label} already gone")
+                return
+            self._cleanup_warning(f"could not delete {label}: {exc.error_code} {exc.message}")
+        except Exception as exc:
+            self._cleanup_warning(f"could not delete {label}: {type(exc).__name__}: {exc}")
+
+    def _confirm_gone(self, branch_ids: set[int], bucket_ids: set[str]) -> None:
+        if not branch_ids and not bucket_ids:
+            return
+        try:
+            live_branches = {int(b["id"]) for b in self.client.list_dev_branches()}
+            live_buckets = {b["id"] for b in self.client.list_buckets()}
+        except Exception as exc:
+            self._cleanup_warning(f"could not confirm the deletes: {type(exc).__name__}: {exc}")
+            return
+        for branch_id in sorted(branch_ids & live_branches):
+            self._cleanup_warning(f"dev branch {branch_id} still exists after its delete")
+        for bucket_id in sorted(bucket_ids & live_buckets):
+            self._cleanup_warning(f"bucket {bucket_id} still exists after its delete")
+
+    def _sweep_storage_changes_leftovers(self) -> None:
+        """Delete what an earlier run of the storage-changes test left behind
+        (killed run, failed teardown): only its own name patterns, each one logged."""
+        branches = [
+            b for b in self.client.list_dev_branches() if self._SC_BRANCH.match(str(b.get("name")))
+        ]
+        buckets = [b["id"] for b in self.client.list_buckets() if self._SC_BUCKET.match(b["id"])]
+        print(
+            f"sweep: leftover branches {[(b['id'], b['name']) for b in branches]}, buckets {buckets}"
+        )
+        for branch in branches:
+            self._delete_loudly(
+                f"leftover dev branch {branch['id']} ({branch['name']})",
+                self.client.delete_dev_branch,
+                int(branch["id"]),
+            )
+        for bucket_id in buckets:
+            self._delete_loudly(
+                f"leftover bucket {bucket_id}", self.client.delete_bucket, bucket_id, force=True
+            )
+        self._confirm_gone({int(b["id"]) for b in branches}, set(buckets))
 
     def _run(self, *args: str) -> Any:
         return _invoke(self.config_dir, ["--json", *args])
@@ -15437,7 +15502,8 @@ class TestE2EMergeRequestLifecycle:
         2026-12-14 are tracked). Its own bucket, branch and merge request; nothing
         is merged."""
         index = self.client._request("GET", "/v2/storage").json()
-        _step(0, "stack revision", str(index.get("revision")))
+        _step(0, "stack revision; sweep leftovers of earlier runs", str(index.get("revision")))
+        self._sweep_storage_changes_leftovers()
 
         bucket_name = f"{RUN_ID.replace('-', '_')}_sc"[:40]
         bucket_id = f"in.c-{bucket_name}"
@@ -15460,7 +15526,7 @@ class TestE2EMergeRequestLifecycle:
             "branch", "create", "--project", self.alias, "--name", f"{RUN_ID}-mr-storage"
         )["data"]
         branch_id = int(branch["branch_id"])
-        self._created_branch_ids.append(branch_id)
+        self._storage_branch_ids.append(branch_id)
         for table_id in (removed, deleted):
             self._run_ok(
                 "storage", "clone-table", "--project", self.alias, "--table-id", table_id,
