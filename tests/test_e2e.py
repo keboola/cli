@@ -15472,9 +15472,11 @@ class TestE2EMergeRequestLifecycle:
             "storage", "delete-table", "--project", self.alias, "--table-id", deleted,
             "--branch", str(branch_id), "--yes",
         )  # fmt: skip
-        self._run_ok(
-            "storage", "delete-table", "--project", self.alias, "--table-id", removed, "--yes"
-        )
+        # In production through the client: `branch create` made the branch the
+        # active one, so a kbagent command without --branch would hit the branch.
+        self.client.delete_table(removed)
+        prod_ids = {t["id"] for t in self.client.list_tables(bucket_id=bucket_id)}
+        assert removed not in prod_ids and deleted in prod_ids, prod_ids
 
         raw = self.client.list_branch_table_changes(branch_id)
         print(f"raw changes/tables: {json.dumps(raw)}")
