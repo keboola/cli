@@ -392,11 +392,23 @@ tasks of job X" is not exposed).
 `keboola.flow`).
 
 ```bash
-kbagent --json flow schedule --project prod --flow-id 111 --cron "0 6 * * *"
+kbagent --json flow schedule --project prod --flow-id 111 --cron "0 6 * * *" --require-activation
 kbagent --json flow schedule --project prod --flow-id 111 \
   --cron "0 8 * * 1-5" --timezone "Europe/Prague" --disabled
 kbagent --json flow schedule-remove --project prod --flow-id 111 --yes
 ```
+
+Activation requires the project admin or share role. A hand-made Storage token
+can write the config but cannot activate it. For a user-scoped connection,
+register the project with `kbagent auth login --register-projects`; the
+signed-in user still needs the required project role.
+
+Since vNEXT, JSON includes `activation_error` (null when activation succeeds).
+With `--require-activation`, a failed activation exits 1 with `API_ERROR`;
+`error.details` contains the Storage write result, including the schedule ID,
+`activated: false`, and `activation_error`. Without the flag the command
+still exits 0 and returns the failure in `data`. Neither mode rolls back the
+Storage write. Re-run with an authorized identity to apply the saved settings.
 
 ## Delete a flow
 

@@ -1039,8 +1039,9 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
   flow list
     List conditional flows (keboola.flow) across projects. Legacy keboola.orchestrator
     flows are NOT listed; their count is surfaced as legacy_orchestrator_count + a warning.
-    --with-schedules enriches each row with {schedule_id, cron, timezone, enabled}
-    entries from keboola.scheduler (one extra API call per project, NOT per flow).
+    --with-schedules enriches each row with {schedule_id, cron, timezone, enabled,
+    scheduler_state}. enabled is the Storage config setting; scheduler_state is
+    enabled, disabled, not_registered, or unknown (including dev branches).
 
   flow detail
     Show phases, transitions (next[].goto + conditions), typed tasks, and full configuration.
@@ -1096,14 +1097,16 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     Upsert a cron schedule: updates the existing keboola.scheduler config if one exists, creates one
     otherwise. Calling twice with a new cron replaces the old schedule — no duplicates created.
     The config is then activated on the Scheduler Service so the cron trigger fires; an activation
-    failure (e.g. token cannot manage schedules) keeps the config written, sets activated=false, and
-    surfaces a warning (exit stays 0). Re-run with a capable token to activate.
+    failure keeps the config written and sets activated=false with activation_error. Use
+    --require-activation to get an error and exit 1 if activation fails (default off).
+    Activation needs the project admin or share role; hand-made Storage tokens cannot activate.
 
   flow schedule-remove
   flow triggers
     # Cron schedules AND table triggers in one call. Cross-project triggers are
     # NOT checked -- the result says so via cross_project_triggers_checked=false
     # rather than returning an empty list. Table triggers are production-only.
+    # Cron schedules report their Storage config state and live scheduler_state separately.
     Remove all schedules bound to this flow: each schedule is deregistered from the Scheduler
     Service, then its keboola.scheduler config is deleted. Idempotent: safe to run when no
     schedules exist.

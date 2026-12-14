@@ -738,7 +738,10 @@ class TestFlowSchedule:
         assert call_kwargs["timezone"] == "Europe/Prague"
         assert call_kwargs["enabled"] is False
 
-    def test_schedule_json_includes_activation_result(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("require_activation", [False, True])
+    def test_schedule_json_includes_activation_result(
+        self, tmp_path: Path, require_activation: bool
+    ) -> None:
         store = _setup_config(tmp_path / "cfg", {"prod": {}})
         mock_flow = MagicMock()
         mock_flow.set_flow_schedule.return_value = {
@@ -752,6 +755,7 @@ class TestFlowSchedule:
             "timezone": "UTC",
             "state": "enabled",
             "activated": False,
+            "activation_error": "Role none is insufficient",
             "branch_id": None,
             "warnings": ["Schedule config sched-99 was created but could not be activated"],
         }
@@ -768,11 +772,21 @@ class TestFlowSchedule:
                 "flow-1",
                 "--cron",
                 "0 6 * * *",
+                *(["--require-activation"] if require_activation else []),
             ],
         )
+        if require_activation:
+            assert result.exit_code == 1, result.output
+            error = json.loads(result.output)["error"]
+            assert error["code"] == "API_ERROR"
+            assert error["details"]["schedule_id"] == "sched-99"
+            assert error["details"]["activated"] is False
+            assert error["details"]["activation_error"] == "Role none is insufficient"
+            return
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         assert data["data"]["activated"] is False
+        assert data["data"]["activation_error"] == "Role none is insufficient"
         assert len(data["data"]["warnings"]) == 1
 
     def test_schedule_human_mode_prints_activation_warning(self, tmp_path: Path) -> None:
@@ -1107,6 +1121,20 @@ class TestFlowTriggers:
 
         assert result.exit_code == 0
         assert "Cross-project triggers were NOT checked" in result.output
+
+    def test_human_output_distinguishes_config_from_registration(self, tmp_path: Path) -> None:
+        store = _setup_config(tmp_path / "cfg", {"prod": {}})
+        mock_flow = MagicMock()
+        mock_flow.get_flow_triggers.return_value = self._result(
+            crons=[{"state": "enabled", "scheduler_state": "not_registered"}]
+        )
+        result = _invoke(
+            store, mock_flow, ["flow", "triggers", "--project", "prod", "--flow-id", "500"]
+        )
+        assert result.exit_code == 0
+        assert "Config state" in result.output
+        assert "Scheduler state" in result.output
+        assert "not registered" in result.output
 
     def test_never_fired_trigger_is_labelled_never_not_blank(self, tmp_path: Path) -> None:
         """`lastRun: null` means "exists, never fired" -- not "not scheduled"."""

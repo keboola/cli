@@ -76,6 +76,7 @@ def _make_scheduler_client() -> MagicMock:
     """Build a mock SchedulerClient usable as a context manager."""
     scheduler = MagicMock()
     scheduler.__enter__.return_value = scheduler
+    scheduler.list_schedule_states.return_value = {}
     return scheduler
 
 
@@ -670,6 +671,7 @@ def test_set_flow_schedule_activation_failure_warns_not_raises():
     result = svc.set_flow_schedule(alias="prod", config_id="5", cron_tab="0 6 * * *")
     assert result["status"] == "created"
     assert result["activated"] is False
+    assert result["activation_error"] == "Access denied"
     assert len(result["warnings"]) == 1
     assert "may not reflect" in result["warnings"][0]
 
@@ -893,7 +895,18 @@ class TestGetFlowTriggers:
 
         client.list_triggers.assert_called_once_with(configuration_id="500")
 
-    def test_cron_schedules_are_included_alongside(self) -> None:
+    @pytest.mark.parametrize(
+        ("branch", "unreadable", "states", "expected"),
+        [
+            (None, False, {}, "not_registered"),
+            (0, False, {"sched-1": "enabled"}, "enabled"),
+            (None, True, {}, "unknown"),
+            (42, False, {"sched-1": "enabled"}, "unknown"),
+        ],
+    )
+    def test_cron_schedules_are_included_alongside(
+        self, branch, unreadable, states, expected
+    ) -> None:
         """One call answers the whole question, not just the half kbagent had."""
         schedules = [
             {
@@ -906,12 +919,21 @@ class TestGetFlowTriggers:
             }
         ]
         client = self._client([self._table_trigger()], schedules=schedules)
-        service = _make_flow_service(client)
+        scheduler = _make_scheduler_client()
+        scheduler.list_schedule_states.return_value = states
+        if unreadable:
+            scheduler.list_schedule_states.side_effect = KeboolaApiError(
+                message="Forbidden", status_code=403, error_code=ErrorCode.ACCESS_DENIED
+            )
+        service = _make_flow_service(client, scheduler_client=scheduler)
 
-        result = service.get_flow_triggers("prod", "500")
+        result = service.get_flow_triggers("prod", "500", branch_id=branch)
 
         assert [c["cron_tab"] for c in result["cron_schedules"]] == ["0 6 * * *"]
+        assert result["cron_schedules"][0]["state"] == "enabled"
+        assert result["cron_schedules"][0]["scheduler_state"] == expected
         assert len(result["table_triggers"]) == 1
+        assert scheduler.list_schedule_states.call_count == (0 if branch else 1)
 
     def test_table_triggers_are_never_advertised_as_branch_scoped(self) -> None:
         """The Storage route is declared isAvailableInBranch: false."""

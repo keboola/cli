@@ -42,6 +42,33 @@ class TestUrlDerivation:
         assert result == "https://scheduler.europe-west3.gcp.keboola.com"
 
 
+class TestListScheduleStates:
+    def test_uses_configuration_id_not_registration_id(self, httpx_mock) -> None:
+        httpx_mock.add_response(
+            url=f"{SCHEDULER_URL_US}/schedules",
+            method="GET",
+            json=[
+                {"id": "1", "configurationId": 77, "schedule": {"state": "enabled"}},
+                {"id": "2", "configurationId": "88", "schedule": {"state": "disabled"}},
+                {"id": "3", "configurationId": "99", "schedule": {}},
+            ],
+        )
+        with SchedulerClient(stack_url=STACK_URL_US, token=TOKEN) as client:
+            assert client.list_schedule_states() == {
+                "77": "enabled",
+                "88": "disabled",
+                "99": "unknown",
+            }
+
+    def test_rejects_unexpected_payload(self, httpx_mock) -> None:
+        httpx_mock.add_response(url=f"{SCHEDULER_URL_US}/schedules", method="GET", json={})
+        with (
+            SchedulerClient(stack_url=STACK_URL_US, token=TOKEN) as client,
+            pytest.raises(ValueError),
+        ):
+            client.list_schedule_states()
+
+
 class TestActivateSchedule:
     """activate_schedule posts the scheduler config id to POST /schedules."""
 

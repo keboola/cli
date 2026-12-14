@@ -58,13 +58,15 @@ def _format_triggers(formatter: Any, result: dict[str, Any]) -> None:
         table.add_column("Schedule ID")
         table.add_column("Cron")
         table.add_column("Timezone")
-        table.add_column("State")
+        table.add_column("Config state")
+        table.add_column("Scheduler state")
         for cron in crons:
             table.add_row(
                 escape(str(cron.get("schedule_id", ""))),
                 escape(str(cron.get("cron_tab", ""))),
                 escape(str(cron.get("timezone", ""))),
                 escape(str(cron.get("state", ""))),
+                escape(str(cron.get("scheduler_state", "unknown")).replace("_", " ")),
             )
         formatter.console.print(table)
     else:
