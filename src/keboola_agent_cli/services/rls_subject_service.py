@@ -1,8 +1,9 @@
 """The caller's own RLS subject -- business logic for ``kbagent rls subject``.
 
 A policy rule selects a Keboola user who reads through a Storage token by the subject
-``keboola|<user id>``. The user id is the ``admin`` block of the token verification, so any
-project token can learn its own subject without a Manage token. A token with no user behind it
+``keboola|<user id>``. The user id is the ``admin`` block of the token verification, so an
+administrator's own token (static or a ``kbagent auth login`` session) learns its subject without
+a Manage token. A token with no user behind it
 (no ``admin`` block) has no subject: Query Service refuses a reader with no identity on every
 governed table.
 """
@@ -16,9 +17,10 @@ from .base import BaseService
 KEBOOLA_SUBJECT_PREFIX = "keboola|"
 
 NO_SUBJECT_MESSAGE = (
-    "This token has no user behind it, so it has no RLS subject. "
+    "This token has no user identity, so it has no RLS subject. "
     "Query Service refuses a reader with no identity on every governed table. "
-    "Use a token of a project member (an admin token, or `kbagent auth login`) to read governed tables."
+    "To read governed tables, use your own token as an administrator of the project "
+    "(a personal token or a `kbagent auth login` session), not a token created from one."
 )
 
 
