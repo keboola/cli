@@ -134,7 +134,7 @@ kbagent mr resolve --project P --component-id C --config-id I --resolved-file re
   (since 1.4.2).
 - The **change log is empty until the MR is sent for review** -- the backend writes it then.
   Not a gap; "what will this merge" is unavailable in `development`.
-- **Check `storage_changes` before a merge** *(since vNEXT)*. A merge moves configurations, never
+- **Check `storage_changes` before a merge** *(since 1.4.7)*. A merge moves configurations, never
   tables. `storage_changes.counts.removedInProduction > 0` means a table the branch pulled was
   deleted in production since: the merged configurations will not find it, so create it in
   production first. `deleted` tables stay in production. Warning only: `mergeable` ignores it.
