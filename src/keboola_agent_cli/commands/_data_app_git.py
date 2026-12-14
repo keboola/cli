@@ -7,9 +7,9 @@ bottom of ``data_app.py`` -- so they still surface as
 ``kbagent data-app git-*`` and the permission gate
 (``data-app.<subcommand>``) and CLI command-sync checks see them unchanged.
 
-``git-repo`` needs only the project storage token; the credential pair
-(git-credentials / git-credentials-create) needs an admin storage token and
-targets *managed* git repos only. See ``references/gotchas.md`` for the
+``git-repo`` needs only the project storage token; managed credentials need an
+admin storage token. ``git-credentials-create`` can also mint organization
+GitHub HTTP tokens. See ``references/gotchas.md`` for the
 deploy-once precondition. ``git-auth-set`` switches an *external* repo to
 organization GitHub auth (it calls git-repo/change, like ``git-change``).
 """
@@ -135,8 +135,8 @@ def register_git_commands(app: typer.Typer) -> None:
         """Show the clone URLs of a data app's configured git repository.
 
         Returns sshUrl / httpsUrl and whether the repo is *managed* by Keboola.
-        Apps created with `data-app create --git-repo <url>` are *external*
-        (not managed), so the git-credentials commands do not apply to them.
+        External repositories have no managed credentials, but those using
+        organization GitHub auth may support short-lived HTTP tokens.
         """
         formatter = get_formatter(ctx)
         service = get_service(ctx, "data_app_git_service")
@@ -217,7 +217,7 @@ def register_git_commands(app: typer.Typer) -> None:
             help="Credential type: ssh_key | http_token.",
         ),
         permissions: str = typer.Option(
-            ...,
+            "readWrite",
             "--permissions",
             help="Access level: readOnly | readWrite.",
         ),
@@ -247,12 +247,12 @@ def register_git_commands(app: typer.Typer) -> None:
             help="Skip the confirmation prompt.",
         ),
     ) -> None:
-        """Create a git credential (SSH key or HTTP token) for a MANAGED repo.
+        """Create a managed git credential or an organization GitHub HTTP token.
 
-        Only managed repos accept credentials (external repos return 409, and a
-        non-admin storage token returns 403). For --type http_token the response
-        includes a ONE-TIME secret that is shown once and cannot be retrieved
-        again. For --type ssh_key you must supply a public key.
+        Use --permissions readOnly for clone or fetch without push access.
+        Managed credentials require an admin storage token; SSH credentials
+        require a public key. HTTP token secrets cannot be retrieved again;
+        tokens for organization GitHub repositories expire.
         """
         formatter = get_formatter(ctx)
         service = get_service(ctx, "data_app_git_service")
@@ -322,6 +322,10 @@ def register_git_commands(app: typer.Typer) -> None:
             c.print(f"  [bold]Permissions:[/bold] {cred.get('permissions', '')}")
             if cred.get("name"):
                 c.print(f"  [bold]Name:[/bold] {cred['name']}")
+            if cred.get("username"):
+                c.print(f"  [bold]Username:[/bold] {cred['username']}")
+            if cred.get("expires_at"):
+                c.print(f"  [bold]Expires:[/bold] {cred['expires_at']}")
             secret = cred.get("secret")
             if secret:
                 c.print(

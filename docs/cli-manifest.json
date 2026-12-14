@@ -1107,12 +1107,12 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Create a git credential (SSH key or HTTP token) for a MANAGED repo.\n\nOnly managed repos accept credentials (external repos return 409, and a\nnon-admin storage token returns 403). For --type http_token the response\nincludes a ONE-TIME secret that is shown once and cannot be retrieved\nagain. For --type ssh_key you must supply a public key.",
+      "help": "Create a managed git credential or an organization GitHub HTTP token.\n\nUse --permissions readOnly for clone or fetch without push access.\nManaged credentials require an admin storage token; SSH credentials\nrequire a public key. HTTP token secrets cannot be retrieved again;\ntokens for organization GitHub repositories expire.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "app_id", "opts": ["--app-id"], "type": "text", "required": true, "default": null, "help": "Data Science numeric app id"},
         {"kind": "option", "name": "cred_type", "opts": ["--type", "-t"], "type": "text", "required": true, "default": null, "help": "Credential type: ssh_key | http_token."},
-        {"kind": "option", "name": "permissions", "opts": ["--permissions"], "type": "text", "required": true, "default": null, "help": "Access level: readOnly | readWrite."},
+        {"kind": "option", "name": "permissions", "opts": ["--permissions"], "type": "text", "default": "readWrite", "help": "Access level: readOnly | readWrite."},
         {"kind": "option", "name": "public_key", "opts": ["--public-key"], "type": "text", "default": null, "help": "SSH public key inline (required for --type ssh_key; mutually exclusive with --public-key-file)."},
         {"kind": "option", "name": "public_key_file", "opts": ["--public-key-file"], "type": "path", "default": null, "help": "Read the SSH public key from this file (required for --type ssh_key)."},
         {"kind": "option", "name": "name", "opts": ["--name", "-n"], "type": "text", "default": null, "help": "Optional display label for the credential."},
@@ -1124,7 +1124,7 @@
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "Show the clone URLs of a data app's configured git repository.\n\nReturns sshUrl / httpsUrl and whether the repo is *managed* by Keboola.\nApps created with `data-app create --git-repo <url>` are *external*\n(not managed), so the git-credentials commands do not apply to them.",
+      "help": "Show the clone URLs of a data app's configured git repository.\n\nReturns sshUrl / httpsUrl and whether the repo is *managed* by Keboola.\nExternal repositories have no managed credentials, but those using\norganization GitHub auth may support short-lived HTTP tokens.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "app_id", "opts": ["--app-id"], "type": "text", "required": true, "default": null, "help": "Data Science numeric app id"}

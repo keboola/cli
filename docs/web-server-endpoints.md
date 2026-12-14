@@ -319,7 +319,7 @@ Python/JS (default), Streamlit and R data apps -- create, deploy, start/stop, ma
 | `POST` | `/data-apps/{project}/{app_id}/secrets/remove` | Remove data app secrets |
 | `GET` | `/data-apps/{project}/{app_id}/git-repo` | Get a data app's git repository |
 | `GET` | `/data-apps/{project}/{app_id}/git-repo/credentials` | List managed git credentials |
-| `POST` | `/data-apps/{project}/{app_id}/git-repo/credentials` | Create a managed git credential |
+| `POST` | `/data-apps/{project}/{app_id}/git-repo/credentials` | Create a git credential |
 | `PATCH` | `/data-apps/{project}/{app_id}/git-auth` | Switch a data app to organization git auth |
 | `POST` | `/data-apps/{project}/{app_id}/git-repo/change` | Change a data app's git repository |
 | `GET` | `/data-apps/{project}/{app_id}/runs` | List a data app's deployment attempts |

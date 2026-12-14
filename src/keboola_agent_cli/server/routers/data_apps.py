@@ -125,7 +125,7 @@ class GitRepoChange(BaseModel):
 
 class GitCredentialCreate(BaseModel):
     type: str
-    permissions: str
+    permissions: str = "readWrite"
     public_key: str | None = None
     name: str | None = None
 
@@ -425,18 +425,20 @@ def git_credentials(
     return registry.data_app_git.list_data_app_git_credentials(alias=project, app_id=app_id)
 
 
-@router.post("/{project}/{app_id}/git-repo/credentials", summary="Create a managed git credential")
+@router.post("/{project}/{app_id}/git-repo/credentials", summary="Create a git credential")
 def git_credentials_create(
     project: str,
     app_id: str,
     body: GitCredentialCreate,
     registry: ServiceRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
-    """Mint a git credential for the app's MANAGED git repo.
+    """Create a managed git credential or an organization GitHub HTTP token.
 
     Mirrors `kbagent data-app git-credentials-create`. For ``type=http_token``
-    the response carries a one-time ``secret``. Needs an admin storage token;
-    external repos return 409.
+    the response carries a one-time ``secret``; organization GitHub tokens
+    also return a username and expiry. Set ``permissions=readOnly`` for
+    clone or fetch without push access. Managed credentials require an admin
+    storage token.
     """
     return registry.data_app_git.create_data_app_git_credential(
         alias=project,

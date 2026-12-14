@@ -15,7 +15,8 @@ response-shape gotchas. Three functional groups:
 * Credential management (credentials GET + POST) -- only for a *managed* git
   repo (``app.managedGitRepoId`` set); apps created via
   ``data-app create --git-repo <url>`` are external, so these return 409. Needs
-  an admin storage token.
+  an admin storage token. HTTP token creation also supports organization GitHub
+  repositories through the separate ``access-token`` endpoint.
 * Repository switch (``git-change``) -- managed <-> external through sandboxes-service
   ``POST /apps/{id}/git-repo/change`` (see ``_data_app_git_change``).
 * Git auth switch (``git-auth-set``) -- moves an *external* repo to organization
@@ -121,11 +122,11 @@ class DataAppGitService(BaseService):
         alias: str,
         app_id: str,
         type_: str,
-        permissions: str,
+        permissions: str = "readWrite",
         public_key: str | None = None,
         name: str | None = None,
     ) -> dict[str, Any]:
-        """Create a credential for a data app's MANAGED git repository.
+        """Create a managed credential or a short-lived organization GitHub token.
 
         Validates the ``type_`` / ``public_key`` combination locally (the same
         mutex the command layer enforces with a clean exit-2) so the
@@ -165,6 +166,20 @@ class DataAppGitService(BaseService):
         project = projects[alias]
         ds_client = self._ds_client_factory(project.stack_url, project.token)
         try:
+            if type_ == "http_token" and self._supports_git_access_token(ds_client, app_id):
+                token = ds_client.create_git_access_token(app_id, permissions=permissions)
+                return {
+                    "project_alias": alias,
+                    "app_id": str(app_id),
+                    "credential": {
+                        "type": type_,
+                        "permissions": permissions,
+                        "username": token["username"],
+                        "secret": token["token"],
+                        "expires_at": token.get("expiresAt", token.get("expires_at")),
+                    },
+                    "message": f"Created a short-lived GitHub token for data app {app_id} in '{alias}'.",
+                }
             created = ds_client.create_git_credential(
                 app_id,
                 type_=type_,
@@ -189,6 +204,21 @@ class DataAppGitService(BaseService):
             "credential": credential,
             "message": message,
         }
+
+    @staticmethod
+    def _supports_git_access_token(ds_client: DataScienceClient, app_id: str) -> bool:
+        try:
+            repo = ds_client.get_git_repo(app_id)
+        except KeboolaApiError as exc:
+            if exc.status_code != 409:
+                raise
+            # A new managed repository can accept a credential before git-repo
+            # has repository metadata to return.
+            return False
+        return (
+            repo.get("isManagedGitRepo", repo.get("is_managed_git_repo")) is not True
+            and repo.get("supportsAccessToken", repo.get("supports_access_token")) is True
+        )
 
     def change_data_app_git_repository(
         self,
