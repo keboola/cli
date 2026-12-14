@@ -332,7 +332,8 @@ def _print_storage_changes(console: Console, data: dict[str, Any]) -> None:
         more = (counts.get(change_type) or 0) - len(ids)
         listed = ", ".join(escape(str(i)) for i in ids)
         tail = f" (and {more} more)" if more > 0 else ""
-        label = escape(_STORAGE_LABEL.get(change_type, change_type)).capitalize()
+        name = _STORAGE_LABEL.get(change_type, change_type)
+        label = escape(name[:1].upper() + name[1:])
         console.print(f"  {label}: {listed}{tail}")
     for warning in section.get("warnings") or []:
         console.print(f"  [yellow]Warning:[/yellow] {escape(str(warning.get('message')))}")
