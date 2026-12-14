@@ -8006,8 +8006,8 @@ governed-workspace flow.
 - `kbagent rls subject --project P` reads the project token's verification and prints `keboola|<user id>`,
   the subject to put into the first policy of a table so you can still read it. Before, the only documented
   way was the member `id` of `project member-list`, which needs a Manage token most users do not have.
-- It works on a project registered by `kbagent auth login` too: the session's token verification carries
-  the user, so it prints your subject.
+- An administrator's own token has one: a personal token, or a `kbagent auth login` session (its token
+  verification carries the `admin` block).
 - A token with no user behind it (no `admin` block) answers `subject: null` with a `message`, exit 0 -- not
   an error. Such a token is refused on every governed table; check `subject` before writing it into a rule.
   Human mode then prints nothing on stdout (a warning on stderr), so scripts use `--json` and test `subject`.
