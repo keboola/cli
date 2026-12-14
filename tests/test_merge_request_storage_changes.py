@@ -281,6 +281,39 @@ class TestDetailJson:
         assert section["unavailable_error"]["status_code"] == status
         assert section["counts"] == {} and section["tables"] == {} and section["warnings"] == []
 
+    def test_project_without_branched_storage_does_not_apply(self, config_dir, httpx_mock) -> None:
+        # Connection's TableChangesRequireBranchedStorageException, as serialized.
+        body = {
+            "error": "Table changes are only available in projects with branched storage.",
+            "code": "storage.tables.changesRequireBranchedStorage",
+            "status": "error",
+            "exceptionId": "exception-abc",
+        }
+        mr = _mr("approved", "approved", APPROVED_ALLOWED)
+        httpx_mock.add_response(method="GET", url=MR, json=mr)
+        httpx_mock.add_response(method="GET", url=f"{MR}/conflicts", json=[])
+        httpx_mock.add_response(method="GET", url=CHANGES, status_code=400, json=body)
+        section = _data(_invoke(config_dir, json_mode=True))["storage_changes"]
+        assert section["available"] is False
+        assert section["unavailable_reason"] == (
+            "Storage Changes apply only to projects with branched storage."
+        )
+        assert section["unavailable_error"]["api_error_code"] == (
+            "storage.tables.changesRequireBranchedStorage"
+        )
+        assert section["warnings"] == []
+
+    def test_other_400_stays_a_failure(self, config_dir, httpx_mock) -> None:
+        body = {
+            "error": "Not on default branch",
+            "code": "storage.tables.changesNotAvailableOnDefaultBranch",
+        }
+        httpx_mock.add_response(method="GET", url=MR, json=_mr("development", "x", DEV_ALLOWED))
+        httpx_mock.add_response(method="GET", url=f"{MR}/conflicts", json=[])
+        httpx_mock.add_response(method="GET", url=CHANGES, status_code=400, json=body)
+        section = _data(_invoke(config_dir, json_mode=True))["storage_changes"]
+        assert section["unavailable_reason"].startswith("HTTP 400: ")
+
     def test_network_error_never_fails_the_detail(
         self, config_dir, httpx_mock, monkeypatch
     ) -> None:
@@ -380,6 +413,19 @@ class TestDetailHuman:
         result = _invoke(config_dir, json_mode=False)
         assert result.exit_code == 0, result.output
         assert "Storage changes: unavailable (HTTP 404: " in _flat(result.output)
+
+    def test_no_section_without_branched_storage(self, config_dir, httpx_mock) -> None:
+        body = {"error": "x", "code": "storage.tables.changesRequireBranchedStorage"}
+        httpx_mock.add_response(
+            method="GET", url=MR, json=_mr("approved", "approved", APPROVED_ALLOWED)
+        )
+        httpx_mock.add_response(method="GET", url=f"{MR}/conflicts", json=[])
+        httpx_mock.add_response(method="GET", url=CHANGES, status_code=400, json=body)
+        result = _invoke(config_dir, json_mode=False)
+        assert result.exit_code == 0, result.output
+        out = _flat(result.output)
+        assert "Storage changes" not in out
+        assert "Next: `merge-request request-changes` | `merge-request merge`" in out
 
     def test_untracked(self, config_dir, httpx_mock) -> None:
         changes = {"tablesTrackedSince": None, "tables": []}

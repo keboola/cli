@@ -7262,6 +7262,9 @@ It carries the command name, the outcome, and the duration -- never argument val
   `unavailable_reason`, never an error. A terminal MR has `storage_changes: null` (not read). A
   branch created before tracking has `tables_tracked_since: null` and reports no removed tables.
   A stack whose response has no `tablesTrackedSince` key gives `tracked: null` and no warning.
+  A project without branched storage (`storage-branches`) gets `available: false` with
+  `unavailable_reason: "Storage Changes apply only to projects with branched storage."` (the
+  endpoint's 400 `storage.tables.changesRequireBranchedStorage`) and no section in human mode.
   Human mode only: a `Next:` line that recommends `merge-request merge` starts with the
   removed-in-production warnings; under `--json` read `storage_changes.warnings` yourself.
 - **`--reviewer-id` REPLACES the reviewer set** (never appends); `--description ""` /

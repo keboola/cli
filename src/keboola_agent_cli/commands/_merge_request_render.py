@@ -318,6 +318,9 @@ def _print_storage_changes(console: Console, data: dict[str, Any]) -> None:
         return  # not read: the merge request is not open
     console.print()
     if not section.get("available"):
+        error = section.get("unavailable_error") or {}
+        if error.get("api_error_code") == "storage.tables.changesRequireBranchedStorage":
+            return  # the project has no branched storage: nothing to show, nothing broken
         reason = escape(str(section.get("unavailable_reason") or "unknown reason"))
         console.print(f"[bold]Storage changes[/bold]: unavailable ({reason}).")
         return

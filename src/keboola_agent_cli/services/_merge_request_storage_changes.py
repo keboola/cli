@@ -29,6 +29,12 @@ CHANGE_REMOVED_IN_PRODUCTION = "removedInProduction"
 # change type follows under its own name.
 KNOWN_CHANGE_TYPES = (CHANGE_NEW, CHANGE_MODIFIED, CHANGE_DELETED, CHANGE_REMOVED_IN_PRODUCTION)
 
+# Connection's answer (HTTP 400) for a dev branch of a project without branched
+# storage (TableChangesRequireBranchedStorageException): the comparison does not
+# apply there, nothing is broken. Shown as its own reason, never as a failure.
+NOT_APPLICABLE_API_CODE = "storage.tables.changesRequireBranchedStorage"
+NOT_APPLICABLE_REASON = "Storage Changes apply only to projects with branched storage."
+
 CODE_REMOVED_IN_PRODUCTION = "TABLE_REMOVED_IN_PRODUCTION"
 CODE_DELETED_IN_BRANCH = "TABLE_DELETED_IN_BRANCH"
 CODE_NOT_TRACKED = "BRANCH_NOT_TRACKED"
@@ -77,11 +83,15 @@ def unavailable(reason: str, error: dict[str, Any] | None = None) -> dict[str, A
 
 
 def _reason_for_api_error(exc: KeboolaApiError) -> _Unavailable:
+    api_code = (exc.details or {}).get("api_error_code")
     error = {
         "error_code": str(exc.error_code),
         "status_code": exc.status_code or None,
+        "api_error_code": api_code,
         "message": exc.message,
     }
+    if exc.status_code == 400 and api_code == NOT_APPLICABLE_API_CODE:
+        return _Unavailable(NOT_APPLICABLE_REASON, error)
     if exc.status_code:
         return _Unavailable(f"HTTP {exc.status_code}: {exc.message}", error)
     return _Unavailable(f"network error: {exc.message}", error)
