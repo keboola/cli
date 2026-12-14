@@ -1084,7 +1084,7 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     schema on write (merge-aware; INVALID_FLOW_DEFINITION on failure; schema-fetch failure ->
     semantic-only + warning).
     Both flow new and flow update rewrite submitted legacy keboola.data-apps tasks into
-    keboola.data-app-control tasks and warn per rewrite (since vNEXT). Phase-only updates
+    keboola.data-app-control tasks and warn per rewrite (since 1.4.6). Phase-only updates
     leave existing tasks unchanged.
 
   flow delete
@@ -1702,8 +1702,9 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
 Author `rls-policy` metastore objects: one object per protected table, a
 declarative condition primitive per rule (never free-text SQL). Policy schema
 1.2.0: a rule selects readers by `subjects` (`<idp>|<sub>`; an administrator behind a Storage token is `keboola|<user id>`) or IdP `groups`, never by email (principal/principals are refused, exit 2; stored legacy policies are still shown);
-`kbagent rls subject --project P` prints YOUR subject from the project token (no Manage token;
-`subject: null` + message, exit 0, for a token without a user); put it into the first policy of a table;
+`kbagent rls subject --project P` prints YOUR subject from an administrator's own token, also an `auth login`
+session (no Manage token; `subject: null` + message, exit 0, for a token without a user -- human mode then prints
+nothing on stdout, so test `subject` under --json); put it into the first policy of a table;
 `project member-list` gives another member's id;
 within a policy every rule matching one identity applies and the conditions
 combine with OR; several policies on one table combine with AND (a policy added

@@ -62,7 +62,7 @@ generated, authoritative list).
 | `get_shared_buckets` | `kbagent sharing list` | Data Catalog "Shared with me": buckets other projects share with this one, whether or not they are linked yet. `storage buckets` lists only buckets already in the project. |
 | `link_shared_bucket` | `kbagent sharing link` | `--source-project-id` + `--bucket-id` + `--name`. kbagent always links into the `in` stage; the MCP tool defaults to the source bucket's own stage and accepts a `target_stage` override. |
 
-**Data app tasks in flow writes (since vNEXT):** `kbagent flow new` and
+**Data app tasks in flow writes (since 1.4.6):** `kbagent flow new` and
 `kbagent flow update` mirror MCP #908 by converting legacy
 `keboola.data-apps` tasks to `keboola.data-app-control`, with the resolved
 app ID as a string in `configData.parameters.appId` instead of a
