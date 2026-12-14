@@ -339,6 +339,19 @@ def _print_storage_changes(console: Console, data: dict[str, Any]) -> None:
         console.print(f"  [yellow]Warning:[/yellow] {escape(str(warning.get('message')))}")
 
 
+def recommends_merge(data: dict[str, Any]) -> bool:
+    """Whether the detail's Next line recommends `merge-request merge` (DMD-3542).
+
+    `merge` is an allowed action and nothing but another running merge blocks
+    it: then the line either lists the merge or says "merge this one again".
+    Any other blocker (conflicts, approvals, state, review_not_requested, a
+    kind kbagent does not know) means the line does not recommend the merge,
+    even though `merge` stays in ``allowed_actions``.
+    """
+    blockers = {str(b) for b in (data.get("merge_blockers") or [])}
+    return "merge" in (data.get("allowed_actions") or []) and blockers <= {"merge_in_progress"}
+
+
 # At most this many removedInProduction sentences open the Next line.
 _NEXT_LINE_REMOVED_MAX = 3
 

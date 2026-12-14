@@ -68,6 +68,7 @@ from ._merge_request_render import (
     format_conflicts_table,
     format_merge_request_detail,
     format_merge_requests_table,
+    recommends_merge,
     removed_in_production_prefix,
 )
 from ._merge_request_writes import register as _register_write_commands
@@ -192,7 +193,7 @@ def merge_request_detail(
     else:
         return
     prefix = removed_in_production_prefix(result)
-    if prefix and "`merge-request merge`" in line:
+    if prefix and recommends_merge(result):
         line = f"{prefix} {line}"
     _hint_next(formatter, line)
 

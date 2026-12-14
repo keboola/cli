@@ -342,6 +342,29 @@ class TestDetailHuman:
             "Another merge request of this project is being merged" in out
         )
 
+    @pytest.mark.parametrize(
+        "blockers", [["conflicts"], ["approvals"], ["state"], ["review_not_requested"], ["x"]]
+    )
+    def test_blocked_merge_gets_no_prefix(self, config_dir, httpx_mock, blockers) -> None:
+        mr = _mr("approved", "approved", APPROVED_ALLOWED, mergeBlockers=blockers)
+        out = _flat(_detail(config_dir, httpx_mock, mr, ALL_TYPES, json_mode=False).output)
+        next_line = out[out.index("Next:") :]
+        assert "was pulled from production" not in next_line
+        # Still listed in the section.
+        assert "Warning: Table in.c-a.gone_prod was pulled from production" in out
+
+    def test_live_conflict_gets_no_prefix(self, config_dir, httpx_mock) -> None:
+        mr = _mr("approved", "approved", APPROVED_ALLOWED)
+        httpx_mock.add_response(method="GET", url=MR, json=mr)
+        httpx_mock.add_response(
+            method="GET",
+            url=f"{MR}/conflicts",
+            json=[{"componentId": "c", "configurationId": "1", "isDeleted": False}],
+        )
+        httpx_mock.add_response(method="GET", url=CHANGES, json=ALL_TYPES)
+        out = _flat(_invoke(config_dir, json_mode=False).output)
+        assert "was pulled from production" not in out[out.index("Next:") :]
+
     def test_deleted_only_does_not_touch_the_next_line(self, config_dir, httpx_mock) -> None:
         changes = {"tablesTrackedSince": SINCE, "tables": [_entry("in.c-a.d", "deleted")]}
         mr = _mr("approved", "approved", APPROVED_ALLOWED)
