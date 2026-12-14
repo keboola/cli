@@ -15498,6 +15498,16 @@ class TestE2EMergeRequestLifecycle:
         assert detail["viewer"]["is_creator"] is True
         assert detail["feature_enabled"] is True
         assert not (detail.get("changeLog") or {}).get("configurations")
+        # DMD-3542: the source branch's storage changes, read live. The branch
+        # touched no table, so nothing is new, deleted or removed in production;
+        # whether it is tracked depends on the stack's deploy, so it is not asserted.
+        storage = detail["storage_changes"]
+        assert storage["available"] is True, storage
+        assert storage["counts"]["deleted"] == 0
+        assert storage["counts"]["removedInProduction"] == 0
+        assert storage["cap"] == 20
+        tracked_warning = [w["code"] for w in storage["warnings"]] == ["BRANCH_NOT_TRACKED"]
+        assert tracked_warning is (storage["tables_tracked_since"] is None), storage
 
         _step(8, "conflicts via --branch resolution", "the same MR, named by its branch")
         conflicts = self._run_ok(

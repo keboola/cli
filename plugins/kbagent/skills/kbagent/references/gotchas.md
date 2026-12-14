@@ -7249,6 +7249,20 @@ It carries the command name, the outcome, and the duration -- never argument val
   project never populates -- the same blind spot the web UI has (DMD-1988).
 - **The change log is empty until the MR is sent for review** (backend behaviour); "what will
   this merge" is unavailable in `development`.
+- **`detail` shows the storage changes of the source branch** (since vNEXT). For an open MR it
+  reads `GET /v2/storage/branch/{id}/changes/tables` into `storage_changes`: `counts` and
+  `tables` (at most 20 ids per type) keyed by the backend's change type (`new`, `modified`,
+  `deleted`, `removedInProduction`, unknown types kept by name), `tables_tracked_since`, and
+  `warnings[]` (`TABLE_REMOVED_IN_PRODUCTION`, `TABLE_DELETED_IN_BRANCH`, `BRANCH_NOT_TRACKED`).
+  Warning only: `mergeable`, `merge_blockers` and `merge` ignore it, and a merge never changes
+  production storage. `removedInProduction` = the branch pulled the table and production has
+  deleted it since, so the merged configurations will not find it: create the table in
+  production first. `deleted` = deleted in the branch; the merge does not delete it in production.
+  A failed read (403, 404 on an older stack, network) gives `available: false` with
+  `unavailable_reason`, never an error. A terminal MR has `storage_changes: null` (not read). A
+  branch created before tracking has `tables_tracked_since: null` and reports no removed tables.
+  Human mode only: a `Next:` line that recommends `merge-request merge` starts with the
+  removed-in-production warnings; under `--json` read `storage_changes.warnings` yourself.
 - **`--reviewer-id` REPLACES the reviewer set** (never appends); `--description ""` /
   `--external-id ""` CLEAR on update; `update` with no fields is exit 2.
 - **`diff --output FILE` writes all five keys** (`name`, `description` as explicit `null`,

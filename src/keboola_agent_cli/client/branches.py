@@ -146,3 +146,13 @@ class _BranchesMixin(_CoreClient):
             if entry.get("key") == key:
                 return entry.get("value")
         return METADATA_NOT_FOUND
+
+    def list_branch_table_changes(self, branch_id: int) -> Any:
+        """How the tables of a dev branch differ from production (Storage Changes).
+
+        GET /v2/storage/branch/{id}/changes/tables -- dev branches only. Returns the
+        payload as sent (``{"tablesTrackedSince": ..., "tables": [...]}``); the
+        caller validates its shape (DMD-3542).
+        """
+        response = self._request("GET", f"/v2/storage/branch/{branch_id}/changes/tables")
+        return response.json()

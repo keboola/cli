@@ -1302,7 +1302,10 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
 
   merge-request detail
     Readiness (mergeable / merge_blockers), viewer flags, allowed_actions, feature_enabled, reviewers,
-    approvals, change log (EMPTY until sent for review -- by design), live conflicts.
+    approvals, change log (EMPTY until sent for review -- by design), live conflicts, and
+    storage_changes: the source branch's tables vs production (new, modified, deleted,
+    removedInProduction) with warnings. Warning only, never a blocker. removedInProduction =
+    the merged configurations will not find that table in production: create it there first.
 
   merge-request create
     Open a merge request from --branch (or the active branch) into production. Write.

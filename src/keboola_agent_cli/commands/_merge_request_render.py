@@ -257,6 +257,7 @@ def format_merge_request_detail(console: Console, data: dict[str, Any]) -> None:
         console.print(table)
 
     _print_change_log(console, data)
+    _print_storage_changes(console, data)
 
     if "conflicts" in data:
         console.print()
@@ -299,6 +300,73 @@ def _print_change_log(console: Console, data: dict[str, Any]) -> None:
             "yes" if entry.get("isDeleted") else "",
         )
     console.print(table)
+
+
+_STORAGE_LABEL: dict[str, str] = {
+    "new": "new",
+    "modified": "modified",
+    "deleted": "deleted in branch",
+    "removedInProduction": "removed in production",
+}
+
+
+def _print_storage_changes(console: Console, data: dict[str, Any]) -> None:
+    """How the source branch's tables differ from production (DMD-3542).
+    Informational: the merge does not wait for it and does not change storage."""
+    section = data.get("storage_changes")
+    if not isinstance(section, dict):
+        return  # not read: the merge request is not open
+    console.print()
+    if not section.get("available"):
+        reason = escape(str(section.get("unavailable_reason") or "unknown reason"))
+        console.print(f"[bold]Storage changes[/bold]: unavailable ({reason}).")
+        return
+    counts: dict[str, int] = section.get("counts") or {}
+    summary = ", ".join(f"{n} {escape(_STORAGE_LABEL.get(t, t))}" for t, n in counts.items())
+    since = section.get("tables_tracked_since")
+    tracked = f"tracked since {escape(str(since))}" if since else "not tracked"
+    console.print(f"[bold]Storage changes[/bold] ({tracked}): {summary or 'none'}")
+    for change_type, ids in (section.get("tables") or {}).items():
+        if not ids:
+            continue
+        more = (counts.get(change_type) or 0) - len(ids)
+        listed = ", ".join(escape(str(i)) for i in ids)
+        tail = f" (and {more} more)" if more > 0 else ""
+        label = escape(_STORAGE_LABEL.get(change_type, change_type)).capitalize()
+        console.print(f"  {label}: {listed}{tail}")
+    for warning in section.get("warnings") or []:
+        console.print(f"  [yellow]Warning:[/yellow] {escape(str(warning.get('message')))}")
+
+
+# At most this many removedInProduction sentences open the Next line.
+_NEXT_LINE_REMOVED_MAX = 3
+
+
+def removed_in_production_prefix(data: dict[str, Any]) -> str | None:
+    """The warnings that open a Next line recommending `merge-request merge`.
+
+    Same rule as the MCP server's next step (DMD-3541/3542): up to three
+    removedInProduction sentences in the endpoint's order, then a pointer to
+    the full list. ``None`` when no table was removed in production.
+    """
+    section = data.get("storage_changes")
+    if not isinstance(section, dict) or not section.get("available"):
+        return None
+    sentences = [
+        str(w.get("message"))
+        for w in section.get("warnings") or []
+        if w.get("code") == "TABLE_REMOVED_IN_PRODUCTION"
+    ]
+    total = (section.get("counts") or {}).get("removedInProduction") or len(sentences)
+    if not total:
+        return None
+    shown = sentences[:_NEXT_LINE_REMOVED_MAX]
+    parts = [escape(s) for s in shown]
+    if total > len(shown):
+        parts.append(
+            f"{total - len(shown)} more tables were removed in production: see Storage changes."
+        )
+    return " ".join(parts)
 
 
 # Server blockers (Connection MergeRequestMergeBlocker, DMD-1988 T4) that need words.
