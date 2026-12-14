@@ -7249,7 +7249,7 @@ It carries the command name, the outcome, and the duration -- never argument val
   project never populates -- the same blind spot the web UI has (DMD-1988).
 - **The change log is empty until the MR is sent for review** (backend behaviour); "what will
   this merge" is unavailable in `development`.
-- **`detail` shows the storage changes of the source branch** (since vNEXT). For an open MR it
+- **`detail` shows the storage changes of the source branch** (since 1.4.7). For an open MR it
   reads `GET /v2/storage/branch/{id}/changes/tables` into `storage_changes`: `counts` and
   `tables` (at most 20 ids per type) keyed by the backend's change type (`new`, `modified`,
   `deleted`, `removedInProduction`, unknown types kept by name), `tables_tracked_since`, and

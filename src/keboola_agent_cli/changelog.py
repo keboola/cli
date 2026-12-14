@@ -28,6 +28,43 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
+    "1.4.7": [
+        "New (#1123): `merge-request detail` shows the storage changes of the source branch, "
+        "in JSON (`storage_changes`) and in human output. "
+        "It lists the tables that are new, modified or deleted in the branch, and those removed "
+        "in production, with counts, up to 20 table IDs per type, and the time since which the "
+        "branch records its tables.",
+        "New (#1123): `merge-request detail` warns before a merge about tables removed in "
+        "production, because the merged configurations will not find them. "
+        "When the human `Next:` line recommends `merge-request merge`, it starts with that "
+        "warning. A table deleted in the branch gets its own warning: merging does not delete it "
+        "in production. The warnings never block: `mergeable`, the blockers and "
+        "`merge-request merge` are unchanged.",
+        "Note (#1123): `merge-request detail` of an open merge request makes one extra GET, "
+        "to `/v2/storage/branch/{id}/changes/tables`. "
+        "A failed read gives `available: false` with the reason and never fails the detail. "
+        "A merge request that is no longer open has `storage_changes: null`.",
+        "Note (#1123): in a project without branched storage, `merge-request detail` shows no "
+        "storage changes section. "
+        'The JSON has `available: false` with the reason "Storage Changes apply only to '
+        'projects with branched storage."',
+        "Change (#1089): the `rls subject` message for a token without a user identity is neutral "
+        "and no longer points to `kbagent auth login`. "
+        'It says: "This token has no user identity, so it has no RLS subject. Query Service '
+        "refuses a reader with no identity on every governed table. To read governed tables, use "
+        "your own token as an administrator of the project (a personal token or a `kbagent auth "
+        'login` session), not a token created from one." The `message` key of the `--json` answer '
+        "and when it is set are unchanged.",
+        "Note (#1089): `rls subject` works on a project registered by `kbagent auth login`. "
+        "A test now covers it; no code change was needed.",
+        "Note (#1089): the docs of `rls subject` say that an administrator's own token has an RLS "
+        'subject, instead of "a token of a project member". '
+        "They no longer claim anything about members who are not administrators.",
+        "Note (#1089): the help of `rls subject` says that a token without a user prints nothing on "
+        "stdout in human mode. "
+        "A warning goes to stderr and the exit code is 0, so scripts should use `--json` and test "
+        "`subject`.",
+    ],
     "1.4.6": [
         "BREAKING (#1088): flow writes rewrite a legacy `keboola.data-apps` flow task into a "
         "`keboola.data-app-control` task, as the Keboola MCP server does. This applies to "
