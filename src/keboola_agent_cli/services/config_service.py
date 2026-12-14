@@ -33,7 +33,8 @@ from ._config_clone import clone_config_method
 from ._config_folder import set_config_folder_method
 from ._config_set_guard import validate_set_paths
 from ._encryption import collect_secrets, encrypt_secrets_in_config, find_plaintext_secret_keys
-from ._flow_config_check import check_flow_configuration
+from ._flow_config_check import FLOW_COMPONENT_ID, check_flow_configuration
+from ._flow_data_app_tasks import normalize_flow_config
 from ._sync_moves import SKIPPED_OTHER_BRANCH, rename_entries
 from ._sync_project_guard import sync_tree_scope
 from .base import (
@@ -721,6 +722,7 @@ class ConfigService(BaseService):
         effective_branch_id = resolve_branch(self._config_store, alias, branch_id)
 
         client = self._client_factory(project.stack_url, project.token)
+        warnings: list[str] = []
         try:
             final_config: dict[str, Any] | None = None
             normalizations: list[dict[str, Any]] = []
@@ -744,6 +746,9 @@ class ConfigService(BaseService):
                     component_id, final_config
                 )
                 # A keboola.flow body gets the `flow update` checks (dry run too).
+                final_config = normalize_flow_config(
+                    component_id, client, effective_branch_id, final_config, warnings
+                )
                 check_flow_configuration(component_id, final_config)
 
             change_desc = change_description or _default_change_description(
@@ -768,6 +773,7 @@ class ConfigService(BaseService):
                     "old_configuration": old_cfg,
                     "new_configuration": new_cfg,
                     "normalizations": normalizations,
+                    **({"warnings": warnings} if warnings else {}),
                 }
 
             # Encrypt #-prefixed secrets before they reach Storage (issue #378).
@@ -797,6 +803,8 @@ class ConfigService(BaseService):
         result["project_alias"] = alias
         result["branch_id"] = effective_branch_id
         result["normalizations"] = normalizations
+        if warnings:
+            result["warnings"] = warnings
         # Surface a plaintext-on-encrypt-failure fallback structurally (not just
         # via the stderr warning) so --json consumers see the leaked key-paths.
         # find_plaintext_secret_keys returns [] when encryption succeeded.
@@ -1899,6 +1907,15 @@ class ConfigService(BaseService):
 
         body_was_explicit = configuration is not None
         effective_config: dict[str, Any] = configuration if body_was_explicit else {}
+        warnings: list[str] = []
+        if component_id == FLOW_COMPONENT_ID and "tasks" in effective_config:
+            client = self._client_factory(project.stack_url, project.token)
+            try:
+                effective_config = normalize_flow_config(
+                    component_id, client, effective_branch_id, effective_config, warnings
+                )
+            finally:
+                client.close()
 
         # Validation only runs when the caller passed an explicit body (i.e.
         # ``configuration`` is not ``None``). When no body is passed at all,
@@ -1937,6 +1954,7 @@ class ConfigService(BaseService):
                 "branch_id": effective_branch_id,
                 "validation_status": validation_status,
                 "validation_errors": validation_errors,
+                **({"warnings": warnings} if warnings else {}),
             }
 
         client = self._client_factory(project.stack_url, project.token)
@@ -1967,6 +1985,8 @@ class ConfigService(BaseService):
         # empty -- but we annotate it anyway so JSON consumers can rely on
         # the key being present.
         result["validation_errors"] = validation_errors
+        if warnings:
+            result["warnings"] = warnings
         # Structurally surface any plaintext-fallback leak (empty when encrypted).
         result["plaintext_written"] = (
             find_plaintext_secret_keys(encrypted_config) if encrypted_config else []

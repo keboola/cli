@@ -194,4 +194,6 @@ def register(app: typer.Typer) -> None:
             emit_api_error(formatter, exc, project=project)
             raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
+        for warning in result.get("warnings", []):
+            formatter.warning(escape(warning))
         formatter.output(result, _format_clone_result)
