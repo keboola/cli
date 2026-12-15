@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from keboola_agent_cli.errors import KeboolaApiError
+from keboola_agent_cli.json_utils import draft7_errors
 from keboola_agent_cli.services._rls_condition import (
     compile_condition_preview,
     validate_condition_ops,
@@ -489,6 +490,62 @@ class TestServiceCreate:
 
         with pytest.raises(KeboolaApiError, match="type 'number' needs"):
             service.create_policy("prod", table="t", rules=_rules(_range("1e3")))
+
+
+# The number branch of a typed range ``value`` in rls-policy schema 1.3.0.
+_NUMBER_BRANCH = {
+    "type": "number",
+    "exclusiveMinimum": -1e29,
+    "exclusiveMaximum": 1e29,
+    "multipleOf": 1e-09,
+}
+
+
+class TestSchemaNumberBranch:
+    """The live schema's ``multipleOf: 1e-09`` is checked exactly, as the metastore does."""
+
+    @pytest.mark.parametrize("value", [1, 1000, 1.0, 1000.0, 0.5, 0.7, 99.99])
+    def test_accepted(self, value: float) -> None:
+        assert draft7_errors(value, _NUMBER_BRANCH) == []
+
+    @pytest.mark.parametrize("value", [0.1234567891, 1e-10])
+    def test_refused(self, value: float) -> None:
+        errors = draft7_errors(value, _NUMBER_BRANCH)
+
+        assert len(errors) == 1
+        assert "is not a multiple of" in errors[0]
+
+    @staticmethod
+    def _schema_with_number_branch(item_type: str, version: str | None = None) -> dict[str, Any]:
+        if version is None:
+            return {"versions": [{"version": "1.3.0", "isDefault": True}]}
+        condition = {"type": "object", "properties": {"value": _NUMBER_BRANCH}}
+        rule = {"type": "object", "properties": {"condition": condition}}
+        return {
+            "type": "object",
+            "version": version,
+            "properties": {"rules": {"type": "array", "items": rule}},
+        }
+
+    def test_service_accepts_a_decimal_value(self, tmp_path: Path) -> None:
+        service, mock = _make_service(_make_store(tmp_path))
+        mock.get_schema.side_effect = self._schema_with_number_branch
+
+        result = service.create_policy(
+            "prod", table="in.c-crm.t", rules=_rules(_range(0.7)), dry_run=True
+        )
+
+        assert result["rules"] == _rules(_range(0.7))
+        assert "warnings" not in result
+
+    def test_service_refuses_too_many_fraction_digits(self, tmp_path: Path) -> None:
+        service, mock = _make_service(_make_store(tmp_path))
+        mock.get_schema.side_effect = self._schema_with_number_branch
+
+        with pytest.raises(KeboolaApiError, match="RLS policy is invalid"):
+            service.create_policy("prod", table="t", rules=_rules(_range(0.1234567891)))
+
+        mock.post_item.assert_not_called()
 
 
 class TestServiceUpdate:
