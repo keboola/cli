@@ -1377,7 +1377,9 @@ generates; the check workflow runs it whenever the tree has an `OWNERS.yml`. Ref
 hand). Ownership routes reviews and reports; it is not an access control.
 
 
-### Evidence (since vNEXT)
+### Evidence
+
+*(since vNEXT, #1065)*
 
 Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
 `assisted:agent:owner` for collaboration. Only use a known owner. Missing attribution
@@ -1402,7 +1404,9 @@ In PR mode, pull and commit a fresh clean baseline for older trees before
 relying on version-only drift detection. A Drift PR may change only the
 manifest after a reverted edit. Review version history before merging.
 
-### Automatic verification for an isolated transformation (since vNEXT)
+### Automatic verification for an isolated transformation
+
+*(since vNEXT, #1065)*
 
 Use a dedicated sync repository with one expected transformation per check.
 Regenerate the workflows with `sync ci-init`, review the diff and merge.

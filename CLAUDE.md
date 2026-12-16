@@ -2528,7 +2528,9 @@ kbagent serve [--host HOST] [--port PORT] [--ui] [--ui-dist PATH] [--reload] [--
 ```
 
 
-### PR mode evidence (since vNEXT)
+### PR mode evidence
+
+*(since vNEXT, #1065)*
 
 Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
 `assisted:agent:owner` for collaboration. Only use a known owner. Missing attribution

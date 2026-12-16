@@ -797,7 +797,9 @@ responding. This is the single most important step of your job.
 That's the job. Do it precisely every time.
 
 
-### PR mode evidence (since vNEXT)
+### PR mode evidence
+
+*(since vNEXT, #1065)*
 
 Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
 `assisted:agent:owner` for collaboration. Only use a known owner. Missing attribution

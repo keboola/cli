@@ -868,7 +868,10 @@ class TestWorkflows:
         assert wf["on"]["pull_request"]["types"] == ["opened", "labeled", "synchronize", "reopened"]
         assert "vars.KBAGENT_PREVIEW == '1'" in job["if"]
         assert "head.repo.full_name == github.repository" in job["if"]
-        # Only while the PR carries the label; a labeled event of another label never.
+        # Automatic contracts do not start a second job on label events.
+        assert "vars.KBAGENT_OUTPUT_CHECK != '' && github.event.action != 'labeled'" in job["if"]
+        assert "github.event.action != 'labeled'" in wf["jobs"]["output-check"]["if"]
+        assert "vars.KBAGENT_OUTPUT_CHECK == ''" in job["if"]
         assert "contains(github.event.pull_request.labels.*.name, 'kbagent-preview')" in job["if"]
         assert "github.event.label.name == 'kbagent-preview'" in job["if"]
         assert job["environment"] == "kbagent-preview"

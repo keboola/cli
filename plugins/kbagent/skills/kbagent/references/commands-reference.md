@@ -590,7 +590,9 @@ CLI parity for the `/agents` REST surface. Reads/writes `<config_dir>/agents.jso
 `0` success, `1` general error, `2` usage or validation error, `3` auth error, `4` network error, `5` config error, `6` permission denied (permission policy), `7` job timed out and a kill was accepted (`JOB_TIMEOUT_TERMINATED`; the job may still be `terminating`), `130` interrupted. Details: [gotchas.md](gotchas.md#exit-codes). The exit code and `error_type` of every error code: [docs/error-codes.md](https://github.com/keboola/cli/blob/main/docs/error-codes.md) (since 1.0.0).
 
 
-### PR mode evidence (since vNEXT)
+### PR mode evidence
+
+*(since vNEXT, #1065)*
 
 Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
 `assisted:agent:owner` for collaboration. Only use a known owner. Missing attribution

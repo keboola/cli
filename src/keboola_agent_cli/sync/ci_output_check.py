@@ -16,7 +16,8 @@ PREVIEW_SETUP = """      - name: Prepare trusted output check
 
 PREVIEW_GATE = """  output-check:
     needs: preview
-    if: ${{ always() && vars.KBAGENT_OUTPUT_CHECK != '' }}
+    name: ${{ github.event.action == 'labeled' && 'label-only' || 'output-check' }}
+    if: ${{ always() && vars.KBAGENT_OUTPUT_CHECK != '' && github.event.action != 'labeled' }}
     runs-on: RUNNER_LABEL
     permissions: {}
     steps:

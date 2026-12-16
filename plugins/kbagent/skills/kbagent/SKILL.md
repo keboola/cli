@@ -691,7 +691,9 @@ repo) still work and still update, but that entry is deprecated -- moving to
 `keboola/ai-kit` is how a user gets the maintained one.
 
 
-### PR mode evidence (since vNEXT)
+### PR mode evidence
+
+*(since vNEXT, #1065)*
 
 Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
 `assisted:agent:owner` for collaboration. Only use a known owner. Missing attribution
