@@ -5,7 +5,7 @@ PREVIEW_SETUP = """      - name: Prepare targeted output checks
         env:
           CHECK_JSON: ${{ vars.KBAGENT_OUTPUT_CHECK }}
         run: |
-          jq -e 'if type == "array" then . else [.] end' <<< "$CHECK_JSON" > "$RUNNER_TEMP/expected.json"
+          python3 -I -c 'import json,sys; v=json.load(sys.stdin); json.dump(v if isinstance(v,list) else [v],sys.stdout)' <<< "$CHECK_JSON" > "$RUNNER_TEMP/expected.json"
 """
 
 PREVIEW_GATE = """  output-check:
@@ -28,6 +28,6 @@ POST_APPLY = """      - name: Verify applied transformation output
           CHECK_JSON: ${{ vars.KBAGENT_OUTPUT_CHECK }}
         run: |
           set -euo pipefail
-          jq -e 'if type == "array" then . else [.] end' <<< "$CHECK_JSON" > "$RUNNER_TEMP/checks.json"
+          python3 -I -c 'import json,sys; v=json.load(sys.stdin); json.dump(v if isinstance(v,list) else [v],sys.stdout)' <<< "$CHECK_JSON" > "$RUNNER_TEMP/checks.json"
           "$(uv tool dir)/keboola-cli/bin/python" -I -m keboola_agent_cli.services._ci_output "$SYNC_DIR" "$RUNNER_TEMP" | tee -a "$GITHUB_STEP_SUMMARY"
 """

@@ -95,10 +95,11 @@ def render_markdown(report: dict[str, Any]) -> str:
             "",
             "Actor is self-declared. Apply status does not establish output correctness.",
             "",
+            _totals(evidence),
+            "",
             "| Change | Mode | Agent | Delegated by | Apply | Receipt |",
             "|---|---|---|---|---|---|",
         ]
-        lines.insert(-2, _totals(evidence) + "\n")
         for item in sorted(evidence, key=_successful):
             for change in item.get("changes") or [None]:
                 actor = change["actor"] if change else item["actor"]
@@ -393,7 +394,8 @@ def register(app: typer.Typer) -> None:
 
 def _successful(item: dict) -> bool:
     return item.get("status") == "ok" and not any(
-        c["has_error"] or c["output_verification"] == "failed" for c in item.get("changes", [])
+        c["has_error"] or c["history_status"] == "mismatch" or c["output_verification"] == "failed"
+        for c in item.get("changes", [])
     )
 
 
@@ -404,7 +406,7 @@ def _totals(items: list[dict]) -> str:
 
 def _change_label(change: dict) -> str:
     prs = ", ".join(f"#{pr}" for pr in change["candidate_prs"]) or "?"
-    check = change["output_verification"]
+    check = f"history {change['history_status']} · data {change['output_verification']}"
     job = change["verification"].get("job_id")
     if job:
         check += f" job {job}"

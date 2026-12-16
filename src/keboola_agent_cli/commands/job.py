@@ -371,7 +371,7 @@ def job_run(
     with --no-variables.
 
     Queue polling uses an exponential curve by default (2s x 30 -> 5s x 48
-    -> 15s, total 5min before the 15s tail). If --timeout expires, kbagent
+    -> 15s, total 5min before the 15s tail). With --verify-output a timeout leaves the job running and reports its ID. Otherwise, on timeout kbagent
     issues kill_job on the remote and exits 7 (JOB_TIMEOUT_TERMINATED) with
     the cancelled job + log tail attached. If the kill itself fails, exits
     4 (QUEUE_JOB_TIMEOUT, retryable) so scripts can tell "we killed it"

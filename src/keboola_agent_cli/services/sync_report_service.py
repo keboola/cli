@@ -284,7 +284,7 @@ class SyncReportService(BaseService):
         errors: list[dict[str, str]],
     ) -> None:
         """Fill ``failures`` and ``unowned.untriggered_flows`` from Keboola."""
-        failures = self._failures(alias, since, errors)
+        failures = self._failures(alias, since, errors, report["apply_evidence"])
         if failures is not None:
             report["failures"] = failures
         if not flows:
@@ -301,7 +301,11 @@ class SyncReportService(BaseService):
         ]
 
     def _failures(
-        self, alias: str, since: datetime, errors: list[dict[str, str]]
+        self,
+        alias: str,
+        since: datetime,
+        errors: list[dict[str, str]],
+        applies: list[dict[str, Any]],
     ) -> dict[str, Any] | None:
         """Jobs in error in the window, each joined to the PR that made the version that ran."""
         listing = JobService(self._config_store, self._client_factory).list_jobs(
@@ -330,6 +334,7 @@ class SyncReportService(BaseService):
         versions = _VersionLookup(client)
         try:
             jobs = [versions.join(job) for job in in_window]
+            versions.check_writes(applies)
         finally:
             client.close()
         errors.extend(versions.errors)
@@ -482,6 +487,31 @@ class _VersionLookup:
         else:
             entry["pr_reason"] = "the version's change description names no PR"
         return entry
+
+    def check_writes(self, applies: list[dict[str, Any]]) -> None:
+        """Cross-check recorded writes with Main using the same read budget as failed jobs."""
+        for receipt in applies:
+            for row in receipt["changes"]:
+                number = row["written_version"]
+                if (
+                    type(number) is not int
+                    or number < 1
+                    or row["has_error"]
+                    or not row["component_id"]
+                    or not row["config_id"]
+                ):
+                    continue
+                actual = self._find(str(row["component_id"]), str(row["config_id"]), None, number)
+                if isinstance(actual, str):
+                    row["history_reason"] = actual
+                    continue
+                description = actual.get("changeDescription")
+                if not description or not receipt["description"] or actual.get("version") is None:
+                    continue
+                same = (
+                    str(actual["version"]) == str(number) and description == receipt["description"]
+                )
+                row["history_status"] = "matched" if same else "mismatch"
 
     def _find(self, component: str, config: str, branch: Any, version: int) -> dict[str, Any] | str:
         """The version dict, or a reason why there is none."""

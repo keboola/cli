@@ -169,11 +169,9 @@ class SyncPreviewService(BaseService):
             ConfigError: the tree belongs to another project.
         """
         path = options.verify_output_file
-        checks = preview_contracts(path) if path else []
-        targeted = False
-        if path:
-            with path.open("rb") as stream:
-                targeted = stream.read(1_000_001).lstrip().startswith(b"[")
+        policy = preview_contracts(path) if path else None
+        checks = policy.contracts if policy else []
+        targeted = policy.targeted if policy else False
         contract = checks[0] if checks and not targeted else None
         project = self.resolve_projects([options.alias])[options.alias]
         repo = repo_identity(options.repo, options.project_root)

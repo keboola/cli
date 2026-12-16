@@ -261,7 +261,7 @@ class TestStepsWithoutJq:
         assert "'" not in RECEIPT_PRS_WARNINGS_JQ
 
 
-@needs_jq
+@pytest.mark.skipif(not shutil.which("bash") or os.name == "nt", reason="requires bash")
 @pytest.mark.parametrize(
     ("config", "job_exit", "verified", "expected"),
     [

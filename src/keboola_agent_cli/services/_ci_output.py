@@ -91,9 +91,11 @@ def verify_apply(root: Path, temp: Path, alias: str) -> int:
     ):
         return 1
     branch = manifest.branches[0].id
-    contracts = preview_contracts(temp / "checks.json")
+    checks = preview_contracts(temp / "checks.json")
+    if not checks.targeted:
+        return 1
     failed = False
-    for contract in contracts:
+    for contract in checks.contracts:
         matches = [
             item
             for item in receipt["configs"]

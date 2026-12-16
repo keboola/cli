@@ -62,3 +62,89 @@ def test_unresolved(prs: list, parent: str, path: str, reason: str) -> None:
 def test_timeout_or_invalid_history(tmp_path: Path) -> None:
     assert not history(tmp_path, Mock(side_effect=subprocess.TimeoutExpired("git", 1)))
     assert not history(tmp_path, Mock(return_value=subprocess.CompletedProcess([], 0, "\0short\0")))
+
+
+def test_direct_commit_before_the_only_pr_is_not_hidden() -> None:
+    revs = [
+        Revision("a", ["b"], 5, "[human] Change", ["main/sql/a/x"]),
+        Revision("b", ["c"], None, "direct edit", ["main/sql/a/y"]),
+    ]
+    receipt = {
+        "source_sha": "a",
+        "previous_source_sha": "c",
+        "included_prs": [5],
+        "configs": [{"path": "sql/a"}],
+    }
+    (row,) = changes(receipt, "main", revs)
+    assert row["match"] == "ambiguous" and row["direct_commits"] == ["b"]
+    assert row["pr"] is None and row["actor"]["mode"] == "unknown"
+
+
+@pytest.mark.parametrize("oid", ["a", "other"])
+def test_origin_must_match_github_merge(tmp_path: Path, oid: str) -> None:
+    from keboola_agent_cli.services._sync_report_evidence import record_origins
+
+    raw = "\0a\0b\0[human] Change (#5)\0\0\nmain/sql/a/x\0"
+    response = (
+        '{"mergedAt":"2026-01-01","mergeCommit":{"oid":"'
+        + oid
+        + '"},"title":"[autonomous:codex:owner] SQL"}'
+    )
+    runner = Mock(side_effect=[subprocess.CompletedProcess([], 0, s) for s in (raw, response)])
+    receipt = {
+        "source_sha": "a",
+        "previous_source_sha": "b",
+        "included_prs": [5],
+        "configs": [{"path": "sql/a"}],
+    }
+    record_origins(tmp_path, receipt, "main", runner)
+    (row,) = changes(receipt, "main", [])
+    assert row["pr"] == (5 if oid == "a" else None)
+    assert row["actor"]["mode"] == ("autonomous" if oid == "a" else "unknown")
+
+
+def test_digest_keeps_all_exceptions_and_shows_data_failure() -> None:
+    from keboola_agent_cli.commands._sync_report import _change_label, _successful, _totals
+
+    evidence = [{"status": "ok"} for _ in range(13)] + [{"status": "partial"} for _ in range(7)]
+    assert _totals(evidence) == "Applies 20 · partial 7 · exceptions 7"
+    assert all(r["status"] == "partial" for r in sorted(evidence, key=_successful)[:7])
+    (row,) = changes(
+        {
+            "configs": [
+                {
+                    "written_version": 3,
+                    "verification": {
+                        "job_id": "123",
+                        "config_version": 3,
+                        "job_version": "3",
+                        "branch_id": "1",
+                        "status": "failed",
+                        "checked_at": "2026-01-01",
+                    },
+                }
+            ]
+        },
+        "main",
+        [],
+    )
+    assert not _successful({"status": "ok", "changes": [row]})
+    assert "failed job 123" in _change_label(row)
+    row["has_error"] = True
+    assert "WRITE ERROR" in _change_label(row)
+
+
+@pytest.mark.parametrize("actual", [3, 4, None])
+def test_row_parent_only_advances_one_version(actual: int | None) -> None:
+    from keboola_agent_cli.services._sync_push_rows import _confirm_row_version
+
+    phase = Mock()
+    parent = Mock(metadata={"observed_version": 2}, id="cfg", component_id="c", branch_id=1)
+    phase.branch_id = 1
+    phase.manifest.configurations = [parent]
+    phase.manifest.branches = [Mock(id=1)]
+    phase.client.get_config_detail.return_value = {"version": actual}
+    change = {"component_id": "c"}
+    _confirm_row_version(phase, change, "cfg")
+    assert parent.metadata["observed_version"] == (3 if actual == 3 else 2)
+    assert change.get("written_version") == (3 if actual == 3 else None)

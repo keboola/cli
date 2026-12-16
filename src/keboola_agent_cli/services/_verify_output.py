@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
@@ -43,12 +44,21 @@ def load_contract(path: Path, *, wait: bool = True) -> OutputContract:
     )
 
 
-def preview_contracts(path: Path) -> list[OutputContract]:
+@dataclass(frozen=True)
+class PreviewChecks:
+    contracts: list[OutputContract]
+    targeted: bool
+
+
+def preview_contracts(path: Path) -> PreviewChecks:
     """A single explicit contract is strict. CI supplies a list scoped to changed targets."""
-    with path.open("rb") as stream:
-        raw = stream.read(1_000_001)
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(1_000_001)
+    except OSError:
+        raise failure("Cannot read output contract.") from None
     if not raw.lstrip().startswith(b"["):
-        return [load_contract(path)]
+        return PreviewChecks([load_contract(path)], False)
     try:
         if len(raw) > 1_000_000:
             raise ValueError
@@ -68,7 +78,7 @@ def preview_contracts(path: Path) -> list[OutputContract]:
             )
         ):
             raise ValueError
-        return contracts
+        return PreviewChecks(contracts, True)
     except (ValueError, TypeError):
         raise failure("Invalid or duplicate targeted transformation contracts.") from None
 

@@ -22,7 +22,7 @@ Check status, data.errors, incomplete coverage and shallow history even on succe
 ## Trace each material outcome
 
 1. Group revisions and retries under one request with a stable PR or task link. Separate supporting workflow fixes, cleanup and drift. No task count from commit counts. Use receipt, source_sha, status and per-config component_id, config_id, version_before, written_version and has_error. Flag partial or missing writes. A deletion can lack a path.
-2. Only unique_path is a candidate for attribution. Check pr_sha against mergeCommit.oid and the changed path under the production tree. Inspect the other PRs in the batch. Keep overlapping, incomplete or contradictory evidence unknown. Report self-declared agent and delegator separately from GitHub author, mergedBy and actual approving reviews on the reviewed head. A merge, chat approval or same account cannot establish independent review.
+2. Only unique_path with an apply-time GitHub match is a candidate for attribution. Check direct_commits and unconfirmed origins. Check pr_sha against mergeCommit.oid and the changed path under the production tree. Inspect the other PRs in the batch. Keep overlapping, incomplete or contradictory evidence unknown. Report self-declared agent and delegator separately from GitHub author, mergedBy and actual approving reviews on the reviewed head. A merge, chat approval or same account cannot establish independent review.
 3. For each relevant PR and run use read-only metadata. Use the actual workflow and event. Bind preview to the tested revision (check synthetic merge parents if needed) and apply to receipt source_sha. Never borrow a green retry from another revision. For missing, skipped or ambiguous checks say unverified. Report failed checks even when the job succeeded.
 
     gh pr view N -R OWNER/REPO --json url,files,author,reviews,mergedBy,mergeCommit,headRefOid,mergedAt
@@ -30,8 +30,8 @@ Check status, data.errors, incomplete coverage and shallow history even on succe
     gh run view RUN -R OWNER/REPO --json headSha,event,workflowName,conclusion,jobs,url
     kbagent --deny-writes --json job detail --project ALIAS --job-id JOB
 
-4. Open the run URL in GitHub Actions and read the job summary for the assertion and job ID. If the summary is missing, use a dated test record linking both IDs or flag the missing link.
-5. Receipt output_verification is unverified by design. Record CI evidence separately. Require a successful output assertion for that config on the exact revision and target, linked to the job by a run summary or documented test record. Check job status, config, branchId and result.configVersion against the deployment. If unavailable, state precisely which step passed and what is missing. Cite historical values only with a dated source. A preview cannot confirm Main. Never infer business correctness beyond the tested contract.
+4. Require the independent Keboola configuration version history check. Read history_status for each write. The report compares the recorded version and change description with Main. For mismatch escalate immediately. For unavailable, deleted, out-of-budget or historical entries, inspect the exact version in Keboola with read access or state unknown. Never infer confirmation from the agent's notes. Only a separate approving reviewer on the tested head establishes independent review.
+5. Check output_verification and verification.job_id against the live job detail, branchId, config, result.configVersion, success and actual Actions run. Require matched history and a passed assertion for the same target before reporting verified. Flag failed data even when apply succeeded. For unavailable evidence or missing assertions report unverified. A preview cannot confirm Main. Never infer correctness beyond the tested contract.
 
 ## Deliver
 

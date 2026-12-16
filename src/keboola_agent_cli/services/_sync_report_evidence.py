@@ -121,14 +121,16 @@ def _verification(config: dict[str, Any]) -> dict[str, Any]:
     if (
         isinstance(check, dict)
         and check.get("status") in ("passed", "failed")
-        and check.get("job_id")
+        and str(check.get("job_id")).isdecimal()
+        and check.get("branch_id")
+        and str(check.get("job_version")) == str(config.get("written_version"))
         and check.get("checked_at")
         and type(config.get("written_version")) is int
         and check.get("config_version") == config["written_version"]
         and not config.get("error")
     ):
         return check
-    return {"status": "unverified"}
+    return {**(check if isinstance(check, dict) else {}), "status": "unverified"}
 
 
 def changes(receipt: dict[str, Any], tree: str, revisions: list[Revision]) -> list[dict[str, Any]]:
@@ -169,6 +171,7 @@ def changes(receipt: dict[str, Any], tree: str, revisions: list[Revision]) -> li
                     )
                 },
                 "has_error": bool(config.get("error")),
+                "history_status": "unverified",
                 "match": reason,
                 "candidate_prs": [rev.pr for rev in hits if rev.pr is not None],
                 "pr": match.pr if match else None,
