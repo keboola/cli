@@ -9,7 +9,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from keboola_agent_cli.errors import KeboolaApiError
-from keboola_agent_cli.json_utils import draft7_errors
 from keboola_agent_cli.services._rls_condition import (
     compile_condition_preview,
     validate_condition_ops,
@@ -511,18 +510,10 @@ _NUMBER_BRANCH = {
 
 
 class TestSchemaNumberBranch:
-    """The live schema's ``multipleOf: 1e-09`` is checked exactly, as the metastore does."""
+    """The service applies the live schema's ``multipleOf: 1e-09`` exactly, as the metastore does.
 
-    @pytest.mark.parametrize("value", [1, 1000, 1.0, 1000.0, 0.5, 0.7, 99.99])
-    def test_accepted(self, value: float) -> None:
-        assert draft7_errors(value, _NUMBER_BRANCH) == []
-
-    @pytest.mark.parametrize("value", [0.1234567891, 1e-10])
-    def test_refused(self, value: float) -> None:
-        errors = draft7_errors(value, _NUMBER_BRANCH)
-
-        assert len(errors) == 1
-        assert "is not a multiple of" in errors[0]
+    The exact check itself is covered by ``TestDraft7ExactMultipleOf`` in tests/test_json_utils.py.
+    """
 
     @staticmethod
     def _schema_with_number_branch(item_type: str, version: str | None = None) -> dict[str, Any]:
@@ -686,6 +677,26 @@ class TestWizardCondition:
             "type": "date",
             "format": "MM/DD/YYYY",
             "value": "01/05/2024",
+        }
+
+    @pytest.mark.parametrize(
+        ("date_format", "refused", "good"),
+        [
+            ("YYYY-MM-DD", "2024-1-5", "2024-01-05"),
+            ("MM/DD/YYYY", "02/30/2024", "02/28/2024"),
+            ("YYYY-MM-DD", "abc", "2024-01-05"),
+        ],
+    )
+    def test_date_asks_again_until_the_engine_accepts_it(
+        self, date_format: str, refused: str, good: str
+    ) -> None:
+        answers = ["1", "d", "lt", "date", date_format, refused, good]
+        assert self._answer(answers, True) == {
+            "column": "d",
+            "op": "lt",
+            "type": "date",
+            "format": date_format,
+            "value": good,
         }
 
     def test_text_stays_a_string(self) -> None:

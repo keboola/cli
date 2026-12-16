@@ -661,14 +661,16 @@ def _prompt_typed(formatter: Any, text: str, *, many: bool = False) -> Any:
             formatter.err_console.print(str(exc), markup=False, highlight=False)
 
 
-def _prompt_typed_number(formatter: Any, condition: dict[str, Any]) -> dict[str, Any]:
-    """Prompt until the answer is a number the engine accepts; the value is stored as the typed text.
+def _prompt_checked_value(
+    formatter: Any, condition: dict[str, Any], prompt_text: str
+) -> dict[str, Any]:
+    """Prompt until the value passes the engine's check for the condition's type; stored as typed text.
 
-    The text is kept as written (a decimal string is a valid number value): parsing it as JSON would
-    round a decimal to a float before it is checked, so ``0.10000000000000000001`` would pass as ``0.1``.
+    The text is kept as written (stripped): parsing it as JSON would round a decimal to a float before
+    it is checked, so ``0.10000000000000000001`` would pass as ``0.1``, and a date must match its format.
     """
     while True:
-        raw = typer.prompt("Value (a decimal number like -12.5)")
+        raw = typer.prompt(prompt_text)
         candidate = {**condition, "value": raw.strip()}
         errors = typed_range_errors(candidate["op"], candidate)
         if not errors:
@@ -679,18 +681,20 @@ def _prompt_typed_number(formatter: Any, condition: dict[str, Any]) -> dict[str,
 def _prompt_typed_range(formatter: Any, column: str, op: str) -> dict[str, Any]:
     """A range condition of schema 1.3.0: how to compare the column, then a value of that type.
 
-    Every value is stored as the text typed: a number as a decimal string (``"10"``), checked against the
-    engine's number rule; date and text values as written.
+    Every value is stored as the text typed: a number as a decimal string (``"10"``) and a date in its
+    format, both checked like the engine checks them and asked again until they pass; text as written.
     """
     kind = _prompt_choice(formatter, "Compare as (number/date/text)", RANGE_TYPES, default="number")
     condition: dict[str, Any] = {"column": column, "op": op, "type": kind}
     if kind == "number":
-        return _prompt_typed_number(formatter, condition)
+        return _prompt_checked_value(formatter, condition, "Value (a decimal number like -12.5)")
     if kind == "date":
-        condition["format"] = _prompt_choice(
+        date_format = _prompt_choice(
             formatter, f"Date format ({'/'.join(DATE_FORMATS)})", DATE_FORMATS, DEFAULT_DATE_FORMAT
         )
-    # Date and text values stay strings: the text "2024" must not become the number 2024.
+        condition["format"] = date_format
+        return _prompt_checked_value(formatter, condition, f"Value (written as {date_format})")
+    # Text values stay strings: the text "2024" must not become the number 2024.
     condition["value"] = typer.prompt("Value (written like the cells)")
     return condition
 

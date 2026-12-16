@@ -459,6 +459,11 @@ becomes NULL, so the comparison is not true and the row is hidden
 {"column": "code", "op": "gt", "type": "text", "value": "M"}
 ```
 
+- A JSON number in `--rules` / `--default` is read as a binary float, so a
+  value with more than about 15 significant digits is rounded silently before
+  it is checked and stored. Write such a value as a decimal string
+  (`"value": "12345678901234567.891"`): it is checked and stored exactly as
+  written (`rls setup` already stores the text typed).
 - `type` / `format` on `eq`, `ne`, `in`, `not_in`, `is_null` or `is_not_null`,
   and `format` without `type: "date"`, are refused on every schema version.
 - The version is the policy's own: `rls create` uses the stack's default
