@@ -6521,6 +6521,18 @@ the web UI.
 - SDK parity: `Client.list_tokens() -> list[TokenListEntryResult]`, secrets
   stripped there too.
 
+## Legacy injected workspace queries need a manual source update
+
+*(since vNEXT)*
+
+`data-app detail` and `GET /data-apps/{project}/{app_id}` expose a nullable
+`deprecation_notice` for injected `query_data` blocks in the stored script
+that still use the Storage API `/workspaces/{id}/query` endpoint. kbagent does
+not rewrite the script. If the end marker is missing, locate the end of the
+function manually before editing so the rest of the script is preserved.
+Switch the function to Query Service, save with `config update`, and run
+`data-app deploy`. Check callers for changed NULL, boolean, and BYTES values.
+
 ## A data app without `runtime.workspace.enabled` deploys green and reads nothing (since v0.87.0)
 
 - **`data-app create` now grants Storage access by default.** The new

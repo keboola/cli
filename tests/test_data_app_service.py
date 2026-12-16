@@ -1873,8 +1873,60 @@ class TestDataAppDelete:
 # ---------------------------------------------------------------------------
 
 
+INJECTED_START = "# ### INJECTED_CODE ####"
+INJECTED_END = "# ### END_OF_INJECTED_CODE ####"
+LEGACY_QUERY = 'url = f"{base}/v2/storage/branch/{branch}/workspaces/{workspace}/query"'
+
+
 class TestDataAppDetail:
-    def test_detail_merges_data_science_and_storage(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        ("script", "expected"),
+        [
+            pytest.param({}, None, id="no-script"),
+            pytest.param({"script": [LEGACY_QUERY]}, None, id="outside-block"),
+            pytest.param(
+                {"script": [INJECTED_START, LEGACY_QUERY, INJECTED_END]},
+                "terminated",
+                id="legacy",
+            ),
+            pytest.param(
+                {"script": [INJECTED_START, LEGACY_QUERY]},
+                "unterminated",
+                id="missing-end",
+            ),
+            pytest.param(
+                {"script": [INJECTED_START, LEGACY_QUERY, INJECTED_START, INJECTED_END]},
+                "unterminated",
+                id="next-block-does-not-close-legacy",
+            ),
+            pytest.param(
+                {
+                    "script": [
+                        INJECTED_START,
+                        'url = f"{query_service_url}/workspaces/{workspace}/queries"',
+                        INJECTED_END,
+                        LEGACY_QUERY,
+                    ]
+                },
+                None,
+                id="query-service",
+            ),
+            pytest.param(
+                {
+                    "script": [
+                        INJECTED_START,
+                        LEGACY_QUERY.replace("/query", "/sub/query"),
+                        INJECTED_END,
+                    ]
+                },
+                None,
+                id="nested-path",
+            ),
+        ],
+    )
+    def test_detail_merges_data_science_and_storage(
+        self, tmp_path: Path, script: dict[str, list[str]], expected: str | None
+    ) -> None:
         store = _make_store(tmp_path)
         service, ds_mock, storage_mock, _enc = _make_service(store)
         ds_mock.get_app.return_value = {
@@ -1902,6 +1954,7 @@ class TestDataAppDetail:
                         },
                     },
                     "id": "42",
+                    **script,
                 },
                 "runtime": {"backend": {"size": "tiny"}},
             },
@@ -1919,6 +1972,18 @@ class TestDataAppDetail:
         assert result["git"]["#password"] == "<encrypted>"
         # Plaintext repository / branch preserved.
         assert result["git"]["repository"] == "https://github.com/o/r"
+        notice = result["deprecation_notice"]
+        if expected is None:
+            assert notice is None
+        else:
+            assert "/workspaces/{id}/query" in notice
+            assert "kbagent config update" in notice
+            assert "kbagent data-app deploy" in notice
+            assert all(value in notice for value in ("SQL NULL", "booleans", "BYTES"))
+            assert ("marker is missing" in notice) == (expected == "unterminated")
+        assert result["raw"]["storage_config"]["configuration"]["parameters"].get(
+            "script"
+        ) == script.get("script")
 
 
 # ---------------------------------------------------------------------------
