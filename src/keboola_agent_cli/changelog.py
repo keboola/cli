@@ -28,6 +28,19 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
+    "1.4.8": [
+        "Fix (#1131): every kbagent hint that recommends `merge-request merge` now starts with "
+        "the warning about tables removed in production. "
+        "Before, only `merge-request detail` did. This applies to the human `Next:` line of "
+        "`merge-request conflicts` with no conflict left, of `merge-request resolve`, and of "
+        "`create`, `update`, `request-review`, `approve`, `request-changes` and `auto-merge` when "
+        "they list the merge. With more than three such tables, the line points to "
+        "`merge-request detail` for the rest. JSON output and `merge-request merge` are unchanged.",
+        "Note (#1131): these hints make one extra GET in human mode, and `merge-request resolve` "
+        "makes two. "
+        "If that read fails, the command prints `Storage changes: unavailable (...)` before the "
+        "hint. The result and the exit code do not change. `--json` makes no extra call.",
+    ],
     "1.4.7": [
         "New (#1123): `merge-request detail` shows the storage changes of the source branch, "
         "in JSON (`storage_changes`) and in human output. "
