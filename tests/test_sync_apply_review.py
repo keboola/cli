@@ -389,8 +389,11 @@ class TestDevinFindings:
 
         errors = unapplied(root, None)
         assert [(e["config_id"], e["error_code"]) for e in errors] == [("1", "SYNC_CONFLICT")]
-        # A dev branch, or a tree without PR mode, keeps its behaviour.
-        assert unapplied(root, 4242) == []
+        # A stale dev branch must not report success or suggest production reconcile.
+        dev_errors = unapplied(root, 4242)
+        assert [e["error_code"] for e in dev_errors] == ["SYNC_CONFLICT"]
+        assert "dev branch 4242" in dev_errors[0]["message"]
+        assert "reconcile" not in dev_errors[0]["message"]
         assert unapplied(_tree(tmp_path / "plain", False), None) == []
         client = FakeClient()
         result = {"status": "no_changes", "errors": errors, "skipped_conflicts": 1}

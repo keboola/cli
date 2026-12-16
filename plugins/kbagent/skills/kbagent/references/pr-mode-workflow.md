@@ -1429,3 +1429,5 @@ A failed output check after apply leaves the configuration deployed. Consult
 the run summary and the persisted receipt before retrying. Remove the variable
 to return to label-only preview and disable the production job. The weekly
 report lists apply evidence separately from job correctness.
+
+*(since vNEXT)* In PR mode a held conflict on a dev branch also fails `sync push` with `SYNC_CONFLICT`. Check the exit code and errors even when the write count is zero. Keep the local edit and reapply against a fresh dev baseline.
