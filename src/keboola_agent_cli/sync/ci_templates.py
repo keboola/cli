@@ -823,8 +823,7 @@ def _render_apply(params: CiTemplateParams) -> str:
         "      - name: List the schedules that do not run\n"
         "        if: ${{ !cancelled() }}\n"
         "        run: |\n"
-        f"{_indent(unregistered, 10)}"
-        f"{_commit_back_steps()}" + POST_APPLY
+        f"{_indent(unregistered, 10)}" + POST_APPLY + _commit_back_steps()
     )
 
 

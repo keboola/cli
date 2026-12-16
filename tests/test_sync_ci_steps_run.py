@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -268,39 +269,110 @@ class TestStepsWithoutJq:
         ("42", 0, "missing", 1),
         ("42", 2, "failed", 1),
         ("42", 4, "unverified", 1),
-        ("43", 0, "passed", 1),
+        ("42", 0, "wrong-version", 1),
+        ("43", 0, "passed", 0),
     ],
 )
 def test_post_apply_contract(
     tmp_path: Path, config: str, job_exit: int, verified: str, expected: int
 ) -> None:
     script = _step("apply", "Verify applied transformation output")["run"]
+    root = tmp_path / "keboola" / ".keboola"
+    (root / "receipts").mkdir(parents=True)
+    (root / "manifest.json").write_text(
+        json.dumps(
+            {
+                "project": {"id": 1, "apiHost": "example.test"},
+                "branches": [{"id": 7, "path": "main"}],
+                "version": 3,
+            }
+        )
+    )
+    name = "20261201T000000Z-abcdef0-abcdef.json"
+    target = root / "receipts" / name
+    component = "keboola.snowflake-transformation"
+    item = {
+        "component_id": component,
+        "config_id": config,
+        "change_type": "modified",
+        "written_version": 2,
+        "version": 2,
+    }
+    target.write_text(
+        json.dumps(
+            {
+                "receipt": name,
+                "project_id": 1,
+                "status": "ok",
+                "source_sha": "abcdef0",
+                "configs": [item],
+            }
+        )
+    )
     payload = json.dumps(
         {
             "status": "ok",
             "data": {
-                "receipt": {"status": "ok"},
-                "pushed_details": [
-                    {"config_id": config, "component_id": "c", "change_type": "modified"}
-                ],
+                "receipt": {
+                    "path": f".keboola/receipts/{name}",
+                    "status": "ok",
+                    "source_sha": "abcdef0",
+                }
             },
         }
     )
-    contract = json.dumps({"config_id": "42", "component_id": "c"})
+    contract = json.dumps(
+        {
+            "config_id": "42",
+            "component_id": component,
+            "table_id": "out.c-pilot.t",
+            "columns": ["v"],
+            "rows": [["1"]],
+        }
+    )
     setup = f"""export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/summary"
 export CHECK_JSON='{contract}'
 echo '{payload}' > "$RUNNER_TEMP/push.json"
+uv() {{ echo "$PWD/tools"; }}
+mkdir -p tools
+ln -s "{sys.prefix}" tools/keboola-cli
 """
-    output = json.dumps(
-        {"data": {"verification": {"status": verified, "job_id": "123", "rows": 3}}}
-    )
-    if verified == "unverified":
-        output = json.dumps({"error": {"details": {"job_id": "123", "verification": verified}}})
+    data = {
+        "id": "123",
+        "config": "42",
+        "status": "success",
+        "branchId": 7,
+        "result": {"configVersion": 3 if verified == "wrong-version" else 2},
+        "verification": {
+            "status": "passed" if verified == "wrong-version" else verified,
+            "job_id": "123",
+            "table_id": "out.c-pilot.t",
+        },
+    }
+    output = json.dumps({"status": "ok", "data": data})
+    if job_exit:
+        output = json.dumps(
+            {
+                "error": {
+                    "details": {
+                        "job_id": "123",
+                        "verification": verified,
+                        "config_version": 2,
+                        "branch_id": 7,
+                    }
+                }
+            }
+        )
     run = _run(tmp_path, setup + script, output, job_exit)
-    summary = (tmp_path / "runner/summary").read_text()
-    assert ("Job 123 succeeded. Output download failed." in summary) == (verified == "unverified")
     assert bool(run.returncode) == bool(expected), run.stderr
-    assert ("Verified job 123" in (tmp_path / "runner/summary").read_text()) == (expected == 0)
+    saved = json.loads(target.read_text())["configs"][0]
+    if config == "43":
+        assert "verification" not in saved
+    else:
+        assert saved["verification"]["status"] == (
+            verified if verified in {"passed", "failed"} else "unverified"
+        )
+        assert saved["verification"]["job_id"] == "123"
 
 
 @pytest.mark.parametrize("conclusion", ["skipped", "failure", "cancelled", "success"])

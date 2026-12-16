@@ -127,7 +127,7 @@ def _post_comment_step() -> str:
 
 def render_preview(params: base.CiTemplateParams) -> str:
     """``kbagent-preview.yml``."""
-    paths = base._paths_block(params, "    ", extra=(f"{base.WORKFLOWS_DIR}/{PREVIEW_FILENAME}",))
+    paths = ""  # A required check must also resolve for unrelated PRs.
     condition = (
         f"{_ENABLED} && {base._SAME_REPO} && "
         "((vars.KBAGENT_OUTPUT_CHECK != '' && github.event.action != 'labeled') || "

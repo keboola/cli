@@ -779,7 +779,9 @@ responding. This is the single most important step of your job.
 That's the job. Do it precisely every time.
 
 
-### PR mode evidence (since vNEXT, #1065)
+### PR mode evidence
+
+*(since vNEXT, #1065)*
 
 Follow `kbagent:change` for `--actor`, `--verify-output` and PR_MODE_PROJECT.
 Never bypass a refusal. Use `kbagent:chief-of-staff` for audit evidence.

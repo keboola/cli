@@ -446,6 +446,7 @@ def job_run(
             mode=mode,
             idempotency_key=idempotency_key,
             force_rerun=force_rerun,
+            kill_on_timeout=contract is None,
         )
         if contract:
             if (
@@ -457,15 +458,24 @@ def job_run(
                 )
             ):
                 raise failure("Cannot verify a replayed job or a different config or branch.")
-            result["verification"] = verify_output(
-                get_service(ctx, "storage_service"),
-                contract,
-                alias=project,
-                branch_id=effective_branch,
-                job_id=str(result.get("id") or ""),
-                status=result.get("status", ""),
-                tables=job_output_tables(result),
-            )
+            try:
+                result["verification"] = verify_output(
+                    get_service(ctx, "storage_service"),
+                    contract,
+                    alias=project,
+                    branch_id=effective_branch,
+                    job_id=str(result.get("id") or ""),
+                    status=result.get("status", ""),
+                    tables=job_output_tables(result),
+                )
+            except KeboolaApiError as exc:
+                exc.details = {
+                    **(exc.details or {}),
+                    "job_id": result.get("id"),
+                    "config_version": (result.get("result") or {}).get("configVersion"),
+                    "branch_id": result.get("branchId"),
+                }
+                raise
             if not formatter.json_mode:
                 formatter.success("Output matches the contract.")
     except ConfigError as exc:

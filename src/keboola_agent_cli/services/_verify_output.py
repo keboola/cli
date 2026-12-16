@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -40,6 +41,36 @@ def load_contract(path: Path, *, wait: bool = True) -> OutputContract:
     raise failure(
         "Cannot read output contract. Expected table_id, unique columns and up to 1000 rows of strings."
     )
+
+
+def preview_contracts(path: Path) -> list[OutputContract]:
+    """A single explicit contract is strict. CI supplies a list scoped to changed targets."""
+    with path.open("rb") as stream:
+        raw = stream.read(1_000_001)
+    if not raw.lstrip().startswith(b"["):
+        return [load_contract(path)]
+    try:
+        if len(raw) > 1_000_000:
+            raise ValueError
+        contracts = [OutputContract.model_validate(item) for item in json.loads(raw)]
+        keys = {(c.component_id, c.config_id) for c in contracts}
+        if (
+            not contracts
+            or len(keys) != len(contracts)
+            or any(
+                not c.config_id
+                or not c.component_id
+                or not c.component_id.endswith("-transformation")
+                or not all(c.columns)
+                or len(set(c.columns)) != len(c.columns)
+                or any(len(row) != len(c.columns) for row in c.rows)
+                for c in contracts
+            )
+        ):
+            raise ValueError
+        return contracts
+    except (ValueError, TypeError):
+        raise failure("Invalid or duplicate targeted transformation contracts.") from None
 
 
 def verify_output(
@@ -89,4 +120,9 @@ def verify_output(
                     }
         except (OSError, ValueError, csv.Error):
             raise failure(f"Job {job_id} output could not be read.") from None
-    raise failure(f"Job {job_id} succeeded but output columns or rows differ from the contract.")
+    raise KeboolaApiError(
+        message=f"Job {job_id} succeeded but output columns or rows differ from the contract.",
+        status_code=400,
+        error_code=ErrorCode.VALIDATION_ERROR,
+        details={"job_id": job_id, "verification": "failed"},
+    )
