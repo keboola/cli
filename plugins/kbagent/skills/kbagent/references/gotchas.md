@@ -8009,7 +8009,7 @@ governed-workspace flow.
   `{"false": true}` sentinels. A `null` comparison value (or `null` in `values`) is refused: the
   enforcement renders `col = NULL`, which matches nothing -- use `is_null`. A principal with whitespace or
   control characters, or a group with control characters, is refused.
-- **Typed range conditions (since vNEXT, `rls-policy` schema 1.3.0).** On a policy of schema 1.3.0 or later
+- **Typed range conditions (since 1.5.0, `rls-policy` schema 1.3.0).** On a policy of schema 1.3.0 or later
   every `gt`/`gte`/`lt`/`lte` condition must say how the column is compared: `"type": "number" | "date" |
   "text"`, and for `date` an optional `"format"` (`YYYY-MM-DD` when absent, `MM/DD/YYYY`, `DD.MM.YYYY`,
   `ISO8601`). An untyped range is refused locally with a hint showing the typed form. The value is written
