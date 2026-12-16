@@ -178,6 +178,12 @@ class SyncPreviewService(BaseService):
                     self._sync, options.alias, project, options.project_root
                 )
                 selection = self._select(manifest, options)
+                if contract and contract.config_id:
+                    expected = f"{contract.component_id}/{contract.config_id}"
+                    if [t.label for t in selection.run] != [expected] or selection.skipped:
+                        raise failure(
+                            "This preview requires exactly the transformation named by the output contract."
+                        )
                 if selection.run and not options.dry_run:
                     _copy_tree(options.project_root, copy_root)
             base = _base_result(options, repo, selection)

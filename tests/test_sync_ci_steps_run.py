@@ -258,3 +258,48 @@ class TestStepsWithoutJq:
         logged = lines.index(f"jq -r '{RECEIPT_PRS_WARNINGS_JQ}' \"$RUNNER_TEMP/prs.json\" || true")
         assert "sync receipt prs" in lines[0] and logged < len(lines) - 1
         assert "'" not in RECEIPT_PRS_WARNINGS_JQ
+
+
+@needs_jq
+@pytest.mark.parametrize(
+    ("config", "job_exit", "verified", "expected"),
+    [
+        ("42", 0, "passed", 0),
+        ("42", 0, "missing", 1),
+        ("42", 2, "failed", 1),
+        ("43", 0, "passed", 1),
+    ],
+)
+def test_post_apply_contract(
+    tmp_path: Path, config: str, job_exit: int, verified: str, expected: int
+) -> None:
+    script = _step("apply", "Verify applied transformation output")["run"]
+    payload = json.dumps(
+        {
+            "status": "ok",
+            "data": {
+                "receipt": {"status": "ok"},
+                "pushed_details": [
+                    {"config_id": config, "component_id": "c", "change_type": "modified"}
+                ],
+            },
+        }
+    )
+    contract = json.dumps({"config_id": "42", "component_id": "c"})
+    setup = f"""export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/summary"
+export CHECK_JSON='{contract}'
+echo '{payload}' > "$RUNNER_TEMP/push.json"
+"""
+    output = json.dumps(
+        {"data": {"verification": {"status": verified, "job_id": "123", "rows": 3}}}
+    )
+    run = _run(tmp_path, setup + script, output, job_exit)
+    assert bool(run.returncode) == bool(expected), run.stderr
+    assert ("Verified job 123" in (tmp_path / "runner/summary").read_text()) == (expected == 0)
+
+
+@pytest.mark.parametrize("conclusion", ["skipped", "failure", "cancelled", "success"])
+def test_required_preview_result(tmp_path: Path, conclusion: str) -> None:
+    script = _step("preview", "Require a completed preview")["run"]
+    run = _run(tmp_path, f"PREVIEW_RESULT={conclusion}\n" + script, "", 0)
+    assert (run.returncode == 0) == (conclusion == "success")

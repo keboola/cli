@@ -2494,7 +2494,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
   On the base branch a PR-mode write is USAGE_ERROR naming `kbagent change create`: create a
   change, do not reach for --direct. `--direct --reason TEXT` is a direct write (writes to Keboola,
   logged in .keboola/direct-writes.log, DIRECT_WRITE warning): only on the user's explicit ask.
-  Every other write inside such a tree still writes to Keboola and adds a NOT_VIA_PR warning:
+  PR mode refuses unsupported production CLI writes in config, flow and transformation (PR_MODE_PROJECT).
+  Other non-staged writes add a NOT_VIA_PR warning:
   tell the user it skipped review (not `config new` without --push: local files only). A dev-branch target (--branch, branch use) is outside PR mode.
   The config row-* commands are PR-mode commands too. PR mode is a guard rail, not a lock.
   Project marker (since vNEXT): `sync init --pr-mode` also writes Storage branch metadata
@@ -2502,7 +2503,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
   --adopt-existing --no-pr-mode` removes it. OUTSIDE the marked tree (another folder or machine)
   and over `kbagent serve`, a PR-mode write to production of that project is PR_MODE_PROJECT
   (exit 1, HTTP 409): clone the named repository and make a change there; do not reach for
-  --direct. Other writes get NOT_VIA_PR (REST: Kbagent-Warnings header). A failed marker read
+  --direct. Unsupported configuration CLI writes stop here too. Other writes get NOT_VIA_PR (REST: Kbagent-Warnings header). A failed marker read
   never blocks (PR_MODE_MARKER_UNKNOWN on a PR-mode write).
   (since vNEXT) The 1.5.0 betas called this mode code-first / gitops: `sync init --gitops`,
   `sync gitops-status` and `sync reconcile --from-pr` are refused (use --pr-mode,
@@ -2529,6 +2530,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
 """,
     "sync": """\
 #### Project Sync
+
+  Opt-in CI checks (since vNEXT): KBAGENT_OUTPUT_CHECK and KBAGENT_PREVIEW=1. See the change skill.
 
   sync preview --verify-output FILE checks one reported output against trusted JSON (table_id, columns, rows of strings).
 

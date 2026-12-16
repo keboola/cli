@@ -804,3 +804,5 @@ Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
 is unknown. This label is self-declared. Keep the GitHub author separately.
 For an isolated test output pass `--verify-output trusted.json` to `sync preview`
 and `job run --wait`. Require `verification.status=passed` before reporting verified data.
+
+Use `kbagent:change` for reviewed pipeline changes. PR mode refuses unsupported production CLI writes in config, flow and transformation (PR_MODE_PROJECT). Never bypass a refusal.

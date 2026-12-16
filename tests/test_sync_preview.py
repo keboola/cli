@@ -865,7 +865,7 @@ class TestWorkflows:
     def test_preview_runs_only_for_the_label_and_with_the_environment_token(self) -> None:
         wf = _workflow("preview")
         job = _job(wf)
-        assert wf["on"]["pull_request"]["types"] == ["labeled", "synchronize", "reopened"]
+        assert wf["on"]["pull_request"]["types"] == ["opened", "labeled", "synchronize", "reopened"]
         assert "vars.KBAGENT_PREVIEW == '1'" in job["if"]
         assert "head.repo.full_name == github.repository" in job["if"]
         # Only while the PR carries the label; a labeled event of another label never.
@@ -876,7 +876,11 @@ class TestWorkflows:
         assert job["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN_PREVIEW }}"
         assert set(re.findall(r"secrets\.(\w+)", yaml.safe_dump(wf))) == {"KBC_TOKEN_PREVIEW"}
         run = next(s for s in job["steps"] if s.get("name") == "Preview in a Keboola dev branch")
-        args = run["run"].split()
+        args = next(
+            line.split()
+            for line in run["run"].splitlines()
+            if line.startswith("kbagent sync preview ")
+        )
         assert args[:3] == ["kbagent", "sync", "preview"]
         assert args[args.index("--repo") + 1] == '"$GITHUB_REPOSITORY"'
         assert "--format" in args and "markdown" in args

@@ -343,7 +343,7 @@ Full author checklist: see `CONTRIBUTING.md` > "Releasing a beta (pre-release) v
 
 ## Claude Code Plugin
 
-The plugin lives here in `plugins/kbagent/` and is **published through `keboola/ai-kit`**. It exposes: a CLI (`kbagent`), four skills (`kbagent`, `kbagent-cicd-migration`, `kbagent-promotion-pipeline`, `kbagent-bigquery-repartition`), three slash commands (`/kbagent:setup`, `/keboola`, `/kbagent:review`), and two specialist subagents (`keboola-expert`, `kbagent-pr-reviewer`). All are namespaced under `kbagent:`. `/kbagent:setup` is the documented one-command first-run path (install CLI -> connect project -> `doctor`); it runs in the main context and spawns no subagent.
+The plugin lives here in `plugins/kbagent/` and is **published through `keboola/ai-kit`**. It exposes: a CLI (`kbagent`), five skills (`change`, `kbagent`, `kbagent-cicd-migration`, `kbagent-promotion-pipeline`, `kbagent-bigquery-repartition`), three slash commands (`/kbagent:setup`, `/keboola`, `/kbagent:review`), and two specialist subagents (`keboola-expert`, `kbagent-pr-reviewer`). All are namespaced under `kbagent:`. `/kbagent:setup` is the documented one-command first-run path (install CLI -> connect project -> `doctor`); it runs in the main context and spawns no subagent.
 
 **Source here, publication there.** The source stays in this repo because four CI gates validate it against the live command tree (`make skill-gen` / `make skill-check`, `scripts/sync_version.py`, `scripts/check_command_sync.py`, `make version-check`) -- none of which exist in ai-kit. What ai-kit owns is the *catalogue*: its `keboola-claude-kit` marketplace carries an external `git-subdir` entry pointing at `plugins/kbagent` in this repo, pinned to a release tag. Keboola has ONE Claude Code marketplace, and it is not this one.
 
@@ -382,6 +382,7 @@ plugins/kbagent/
         gotchas.md                                     # Response parsing + (since vX.Y.Z) behavior log
         <topic>-workflow.md                            # One file per workflow (workspace, branch, sync, ...)
     kbagent-cicd-migration/                            # CI/CD migration skill
+    change/                                        # Reviewed change skill
     kbagent-promotion-pipeline/                        # Promotion-pipeline skill
     kbagent-bigquery-repartition/                          # BigQuery partition/cluster conversion skill (runbook)
 ```
@@ -1708,8 +1709,8 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   .keboola/direct-writes.log (JSON Lines: time, command, reason, user, outcome; written after the
 #   API call) and adds a DIRECT_WRITE warning (`<cmd> --direct` is destructive
 #   in FLAG_ESCALATIONS). A dev-branch target writes to the API with NOT_VIA_PR. Results mask
-#   plaintext # values (`***`); `transformation show` reads the local tree. Every other write/destructive
-#   command there writes to the API and adds a top-level NOT_VIA_PR warning
+#   plaintext # values (`***`); `transformation show` reads the local tree. Unsupported config, flow and transformation writes are refused.
+#   Other non-staged writes go to the API and adds a top-level NOT_VIA_PR warning
 #   (commands/_pr_mode.py, hooked in LeafCommand.invoke; http post/patch/delete included; not
 #   for --dry-run, job run, flow run). A guard rail, not a lock (ADR 0002): outside the tree,
 #   --direct and serve write production. Warning codes: NOT_VIA_PR, DIRECT_WRITE,

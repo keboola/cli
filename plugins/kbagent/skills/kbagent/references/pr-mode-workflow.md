@@ -470,7 +470,8 @@ kbagent change finish                                  # encrypt secrets, commit
   `outcome`: `ok` or the error code) to `.keboola/direct-writes.log` AFTER the
   API call, and adds a `DIRECT_WRITE` warning. Only on an
   explicit user request (an incident); the log is committed with the next change.
-- **Every other write or destructive command** run inside a PR-mode tree of
+- (since vNEXT) PR mode refuses unsupported production CLI writes in config, flow and transformation (PR_MODE_PROJECT).
+- **Other non-staged writes** run inside a PR-mode tree of
   its project (also `http post/patch/delete`) still writes to Keboola and adds a
   top-level `NOT_VIA_PR` warning naming the command and object. Not for a
   `--dry-run`, `job run` or `flow run`, and *(since vNEXT)* not for `config new` without
@@ -549,7 +550,8 @@ request:
 | PR-mode command (`flow schedule`, `flow update`, `config update`, `config row-*`, `transformation edit`) to production | Refused: `PR_MODE_PROJECT`, exit 1, `details.marker` | HTTP 409 |
 | The same with `--direct --reason` | Writes; `DIRECT_WRITE` (no log file outside the tree; the version comes back as a Drift PR) | no direct write form |
 | The same to a dev branch, or `--dry-run` | Writes / previews; a dev branch adds `NOT_VIA_PR` | writes |
-| Any other write or destructive command | Writes; `NOT_VIA_PR` with `project`, `repo`, `sync_dir` | `Kbagent-Warnings` header |
+| Unsupported CLI config, flow or transformation write | Refused on a marked project | Existing REST behavior |
+| Other write or destructive command | Writes; `NOT_VIA_PR` with `project`, `repo`, `sync_dir` | `Kbagent-Warnings` header |
 | Reads | Never read the marker | same |
 
 Which project a write is checked for: the CLI checks `--project` (filled from the active
@@ -878,7 +880,7 @@ rule working, not an error to work around.
   the remote.
 - **A "UI-like" WRITE (one meant to change Keboola directly, like a colleague in the UI)
   is no longer a kbagent command** *(since vNEXT)*: the project marker refuses the PR-mode
-  commands outside the tree too (`PR_MODE_PROJECT`), and any other write warns
+  commands outside the tree too (`PR_MODE_PROJECT`). Unsupported configuration CLI writes stop too. Other writes warn
   `NOT_VIA_PR`. Make such a change in the Keboola UI; it comes back as a Drift PR. Reads
   (`flow detail`, `flow triggers`, ...) are not PR-mode commands and run anywhere. The only direct
   kbagent write is the direct write form `--direct --reason TEXT` (logged inside the tree), which
@@ -1399,3 +1401,27 @@ The apply workflow does not run transformations.
 In PR mode, pull and commit a fresh clean baseline for older trees before
 relying on version-only drift detection. A Drift PR may change only the
 manifest after a reverted edit. Review version history before merging.
+
+### Automatic verification for an isolated transformation (since vNEXT)
+
+Use a dedicated sync repository with one expected transformation per check.
+Regenerate the workflows with `sync ci-init`, review the diff and merge.
+Configure the protected preview environment above first. Set repository
+variables `KBAGENT_PREVIEW=1` and `KBAGENT_OUTPUT_CHECK`. The latter contains
+the single JSON object below. Use only synthetic values. A PR cannot supply
+the expected rows. Protect workflow files and require the GitHub check
+`output-check` on the base branch. Skipped preview is a failed check when
+the contract is configured. Without a required check GitHub still permits merge.
+
+```json
+{"component_id":"keboola.snowflake-transformation","config_id":"42","table_id":"out.c-pilot.revenue","columns":["country","total"],"rows":[["CZ","100"],["DE","60"],["UNKNOWN","40"]]}
+```
+
+This opt-in runs changed code in preview on same-repository PRs without a label.
+Use required environment reviewers. It rejects a different or additional runnable
+target. After a successful matching update it runs the transformation again on
+production. Enable only for a safe, repeatable job with isolated output.
+A failed output check after apply leaves the configuration deployed. Consult
+the run summary and the persisted receipt before retrying. Remove the variable
+to return to label-only preview and disable the production job. The weekly
+report lists apply evidence separately from job correctness.

@@ -425,6 +425,12 @@ def job_run(
 
     try:
         contract = load_contract(verify_output_file, wait=wait) if verify_output_file else None
+        if (
+            contract
+            and contract.config_id
+            and (contract.config_id != config_id or contract.component_id != component_id)
+        ):
+            raise failure("The output contract belongs to another configuration.")
         result = service.run_job(
             alias=project,
             component_id=component_id,

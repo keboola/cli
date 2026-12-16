@@ -89,6 +89,27 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- Configurations touched: {len(activity['configs_touched'])}",
         "",
     ]
+    if evidence := report.get("apply_evidence"):
+        lines += [
+            "## Applied changes",
+            "",
+            "Actor is self-declared. Apply status does not establish output correctness.",
+            "",
+            "| Change | Mode | Agent | Delegated by | Apply | Receipt |",
+            "|---|---|---|---|---|---|",
+        ]
+        for item in evidence[:TOP]:
+            actor = item["actor"]
+            cells = [
+                item["description"],
+                actor.get("mode"),
+                actor.get("agent"),
+                actor.get("delegated_by"),
+                item["status"],
+                item["receipt"],
+            ]
+            lines.append("| " + " | ".join(_md(value or "unknown") for value in cells) + " |")
+        lines.append("")
     if activity["authors"]:
         lines += ["| Author | Commits |", "| --- | ---: |"]
         lines += [f"| {_md(a['author'])} | {a['commits']} |" for a in activity["authors"][:TOP]]
@@ -202,6 +223,12 @@ def _print_text(formatter: Any, report: dict[str, Any]) -> None:
         console.print(f"  {escape(author['author'])}: {author['commits']}")
     for folder in activity["folders"][:TOP]:
         console.print(f"  [dim]folder[/dim] {escape(folder['folder'])}: {folder['commits']}")
+    for item in report.get("apply_evidence", [])[:TOP]:
+        console.print(
+            escape(
+                f"Apply {item['status']} (self-declared actor, data unverified here) {item['description']} · {item['receipt']}"
+            )
+        )
     drift = report["drift"]
     github = drift["github"]
     console.print(

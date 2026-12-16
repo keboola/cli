@@ -90,6 +90,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .ci_output_check import POST_APPLY
 from .ci_templates_digest import (
     DIGEST_FILENAME,
     label_step,
@@ -822,7 +823,7 @@ def _render_apply(params: CiTemplateParams) -> str:
         "        if: ${{ !cancelled() }}\n"
         "        run: |\n"
         f"{_indent(unregistered, 10)}"
-        f"{_commit_back_steps()}"
+        f"{_commit_back_steps()}" + POST_APPLY
     )
 
 

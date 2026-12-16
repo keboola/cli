@@ -24,7 +24,8 @@ def load_contract(path: Path, *, wait: bool = True) -> OutputContract:
             contract = OutputContract.model_validate_json(raw)
             width = len(contract.columns)
             if (
-                all(contract.columns)
+                (contract.config_id is None) == (contract.component_id is None)
+                and all(contract.columns)
                 and len(set(contract.columns)) == width
                 and all(len(row) == width for row in contract.rows)
             ):

@@ -31,6 +31,7 @@ import yaml
 from ..config_store import ConfigStore
 from ..constants import MAX_JOB_LIMIT
 from ..errors import ErrorCode, KeboolaApiError
+from ..sync.apply_receipt import list_receipts
 from ..sync.branch_scope import branch_tree_path, entry_tree, promoted_from
 from ..sync.code_extraction import DESCRIPTION_FILENAME
 from ..sync.coverage import COVERAGE_LINE
@@ -188,6 +189,7 @@ class SyncReportService(BaseService):
         }
         report["activity"]["git_available"] = history.unavailable_reason is None
 
+        report["apply_evidence"] = _apply_evidence(root, since, manifest.project.id)
         flows = _production_flows(manifest, root)
         stale_flows = None
         if history.unavailable_reason is None:
@@ -526,6 +528,27 @@ class _VersionLookup:
         self._failed_configs[config_key] = reason
         self.errors.append({"section": "failures", "error_code": code, "message": message})
         return reason
+
+
+def _apply_evidence(root: Path, since: datetime, project_id: object) -> list[dict[str, Any]]:
+    """One row per apply. A batched receipt does not establish a single actor."""
+    rows = []
+    for path, receipt in reversed(list_receipts(root)):
+        when = parse_time(receipt.get("finished_at") or receipt.get("started_at"))
+        if when is None or when < since or str(receipt.get("project_id")) != str(project_id):
+            continue
+        actor = receipt.get("actor")
+        rows.append(
+            {
+                "receipt": path.name,
+                "source_sha": receipt.get("source_sha"),
+                "prs": receipt.get("included_prs"),
+                "status": receipt.get("status"),
+                "description": receipt.get("change_description"),
+                "actor": actor if isinstance(actor, dict) else {"mode": "unknown"},
+            }
+        )
+    return rows
 
 
 def _activity(manifest: Manifest, commits: list[Commit], merges: list[Commit]) -> dict[str, Any]:
