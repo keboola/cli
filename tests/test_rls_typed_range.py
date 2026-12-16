@@ -53,8 +53,10 @@ class TestNumberValues:
             "-12.5",
             "0.000000001",
             "1" * 29,
-            "0" * 40 + "1",
-            "1.100000000000",
+            "0" * 29,
+            "-0.000000000",
+            "00012.5",
+            "1.000000000",
             "99999999999999999999999999999.5",
         ],
     )
@@ -79,6 +81,13 @@ class TestNumberValues:
             "1" * 30,
             "0.0000000001",
             "12345678901234567890.1234567891",
+            # A string must match the schema pattern as written: leading and trailing zeros count.
+            "0" * 40 + "1",
+            "0" * 30,
+            "1.100000000000",
+            "2.500000000000",
+            "0.1000000000",
+            "1\n",
             [1],
             {"$identity": "email"},
         ],
@@ -665,7 +674,8 @@ class TestWizardCondition:
         answers = ["1", "amount", "gte", "number", " 1234567890.123456789 "]
         assert self._answer(answers, True)["value"] == "1234567890.123456789"
 
-    @pytest.mark.parametrize("refused", ["0.10000000000000000001", "abc", "1e3"])
+    # "0.1000000000": the engine accepts it, the schema pattern does not (trailing zeros count).
+    @pytest.mark.parametrize("refused", ["0.10000000000000000001", "abc", "1e3", "0.1000000000"])
     def test_number_asks_again_until_the_engine_accepts_it(self, refused: str) -> None:
         answers = ["1", "amount", "lt", "number", refused, "0.1"]
         assert self._answer(answers, True)["value"] == "0.1"

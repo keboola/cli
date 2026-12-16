@@ -446,7 +446,8 @@ becomes NULL, so the comparison is not true and the row is hidden
 
 ```jsonc
 // number: a JSON number, or a decimal string without exponent ("-12.5");
-// at most 29 integer and 9 fraction digits; a boolean is refused
+// at most 29 integer and 9 fraction digits (in a decimal string leading and
+// trailing zeros count: "0.1000000000" is refused); a boolean is refused
 {"column": "amount", "op": "gte", "type": "number", "value": 10}
 
 // date in the cells' format: zero-padded and a real date ("02/30/2024" is refused)

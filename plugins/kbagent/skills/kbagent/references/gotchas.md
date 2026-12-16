@@ -7991,7 +7991,8 @@ governed-workspace flow.
   "text"`, and for `date` an optional `"format"` (`YYYY-MM-DD` when absent, `MM/DD/YYYY`, `DD.MM.YYYY`,
   `ISO8601`). An untyped range is refused locally with a hint showing the typed form. The value is written
   in the cells' own format: `number` a JSON number or a decimal string (`"-12.5"`, no exponent, at most 29
-  integer and 9 fraction digits, not a boolean); `date` a zero-padded value that is a real date
+  integer and 9 fraction digits -- in a decimal string leading and trailing zeros count, so
+  `"0.1000000000"` is refused --, not a boolean); `date` a zero-padded value that is a real date
   (`"01/05/2024"` for `MM/DD/YYYY`, `"02/30/2024"` is refused), or an ISO 8601 value (no offset = UTC);
   `text` a string or `{"$identity": "email"}` (the placeholder is allowed with `text` only). The engine
   casts each cell; a cell it cannot cast is NULL, so the row is hidden (fail-closed). `type`/`format` on

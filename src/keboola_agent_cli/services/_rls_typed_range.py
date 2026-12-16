@@ -6,9 +6,12 @@ compared: ``type`` (``number`` | ``date`` | ``text``) and, for ``date`` only, ``
 comparison is not true and the row is hidden (fail-closed). Before 1.3.0 both keys are refused anywhere
 and a range compares the column natively.
 
-The value rules here mirror the engine's exactly: kbagent must accept what the engine accepts, never more
-and never less. The SQL from :func:`typed_range_preview` follows the engine's compiled shapes, but it is a
-preview for ``--dry-run``, not the enforcement.
+The value rules here mirror the engine's: kbagent must accept what the engine accepts, never more
+and never less. One exception: a number given as a string follows the 1.3.0 schema's string pattern,
+which is stricter than the engine (leading integer zeros and trailing fraction zeros count toward
+the 29 / 9 digit limits), because the metastore refuses any other string at write time. The SQL from
+:func:`typed_range_preview` follows the engine's compiled shapes, but it is a preview for
+``--dry-run``, not the enforcement.
 
 Pure functions: no HTTP, no ``ConfigStore``.
 """
@@ -39,8 +42,10 @@ DATE_FORMATS: tuple[str, ...] = (*_DATE_FORMATS, ISO8601)
 # The schema version that defines `type` / `format`. A later version keeps them (versions are cumulative).
 TYPED_RANGES_MIN_SCHEMA_VERSION = (1, 3, 0)
 
-_NUMBER_RE = re.compile(r"^-?[0-9]+(\.[0-9]+)?$")
-# DECIMAL(38, 9) / NUMERIC: 29 integer digits and 9 fraction digits.
+# The rls-policy 1.3.0 schema's pattern for a number `value` given as a string (used with fullmatch,
+# so a trailing newline is refused). Leading integer zeros and trailing fraction zeros count.
+_NUMBER_STRING_RE = re.compile(r"-?[0-9]{1,29}(\.[0-9]{1,9})?")
+# DECIMAL(38, 9) / NUMERIC: 29 integer digits and 9 fraction digits (JSON numbers, by exact value).
 _MAX_INTEGER_DIGITS = 29
 _MAX_FRACTION_DIGITS = 9
 _TYPED_EXAMPLE = '{"column": "amount", "op": "gte", "type": "number", "value": 10}'
@@ -141,8 +146,11 @@ def _value_error(kind: str, date_format: str, value: Any) -> str | None:
     if kind == "number":
         if _number_text(value) is None:
             return (
-                "type 'number' needs a JSON number or a decimal string like '-12.5' (no exponent, at most "
-                f"{_MAX_INTEGER_DIGITS} integer and {_MAX_FRACTION_DIGITS} fraction digits), got {value!r}"
+                f"type 'number' needs a JSON number (at most {_MAX_INTEGER_DIGITS} integer and "
+                f"{_MAX_FRACTION_DIGITS} fraction digits) or a decimal string like '-12.5' that matches "
+                f"the schema pattern (at most {_MAX_INTEGER_DIGITS} integer and {_MAX_FRACTION_DIGITS} "
+                "fraction digits counting leading and trailing zeros, no exponent, no sign other than a "
+                f"leading '-'), got {value!r}"
             )
         return None
     if kind == "text":
@@ -159,7 +167,13 @@ def _value_error(kind: str, date_format: str, value: Any) -> str | None:
 
 
 def _number_text(value: Any) -> str | None:
-    """The value as a plain decimal string within the engine's digit limits, else ``None``."""
+    """The value as a plain decimal string within the schema's limits, else ``None``.
+
+    A string must match the schema's string pattern as written (leading and trailing zeros count);
+    a JSON number is checked by its exact decimal value (the schema's range and ``multipleOf``).
+    """
+    if isinstance(value, str):
+        return value if _NUMBER_STRING_RE.fullmatch(value) else None
     if isinstance(value, bool):
         return None
     if isinstance(value, float):
@@ -168,8 +182,6 @@ def _number_text(value: Any) -> str | None:
         text = str(value)
     elif isinstance(value, int):
         text = str(value)
-    elif isinstance(value, str) and _NUMBER_RE.fullmatch(value):
-        text = value
     else:
         return None
     plain = format(Decimal(text).copy_abs(), "f")
