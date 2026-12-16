@@ -620,6 +620,7 @@ def _push_step(force: bool) -> str:
         "      - name: Push to Keboola\n"
         "        id: push\n"
         "        env:\n"
+        "          GH_TOKEN: ${{ github.token }}\n"
         "          CHANGE_DESCRIPTION: ${{ steps.pr.outputs.description }}\n"
         "          # --included-pr N per PR (digits only, from `sync receipt prs`).\n"
         "          INCLUDED_PRS: ${{ steps.pr.outputs.included }}\n"

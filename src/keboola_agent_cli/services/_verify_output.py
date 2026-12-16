@@ -1,13 +1,18 @@
 """Check an explicitly selected job output without printing row values."""
 
+from __future__ import annotations
+
 import csv
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
 from ..errors import ErrorCode, KeboolaApiError
 from ..models import OutputContract
-from .storage_service import StorageService
+
+if TYPE_CHECKING:
+    from .storage_service import StorageService
 
 
 def failure(message: str) -> KeboolaApiError:

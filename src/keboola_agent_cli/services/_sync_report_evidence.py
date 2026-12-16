@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -62,6 +63,9 @@ def _window(receipt: dict[str, Any], revisions: list[Revision]) -> list[Revision
     prs = receipt.get("included_prs")
     if not isinstance(prs, list) or not prs or not all(type(p) is int and p > 0 for p in prs):
         return []
+    stop = receipt.get("previous_source_sha")
+    if not stop:
+        return []
     pending = set(prs)
     sha = receipt.get("source_sha")
     batch = []
@@ -74,10 +78,57 @@ def _window(receipt: dict[str, Any], revisions: list[Revision]) -> list[Revision
             return []
         batch.append(rev)
         pending.discard(rev.pr)
-        if not pending:
-            return batch
         sha = rev.parents[0]
+        if sha == stop:
+            return [] if pending else batch
     return []
+
+
+def _confirm(root: Path, runner: Runner, number: int, sha: str) -> dict[str, str] | None:
+    try:
+        result = _run(
+            runner, ["gh", "pr", "view", str(number), "--json", "mergeCommit,title,mergedAt"], root
+        )
+        data = json.loads(result.stdout)
+        if result.returncode == 0 and data.get("mergedAt") and data["mergeCommit"]["oid"] == sha:
+            return attribution(data["title"])
+    except (OSError, ValueError, KeyError, AttributeError, TypeError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def record_origins(
+    root: Path, receipt: dict[str, Any], tree: str, runner: Runner = subprocess.run
+) -> None:
+    """Persist only GitHub-confirmed origins. A PR-shaped subject is just a hint."""
+    candidates = changes(receipt, tree, history(root, runner))
+    cache: dict[int, dict[str, str] | None] = {}
+    for item, row in zip(receipt["configs"], candidates, strict=True):
+        number = row["pr"]
+        if number and number not in cache:
+            cache[number] = _confirm(root, runner, number, row["pr_sha"])
+        actor = cache.get(number)
+        item["origin"] = {
+            k: row[k] for k in ("match", "candidate_prs", "direct_commits", "pr", "pr_sha")
+        }
+        if actor is None and number:
+            item["origin"].update(match="unconfirmed", pr=None, pr_sha=None)
+        item["origin"]["actor"] = actor or {"mode": "unknown"}
+
+
+def _verification(config: dict[str, Any]) -> dict[str, Any]:
+    check = config.get("verification")
+    if (
+        isinstance(check, dict)
+        and check.get("status") in ("passed", "failed")
+        and check.get("job_id")
+        and check.get("checked_at")
+        and type(config.get("written_version")) is int
+        and check.get("config_version") == config["written_version"]
+        and not config.get("error")
+    ):
+        return check
+    return {"status": "unverified"}
 
 
 def changes(receipt: dict[str, Any], tree: str, revisions: list[Revision]) -> list[dict[str, Any]]:
@@ -87,11 +138,12 @@ def changes(receipt: dict[str, Any], tree: str, revisions: list[Revision]) -> li
     for config in entries if isinstance(entries, list) else []:
         if not isinstance(config, dict):
             continue
+        verification = _verification(config)
         path = config.get("path")
         valid = (
             isinstance(path, str)
             and not set(path.split("/")).intersection({"", ".", ".."})
-            and not config.get("is_row")
+            and (not config.get("is_row") or "/rows/" in path)
         )
         prefix = f"{tree}/{path}/"
         hits = [rev for rev in batch if valid and any(f.startswith(prefix) for f in rev.files)]
@@ -121,8 +173,15 @@ def changes(receipt: dict[str, Any], tree: str, revisions: list[Revision]) -> li
                 "candidate_prs": [rev.pr for rev in hits if rev.pr is not None],
                 "pr": match.pr if match else None,
                 "pr_sha": match.sha if match else None,
-                "actor": attribution(match.title) if match else {"mode": "unknown"},
-                "output_verification": "unverified",
+                "actor": {"mode": "unknown"},
+                "direct_commits": [rev.sha for rev in hits if rev.pr is None],
+                "output_verification": verification["status"],
+                "verification": verification,
             }
         )
+        origin = config.get("origin")
+        if isinstance(origin, dict) and isinstance(origin.get("actor"), dict):
+            for key in ("match", "pr", "pr_sha", "candidate_prs", "actor", "direct_commits"):
+                if key in origin:
+                    rows[-1][key] = origin[key]
     return rows

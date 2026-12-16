@@ -14,20 +14,16 @@ def test_batch_with_workflow_only_merge(tmp_path: Path) -> None:
     runner = Mock(return_value=subprocess.CompletedProcess([], 0, raw))
     receipt = {
         "source_sha": "a",
+        "previous_source_sha": "z",
         "included_prs": [86, 88, 89],
         "configs": [{"path": "sql/a", "written_version": 2}, {"path": "sql/ab", "error": "failed"}],
     }
     first, second = changes(receipt, "main", history(tmp_path, runner))
     runner.assert_called_once()
     assert first["pr"] == 86 and first["pr_sha"] == "a"
-    assert first["actor"] == {
-        "mode": "autonomous",
-        "agent": "codex",
-        "delegated_by": "padak",
-        "source": "self_declared",
-    }
+    assert first["actor"] == {"mode": "unknown"}
     assert first["output_verification"] == "unverified"
-    assert second["pr"] == 88 and second["actor"]["mode"] == "human"
+    assert second["pr"] == 88 and second["actor"]["mode"] == "unknown"
     assert second["has_error"] and second["written_version"] is None
 
 
@@ -48,7 +44,14 @@ def test_unresolved(prs: list, parent: str, path: str, reason: str) -> None:
         Revision("b", ["c"], 88, "[human] B", ["main/sql/a/y"]),
     ]
     (row,) = changes(
-        {"source_sha": "a", "included_prs": prs, "configs": [{"path": path}]}, "main", revs
+        {
+            "source_sha": "a",
+            "previous_source_sha": "c" if len(prs) > 1 else "b",
+            "included_prs": prs,
+            "configs": [{"path": path}],
+        },
+        "main",
+        revs,
     )
     assert row["match"] == reason
     assert row["actor"] == {"mode": "unknown"} and row["pr"] is None

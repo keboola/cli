@@ -1624,6 +1624,8 @@ class SyncService(BaseService):
                                 errors=errors,
                             )
                             # #1065 E2E O3: a config found by its pending id is adopted.
+                            if manifest.pr_mode and result.result.get("version") == 1:
+                                change["written_version"] = 1
                             created = tally_create(pushed_details, change, result, created)
 
                     elif change_type == "modified":

@@ -98,7 +98,8 @@ def render_markdown(report: dict[str, Any]) -> str:
             "| Change | Mode | Agent | Delegated by | Apply | Receipt |",
             "|---|---|---|---|---|---|",
         ]
-        for item in evidence[:TOP]:
+        lines.insert(-2, _totals(evidence) + "\n")
+        for item in sorted(evidence, key=_successful):
             for change in item.get("changes") or [None]:
                 actor = change["actor"] if change else item["actor"]
                 cells = [
@@ -224,10 +225,13 @@ def _print_text(formatter: Any, report: dict[str, Any]) -> None:
         console.print(f"  {escape(author['author'])}: {author['commits']}")
     for folder in activity["folders"][:TOP]:
         console.print(f"  [dim]folder[/dim] {escape(folder['folder'])}: {folder['commits']}")
-    for item in report.get("apply_evidence", [])[:TOP]:
+    evidence = report.get("apply_evidence", [])
+    if evidence:
+        console.print(_totals(evidence))
+    for item in sorted(evidence, key=_successful):
         console.print(
             escape(
-                f"Apply {item['status']} (self-declared actor, data unverified here) {item['description']} · {item['receipt']}"
+                f"Apply {item['status']} (self-declared actor) {item['description']} · {item['receipt']}"
             )
         )
         for change in item.get("changes", []):
@@ -387,6 +391,25 @@ def register(app: typer.Typer) -> None:
         )
 
 
+def _successful(item: dict) -> bool:
+    return item.get("status") == "ok" and not any(
+        c["has_error"] or c["output_verification"] == "failed" for c in item.get("changes", [])
+    )
+
+
+def _totals(items: list[dict]) -> str:
+    partial = sum(i["status"] == "partial" for i in items)
+    return f"Applies {len(items)} · partial {partial} · exceptions {sum(not _successful(i) for i in items)}"
+
+
 def _change_label(change: dict) -> str:
     prs = ", ".join(f"#{pr}" for pr in change["candidate_prs"]) or "?"
-    return f"{prs} ({change['match']}) {change['config_id']} {change['change_type']} v{change['version_before']} → {change['written_version'] or '?'}"
+    check = change["output_verification"]
+    job = change["verification"].get("job_id")
+    if job:
+        check += f" job {job}"
+    if change["has_error"]:
+        check += " WRITE ERROR"
+    for sha in change["direct_commits"]:
+        check += f" direct {sha[:12]}"
+    return f"{check} · {prs} ({change['match']}) {change['config_id']} {change['change_type']} v{change['version_before']} → {change['written_version'] or '?'}"

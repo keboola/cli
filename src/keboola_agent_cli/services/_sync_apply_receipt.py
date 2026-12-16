@@ -140,12 +140,14 @@ def _run_recorded(
     root = request.project_root
     started = receipts.utc_now()
     sha = head_sha(root)
+    last = receipts.last_successful(root) or {}
     receipt: dict[str, Any] = {
         "version": receipts.RECEIPT_FORMAT_VERSION,
         "receipt": receipts.receipt_name(started, sha),
         "project_id": before.project.id,
         "directory": directory,
         "source_sha": sha,
+        "previous_source_sha": last.get("source_sha"),
         "actor": apply_attribution(request.change_description or ""),
         "included_prs": sorted(set(request.included_prs)),
         "change_description": (request.change_description or "")[:APPLY_DESCRIPTION_MAX_CHARS],
@@ -254,6 +256,11 @@ def _close(
     if result is not None and versions is not None:
         receipt["configs"] = config_items(result, versions, receipt["created"])
         receipt["versions"] = written_versions(receipt["configs"], receipt["created"], versions)
+        if receipt.get("included_prs"):
+            from ..sync.branch_scope import branch_tree_path
+            from ._sync_report_evidence import record_origins
+
+            record_origins(root, receipt, branch_tree_path(before, None))
         lost = unknown_creates(result, receipt["created"])
         if lost:
             receipt["unknown_creates"] = lost
@@ -354,6 +361,8 @@ def _item(
     is_row = bool(change.get("is_row"))
     config_id = str((change.get("parent_config_id") if is_row else change.get("config_id")) or "")
     path = str(change.get("path") or "")
+    if is_row and change.get("parent_path") and path.startswith("rows/"):
+        path = f"{change['parent_path']}/{path}"
     if not is_row and change.get("change_type") == "added" and not error:
         config_id = new_ids.get((component_id, path), config_id)
     key = f"{component_id}/{config_id}"
@@ -367,7 +376,7 @@ def _item(
         "version": versions[1].get(key),
         "error": error,
     }
-    if not is_row and type(change.get("written_version")) is int:
+    if type(change.get("written_version")) is int:
         item["written_version"] = change["written_version"]
     if config_id in schedules and component_id == "keboola.scheduler":
         item["schedule"] = schedules[config_id]
@@ -383,7 +392,7 @@ def written_versions(
     created: list[dict[str, Any]],
     versions: tuple[dict[str, int], dict[str, int]],
 ) -> dict[str, list[int]]:
-    """Only claim the confirmed PUT or initial creation, never a later UI write."""
+    """Claim only contiguous confirmed parent writes, including row mutations."""
     created_keys = {
         f"{c['component_id']}/{c['config_id']}"
         for c in created
@@ -391,14 +400,20 @@ def written_versions(
     }
     out: dict[str, list[int]] = {}
     for item in items:
-        if item.get("error") or not item["config_id"] or item.get("is_row") or item.get("adopted"):
+        if item.get("error") or not item["config_id"] or item.get("adopted"):
             continue
         key = f"{item['component_id']}/{item['config_id']}"
         high = item.get("written_version")
-        if key in created_keys and versions[1].get(key) == 1:
+        if (
+            key in created_keys
+            and not item.get("is_row")
+            and (versions[1].get(key) == 1 or item.get("written_version") == 1)
+        ):
             high = 1
         if type(high) is int and high > 0:
-            out[key] = [high - 1, high]
+            previous = out.get(key)
+            low = previous[0] if previous and previous[1] == high - 1 else high - 1
+            out[key] = [low, high]
     return out
 
 

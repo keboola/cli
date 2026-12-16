@@ -204,9 +204,20 @@ def _guard_config_write(
     formatter: Any, operation: str, params: dict[str, Any], config_store: Any, project: Any
 ) -> None:
     """Stop unsupported production configuration changes before a service writes."""
+    from ..effective_branch import resolve_branch
     from ..services._config_sink_marker import unsupported_write_blocked
 
-    if unsupported_write_blocked(operation, params.get("branch"), config_store, project):
+    branch = params.get("branch")
+    alias = params.get("project")
+    if (
+        "branch" in params
+        and project is not None
+        and alias
+        and operation != "config.clone"
+        and operation.startswith(("config.", "flow.", "transformation."))
+    ):
+        branch = resolve_branch(config_store, alias, branch)
+    if unsupported_write_blocked(operation, branch, config_store, project):
         formatter.error(
             message=f"'{operation.replace('.', ' ')}' cannot stage this change in PR mode. No write made. Use a reviewed sync tree change or a confirmed dev branch.",
             error_code=ErrorCode.PR_MODE_PROJECT,

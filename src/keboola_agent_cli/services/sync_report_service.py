@@ -190,7 +190,7 @@ class SyncReportService(BaseService):
         }
         report["activity"]["git_available"] = history.unavailable_reason is None
 
-        report["apply_evidence"] = _apply_evidence(root, since, manifest, self._runner)
+        report["apply_evidence"] = _apply_evidence(root, since, manifest)
         flows = _production_flows(manifest, root)
         stale_flows = None
         if history.unavailable_reason is None:
@@ -531,26 +531,19 @@ class _VersionLookup:
         return reason
 
 
-def _apply_evidence(
-    root: Path, since: datetime, manifest: Manifest, runner: Runner
-) -> list[dict[str, Any]]:
+def _apply_evidence(root: Path, since: datetime, manifest: Manifest) -> list[dict[str, Any]]:
     """One row per apply. A batched receipt does not establish a single actor."""
     project_id = manifest.project.id
-    revisions = None
     rows = []
     for path, receipt in reversed(list_receipts(root)):
         when = parse_time(receipt.get("finished_at") or receipt.get("started_at"))
         if when is None or when < since or str(receipt.get("project_id")) != str(project_id):
             continue
-        if revisions is None:
-            revisions = evidence.history(root, runner)
         actor = receipt.get("actor")
         rows.append(
             {
                 "receipt": path.name,
-                "changes": evidence.changes(
-                    receipt, str(branch_tree_path(manifest, None)), revisions
-                ),
+                "changes": evidence.changes(receipt, str(branch_tree_path(manifest, None)), []),
                 "source_sha": receipt.get("source_sha"),
                 "prs": receipt.get("included_prs"),
                 "status": receipt.get("status"),

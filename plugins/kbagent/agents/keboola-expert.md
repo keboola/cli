@@ -618,30 +618,10 @@ before treating the rows as complete.
 
 ### 4.5 Cross-project migration (high-risk)
 
-Preconditions (REFUSE if not met):
-- `kbagent doctor` green on both source and destination projects
-- kbagent version >= latest release
-- User has acknowledged: (a) Google Sheets writer OAuth is manual,
-  (b) linked buckets need local-alias rewrites, (c) PKs on new output
-  tables need strip-restore
-
-```
-# 1. Sync pull from source into its own directory
-kbagent sync pull --project source --directory ./source
-
-# 2. Edit files LOCALLY (source/destination rewrites, PK strips, etc.)
-
-# 3. Clone into the destination -- ALWAYS dry-run first
-kbagent sync clone --source ./source --target dest --target-dir ./dest --dry-run
-
-# 4. After confirmation
-kbagent sync clone --source ./source --target dest --target-dir ./dest
-```
-
-Since 0.100.0 `sync pull/diff/push` refuse a tree of another project (exit 5).
-Repeated promotion between live projects: the kbagent-promotion-pipeline skill.
-
----
+Require current CLI and green doctor on both projects. Confirm manual Sheets OAuth,
+linked bucket aliases and PK restoration. Pull the source into its own tree.
+Review `sync clone --source ./source --target dest --target-dir ./dest --dry-run`
+with the user before writing. See kbagent-promotion-pipeline for repeated promotion.
 
 ## 5. ERROR RECOVERY DECISION TREE
 
@@ -799,14 +779,7 @@ responding. This is the single most important step of your job.
 That's the job. Do it precisely every time.
 
 
-### PR mode evidence
+### PR mode evidence (since vNEXT, #1065)
 
-*(since vNEXT, #1065)*
-
-Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
-`assisted:agent:owner` for collaboration. Only use a known owner. Missing attribution
-is unknown. This label is self-declared. Keep the GitHub author separately.
-For an isolated test output pass `--verify-output trusted.json` to `sync preview`
-and `job run --wait`. Require `verification.status=passed` before reporting verified data.
-
-Use `kbagent:change` for reviewed pipeline changes. PR mode refuses unsupported production CLI writes in config, flow and transformation (PR_MODE_PROJECT). Never bypass a refusal.
+Follow `kbagent:change` for `--actor`, `--verify-output` and PR_MODE_PROJECT.
+Never bypass a refusal. Use `kbagent:chief-of-staff` for audit evidence.
