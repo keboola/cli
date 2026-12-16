@@ -2860,7 +2860,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     to stderr. Exit 1 when errors[] is non-empty.
 
   sync report
-    sync report apply_evidence[].changes[] links config paths to candidate PRs in up to 500 first-parent revisions. Actor is self-declared. Verify data separately.
+    sync report apply_evidence[].changes[] shows apply-time PR evidence, self-declared actor, history_status and output_verification. Unknown evidence stays unverified.
     (since vNEXT, #1065) Who changes what, how often, and what breaks, from the git history of
     the sync directory plus Keboola jobs. Read-only, no lock. Sections: activity (commits and
     merged PRs per author, top-level folder and config in the last --days days; ACTIVITY, never
@@ -2960,8 +2960,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
     (destructive, --yes) deletes the stamped branch; none is status not_found, exit 0.
     CI: kbagent-preview.yml / kbagent-preview-cleanup.yml from `sync ci-init`: variable
     KBAGENT_PREVIEW=1 enables preview and cleanup. For matching same-repo PRs, setting
-    KBAGENT_OUTPUT_CHECK requests preview on open, reopen and push without a label and
-    runs a matching transformation after apply. Otherwise use the kbagent-preview label.
+    KBAGENT_OUTPUT_CHECK accepts one contract or an array. Matching transformations run in preview
+    and after apply. Other changes create no verification jobs. Protect workflows and review the exact SHA. Otherwise use the kbagent-preview label.
     Use Environment kbagent-preview with REQUIRED reviewers and KBC_TOKEN_PREVIEW only there.
     Without branched storage a dev-branch job reads production tables, so row counts can differ.
 """,

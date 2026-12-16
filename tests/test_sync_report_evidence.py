@@ -148,3 +148,50 @@ def test_row_parent_only_advances_one_version(actual: int | None) -> None:
     _confirm_row_version(phase, change, "cfg")
     assert parent.metadata["observed_version"] == (3 if actual == 3 else 2)
     assert change.get("written_version") == (3 if actual == 3 else None)
+
+
+def test_history_disagreement_is_an_exception() -> None:
+    from keboola_agent_cli.commands._sync_report import _successful
+    from keboola_agent_cli.services.sync_report_service import _VersionLookup
+
+    client = Mock()
+    client.get_config_version.return_value = {"version": 4, "changeDescription": "external"}
+    receipt = {
+        "status": "ok",
+        "description": "PR #4",
+        "changes": [
+            {
+                "written_version": 4,
+                "component_id": "c",
+                "config_id": "1",
+                "has_error": False,
+                "output_verification": "passed",
+            }
+        ],
+    }
+    _VersionLookup(client).check_writes([receipt])
+    assert not _successful(receipt)
+    client.get_config_version.assert_called_once_with("c", "1", 4, branch_id=None)
+
+
+def test_guard_checks_effective_branch_and_preserves_no_branch_commands() -> None:
+    from unittest.mock import patch
+
+    from keboola_agent_cli.commands._pr_mode import _guard_config_write
+
+    store = Mock()
+    project = Mock()
+    with (
+        patch("keboola_agent_cli.effective_branch.resolve_branch", return_value=42) as resolve,
+        patch(
+            "keboola_agent_cli.services._config_sink_marker.unsupported_write_blocked",
+            return_value=False,
+        ) as blocked,
+    ):
+        _guard_config_write(
+            Mock(), "config.state-set", {"branch": None, "project": "p"}, store, project
+        )
+        resolve.assert_called_once_with(store, "p", None)
+        blocked.assert_called_once_with("config.state-set", 42, store, project)
+        _guard_config_write(Mock(), "config.restore", {"project": "p"}, store, project)
+        blocked.assert_called_with("config.restore", None, store, project)

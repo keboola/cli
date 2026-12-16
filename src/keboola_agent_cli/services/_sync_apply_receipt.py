@@ -123,7 +123,18 @@ def push_with_receipt(
         if request.change_description is None:
             result = run()
         else:
-            result = _run_recorded(client, run, request, manifest, branch_id, directory, waiting)
+            result = _run_recorded(
+                client,
+                run,
+                request,
+                manifest,
+                branch_id,
+                directory,
+                waiting,
+                checkpoint=(record or {}).get("source_sha")
+                if (record or {}).get("status") == "ok"
+                else None,
+            )
     _annotate_conflicts(result)
     return result
 
@@ -136,6 +147,7 @@ def _run_recorded(
     branch_id: int | None,
     directory: str,
     schedules_pending: Any = None,
+    checkpoint: str | None = None,
 ) -> dict[str, Any]:
     root = request.project_root
     started = receipts.utc_now()
@@ -147,7 +159,7 @@ def _run_recorded(
         "project_id": before.project.id,
         "directory": directory,
         "source_sha": sha,
-        "previous_source_sha": last.get("source_sha"),
+        "previous_source_sha": checkpoint or last.get("source_sha"),
         "actor": apply_attribution(request.change_description or ""),
         "included_prs": sorted(set(request.included_prs)),
         "change_description": (request.change_description or "")[:APPLY_DESCRIPTION_MAX_CHARS],
@@ -256,11 +268,14 @@ def _close(
     if result is not None and versions is not None:
         receipt["configs"] = config_items(result, versions, receipt["created"])
         receipt["versions"] = written_versions(receipt["configs"], receipt["created"], versions)
-        if receipt.get("included_prs"):
+        if receipt.get("previous_source_sha") and receipt.get("configs"):
             from ..sync.branch_scope import branch_tree_path
             from ._sync_report_evidence import record_origins
 
-            record_origins(root, receipt, branch_tree_path(before, None))
+            try:
+                record_origins(root, receipt, branch_tree_path(before, None))
+            except Exception:
+                logger.warning("Cannot attribute this apply. Retaining the write evidence.")
         lost = unknown_creates(result, receipt["created"])
         if lost:
             receipt["unknown_creates"] = lost

@@ -1660,7 +1660,7 @@ kbagent sync plan [--project ALIAS] [--directory DIR] [--branch ID] [--format te
 #   `<!-- kbagent-sync-plan -->` (names escaped: no markup, HTML or @mention); the HO2 headline goes
 #   to stderr there. Exit 1 when errors[] is non-empty. Version gate in gotchas.md.
 kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days N] [--format text|markdown]
-# sync report apply_evidence[].changes[] links config paths to candidate PRs in up to 500 first-parent revisions. Actor is self-declared. Verify data separately.
+# sync report apply_evidence[].changes[] shows apply-time PR evidence, self-declared actor, history_status and output_verification. Unknown evidence stays unverified.
 # sync report (#1065, PR mode): read-class, filesystem-local (no serve route), takes no
 #   directory lock. "Who changes what, how often, what breaks": git history of the sync directory
 #   in the window (--days, default 7): commits per author / top-level folder / config,

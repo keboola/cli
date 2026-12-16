@@ -61,7 +61,7 @@ def history(root: Path, runner: Runner) -> list[Revision]:
 
 def _window(receipt: dict[str, Any], revisions: list[Revision]) -> list[Revision]:
     prs = receipt.get("included_prs")
-    if not isinstance(prs, list) or not prs or not all(type(p) is int and p > 0 for p in prs):
+    if not isinstance(prs, list) or not all(type(p) is int and p > 0 for p in prs):
         return []
     stop = receipt.get("previous_source_sha")
     if not stop:
@@ -74,7 +74,7 @@ def _window(receipt: dict[str, Any], revisions: list[Revision]) -> list[Revision
             if batch:
                 return []
             continue
-        if not rev.parents or (rev.pr is not None and rev.pr not in pending):
+        if not rev.parents:
             return []
         batch.append(rev)
         pending.discard(rev.pr)
@@ -149,7 +149,9 @@ def changes(receipt: dict[str, Any], tree: str, revisions: list[Revision]) -> li
         )
         prefix = f"{tree}/{path}/"
         hits = [rev for rev in batch if valid and any(f.startswith(prefix) for f in rev.files)]
-        match = hits[0] if len(hits) == 1 and hits[0].pr is not None else None
+        match = (
+            hits[0] if len(hits) == 1 and hits[0].pr in receipt.get("included_prs", []) else None
+        )
         reason = "unique_path" if match else "ambiguous"
         if not valid:
             reason = "unsupported_path"

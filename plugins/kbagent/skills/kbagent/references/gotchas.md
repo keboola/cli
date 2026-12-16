@@ -8433,7 +8433,7 @@ request and revision history; the result shape is the same; `serve`'s
   not in the synced tree is not seen.
 - Older versions have neither command (`No such command`).
 
-(since vNEXT) sync report apply_evidence[].changes[] links config paths to candidate PRs in up to 500 first-parent revisions. Actor is self-declared. Verify data separately. Missing paths, row entries and ambiguous changes stay unknown.
+(since vNEXT) sync report apply_evidence[].changes[] shows apply-time PR evidence, self-declared actor, history_status and output_verification. Unknown evidence stays unverified. Missing paths, row entries and ambiguous changes stay unknown.
 
 ## `sync report`: activity counts, partial answers and what it does not see
 

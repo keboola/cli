@@ -283,6 +283,7 @@ def test_post_apply_contract(
         json.dumps(
             {
                 "project": {"id": 1, "apiHost": "example.test"},
+                "naming": {},
                 "branches": [{"id": 7, "path": "main"}],
                 "version": 3,
             }
