@@ -230,7 +230,7 @@ class TestDriftVersions:
         applied = record_ops.applied_versions(client, tmp_path)
         assert applied.active and applied.holds("c/1", 2) and not applied.holds("c/1", 3)
 
-    def test_the_receipt_records_the_version_range_it_wrote(self, tmp_path: Path) -> None:
+    def test_the_receipt_excludes_concurrent_ui_write(self, tmp_path: Path) -> None:
         root = _tree(tmp_path / "kbc")
 
         class Listing(FakeClient):
@@ -246,7 +246,12 @@ class TestDriftVersions:
         run, _ = _push(root, result={"status": "pushed", "errors": [], "pushed_details": [change]})
         push_with_receipt(_svc(client), run, _request(root))
         assert client.record is not None
-        assert client.record["versions"] == {"keboola.ex-db/201": [3, 5]}
+        assert client.record["versions"] == {}
+        client = Listing()
+        Listing.calls = 0
+        change["written_version"] = 4
+        push_with_receipt(_svc(client), run, _request(root))
+        assert client.record["versions"] == {"keboola.ex-db/201": [3, 4]}
 
 
 class TestRecordScope:

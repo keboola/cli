@@ -689,3 +689,12 @@ setup. Per client:
 Copies installed from the older `keboola-agent-cli` marketplace (this CLI's own
 repo) still work and still update, but that entry is deprecated -- moving to
 `keboola/ai-kit` is how a user gets the maintained one.
+
+
+### PR mode evidence (since vNEXT)
+
+Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
+`assisted:agent:owner` for collaboration. Only use a known owner. Missing attribution
+is unknown. This label is self-declared. Keep the GitHub author separately.
+For an isolated test output pass `--verify-output trusted.json` to `sync preview`
+and `job run --wait`. Require `verification.status=passed` before reporting verified data.

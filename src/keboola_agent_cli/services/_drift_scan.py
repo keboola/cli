@@ -110,6 +110,8 @@ def drifted_configs(diff: dict[str, Any]) -> DriftedConfigs:
     for item in diff.get("remote_only_rows") or []:
         key = f"{item.get('component_id')}/{item.get('parent_config_id')}"
         result.drifted.setdefault(key, DriftedConfig(kind="remote_modified"))
+    for key, advance in (diff.get("version_advances") or {}).items():
+        result.drifted.setdefault(key, DriftedConfig(kind="remote_modified", path=advance["path"]))
     result.conflicts = [k for k in result.drifted if k in local]
     for key in result.conflicts:
         del result.drifted[key]

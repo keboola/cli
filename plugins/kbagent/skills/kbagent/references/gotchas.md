@@ -8656,3 +8656,12 @@ request and revision history; the result shape is the same; `serve`'s
   "Changes who must review" when a PR edits `OWNERS.yml` / `CODEOWNERS`. Run `sync ci-init --force`
   to get it; `sync doctor` reports the older workflow as different. The plan comment no longer
   prints an empty "Owners" heading.
+
+
+### PR mode evidence (since vNEXT)
+
+Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
+`assisted:agent:owner` for collaboration. Only use a known owner. Missing attribution
+is unknown. This label is self-declared. Keep the GitHub author separately.
+For an isolated test output pass `--verify-output trusted.json` to `sync preview`
+and `job run --wait`. Require `verification.status=passed` before reporting verified data.

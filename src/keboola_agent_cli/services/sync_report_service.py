@@ -35,6 +35,7 @@ from ..sync.branch_scope import branch_tree_path, entry_tree, promoted_from
 from ..sync.code_extraction import DESCRIPTION_FILENAME
 from ..sync.coverage import COVERAGE_LINE
 from ..sync.manifest import Manifest, ManifestNaming, load_manifest
+from ._change_actor import apply_attribution
 from ._sync_owners import report_ownership
 from ._sync_project_guard import load_project_manifest
 from ._sync_report_sources import (
@@ -464,6 +465,7 @@ class _VersionLookup:
             return entry
         description = str(found.get("changeDescription") or "")
         entry["change_description"] = description
+        entry["actor"] = apply_attribution(description)
         creator = found.get("creatorToken") if isinstance(found.get("creatorToken"), dict) else {}
         entry["version_author"] = (creator or {}).get("description")
         match = _PR_IN_DESCRIPTION.search(description)

@@ -592,6 +592,8 @@ def record_created_config(
         extra_hashes={},
     )
     entry = writeback.entry
+    if manifest.pr_mode and type(result.get("version")) is int:
+        entry.metadata["observed_version"] = result["version"]
     if promote:
         association = PromotedFrom(target.branch_path, source_config_id)
         entry.metadata[PROMOTED_FROM_KEY] = association.as_metadata()

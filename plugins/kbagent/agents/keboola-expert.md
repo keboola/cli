@@ -795,3 +795,12 @@ responding. This is the single most important step of your job.
 9. Return payload per §7.
 
 That's the job. Do it precisely every time.
+
+
+### PR mode evidence (since vNEXT)
+
+Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
+`assisted:agent:owner` for collaboration. Only use a known owner. Missing attribution
+is unknown. This label is self-declared. Keep the GitHub author separately.
+For an isolated test output pass `--verify-output trusted.json` to `sync preview`
+and `job run --wait`. Require `verification.status=passed` before reporting verified data.

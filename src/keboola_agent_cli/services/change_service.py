@@ -47,6 +47,7 @@ from ..sync.pr_mode import (
     tree_matches_project,
 )
 from . import _change_status as change_status
+from ._change_actor import attributed_title
 from ._encryption import collect_secrets, encrypt_secrets_in_config, holds_no_plaintext
 from ._gh_labels import CHANGE_LABEL, apply_labels, areas, label_update
 from ._sync_owners import (
@@ -139,6 +140,7 @@ class ChangeService(BaseService):
         directory: Path,
         title: str,
         *,
+        actor: str | None = None,
         with_dev_branch: bool = False,
         alias: str | None = None,
         dry_run: bool = False,
@@ -163,6 +165,7 @@ class ChangeService(BaseService):
                 status_code=400,
                 error_code=ErrorCode.INVALID_ARGUMENT,
             )
+        title = attributed_title(title, actor)
         repo = ctx.repo
         if git_change.current_branch(repo) is None:
             raise git_change.refused(

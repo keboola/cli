@@ -57,6 +57,11 @@ def change_create(
     ctx: typer.Context,
     title: str = typer.Argument(..., help="Title of the change (also the commit and PR title)."),
     directory: Path = typer.Option(Path("."), "--directory", "-d", help=DIRECTORY_HELP),
+    actor: str | None = typer.Option(
+        None,
+        "--actor",
+        help="Self-declared human, assisted:agent:owner or autonomous:agent:owner. Default unknown.",
+    ),
     with_dev_branch: bool = typer.Option(
         False,
         "--with-dev-branch",
@@ -95,6 +100,7 @@ def change_create(
         service.create,
         directory,
         title,
+        actor=actor,
         with_dev_branch=with_dev_branch,
         alias=project,
         dry_run=dry_run,

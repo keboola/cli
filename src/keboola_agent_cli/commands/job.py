@@ -5,6 +5,7 @@ No business logic belongs here.
 """
 
 from enum import StrEnum
+from pathlib import Path
 
 import typer
 from rich.markup import escape
@@ -28,6 +29,8 @@ from ..constants import (
 from ..effective_branch import resolve_branch
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..output import OutputFormatter, format_job_detail, format_jobs_table
+from ..services._sync_preview_jobs import job_output_tables
+from ..services._verify_output import failure, load_contract, verify_output
 from ._all_projects import (
     FANOUT_PROJECT_HELP,
     AllProjectsOption,
@@ -343,6 +346,11 @@ def job_run(
             "config-dir; reusing a key for a different component/config errors."
         ),
     ),
+    verify_output_file: Path | None = typer.Option(
+        None,
+        "--verify-output",
+        help="Check one small output against a trusted JSON contract (table_id, columns, rows).",
+    ),
     force_rerun: bool = typer.Option(
         False,
         "--force-rerun",
@@ -416,6 +424,7 @@ def job_run(
             formatter.console.print("[dim]Skipping variable-values resolution.[/dim]")
 
     try:
+        contract = load_contract(verify_output_file, wait=wait) if verify_output_file else None
         result = service.run_job(
             alias=project,
             component_id=component_id,
@@ -432,6 +441,27 @@ def job_run(
             idempotency_key=idempotency_key,
             force_rerun=force_rerun,
         )
+        if contract:
+            if (
+                result.get("idempotent_replay")
+                or str(result.get("config")) != str(config_id)
+                or (
+                    effective_branch is not None
+                    and str(result.get("branchId")) != str(effective_branch)
+                )
+            ):
+                raise failure("Cannot verify a replayed job or a different config or branch.")
+            result["verification"] = verify_output(
+                get_service(ctx, "storage_service"),
+                contract,
+                alias=project,
+                branch_id=effective_branch,
+                job_id=str(result.get("id") or ""),
+                status=result.get("status", ""),
+                tables=job_output_tables(result),
+            )
+            if not formatter.json_mode:
+                formatter.success("Output matches the contract.")
     except ConfigError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
         raise typer.Exit(code=5) from None

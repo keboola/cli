@@ -39,6 +39,7 @@ from ..sync import apply_receipt as receipts
 from ..sync.branch_scope import is_production
 from ..sync.manifest import Manifest, load_manifest
 from . import _sync_apply_record as record_ops
+from ._change_actor import apply_attribution
 from ._drift_github import GitHub
 from ._sync_project_guard import load_project_manifest
 from ._sync_push_update import RESOLVE_STEPS
@@ -145,6 +146,7 @@ def _run_recorded(
         "project_id": before.project.id,
         "directory": directory,
         "source_sha": sha,
+        "actor": apply_attribution(request.change_description or ""),
         "included_prs": sorted(set(request.included_prs)),
         "change_description": (request.change_description or "")[:APPLY_DESCRIPTION_MAX_CHARS],
         "started_at": started.isoformat(),
@@ -167,7 +169,7 @@ def _run_recorded(
         # The schedules this push updates join the record before their update: a run
         # killed in between leaves them for the next apply.
         request.activation_log.record = partial(_record_schedules, client, receipt)
-    # Versions before the writes: every version up to the one after them is the apply's (NB-7).
+    # Listings are observations only. A later write may belong to another actor.
     before_versions = _versions(client, branch_id, receipt)
     try:
         result = run()
@@ -365,6 +367,8 @@ def _item(
         "version": versions[1].get(key),
         "error": error,
     }
+    if not is_row and type(change.get("written_version")) is int:
+        item["written_version"] = change["written_version"]
     if config_id in schedules and component_id == "keboola.scheduler":
         item["schedule"] = schedules[config_id]
     if error and change.get("error_code"):
@@ -379,24 +383,22 @@ def written_versions(
     created: list[dict[str, Any]],
     versions: tuple[dict[str, int], dict[str, int]],
 ) -> dict[str, list[int]]:
-    """``component/config`` -> ``[low, high]``: the versions this apply wrote (low exclusive).
-
-    ``sync drift`` treats exactly these versions as git's (NB-7). A config
-    created here owns every version up to ``high``.
-    """
-    before, after = versions
-    created_keys = {f"{c['component_id']}/{c['config_id']}" for c in created}
+    """Only claim the confirmed PUT or initial creation, never a later UI write."""
+    created_keys = {
+        f"{c['component_id']}/{c['config_id']}"
+        for c in created
+        if not c.get("is_row") and c.get("outcome") != "unknown"
+    }
     out: dict[str, list[int]] = {}
     for item in items:
-        if item.get("error") or not item["config_id"]:
+        if item.get("error") or not item["config_id"] or item.get("is_row") or item.get("adopted"):
             continue
         key = f"{item['component_id']}/{item['config_id']}"
-        high = after.get(key)
-        if high is None:
-            continue
-        low = 0 if key in created_keys else before.get(key, high - 1)
-        if low < high:
-            out[key] = [low, high]
+        high = item.get("written_version")
+        if key in created_keys and versions[1].get(key) == 1:
+            high = 1
+        if type(high) is int and high > 0:
+            out[key] = [high - 1, high]
     return out
 
 

@@ -1373,3 +1373,29 @@ writes nothing and exits 1 (`status: out_of_date`) when the file differs from wh
 generates; the check workflow runs it whenever the tree has an `OWNERS.yml`. Refused with `SYNC_LOCAL_FILE_INVALID` (exit 1): no or an invalid
 `OWNERS.yml`, a CODEOWNERS that is a symbolic link or not UTF-8, unbalanced markers (fix them by
 hand). Ownership routes reviews and reports; it is not an access control.
+
+
+### Evidence (since vNEXT)
+
+Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
+`assisted:agent:owner` for collaboration. Only use a known owner. Missing attribution
+is unknown. This label is self-declared. Keep the GitHub author separately.
+For an isolated test output pass `--verify-output trusted.json` to `sync preview`
+and `job run --wait`. Require `verification.status=passed` before reporting verified data.
+
+Example contract from a trusted source outside the pull request
+
+```json
+{"table_id":"out.c-pilot.revenue","columns":["country","total"],"rows":[["CZ","100"],["DE","60"]]}
+```
+
+The check compares the current CSV export, including column order and duplicate
+counts, ignoring row order. Use string cells, up to 1000 rows and 1 MB. Keep
+other writers off this table during verification. A successful job alone
+does not assert data correctness. No contract means no check. Preview checks
+one reported table from one job. After merge, explicitly run the checked job.
+The apply workflow does not run transformations.
+
+In PR mode, pull and commit a fresh clean baseline for older trees before
+relying on version-only drift detection. A Drift PR may change only the
+manifest after a reverted edit. Review version history before merging.

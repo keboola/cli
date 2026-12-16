@@ -1163,6 +1163,8 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     "job": """\
 #### Job History
 
+  job run --wait --verify-output FILE checks one isolated CSV output against trusted JSON (table_id, columns, rows of strings).
+
   job list
     List jobs from Queue API. --status: processing, terminated, cancelled, success, error.
     With --all-projects the fan-out over every registered project is merged GLOBALLY by
@@ -2476,6 +2478,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
     "change": """\
 #### PR-mode changes (#1065)
 
+  Use --actor human, assisted:agent:owner or autonomous:agent:owner on change create. Self-declared, default unknown.
+
   A sync tree whose manifest has "prMode": true (`sync init --pr-mode`) takes changes through git:
     change create "<title>"   -> git branch from the base branch (gitBranching.defaultBranch)
     flow schedule / flow update / config update / transformation edit
@@ -2525,6 +2529,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
 """,
     "sync": """\
 #### Project Sync
+
+  sync preview --verify-output FILE checks one reported output against trusted JSON (table_id, columns, rows of strings).
 
   sync init
     Initialize sync working directory. --git-branching enables git-to-Keboola branch mapping.

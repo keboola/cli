@@ -175,6 +175,11 @@ def register(app: typer.Typer) -> None:
         project: str | None = typer.Option(None, "--project", "-p", help=PROJECT_HELP),
         directory: Path = typer.Option(Path("."), "--directory", "-d", help=DIRECTORY_HELP),
         repo: str | None = typer.Option(None, "--repo", help=REPO_HELP),
+        verify_output_file: Path | None = typer.Option(
+            None,
+            "--verify-output",
+            help="Check one small output against a trusted JSON contract (table_id, columns, rows).",
+        ),
         run_flows: bool = typer.Option(
             False,
             "--run-flows",
@@ -219,6 +224,7 @@ def register(app: typer.Typer) -> None:
             pr=pr,
             repo=repo,
             run_flows=run_flows,
+            verify_output_file=verify_output_file,
             timeout=float(timeout),
             dry_run=dry_run,
         )

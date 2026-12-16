@@ -2525,3 +2525,12 @@ kbagent serve [--host HOST] [--port PORT] [--ui] [--ui-dist PATH] [--reload] [--
 #   for deep links, silently re-enabling the popup the operator suppressed. The command palette's
 #   "What's new" action still opens it on request -- the flag governs what appears uninvited.
 ```
+
+
+### PR mode evidence (since vNEXT)
+
+Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
+`assisted:agent:owner` for collaboration. Only use a known owner. Missing attribution
+is unknown. This label is self-declared. Keep the GitHub author separately.
+For an isolated test output pass `--verify-output trusted.json` to `sync preview`
+and `job run --wait`. Require `verification.status=passed` before reporting verified data.

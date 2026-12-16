@@ -165,7 +165,7 @@ from ._sync_push_create import (
 )
 from ._sync_push_ops import detect_name_drift, plan_push, push_create, record_push_error
 from ._sync_push_rows import RowPhase, push_rows
-from ._sync_push_update import ParentWrite, push_modified
+from ._sync_push_update import PUT_RESPONSE, ParentWrite, push_modified
 from ._sync_secret_edits import git_secret_updates
 from ._sync_snapshots import fetch_snapshots, with_not_via_pr
 from ._sync_stale import (
@@ -876,6 +876,14 @@ class SyncService(BaseService):
                     if locally_modified
                     else pulled_baseline(file_hash, pull_cfg_hash, pulled)
                 )
+                if manifest.pr_mode:
+                    observed = (
+                        old_metadata.get("observed_version")
+                        if locally_modified
+                        else cfg.get("version")
+                    )
+                    if type(observed) is int:
+                        cfg_metadata["observed_version"] = observed
                 # Keep the UI folder with the config. Pull dropped it before,
                 # so every pulled or cloned config landed in the root (CLI-9).
                 # The manifest stores it under the legacy metadata key name
@@ -1300,6 +1308,16 @@ class SyncService(BaseService):
             ),
             DiffExtras(never_fetched, orphaned, diff_warnings, bad.errors),
         )
+        if manifest.pr_mode:
+            advances = {}
+            for entry in scope.in_tree:
+                key = f"{entry.component_id}/{entry.id}"
+                previous = entry.metadata.get("observed_version")
+                current = remote_raw.get(key, {}).get("version")
+                if type(previous) is int and type(current) is int and current > previous:
+                    advances[key] = {"previous": previous, "current": current, "path": entry.path}
+            if advances:
+                report["version_advances"] = advances
         mark_pending_adoptions(report, manifest, branch_id, remote_raw)
         note_secret_edits(report, self, manifest, tree_dir, scope.in_tree, changeset, sides)
         return with_not_via_pr(moves.report(report), project_root, manifest)
@@ -1625,6 +1643,9 @@ class SyncService(BaseService):
                         )
                         manifest_dirty = True
                         updated += 1
+                        write = parent_writes[(component_id, config_id)]
+                        if write.provenance == PUT_RESPONSE and write.version is not None:
+                            change["written_version"] = write.version
                         pushed_details.append(change)
 
                     elif change_type == "deleted":
