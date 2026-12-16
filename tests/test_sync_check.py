@@ -1517,3 +1517,21 @@ class TestPlanOwnership:
         assert change.get("is_row") is True
         assert change["owner"]["team"] == "ingest"
         assert [c["config_team"] for c in result["ownership"]["cross_team"]] == ["ingest"]
+
+
+def test_parsed_configs_have_no_stale_reads_or_shared_mutations(tmp_path: Path) -> None:
+    from keboola_agent_cli.services._sync_local_files import load_config_yaml, reuse_parsed_configs
+
+    config = tmp_path / "_config.yml"
+    config.write_text("params: [a]")
+    with patch("yaml.safe_load", wraps=yaml.safe_load) as parse:
+        with reuse_parsed_configs():
+            original = load_config_yaml(config).data
+            assert original is not None
+            original["params"].append("local")
+            assert load_config_yaml(config).data == {"params": ["a"]}
+            assert parse.call_count == 1
+            config.write_text("params: [b]")
+            assert load_config_yaml(config).data == {"params": ["b"]}
+        assert load_config_yaml(config).data == {"params": ["b"]}
+        assert parse.call_count == 3

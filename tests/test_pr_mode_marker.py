@@ -164,7 +164,8 @@ class TestMarkerValue:
         with patch("keboola_agent_cli.cli.ConfigService", return_value=service):
             result = _run(config_dir, "--json", *SET_METADATA)
         assert "@everyone" not in result.stdout and "script" not in result.stdout
-        assert "NOT_VIA_PR" in result.stdout
+        assert "PR_MODE_PROJECT" in result.stdout
+        service.set_config_metadata.assert_not_called()
 
     def test_lookup_finds_the_key_and_its_id(self) -> None:
         client = MagicMock()
