@@ -272,9 +272,8 @@ def schema_older_than(schema: dict[str, Any], minimum: tuple[int, int, int]) -> 
     structural validation against the live schema still runs).
     """
     version = schema.get("version")
-    try:
-        parsed = tuple(int(part) for part in str(version).split(".")[:3])
-    except ValueError:
+    parsed = _rls_typed_range.parse_version(version)
+    if parsed is None:
         return None
     return str(version) if parsed < minimum else None
 

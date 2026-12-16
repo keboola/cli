@@ -48,6 +48,7 @@ from ..services._rls_typed_range import (
     DEFAULT_DATE_FORMAT,
     RANGE_OPS,
     RANGE_TYPES,
+    typed_range_errors,
     typed_ranges_for_version,
 )
 from ..services.rls_service import PolicyScope
@@ -660,17 +661,31 @@ def _prompt_typed(formatter: Any, text: str, *, many: bool = False) -> Any:
             formatter.err_console.print(str(exc), markup=False, highlight=False)
 
 
+def _prompt_typed_number(formatter: Any, condition: dict[str, Any]) -> dict[str, Any]:
+    """Prompt until the answer is a number the engine accepts; the value is stored as the typed text.
+
+    The text is kept as written (a decimal string is a valid number value): parsing it as JSON would
+    round a decimal to a float before it is checked, so ``0.10000000000000000001`` would pass as ``0.1``.
+    """
+    while True:
+        raw = typer.prompt("Value (a decimal number like -12.5)")
+        candidate = {**condition, "value": raw.strip()}
+        errors = typed_range_errors(candidate["op"], candidate)
+        if not errors:
+            return candidate
+        formatter.err_console.print("\n".join(errors), markup=False, highlight=False)
+
+
 def _prompt_typed_range(formatter: Any, column: str, op: str) -> dict[str, Any]:
-    """A range condition of schema 1.3.0: how to compare the column, then a value of that type."""
+    """A range condition of schema 1.3.0: how to compare the column, then a value of that type.
+
+    Every value is stored as the text typed: a number as a decimal string (``"10"``), checked against the
+    engine's number rule; date and text values as written.
+    """
     kind = _prompt_choice(formatter, "Compare as (number/date/text)", RANGE_TYPES, default="number")
-    if kind == "number":
-        return {
-            "column": column,
-            "op": op,
-            "type": kind,
-            "value": _prompt_typed(formatter, "Value"),
-        }
     condition: dict[str, Any] = {"column": column, "op": op, "type": kind}
+    if kind == "number":
+        return _prompt_typed_number(formatter, condition)
     if kind == "date":
         condition["format"] = _prompt_choice(
             formatter, f"Date format ({'/'.join(DATE_FORMATS)})", DATE_FORMATS, DEFAULT_DATE_FORMAT

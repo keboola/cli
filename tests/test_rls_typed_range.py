@@ -16,6 +16,7 @@ from keboola_agent_cli.services._rls_condition import (
     validate_rules_local,
 )
 from keboola_agent_cli.services._rls_typed_range import (
+    condition_uses_typed_keys,
     policy_uses_typed_keys,
     typed_ranges_for_version,
 )
@@ -267,6 +268,14 @@ class TestVersionHelpers:
         assert policy_uses_typed_keys(nested)
         assert policy_uses_typed_keys(untyped, _range(1))
         assert not policy_uses_typed_keys(untyped, {"false": True})
+
+    def test_a_range_nested_only_under_or_is_found(self) -> None:
+        typed_or = {"or": [{"true": True}, _date("2024-01-05")]}
+        untyped_or = {"or": [{"true": True}, _range(1, None)]}
+        assert condition_uses_typed_keys(typed_or)
+        assert not condition_uses_typed_keys(untyped_or)
+        assert policy_uses_typed_keys([{"groups": ["*"], "condition": typed_or}])
+        assert not policy_uses_typed_keys([{"groups": ["*"], "condition": untyped_or}])
 
 
 # ---------------------------------------------------------------------------
@@ -600,6 +609,29 @@ class TestServiceUpdate:
         with pytest.raises(KeboolaApiError, match="needs a 'type'"):
             service.update_policy("prod", "p-1", rules=_rules(_range(10, None)))
 
+    @pytest.mark.parametrize(
+        ("rules", "default"),
+        [
+            pytest.param(_rules(_range(10, None)), _range(10), id="typed-default"),
+            pytest.param(_rules({"or": [{"true": True}, _range(10)]}), None, id="typed-under-or"),
+        ],
+    )
+    def test_a_1_2_0_policy_refuses_type_when_the_schema_is_unreadable(
+        self, tmp_path: Path, rules: list[dict[str, Any]], default: dict[str, Any] | None
+    ) -> None:
+        service, mock = _make_service(_make_store(tmp_path))
+        mock.get_schema.side_effect = KeboolaApiError(message="n/a", status_code=404)
+        mock.get_item.return_value = self._stored("1.2.0")
+
+        with pytest.raises(KeboolaApiError) as excinfo:
+            service.update_policy("prod", "p-1", rules=rules, default=default)
+
+        assert excinfo.value.message.endswith(
+            "need rls-policy schema 1.3.0 or later; this policy is stored at 1.2.0 and keeps that "
+            "version (recreate it to use typed ranges)"
+        )
+        mock.patch_item.assert_not_called()
+
 
 class TestDefaultSchemaVersion:
     def test_reads_the_default_version(self, tmp_path: Path) -> None:
@@ -635,8 +667,17 @@ class TestWizardCondition:
             "column": "amount",
             "op": "gte",
             "type": "number",
-            "value": 10,
+            "value": "10",
         }
+
+    def test_number_keeps_the_text_typed(self) -> None:
+        answers = ["1", "amount", "gte", "number", " 1234567890.123456789 "]
+        assert self._answer(answers, True)["value"] == "1234567890.123456789"
+
+    @pytest.mark.parametrize("refused", ["0.10000000000000000001", "abc", "1e3"])
+    def test_number_asks_again_until_the_engine_accepts_it(self, refused: str) -> None:
+        answers = ["1", "amount", "lt", "number", refused, "0.1"]
+        assert self._answer(answers, True)["value"] == "0.1"
 
     def test_date_with_format(self) -> None:
         assert self._answer(["1", "d", "lt", "date", "MM/DD/YYYY", "01/05/2024"], True) == {
@@ -689,7 +730,7 @@ class TestWizardCondition:
         assert service.create_policy.call_args.kwargs["rules"] == [
             {
                 "groups": ["*"],
-                "condition": {"column": "amount", "op": "gte", "type": "number", "value": 10},
+                "condition": {"column": "amount", "op": "gte", "type": "number", "value": "10"},
             }
         ]
 
