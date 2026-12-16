@@ -343,7 +343,7 @@ Full author checklist: see `CONTRIBUTING.md` > "Releasing a beta (pre-release) v
 
 ## Claude Code Plugin
 
-The plugin lives here in `plugins/kbagent/` and is **published through `keboola/ai-kit`**. It exposes: a CLI (`kbagent`), five skills (`change`, `kbagent`, `kbagent-cicd-migration`, `kbagent-promotion-pipeline`, `kbagent-bigquery-repartition`), three slash commands (`/kbagent:setup`, `/keboola`, `/kbagent:review`), and two specialist subagents (`keboola-expert`, `kbagent-pr-reviewer`). All are namespaced under `kbagent:`. `/kbagent:setup` is the documented one-command first-run path (install CLI -> connect project -> `doctor`); it runs in the main context and spawns no subagent.
+The plugin lives here in `plugins/kbagent/` and is **published through `keboola/ai-kit`**. It exposes: a CLI (`kbagent`), six skills (`chief-of-staff`, `change`, `kbagent`, `kbagent-cicd-migration`, `kbagent-promotion-pipeline`, `kbagent-bigquery-repartition`), three slash commands (`/kbagent:setup`, `/keboola`, `/kbagent:review`), and two specialist subagents (`keboola-expert`, `kbagent-pr-reviewer`). All are namespaced under `kbagent:`. `/kbagent:setup` is the documented one-command first-run path (install CLI -> connect project -> `doctor`); it runs in the main context and spawns no subagent.
 
 **Source here, publication there.** The source stays in this repo because four CI gates validate it against the live command tree (`make skill-gen` / `make skill-check`, `scripts/sync_version.py`, `scripts/check_command_sync.py`, `make version-check`) -- none of which exist in ai-kit. What ai-kit owns is the *catalogue*: its `keboola-claude-kit` marketplace carries an external `git-subdir` entry pointing at `plugins/kbagent` in this repo, pinned to a release tag. Keboola has ONE Claude Code marketplace, and it is not this one.
 
@@ -382,6 +382,7 @@ plugins/kbagent/
         gotchas.md                                     # Response parsing + (since vX.Y.Z) behavior log
         <topic>-workflow.md                            # One file per workflow (workspace, branch, sync, ...)
     kbagent-cicd-migration/                            # CI/CD migration skill
+    chief-of-staff/                                # Read-only executive brief
     change/                                        # Reviewed change skill
     kbagent-promotion-pipeline/                        # Promotion-pipeline skill
     kbagent-bigquery-repartition/                          # BigQuery partition/cluster conversion skill (runbook)
@@ -1659,6 +1660,7 @@ kbagent sync plan [--project ALIAS] [--directory DIR] [--branch ID] [--format te
 #   `<!-- kbagent-sync-plan -->` (names escaped: no markup, HTML or @mention); the HO2 headline goes
 #   to stderr there. Exit 1 when errors[] is non-empty. Version gate in gotchas.md.
 kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days N] [--format text|markdown]
+# sync report apply_evidence[].changes[] links config paths to candidate PRs in up to 500 first-parent revisions. Actor is self-declared. Verify data separately.
 # sync report (#1065, PR mode): read-class, filesystem-local (no serve route), takes no
 #   directory lock. "Who changes what, how often, what breaks": git history of the sync directory
 #   in the window (--days, default 7): commits per author / top-level folder / config,

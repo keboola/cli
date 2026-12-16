@@ -528,6 +528,8 @@ its absence is NOT a promise the entry is version-independent (see §1 Rule 6).
 
 ## 4. WORKFLOWS (reference playbooks)
 
+Use `kbagent:chief-of-staff` for a read-only executive brief. sync report apply_evidence[].changes[] links config paths to candidate PRs in up to 500 first-parent revisions. Actor is self-declared. Verify data separately.
+
 ### 4.1 Read-only exploration
 
 ```

@@ -99,16 +99,17 @@ def render_markdown(report: dict[str, Any]) -> str:
             "|---|---|---|---|---|---|",
         ]
         for item in evidence[:TOP]:
-            actor = item["actor"]
-            cells = [
-                item["description"],
-                actor.get("mode"),
-                actor.get("agent"),
-                actor.get("delegated_by"),
-                item["status"],
-                item["receipt"],
-            ]
-            lines.append("| " + " | ".join(_md(value or "unknown") for value in cells) + " |")
+            for change in item.get("changes") or [None]:
+                actor = change["actor"] if change else item["actor"]
+                cells = [
+                    _change_label(change) if change else item["description"],
+                    actor.get("mode"),
+                    actor.get("agent"),
+                    actor.get("delegated_by"),
+                    item["status"],
+                    item["receipt"],
+                ]
+                lines.append("| " + " | ".join(_md(value or "unknown") for value in cells) + " |")
         lines.append("")
     if activity["authors"]:
         lines += ["| Author | Commits |", "| --- | ---: |"]
@@ -229,6 +230,13 @@ def _print_text(formatter: Any, report: dict[str, Any]) -> None:
                 f"Apply {item['status']} (self-declared actor, data unverified here) {item['description']} · {item['receipt']}"
             )
         )
+        for change in item.get("changes", []):
+            actor = change["actor"]
+            console.print(
+                escape(
+                    f"  {_change_label(change)} · {actor['mode']} {actor.get('agent', '')} {actor.get('delegated_by', '')}"
+                )
+            )
     drift = report["drift"]
     github = drift["github"]
     console.print(
@@ -377,3 +385,8 @@ def register(app: typer.Typer) -> None:
             summary=f"{KEBOOLA_SECTIONS - failed_sections} Keboola report section(s) read.",
             render=render,
         )
+
+
+def _change_label(change: dict) -> str:
+    prs = ", ".join(f"#{pr}" for pr in change["candidate_prs"]) or "?"
+    return f"{prs} ({change['match']}) {change['config_id']} {change['change_type']} v{change['version_before']} → {change['written_version'] or '?'}"

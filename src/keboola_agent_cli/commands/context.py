@@ -2860,6 +2860,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     to stderr. Exit 1 when errors[] is non-empty.
 
   sync report
+    sync report apply_evidence[].changes[] links config paths to candidate PRs in up to 500 first-parent revisions. Actor is self-declared. Verify data separately.
     (since vNEXT, #1065) Who changes what, how often, and what breaks, from the git history of
     the sync directory plus Keboola jobs. Read-only, no lock. Sections: activity (commits and
     merged PRs per author, top-level folder and config in the last --days days; ACTIVITY, never

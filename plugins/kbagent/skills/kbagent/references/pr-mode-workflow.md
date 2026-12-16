@@ -293,6 +293,8 @@ kbagent sync report --project prod --directory ./kbc --days 7 --format markdown 
 kbagent --json sync report --project prod --directory ./kbc --days 30
 ```
 
+For an executive brief follow [Chief of Staff](../../chief-of-staff/SKILL.md). sync report apply_evidence[].changes[] links config paths to candidate PRs in up to 500 first-parent revisions. Actor is self-declared. Verify data separately.
+
 Sections (`--json` keys):
 
 | Key | What it holds |
