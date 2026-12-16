@@ -1965,9 +1965,10 @@ kbagent sync preview-delete --pr N [--project ALIAS] [--repo OWNER/NAME] [--dire
 #   detail in the dev branch of result.output.tables, else the output mapping). The markdown comment
 #   never quotes a job/push error message (status, duration, link, generic text). preview-delete
 #   (destructive, asks unless --yes; --dry-run): same stamp + busy rules; none = not_found, exit 0.
-#   Workflows (sync/ci_templates_preview.py): kbagent-preview.yml (pull_request labeled/synchronize/
-#   reopened, label kbagent-preview present, same repo) and kbagent-preview-cleanup.yml (closed with
-#   the label, or workflow_dispatch), both opt-in by variable KBAGENT_PREVIEW=1, both in Environment
+#   Workflows (sync/ci_templates_preview.py): kbagent-preview.yml (same repo, matching paths,
+#   opened/synchronize/reopened without a label when KBAGENT_OUTPUT_CHECK is set, otherwise
+#   label kbagent-preview required). Cleanup on close with label or contract, or workflow_dispatch.
+#   Both opt in via KBAGENT_PREVIEW=1 and run in Environment
 #   kbagent-preview with secret KBC_TOKEN_PREVIEW ONLY (no repo-level fallback; the environment MUST
 #   have required reviewers: a PR can edit the workflow), one never-cancelling concurrency group per
 #   PR. New error codes: PREVIEW_BRANCH_BUSY, PREVIEW_BRANCH_FOREIGN. Version gate lives in gotchas.md.

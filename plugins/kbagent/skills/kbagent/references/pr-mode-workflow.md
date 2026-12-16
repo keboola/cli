@@ -955,8 +955,8 @@ What it writes (into `<git root>/.github/workflows/`):
 | `kbagent-drift-reject.yml` | `pull_request` `closed` | Only for an explicit rejection: a Drift PR closed WITHOUT merging that already carries both `kbagent-drift` and `kbagent-reject` when it is closed (head branch `kbagent-drift/...`, not from a fork). Until vNEXT `labeled` also triggered it, so "label, then close" started two runs and the second failed with `SYNC_CONFLICT`; now a label added after the close does nothing (reopen and close again). Job `preview` (read-only token, no environment, job permissions `contents: read` + `pull-requests: write`, checkout without persisted credentials) posts `sync reconcile --pr N --dry-run` as a PR comment; job `apply` (needs `preview`, in the production environment) runs `sync reconcile --pr N --yes` with the write token: Keboola goes back to what git holds. The PR number reaches the scripts through `env:`. No workflow-level concurrency: GitHub admits a run into a concurrency group before job `if:` filters, so a group shared with the apply would let any PR event replace a waiting apply run. The `apply` job has a job-level group per Drift PR (`kbagent-reject-<project id>-<PR>`); it may run beside an apply, and a config both write is refused by `If-Match` / the version guard, never overwritten. |
 | `kbagent-digest.yml` | `schedule` (Monday 06:00 UTC) + `workflow_dispatch` | One run at a time per project. Full history checkout (`fetch-depth: 0`), `sync report --days 7 --format markdown` with the READ-ONLY token, then `sync digest-publish` updates the pinned issue "kbagent weekly digest" (see "Weekly digest and PR labels"). Posts a one-line summary and the issue link to Slack when the secret `SLACK_WEBHOOK_URL` is set. A report that could not read part of Keboola is still published, then the job fails. |
 | `kbagent-apply-deletions.yml` | `workflow_dispatch` (run by hand) | Same environment and concurrency group. Runs `sync push --force --activate-schedules --change-description "deletions approved by <actor> in run <url>"` on the base branch tip, so each deletion run waits for the environment's required reviewers. |
-| `kbagent-preview.yml` | `pull_request` labeled / synchronize / reopened, same repository, only while the PR has the label `kbagent-preview` | OPT-IN: the repository variable `KBAGENT_PREVIEW=1` turns it on, then a reviewer adds the label to a PR. `sync preview --pr N --repo $GITHUB_REPOSITORY --format markdown` in the GitHub Environment `kbagent-preview` with the WRITE token `KBC_TOKEN_PREVIEW`, a secret of that environment ONLY (no repository-level fallback); the environment MUST have required reviewers. Then ONE PR comment whose first line is `<!-- kbagent-preview -->`. See "Pull-request preview" below. |
-| `kbagent-preview-cleanup.yml` | `pull_request` `closed` of a labelled PR + `workflow_dispatch` (input `pr`) | Same environment and token as the preview. `sync preview-delete --pr N --repo $GITHUB_REPOSITORY --yes`: deletes the dev branch `kbagent-pr-<N>` kbagent stamped. Shares one concurrency group per PR with the preview and never cancels, so it waits for a running preview. |
+| `kbagent-preview.yml` | `pull_request` opened / synchronize / reopened for matching paths in the same repository, plus labeled in manual mode | Set `KBAGENT_PREVIEW=1`. A configured `KBAGENT_OUTPUT_CHECK` runs without a label. Otherwise use the `kbagent-preview` label. `sync preview --pr N --repo $GITHUB_REPOSITORY --format markdown` in the GitHub Environment `kbagent-preview` with the WRITE token `KBC_TOKEN_PREVIEW`, a secret of that environment ONLY (no repository-level fallback); the environment MUST have required reviewers. Then ONE PR comment whose first line is `<!-- kbagent-preview -->`. See "Pull-request preview" below. |
+| `kbagent-preview-cleanup.yml` | `pull_request` `closed` of a same-repository PR with the label or an output contract + `workflow_dispatch` (input `pr`) | Same environment and token as the preview. `sync preview-delete --pr N --repo $GITHUB_REPOSITORY --yes`: deletes the dev branch `kbagent-pr-<N>` kbagent stamped. Shares one concurrency group per PR with the preview and never cancels, so it waits for a running preview. |
 
 The two apply workflows and the drift reject then ALWAYS -- also after a failed or cancelled push -- commit
 back what the push rewrote (new IDs, ciphertext, manifest): only the files that
@@ -1137,20 +1137,22 @@ command on that machine, before any review. Therefore:
 transformations run in a Keboola dev branch and the PR gets a comment with each job's status,
 duration, output row counts and a link to the job.
 
-**A preview runs the pull request's code with a write token, so it is always
-reviewer-approved.** A pull request can edit the workflow file itself, and the only guard GitHub
+**Preview runs the pull request's code with a write token. Configure required
+reviewers before enabling it.** A pull request can edit the workflow file itself, and the only guard GitHub
 enforces before it hands a secret to a job is an Environment with required reviewers. So:
 
 - the token is `KBC_TOKEN_PREVIEW`, a secret of the GitHub Environment `kbagent-preview` ONLY,
   never a repository secret (the workflows have no fallback to `KBC_TOKEN`);
 - the environment `kbagent-preview` MUST have required reviewers: every preview and every cleanup
   waits for one;
-- a preview starts only when a reviewer adds the label `kbagent-preview` to the PR (and again on
-  every push while the label is on); the repository variable `KBAGENT_PREVIEW=1` turns the
-  workflows on at all. Forks never run it.
+- set `KBAGENT_PREVIEW=1` to enable preview and cleanup for same-repository PRs.
+  For matching paths, a configured `KBAGENT_OUTPUT_CHECK` requests preview on open,
+  reopen and push without a label. Label events do not repeat it. Otherwise add
+  `kbagent-preview` to request preview and keep it for later updates and cleanup.
 
-`sync ci-init` prints these as REQUIRED. *(TODO, S4: `sync doctor` checks the environment's
-required reviewers and that `KBC_TOKEN_PREVIEW` is not a repository secret.)*
+Use `sync doctor` to check environment reviewers and secret placement. A label
+does not enforce approval. See [automatic verification](#automatic-verification-for-an-isolated-transformation)
+before enabling production jobs.
 
 ```bash
 # Locally, in a checkout of the PR (writes Keboola: a dev branch, configs in it, jobs).

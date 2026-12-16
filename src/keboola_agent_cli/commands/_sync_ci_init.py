@@ -199,8 +199,10 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         "to post a summary; the pinned issue 'kbagent weekly digest' is updated either way"
     )
     formatter.console.print(
-        f"  - optional PR preview (off until variable {s['preview_variable']}=1; a reviewer "
-        f"adds the label {s['preview_label']} to preview a PR). It runs the PR's code with a "
+        f"  - optional PR preview (off until variable {s['preview_variable']}=1). "
+        "KBAGENT_OUTPUT_CHECK requests preview without a label on open, reopen and push "
+        "for matching same-repo PRs and runs the matching transformation after apply. "
+        f"Otherwise use the label {s['preview_label']}. It runs the PR's code with a "
         "WRITE token, so before you turn it on, REQUIRED: environment "
         f"{s['preview_environment']} with required reviewers, and {s['preview_secret']} as a "
         "secret of that environment ONLY (never a repository secret)"

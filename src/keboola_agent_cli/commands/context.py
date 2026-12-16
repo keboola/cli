@@ -2958,8 +2958,10 @@ remain branch-aware because modifying a dev branch is the expected intent.
     comment (<!-- kbagent-preview -->; it never quotes job errors). `sync preview-delete --pr N`
     (destructive, --yes) deletes the stamped branch; none is status not_found, exit 0.
     CI: kbagent-preview.yml / kbagent-preview-cleanup.yml from `sync ci-init`: variable
-    KBAGENT_PREVIEW=1, a reviewer adds label kbagent-preview; Environment kbagent-preview with
-    REQUIRED reviewers and secret KBC_TOKEN_PREVIEW as its secret only (never a repo secret).
+    KBAGENT_PREVIEW=1 enables preview and cleanup. For matching same-repo PRs, setting
+    KBAGENT_OUTPUT_CHECK requests preview on open, reopen and push without a label and
+    runs a matching transformation after apply. Otherwise use the kbagent-preview label.
+    Use Environment kbagent-preview with REQUIRED reviewers and KBC_TOKEN_PREVIEW only there.
     Without branched storage a dev-branch job reads production tables, so row counts can differ.
 """,
     "token": """\

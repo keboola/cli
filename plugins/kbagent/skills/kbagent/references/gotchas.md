@@ -8620,7 +8620,9 @@ request and revision history; the result shape is the same; `serve`'s
   that cost credits. Ask the user before running it; `--dry-run` reads only.
 - It runs the PR's code with a write token: in CI only from the GitHub Environment
   `kbagent-preview` with required reviewers, token `KBC_TOKEN_PREVIEW` as that environment's
-  secret only, started by a reviewer's label `kbagent-preview`. Never suggest a repository secret.
+  secret only. With `KBAGENT_PREVIEW=1`, a configured `KBAGENT_OUTPUT_CHECK` requests
+  preview without a label on open, reopen and push for matching same-repository PRs.
+  Otherwise use the label `kbagent-preview`. Never suggest a repository secret.
 - Lifecycle: every run deletes and recreates the branch, and only a branch whose description
   carries kbagent's stamp for this repository and PR (`kbagent-preview {"pr": N, "repo": ...}`).
   An unstamped `kbagent-pr-<N>` is `PREVIEW_BRANCH_FOREIGN`: never deleted; tell the user to
