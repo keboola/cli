@@ -310,6 +310,18 @@ _STORAGE_LABEL: dict[str, str] = {
 }
 
 
+def storage_changes_unavailable_line(section: Any) -> str | None:
+    """The line for a failed read; ``None`` when the section was read, was not
+    needed, or does not apply (a project without branched storage)."""
+    if not isinstance(section, dict) or section.get("available"):
+        return None
+    error = section.get("unavailable_error") or {}
+    if error.get("api_error_code") == "storage.tables.changesRequireBranchedStorage":
+        return None  # nothing to show, nothing broken
+    reason = escape(str(section.get("unavailable_reason") or "unknown reason"))
+    return f"[bold]Storage changes[/bold]: unavailable ({reason})."
+
+
 def _print_storage_changes(console: Console, data: dict[str, Any]) -> None:
     """How the source branch's tables differ from production (DMD-3542).
     Informational: the merge does not wait for it and does not change storage."""
@@ -318,11 +330,9 @@ def _print_storage_changes(console: Console, data: dict[str, Any]) -> None:
         return  # not read: the merge request is not open
     console.print()
     if not section.get("available"):
-        error = section.get("unavailable_error") or {}
-        if error.get("api_error_code") == "storage.tables.changesRequireBranchedStorage":
-            return  # the project has no branched storage: nothing to show, nothing broken
-        reason = escape(str(section.get("unavailable_reason") or "unknown reason"))
-        console.print(f"[bold]Storage changes[/bold]: unavailable ({reason}).")
+        line = storage_changes_unavailable_line(section)
+        if line:
+            console.print(line)
         return
     counts: dict[str, int] = section.get("counts") or {}
     summary = ", ".join(f"{n} {escape(_STORAGE_LABEL.get(t, t))}" for t, n in counts.items())
@@ -364,12 +374,15 @@ def recommends_merge(data: dict[str, Any]) -> bool:
 _NEXT_LINE_REMOVED_MAX = 3
 
 
-def removed_in_production_prefix(data: dict[str, Any]) -> str | None:
+def removed_in_production_prefix(
+    data: dict[str, Any], *, full_list: str = "Storage changes"
+) -> str | None:
     """The warnings that open a Next line recommending `merge-request merge`.
 
     Same rule as the MCP server's next step (DMD-3541/3542): up to three
     removedInProduction sentences in the endpoint's order, then a pointer to
-    the full list. ``None`` when no table was removed in production.
+    the full list (``full_list`` names where it is). ``None`` when no table was
+    removed in production.
     """
     section = data.get("storage_changes")
     if not isinstance(section, dict) or not section.get("available"):
@@ -386,7 +399,7 @@ def removed_in_production_prefix(data: dict[str, Any]) -> str | None:
     parts = [escape(s) for s in shown]
     if total > len(shown):
         parts.append(
-            f"{total - len(shown)} more tables were removed in production: see Storage changes."
+            f"{total - len(shown)} more tables were removed in production: see {full_list}."
         )
     return " ".join(parts)
 

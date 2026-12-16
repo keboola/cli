@@ -45,7 +45,7 @@ from ..errors import (
 from ..http_base import _bound_error_params
 from ..json_utils import DiffEntry, compute_diff_entries
 from ..models import ProjectConfig
-from ._merge_request_storage_changes import read_storage_changes
+from ._merge_request_storage_changes import read_storage_changes, unavailable_after
 from .base import BaseService, find_default_branch_id
 
 logger = logging.getLogger(__name__)
@@ -613,6 +613,32 @@ class MergeRequestService(BaseService):
             detail["conflicts"] = conflicts
             detail["conflicts_count"] = len(conflicts)
         return detail
+
+    def storage_changes_for_merge_hint(
+        self, alias: str, merge_request_id: int, row: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        """The ``storage_changes`` section for a hint that recommends the merge.
+
+        Same conditions as the detail (DMD-3594): read in the open states only,
+        ``None`` otherwise. ``row`` is the merge request as the command last saw
+        it; without one, or when it names no source branch, it is read here. A
+        failed read is an unavailable section, never an error: the hint comes
+        after the command's own work, often a write that already succeeded.
+        """
+        project = self._project(alias)
+        try:
+            client = self._client_factory(project.stack_url, project.token)
+            try:
+                mr = row or {}
+                if not (mr.get("branches") or {}).get("branchFromId"):
+                    mr = client.merge_requests.get(merge_request_id)
+                if (mr.get("state") or "") not in self._OPEN_STATES:
+                    return None
+                return read_storage_changes(client, mr)
+            finally:
+                client.close()
+        except (KeboolaApiError, httpx.HTTPError, ValueError) as exc:
+            return unavailable_after(exc)
 
     # -- Writes: create / update / review transitions --------------------------
 

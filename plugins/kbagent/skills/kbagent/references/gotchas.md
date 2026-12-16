@@ -7267,6 +7267,11 @@ It carries the command name, the outcome, and the duration -- never argument val
   endpoint's 400 `storage.tables.changesRequireBranchedStorage`) and no section in human mode.
   Human mode only: a `Next:` line that recommends `merge-request merge` starts with the
   removed-in-production warnings; under `--json` read `storage_changes.warnings` yourself.
+  Every other human `Next:` line that recommends the merge starts with them too (since vNEXT):
+  `conflicts` with none left, `resolve`, and `create`, `update`, `request-review`, `approve`,
+  `request-changes` and `auto-merge` when they list `merge-request merge`. A failed read prints
+  `Storage changes: unavailable (...)` before that line and does not change the exit code. Their
+  `--json` output has no `storage_changes` and makes no extra call: run `detail` before a merge.
 - **`--reviewer-id` REPLACES the reviewer set** (never appends); `--description ""` /
   `--external-id ""` CLEAR on update; `update` with no fields is exit 2.
 - **`diff --output FILE` writes all five keys** (`name`, `description` as explicit `null`,

@@ -160,6 +160,15 @@ def summarize(payload: Any) -> dict[str, Any]:
     }
 
 
+def unavailable_after(exc: KeboolaApiError | httpx.HTTPError | ValueError) -> dict[str, Any]:
+    """The section for a read that raised."""
+    if isinstance(exc, KeboolaApiError):
+        reason = _reason_for_api_error(exc)
+        return unavailable(reason.reason, reason.error)
+    # A transport error the HTTP layer did not wrap, or a body that is not JSON.
+    return unavailable(f"network error: {type(exc).__name__}: {exc}")
+
+
 def read_storage_changes(client: Any, mr: dict[str, Any]) -> dict[str, Any]:
     """Read and summarize the source branch's storage changes; never raises."""
     branch_id = (mr.get("branches") or {}).get("branchFromId")
@@ -167,10 +176,6 @@ def read_storage_changes(client: Any, mr: dict[str, Any]) -> dict[str, Any]:
         return unavailable("the merge request names no source branch")
     try:
         payload = client.list_branch_table_changes(branch_id)
-    except KeboolaApiError as exc:
-        reason = _reason_for_api_error(exc)
-        return unavailable(reason.reason, reason.error)
-    except (httpx.HTTPError, ValueError) as exc:
-        # A transport error the HTTP layer did not wrap, or a body that is not JSON.
-        return unavailable(f"network error: {type(exc).__name__}: {exc}")
+    except (KeboolaApiError, httpx.HTTPError, ValueError) as exc:
+        return unavailable_after(exc)
     return summarize(payload)

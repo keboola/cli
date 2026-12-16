@@ -15590,6 +15590,23 @@ class TestE2EMergeRequestLifecycle:
         else:
             assert not next_line.startswith(sentence), next_line
 
+        _step(6, "conflicts (human): none left, so the merge hint opens with the warning")
+        human = _invoke(
+            self.config_dir,
+            [
+                "merge-request",
+                "conflicts",
+                "--project",
+                self.alias,
+                "--merge-request-id",
+                str(mr_id),
+            ],
+        )
+        assert human.exit_code == 0, human.output
+        out = " ".join(human.output.split())
+        assert out[out.index("Next:") :].startswith(sentence), out
+        assert "`merge-request merge` -- nothing blocks it on the conflict side" in out
+
     def test_full_lifecycle_with_a_real_conflict(self, tmp_path: Path) -> None:
         _step(1, "config in PRODUCTION", "so the branch inherits it and a conflict is possible")
         cfg = self.client.create_config(
