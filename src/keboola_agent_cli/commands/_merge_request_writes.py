@@ -56,6 +56,7 @@ from ._merge_request_common import (
     _emit_warnings,
     _handle_error,
     _hint_from_actions,
+    _hint_merge,
     _hint_next,
     _print_row_success,
     _require_explicit_target_under_json,
@@ -184,7 +185,7 @@ def merge_request_create(
         f"Created merge request #{result.get('id')} from branch {branch_id}",
     )
     _emit_warnings(formatter, result)
-    _hint_from_actions(formatter, result)
+    _hint_from_actions(formatter, service, alias, result["merge_request_id"], result)
 
 
 def merge_request_update(
@@ -235,7 +236,7 @@ def merge_request_update(
 
     _print_row_success(formatter, result, f"Updated merge request #{target.merge_request_id}")
     _emit_warnings(formatter, result)
-    _hint_from_actions(formatter, result)
+    _hint_from_actions(formatter, service, target.alias, target.merge_request_id, result)
 
 
 # -- Transitions ----------------------------------------------------------------------------
@@ -284,7 +285,7 @@ def _transition(
     if destructive_reason:
         _warn_if_armed(formatter, result)
     _emit_warnings(formatter, result)
-    _hint_from_actions(formatter, result)
+    _hint_from_actions(formatter, service, target.alias, target.merge_request_id, result)
 
 
 def merge_request_request_review(
@@ -461,7 +462,7 @@ def merge_request_auto_merge(
     if arms_auto_merge(strategy):
         _warn_if_armed(formatter, result)
     _emit_warnings(formatter, result)
-    _hint_from_actions(formatter, result)
+    _hint_from_actions(formatter, service, target.alias, target.merge_request_id, result)
 
 
 # -- Merge ------------------------------------------------------------------------------------
@@ -643,8 +644,12 @@ def merge_request_resolve(
         ),
     )
     _emit_warnings(formatter, result)
-    _hint_next(
+    # No row: the rebase is this command's write, so the state is read after it.
+    _hint_merge(
         formatter,
+        service,
+        target.alias,
+        target.merge_request_id,
         "`merge-request conflicts` for what is left, then `merge-request merge`",
     )
 

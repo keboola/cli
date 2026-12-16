@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
+from keboola_agent_cli.auth.sentinel import make_session_token
 from keboola_agent_cli.cli import app
 from keboola_agent_cli.config_store import ConfigStore
 from keboola_agent_cli.errors import ConfigError, ErrorCode, KeboolaApiError
@@ -78,6 +79,41 @@ class TestService:
         assert result["subject"] is None
         assert result["user_id"] is None
         assert result["message"] == NO_SUBJECT_MESSAGE
+
+    def test_session_project_verifies_with_the_session_bearer(
+        self, tmp_path: Path, httpx_mock: Any
+    ) -> None:
+        store = ConfigStore(config_dir=tmp_path / "cfg")
+        store.add_project(
+            "session",
+            ProjectConfig(stack_url=STACK_URL, token=make_session_token(1234), project_id=1234),
+        )
+        provider = MagicMock()
+        provider.get_access_token.return_value = "kbc_at_session"
+        httpx_mock.add_response(
+            url=f"{STACK_URL}/v2/storage/tokens/verify",
+            method="GET",
+            json={
+                "id": "901",
+                "description": "jane@example.com",
+                "owner": {"id": 1234, "name": "Prod"},
+                "admin": {"id": 4321, "name": "Jane Doe"},
+            },
+        )
+
+        with patch(
+            "keboola_agent_cli.auth.token_provider.get_session_token_provider",
+            return_value=provider,
+        ):
+            result = RlsSubjectService(config_store=store).get_subject("session")
+
+        request = httpx_mock.get_request()
+        assert request.headers["Authorization"] == "Bearer kbc_at_session"
+        assert request.headers["X-KBC-ProjectId"] == "1234"
+        assert "X-StorageApi-Token" not in request.headers
+        assert result["subject"] == "keboola|4321"
+        assert result["user_name"] == "Jane Doe"
+        assert result["message"] is None
 
     def test_unknown_alias_is_a_config_error(self, tmp_path: Path) -> None:
         service, factory = _service(tmp_path, _verify(4321))

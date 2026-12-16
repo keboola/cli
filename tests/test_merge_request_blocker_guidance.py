@@ -59,6 +59,12 @@ def config_dir(tmp_path, monkeypatch):
 def _detail(config_dir, httpx_mock, payload: dict[str, Any], *, json_mode: bool) -> Any:
     httpx_mock.add_response(method="GET", url=MR, json=payload)
     httpx_mock.add_response(method="GET", url=f"{MR}/conflicts", json=[], is_optional=True)
+    httpx_mock.add_response(
+        method="GET",
+        url=f"{STACK}/v2/storage/branch/123/changes/tables",
+        json={"tablesTrackedSince": "2027-01-12T09:30:00+0100", "tables": []},
+        is_optional=True,
+    )
     args = ["--config-dir", str(config_dir)] + (["--json"] if json_mode else [])
     args += ["merge-request", "detail", "--project", "p", "--merge-request-id", "7"]
     return CliRunner().invoke(app, args)

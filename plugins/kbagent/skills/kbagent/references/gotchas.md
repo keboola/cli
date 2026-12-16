@@ -7369,6 +7369,29 @@ It carries the command name, the outcome, and the duration -- never argument val
   project never populates -- the same blind spot the web UI has (DMD-1988).
 - **The change log is empty until the MR is sent for review** (backend behaviour); "what will
   this merge" is unavailable in `development`.
+- **`detail` shows the storage changes of the source branch** (since 1.4.7). For an open MR it
+  reads `GET /v2/storage/branch/{id}/changes/tables` into `storage_changes`: `counts` and
+  `tables` (at most 20 ids per type) keyed by the backend's change type (`new`, `modified`,
+  `deleted`, `removedInProduction`, unknown types kept by name), `tables_tracked_since`, and
+  `warnings[]` (`TABLE_REMOVED_IN_PRODUCTION`, `TABLE_DELETED_IN_BRANCH`, `BRANCH_NOT_TRACKED`).
+  Warning only: `mergeable`, `merge_blockers` and `merge` ignore it, and a merge never changes
+  production storage. `removedInProduction` = the branch pulled the table and production has
+  deleted it since, so the merged configurations will not find it: create the table in
+  production first. `deleted` = deleted in the branch; the merge does not delete it in production.
+  A failed read (403, 404 on an older stack, network) gives `available: false` with
+  `unavailable_reason`, never an error. A terminal MR has `storage_changes: null` (not read). A
+  branch created before tracking has `tables_tracked_since: null` and reports no removed tables.
+  A stack whose response has no `tablesTrackedSince` key gives `tracked: null` and no warning.
+  A project without branched storage (`storage-branches`) gets `available: false` with
+  `unavailable_reason: "Storage Changes apply only to projects with branched storage."` (the
+  endpoint's 400 `storage.tables.changesRequireBranchedStorage`) and no section in human mode.
+  Human mode only: a `Next:` line that recommends `merge-request merge` starts with the
+  removed-in-production warnings; under `--json` read `storage_changes.warnings` yourself.
+  Every other human `Next:` line that recommends the merge starts with them too (since 1.4.8):
+  `conflicts` with none left, `resolve`, and `create`, `update`, `request-review`, `approve`,
+  `request-changes` and `auto-merge` when they list `merge-request merge`. A failed read prints
+  `Storage changes: unavailable (...)` before that line and does not change the exit code. Their
+  `--json` output has no `storage_changes` and makes no extra call: run `detail` before a merge.
 - **`--reviewer-id` REPLACES the reviewer set** (never appends); `--description ""` /
   `--external-id ""` CLEAR on update; `update` with no fields is exit 2.
 - **`diff --output FILE` writes all five keys** (`name`, `description` as explicit `null`,
@@ -8173,8 +8196,11 @@ governed-workspace flow.
 - `kbagent rls subject --project P` reads the project token's verification and prints `keboola|<user id>`,
   the subject to put into the first policy of a table so you can still read it. Before, the only documented
   way was the member `id` of `project member-list`, which needs a Manage token most users do not have.
+- An administrator's own token has one: a personal token, or a `kbagent auth login` session (its token
+  verification carries the `admin` block).
 - A token with no user behind it (no `admin` block) answers `subject: null` with a `message`, exit 0 -- not
   an error. Such a token is refused on every governed table; check `subject` before writing it into a rule.
+  Human mode then prints nothing on stdout (a warning on stderr), so scripts use `--json` and test `subject`.
 - Only your own subject. Another member's id still comes from `project member-list`.
 
 ## Sync reads `_config.yml` strictly: a bad file is an error, never a delete

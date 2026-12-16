@@ -1155,6 +1155,15 @@ kbagent merge-request resolve --component-id C --config-id I (--take ours|theirs
 #   where the feature was later switched OFF, `list` rows' `allowed_actions` still recommend writes that
 #   will fail FEATURE_NOT_ENABLED (state-derived, feature-blind); `detail` carries `feature_enabled` and
 #   its hint-next respects it.
+#   `detail` of an open MR adds `storage_changes` (DMD-3542): GET /v2/storage/branch/{id}/changes/tables
+#   summarised as counts / tables (20 ids per type) keyed by the backend changeType, tables_tracked_since
+#   and warnings[] (TABLE_REMOVED_IN_PRODUCTION, TABLE_DELETED_IN_BRANCH, BRANCH_NOT_TRACKED; wording shared
+#   with the MCP server). Warning only: mergeable and merge ignore it. A failed read is available: false +
+#   unavailable_reason, never an error; a terminal MR has storage_changes: null. In human mode a Next line
+#   that recommends `merge-request merge` starts with the removed-in-production warnings (at most 3).
+#   The same holds for `conflicts` with none left, `resolve` and the writes that list the merge (DMD-3594,
+#   human mode only; their --json makes no extra call). New merge hints go through _hint_merge.
+#   Version gate lives in gotchas.md.
 
 kbagent workspace create [--project ALIAS] [--name NAME] [--backend TYPE] [--ui] [--read-only/--no-read-only] [--governed]
 # workspace create --no-read-only (#835): sent as readOnlyStorageAccess false. --read-only (the default) sends
@@ -2102,8 +2111,10 @@ kbagent rls bindings-sweep --project P [--older-than DAYS] [--dry-run | --yes]
 kbagent rls subject --project P
 # rls subject: your own RLS subject `keboola|<user id>` from the token verification (`admin` block) of the
 #   project token -- no Manage token (project member-list stays the way to another member's id). Read-class.
+#   An administrator's own token has one (a personal token or an `auth login` session).
 #   JSON {alias, project_id, token_id, token_description, user_id, user_name, subject, message}; human mode
-#   prints only the subject on stdout. A token without a user: subject null + message, exit 0.
+#   prints only the subject on stdout. A token without a user: subject null + message, exit 0 (human mode:
+#   nothing on stdout, a warning on stderr, so scripts use --json and test `subject`).
 #   REST: GET /rls/{project}/subject. Version gate lives in gotchas.md.
 # rls bind/unbind/bindings/bindings-sweep: a `policy-binding` metastore object restricts ONE governed
 #   workspace to some of the project's rls/cls policies; named by the workspace KID
