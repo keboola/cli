@@ -377,6 +377,9 @@ ENV_PROJECT_ALIAS: str = "__env__"
 # --- Environment Variable Names ---
 ENV_MAX_PARALLEL_WORKERS: str = "KBAGENT_MAX_PARALLEL_WORKERS"
 ENV_KBC_TOKEN: str = "KBC_TOKEN"
+# Opt-in for the legacy Storage API token input on `project add` / `project
+# edit` without passing --legacy-token on every call (CI sets it once).
+ENV_KBAGENT_LEGACY_TOKEN: str = "KBAGENT_LEGACY_TOKEN"
 ENV_KBC_STORAGE_API_URL: str = "KBC_STORAGE_API_URL"
 ENV_KBC_MANAGE_API_TOKEN: str = "KBC_MANAGE_API_TOKEN"
 ENV_KBC_MASTER_TOKEN: str = "KBC_MASTER_TOKEN"

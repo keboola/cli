@@ -75,9 +75,12 @@ Then let me know once it's done and I'll continue with `kbagent auth status`.
 For CI, containers, or any other unattended context there are two options
 (since v0.84.0): if the task has account email + password (+ a TOTP seed for
 MFA), use `kbagent auth login-password` -- see "Unattended login" below, an
-agent MAY run it directly. Otherwise keep using a static Storage token
-(`kbagent project add --token-stdin` or `KBAGENT_PROJECT_FROM_ENV`) -- that
-path is unchanged by either feature.
+agent MAY run it directly. Otherwise keep using a legacy static Storage token
+(`kbagent project add --legacy-token --token-stdin` or
+`KBAGENT_PROJECT_FROM_ENV`) -- that
+path is unchanged by either feature. *(since vNEXT)* Token input without
+`--legacy-token` (or `KBAGENT_LEGACY_TOKEN=1`) still works but emits a
+`LEGACY_TOKEN_DEPRECATED` warning; a future release will require the flag.
 
 ## No Keboola account at all: `project create`
 
@@ -373,7 +376,7 @@ If your workflow needs one of those, register the same project again under
 a different alias with a static Storage token:
 
 ```
-kbagent project add --alias my-project-static --url <stack> --token-stdin
+kbagent project add --alias my-project-static --url <stack> --legacy-token --token-stdin
 ```
 
 The two aliases can coexist; only the sentinel-token one is guarded.
@@ -449,7 +452,7 @@ differently on purpose:
   access token rotates on its own -- so the project is reported under
   `skipped` with that reason rather than raising. `--force` does not convert
   it either.
-- **`project edit --token-stdin` converts it, with a warning.** This is the
+- **`project edit --legacy-token --token-stdin` converts it, with a warning.** This is the
   supported deliberate conversion. Once done the alias is a static-token
   project, so `auth logout --remove-projects` no longer cleans it up -- use
   `kbagent project remove`. The warning is identical under `--dry-run`, and

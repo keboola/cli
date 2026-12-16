@@ -822,8 +822,8 @@ Manage operation permissions (firewall rules)
 
 Manage connected Keboola projects
 
-  kbagent project add --alias ALIAS [--url URL] [--token TOKEN]
-      [--token-stdin] [--token-file PATH] [--token-env ENV]
+  kbagent project add --alias ALIAS [--url URL] [--legacy-token]
+      [--token TOKEN] [--token-stdin] [--token-file PATH] [--token-env ENV]
       [--keep-token-file]
     Add a new Keboola project connection.
 
@@ -841,8 +841,8 @@ Manage connected Keboola projects
       [--description DESCRIPTION] [--description-file PATH]
     Set the Keboola dashboard project description (markdown).
 
-  kbagent project edit [--project PROJECT] [--url URL] [--token TOKEN]
-      [--token-stdin] [--token-file PATH] [--token-env ENV]
+  kbagent project edit [--project PROJECT] [--url URL] [--legacy-token]
+      [--token TOKEN] [--token-stdin] [--token-file PATH] [--token-env ENV]
       [--keep-token-file] [--new-alias ALIAS] [--dry-run]
     Edit an existing Keboola project connection.
 

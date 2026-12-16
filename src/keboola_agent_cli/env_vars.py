@@ -78,6 +78,14 @@ ENV_VARS: tuple[EnvVar, ...] = (
         option="project add --token",
     ),
     EnvVar(
+        "KBAGENT_LEGACY_TOKEN",
+        "1 opts in to the legacy Storage API token input of 'project add' / 'project edit' "
+        "without passing --legacy-token on every call; prefer 'auth login' instead.",
+        secret=False,
+        added_in="vNEXT",
+        option="project add --legacy-token, project edit --legacy-token",
+    ),
+    EnvVar(
         "KBC_STORAGE_API_URL",
         "Stack URL for 'project add', 'org setup' and KBAGENT_PROJECT_FROM_ENV.",
         secret=False,

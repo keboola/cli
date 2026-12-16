@@ -23,6 +23,7 @@ import yaml
 from .. import telemetry
 from ..config_store import ConfigStore
 from ..constants import (
+    ENV_KBAGENT_LEGACY_TOKEN,
     ENV_KBC_MANAGE_API_TOKEN,
     ENV_KBC_TOKEN,
     EXIT_PERMISSION_DENIED,
@@ -379,40 +380,87 @@ def _require_single_line(token: str, param_hint: str) -> str:
 # Shared declarations for the token-input flags. `project add` and `project
 # edit` offer the same set, and one definition keeps their help text from
 # drifting apart -- `project.py` is already over its soft size ceiling.
+#
+# The Storage API token is the LEGACY way to connect a project: `auth login`
+# (PKCE browser login) is the primary flow. The token options live in their
+# own "Legacy" help panel and every one is marked [LEGACY]; passing any of
+# them without --legacy-token (or KBAGENT_LEGACY_TOKEN=1) still works in
+# this release but prints a deprecation warning (see resolve_storage_token_input).
+LEGACY_PANEL = "Legacy"
+
+LEGACY_TOKEN_OPTION = typer.Option(
+    False,
+    "--legacy-token",
+    help="[LEGACY] Acknowledge that this command takes a legacy Storage API token "
+    "(--token / --token-stdin / --token-file / --token-env / KBC_TOKEN). Prefer "
+    "'kbagent auth login --stack URL --register-projects' (PKCE browser login, "
+    "--device-code on a headless host) instead; set KBAGENT_LEGACY_TOKEN=1 to opt in "
+    "once for CI. A future release will require this flag for token input.",
+    envvar=ENV_KBAGENT_LEGACY_TOKEN,
+)
+
 TOKEN_STDIN_OPTION = typer.Option(
     False,
     "--token-stdin",
-    help="Read the token from stdin instead of --token. On a TTY this is a hidden "
-    "prompt (Enter to confirm); on a pipe it reads until EOF (e.g. "
+    help="[LEGACY] Read the token from stdin instead of --token. On a TTY this is a "
+    "hidden prompt (Enter to confirm); on a pipe it reads until EOF (e.g. "
     "`printf '%s' \"$TOKEN\" | kbagent project edit --project P --token-stdin`). "
     "The token stays out of your shell history and out of a process listing.",
+    rich_help_panel=LEGACY_PANEL,
 )
 
 TOKEN_FILE_OPTION = typer.Option(
     None,
     "--token-file",
-    help="Read the token from this file. kbagent deletes the file after the command "
-    "succeeds -- pass --keep-token-file to keep it. Deleting a file removes the "
-    "directory entry, not the bytes on disk. Give the file mode 0600.",
+    help="[LEGACY] Read the token from this file. kbagent deletes the file after the "
+    "command succeeds -- pass --keep-token-file to keep it. Deleting a file removes "
+    "the directory entry, not the bytes on disk. Give the file mode 0600.",
     exists=True,
     readable=True,
     dir_okay=False,
+    rich_help_panel=LEGACY_PANEL,
 )
 
 TOKEN_ENV_OPTION = typer.Option(
     None,
     "--token-env",
-    help="Read the token from the environment variable with this name, e.g. "
+    help="[LEGACY] Read the token from the environment variable with this name, e.g. "
     "`--token-env CI_KBC_TOKEN`. kbagent reads no variable unless you name it. "
     "Use this in CI, where the runner sets the variable from a secret.",
+    rich_help_panel=LEGACY_PANEL,
 )
 
 KEEP_TOKEN_FILE_OPTION = typer.Option(
     False,
     "--keep-token-file",
-    help="Keep the --token-file file instead of deleting it. Use this for a "
+    help="[LEGACY] Keep the --token-file file instead of deleting it. Use this for a "
     "read-only mount, or for a file you read more than once.",
+    rich_help_panel=LEGACY_PANEL,
 )
+
+LEGACY_TOKEN_DEPRECATION_CODE = "LEGACY_TOKEN_DEPRECATED"
+
+
+def legacy_token_deprecation_warning(
+    formatter: OutputFormatter, *, command: str, source: str
+) -> None:
+    """Warn that a legacy Storage API token was used without --legacy-token.
+
+    Phase 1 of the token demotion: every token source still works, but the
+    caller must pass --legacy-token (or set KBAGENT_LEGACY_TOKEN=1); without
+    it this warning goes to stderr in human mode and to the ``warnings[]``
+    envelope in --json mode -- stdout stays clean either way. A later release
+    turns the missing flag into an error.
+    """
+    formatter.warning(
+        f"Legacy Storage API token via {source} on '{command}' is deprecated. "
+        "Prefer 'kbagent auth login --stack URL --register-projects' (PKCE browser "
+        "login; --device-code on a headless host). Pass --legacy-token (or set "
+        "KBAGENT_LEGACY_TOKEN=1) to keep using a token; a future release will "
+        "require it.",
+        code=LEGACY_TOKEN_DEPRECATION_CODE,
+        source=source,
+    )
 
 
 def token_came_from_command_line(ctx: typer.Context, param_name: str = "token") -> bool:
@@ -442,6 +490,8 @@ def resolve_storage_token_input(
     keep_token_file: bool = False,
     required: bool,
     token_from_cli: bool = True,
+    legacy_opt_in: bool = False,
+    on_legacy_source: Callable[[str], None] | None = None,
 ) -> str | None:
     """Resolve a Storage API token from exactly one permitted source.
 
@@ -475,6 +525,15 @@ def resolve_storage_token_input(
         required: The command cannot continue without a token.
         token_from_cli: ``token`` came from the command line, not from the
             environment. Keeps the shell-history warning truthful.
+        legacy_opt_in: ``--legacy-token`` (or KBAGENT_LEGACY_TOKEN=1) was
+            passed. Without it, every resolved token source reports a
+            deprecation through ``on_legacy_source`` (phase 1 of the legacy
+            token demotion: still works, warns).
+        on_legacy_source: Called with the source that produced the token
+            (``--token-stdin``, ``--token-file``, ``--token-env``, ``--token``,
+            ``KBC_TOKEN``, ``interactive prompt``) whenever a token was read
+            and ``legacy_opt_in`` is False. Usually
+            :func:`legacy_token_deprecation_warning` bound to the formatter.
 
     Returns:
         The token, or ``None`` when nothing was given and ``required`` is
@@ -511,13 +570,21 @@ def resolve_storage_token_input(
             param_hint=given[0],
         )
 
+    def _report(source: str, value: str) -> str:
+        if not legacy_opt_in and on_legacy_source is not None:
+            on_legacy_source(source)
+        return value
+
     if token_stdin:
-        return _require_single_line(
-            read_password_stdin(label="Storage API token: "), "--token-stdin"
+        return _report(
+            "--token-stdin",
+            _require_single_line(read_password_stdin(label="Storage API token: "), "--token-stdin"),
         )
 
     if token_file is not None:
-        return _require_single_line(_read_token_file(token_file), "--token-file")
+        return _report(
+            "--token-file", _require_single_line(_read_token_file(token_file), "--token-file")
+        )
 
     if token_env is not None:
         value = os.environ.get(token_env, "")
@@ -526,7 +593,7 @@ def resolve_storage_token_input(
                 f"Environment variable {token_env} is unset or empty.",
                 param_hint="--token-env",
             )
-        return _require_single_line(value, "--token-env")
+        return _report(f"--token-env {token_env}", _require_single_line(value, "--token-env"))
 
     if token is not None:
         _require_single_line(token, "--token")
@@ -537,17 +604,23 @@ def resolve_storage_token_input(
                 "Use --token-stdin to keep the next one out of the history.",
                 err=True,
             )
-        return token
+        return _report("--token" if token_from_cli else ENV_KBC_TOKEN, token)
 
     if not required:
         return None
 
     if hasattr(sys.stdin, "isatty") and sys.stdin.isatty():
-        return typer.prompt("Storage API token", hide_input=True)
+        return _report(
+            "interactive prompt",
+            typer.prompt("Storage API token", hide_input=True),
+        )
 
     typer.echo(
-        "Error: No token available. Pass --token-stdin, --token-file, "
-        f"--token-env, or --token; set {ENV_KBC_TOKEN}; or run interactively.",
+        "Error: No token available. Prefer 'kbagent auth login --stack URL "
+        "--register-projects' (browser login). To connect a project with a legacy "
+        "Storage API token instead, pass --token-stdin, --token-file, "
+        f"--token-env, or --token together with --legacy-token (or set "
+        f"{ENV_KBAGENT_LEGACY_TOKEN}=1), or set {ENV_KBC_TOKEN}.",
         err=True,
     )
     raise typer.Exit(code=2)

@@ -572,7 +572,7 @@ kbagent --json rls schema --project prod
   may not read (owned by another project).
 - **`MISSING_MASTER_TOKEN`** -- the registered token for this project isn't a
   master token. `kbagent project info --project P` -> `is_master_token`, then
-  `project edit --project P --token ...` with a master token.
+  `project edit --project P --legacy-token --token ...` with a master token (`--legacy-token` since vNEXT).
 - **`ACCESS_DENIED` (403)** on `--target-project`, `--clear-target-projects` or
   `--scope organization` -- the token's user is not an organization admin.
 - **`INVALID_RLS_POLICY`** -- the policy failed validation: a `--dialect` other than

@@ -33,6 +33,8 @@ from ._all_projects import (
 )
 from ._helpers import (
     KEEP_TOKEN_FILE_OPTION,
+    LEGACY_PANEL,
+    LEGACY_TOKEN_OPTION,
     TOKEN_ENV_OPTION,
     TOKEN_FILE_OPTION,
     TOKEN_STDIN_OPTION,
@@ -45,6 +47,7 @@ from ._helpers import (
     get_formatter,
     get_service,
     ignored_env_manage_token_warning,
+    legacy_token_deprecation_warning,
     manage_token_if_available,
     map_error_to_exit_code,
     resolve_manage_token,
@@ -103,7 +106,7 @@ def _format_auth_mode(auth_mode: str) -> str:
     if auth_mode == AUTH_MODE_SESSION:
         return f"[cyan]{AUTH_MODE_SESSION}[/cyan]"
     if auth_mode == AUTH_MODE_STATIC:
-        return f"[dim]{AUTH_MODE_STATIC}[/dim]"
+        return f"[dim]{AUTH_MODE_STATIC} (legacy)[/dim]"
     return ""
 
 
@@ -199,11 +202,14 @@ def project_add(
         help="Keboola stack URL",
         envvar=ENV_KBC_STORAGE_API_URL,
     ),
+    legacy_token: bool = LEGACY_TOKEN_OPTION,
     token: str | None = typer.Option(
         None,
-        help="Storage API token. Also settable via KBC_TOKEN. Prefer --token-stdin: a "
-        "token passed here lands in your shell history and in a process listing.",
+        help="[LEGACY] Storage API token. Also settable via KBC_TOKEN. Prefer "
+        "--token-stdin: a token passed here lands in your shell history and in a "
+        "process listing.",
         envvar=ENV_KBC_TOKEN,
+        rich_help_panel=LEGACY_PANEL,
     ),
     token_stdin: bool = TOKEN_STDIN_OPTION,
     token_file: Path | None = TOKEN_FILE_OPTION,
@@ -212,9 +218,13 @@ def project_add(
 ) -> None:
     """Add a new Keboola project connection.
 
-    The token comes from --token-stdin, --token-file, --token-env, --token,
-    the KBC_TOKEN env var, or an interactive prompt. Every source other than
-    --token keeps the value out of your shell history.
+    Primary flow: 'kbagent auth login --stack URL --register-projects'
+    (browser login, no token to paste). This command's token input is the
+    LEGACY path: the token comes from --token-stdin, --token-file, --token-env,
+    --token, the KBC_TOKEN env var, or an interactive prompt -- every source
+    other than --token keeps the value out of your shell history. Using any of
+    them without --legacy-token still works but prints a deprecation warning;
+    a future release will require --legacy-token (or KBAGENT_LEGACY_TOKEN=1).
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "project_service")
@@ -228,6 +238,10 @@ def project_add(
         # `--token` and KBC_TOKEN arrive in one parameter; only a value typed
         # on the command line is in the shell history.
         token_from_cli=token_came_from_command_line(ctx),
+        legacy_opt_in=legacy_token,
+        on_legacy_source=lambda source: legacy_token_deprecation_warning(
+            formatter, command="project add", source=source
+        ),
     )
 
     try:
@@ -379,15 +393,17 @@ def project_edit(
         help=f"Alias or ID of the project to edit ({PROJECT_DEFAULT})",
     ),
     url: str | None = typer.Option(None, help="New Keboola stack URL"),
+    legacy_token: bool = LEGACY_TOKEN_OPTION,
     token: str | None = typer.Option(
         None,
         help=(
-            "New Storage API token. On a project registered by 'kbagent auth "
+            "[LEGACY] New Storage API token. On a project registered by 'kbagent auth "
             "login' this deliberately converts it to a static-token project, "
             "which 'kbagent auth logout --remove-projects' no longer cleans up; "
             "a warning says so. Prefer --token-stdin: a token passed here lands in "
             "your shell history and in a process listing."
         ),
+        rich_help_panel=LEGACY_PANEL,
     ),
     token_stdin: bool = TOKEN_STDIN_OPTION,
     token_file: Path | None = TOKEN_FILE_OPTION,
@@ -421,7 +437,10 @@ def project_edit(
 
     A new token can come from --token-stdin, --token-file, --token-env or
     --token; every source other than --token keeps the value out of your
-    shell history. The token is optional here, so with none of them the
+    shell history. The token input is the LEGACY path: using any of them
+    without --legacy-token still works but prints a deprecation warning; a
+    future release will require --legacy-token (or KBAGENT_LEGACY_TOKEN=1).
+    The token is optional here, so with none of them the
     command changes no credential and never prompts.
 
     Unlike `project add`, this command ignores KBC_TOKEN. A new token
@@ -443,6 +462,10 @@ def project_edit(
         token_env=token_env,
         keep_token_file=keep_token_file,
         required=False,
+        legacy_opt_in=legacy_token,
+        on_legacy_source=lambda source: legacy_token_deprecation_warning(
+            formatter, command="project edit", source=source
+        ),
     )
 
     try:

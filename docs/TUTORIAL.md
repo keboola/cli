@@ -33,15 +33,28 @@ Claude Code plugin detection. Everything it reports as
 
 ---
 
-## 1. Add a single project (you already have a Storage API token)
+## 1. Connect a project
 
-You have a Storage API token from the Keboola UI (Settings → API Tokens).
-Nothing else is needed.
+**Primary flow — browser login (PKCE), no token to paste** (since 0.80.0):
+
+```bash
+kbagent auth login --stack https://connection.keboola.com --register-projects
+```
+
+This opens a browser (or prints a device code on a headless host with
+`--device-code`) and registers the projects you pick under local aliases.
+
+**Legacy path — a Storage API token from the UI** (Settings → API Tokens),
+intended for CI and anything unattended. Token input on `project add` /
+`project edit` is deprecated: pass `--legacy-token` (or set
+`KBAGENT_LEGACY_TOKEN=1` once in CI) — without it the command still works but
+prints a `LEGACY_TOKEN_DEPRECATED` warning, and a future release will require
+the flag.
 
 ```bash
 kbagent project add --alias prod \
   --url https://connection.keboola.com \
-  --token-stdin
+  --legacy-token --token-stdin
 ```
 
 `--token-stdin` shows a hidden prompt on a terminal: paste the token and press
@@ -49,7 +62,7 @@ Enter. In a script, pipe the token in instead:
 
 ```bash
 printf '%s' "$KBC_TOKEN" | kbagent project add --alias prod \
-  --url https://connection.keboola.com --token-stdin
+  --url https://connection.keboola.com --legacy-token --token-stdin
 ```
 
 Do not pass the token as `--token VALUE`. It works, but it writes the token
@@ -59,15 +72,16 @@ Aliases are arbitrary; pick names that make sense in your head
 (`prod`, `dev`, `client-a`, `my-project`). The CLI uses them on every
 subsequent command (`--project prod`).
 
-Other ways to pass the token (also safe for shell history):
+Other ways to pass the token (also safe for shell history, all need
+`--legacy-token`):
 
 ```bash
 # Env var
 export KBC_TOKEN=YOUR_STORAGE_API_TOKEN
-kbagent project add --alias prod --url https://connection.keboola.com
+kbagent project add --alias prod --url https://connection.keboola.com --legacy-token
 
 # Interactive prompt (stdin hidden)
-kbagent project add --alias prod --url https://connection.keboola.com
+kbagent project add --alias prod --url https://connection.keboola.com --legacy-token
 # -> prompts for the token
 ```
 
@@ -836,10 +850,13 @@ The simplest path: a public git repo, no auth gate, three commands from
 zero to a running container.
 
 ```bash
-# Register the project once (Storage API token from the UI, typed at a hidden prompt).
+# Register the project once: browser login, or a legacy Storage API token
+# from the UI with --legacy-token (typed at a hidden prompt).
+kbagent auth login --stack https://connection.keboola.com --register-projects
+# legacy alternative:
 kbagent project add --alias prod \
   --url https://connection.keboola.com \
-  --token-stdin
+  --legacy-token --token-stdin
 
 # Create the deployment shell + Storage config in one shot.
 kbagent --json data-app create \

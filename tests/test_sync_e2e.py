@@ -89,6 +89,7 @@ class TestSyncGitBranchingE2E:
                 self.alias,
                 "--url",
                 self.url,
+                "--legacy-token",
                 "--token",
                 self.token,
             ],

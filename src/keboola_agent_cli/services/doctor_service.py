@@ -34,6 +34,7 @@ from ..permissions import (
     find_inert_patterns,
 )
 from .base import ClientFactory, make_client_factory
+from .project_service import AUTH_MODE_STATIC, auth_mode_of
 
 # Cap on how many offending items a single check names inline; the rest are
 # summarised as "+N more" and the full list travels in `details` for --json.
@@ -131,7 +132,11 @@ class DoctorService:
         inert_patterns_check = self._check_inert_permission_patterns(config)
         all_checks.append(inert_patterns_check)
 
-        # Check 10 (optional): SQL transformation statements skipped as a SELECT
+        # Check 10: projects still connected with a legacy static token
+        legacy_token_check = self._check_legacy_token_projects(config)
+        all_checks.append(legacy_token_check)
+
+        # Check 11 (optional): SQL transformation statements skipped as a SELECT
         if OptionalCheck.SKIPPED_SELECTS in optional_checks:
             all_checks.append(self._check_skipped_selects(config, connectivity_checks))
         else:
@@ -356,6 +361,55 @@ class DoctorService:
                 f"operation: {', '.join(inert)}. {UNMATCHED_PATTERN_HINT}"
             ),
             "details": {"mode": policy.mode, "patterns": inert},
+        }
+
+    @staticmethod
+    def _check_legacy_token_projects(config: AppConfig | None) -> dict[str, Any]:
+        """Check 10: flag projects still connected with a legacy static token.
+
+        ``auth login`` (PKCE browser login) is the primary way to connect a
+        project; a static Storage API token still works, but token input on
+        ``project add`` / ``project edit`` is deprecated and will require
+        ``--legacy-token`` in a future release. Informational WARN, not a
+        failure: the token is valid and every command works with it.
+        Read-only: config.json only, no API call.
+        """
+        if config is None or not config.projects:
+            return {
+                "check": "legacy_token_projects",
+                "name": "Legacy token projects",
+                "status": "skip",
+                "message": "No projects configured.",
+            }
+
+        legacy = sorted(
+            alias
+            for alias, project in config.projects.items()
+            if auth_mode_of(project.token) == AUTH_MODE_STATIC
+        )
+        if not legacy:
+            return {
+                "check": "legacy_token_projects",
+                "name": "Legacy token projects",
+                "status": "pass",
+                "message": "No project uses a legacy Storage API token (all are browser-login sessions).",
+            }
+
+        shown = ", ".join(legacy[:_MAX_LISTED_TASKS])
+        more = (
+            f" (+{len(legacy) - _MAX_LISTED_TASKS} more)" if len(legacy) > _MAX_LISTED_TASKS else ""
+        )
+        return {
+            "check": "legacy_token_projects",
+            "name": "Legacy token projects",
+            "status": "warn",
+            "message": (
+                f"{len(legacy)} project(s) still use a legacy Storage API token: {shown}{more}. "
+                "Consider 'kbagent auth login --stack URL --register-projects' to re-register "
+                "them with a browser login; token input on 'project add' / 'project edit' "
+                "will require --legacy-token in a future release."
+            ),
+            "details": {"aliases": legacy},
         }
 
     def _check_config_source(self) -> dict[str, Any]:
