@@ -49,6 +49,9 @@ POST_APPLY = """      - name: Verify applied transformation output
           result="$RUNNER_TEMP/verified.json"
           if ! kbagent --json job run --project __env__ --component-id "$component" --config-id "$config" --wait --verify-output "$expected" > "$result"; then
             echo "Applied, output verification failed. Check the job before retrying." >> "$GITHUB_STEP_SUMMARY"
+            jq -r 'select(.error.details.verification == "unverified") |
+              .error.details.job_id | strings | select(test("^[0-9]+$")) |
+              "Job \\(.) succeeded. Output download failed. Do not start a second job."' "$result" >> "$GITHUB_STEP_SUMMARY" || true
             exit 1
           fi
           jq -er '.data.verification | select(.status=="passed") | "Verified job \\(.job_id), \\(.rows) rows."' "$result" >> "$GITHUB_STEP_SUMMARY"

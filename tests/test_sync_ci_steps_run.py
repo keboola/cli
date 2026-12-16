@@ -267,6 +267,7 @@ class TestStepsWithoutJq:
         ("42", 0, "passed", 0),
         ("42", 0, "missing", 1),
         ("42", 2, "failed", 1),
+        ("42", 4, "unverified", 1),
         ("43", 0, "passed", 1),
     ],
 )
@@ -293,7 +294,11 @@ echo '{payload}' > "$RUNNER_TEMP/push.json"
     output = json.dumps(
         {"data": {"verification": {"status": verified, "job_id": "123", "rows": 3}}}
     )
+    if verified == "unverified":
+        output = json.dumps({"error": {"details": {"job_id": "123", "verification": verified}}})
     run = _run(tmp_path, setup + script, output, job_exit)
+    summary = (tmp_path / "runner/summary").read_text()
+    assert ("Job 123 succeeded. Output download failed." in summary) == (verified == "unverified")
     assert bool(run.returncode) == bool(expected), run.stderr
     assert ("Verified job 123" in (tmp_path / "runner/summary").read_text()) == (expected == 0)
 

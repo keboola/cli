@@ -1397,8 +1397,11 @@ The check compares the current CSV export, including column order and duplicate
 counts, ignoring row order. Use string cells, up to 1000 rows and 1 MB. Keep
 other writers off this table during verification. A successful job alone
 does not assert data correctness. No contract means no check. Preview checks
-one reported table from one job. After merge, explicitly run the checked job.
-The apply workflow does not run transformations.
+one reported table from one job. After merge, inspect the apply workflow first.
+With automatic verification configured it runs the matching transformation.
+Only run a manual check if no job ran and execution is authorized. If an export
+fails after job success, use `error.details.job_id` to investigate. The data
+remains unverified. Repeating `job run` would create a second job.
 
 In PR mode, pull and commit a fresh clean baseline for older trees before
 relying on version-only drift detection. A Drift PR may change only the

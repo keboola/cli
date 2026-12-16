@@ -51,13 +51,24 @@ def verify_output(
         raise failure(f"Job {job_id} did not confirm the requested output exactly once.")
     with TemporaryDirectory(prefix="kbagent-check-") as directory:
         path = Path(directory) / "result.csv"
-        storage.download_table(
-            alias,
-            contract.table_id,
-            output_path=str(path),
-            branch_id=branch_id,
-            limit=len(contract.rows) + 1,
-        )
+        try:
+            storage.download_table(
+                alias,
+                contract.table_id,
+                output_path=str(path),
+                branch_id=branch_id,
+                limit=len(contract.rows) + 1,
+            )
+        except KeboolaApiError as exc:
+            # The export may be retryable, but replaying job run would create another job.
+            raise KeboolaApiError(
+                message=f"Job {job_id} succeeded. Output download failed. Check the existing job before rerunning. {exc.message}",
+                status_code=exc.status_code,
+                error_code=exc.error_code,
+                retryable=False,
+                project=exc.project or alias,
+                details={**exc.details, "job_id": job_id, "verification": "unverified"},
+            ) from exc
         try:
             with path.open(encoding="utf-8-sig", newline="") as stream:
                 reader = csv.reader(stream, strict=True)
