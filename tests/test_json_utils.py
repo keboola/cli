@@ -1,14 +1,43 @@
 """Tests for keboola_agent_cli.json_utils (deep_merge, set_nested_value, compute_diff)."""
 
+from typing import Any, ClassVar
+
+import jsonschema
 import pytest
 
 from keboola_agent_cli.json_utils import (
     compute_diff,
     compute_diff_entries,
     deep_merge,
+    draft7_errors,
     get_nested_value,
     set_nested_value,
 )
+
+
+class TestDraft7ExactMultipleOf:
+    """draft7_errors() checks ``multipleOf`` exactly, like the metastore does."""
+
+    SCHEMA: ClassVar[dict[str, Any]] = {"type": "number", "multipleOf": 1e-9}
+
+    @pytest.mark.parametrize("value", [1, 1000, 0.5, 0.7, 99.99, 1.0, 1000.0, 0.000000001, 1e28])
+    def test_accepted(self, value: float) -> None:
+        assert draft7_errors(value, self.SCHEMA) == []
+
+    @pytest.mark.parametrize("value", [0.1234567891, 1e-10])
+    def test_refused(self, value: float) -> None:
+        errors = draft7_errors(value, self.SCHEMA)
+
+        assert len(errors) == 1
+        assert "is not a multiple of" in errors[0]
+
+    @pytest.mark.parametrize("value", ["abc", True])
+    def test_non_numbers_are_not_checked(self, value: Any) -> None:
+        assert draft7_errors(value, {"multipleOf": 1e-9}) == []
+
+    def test_stock_validator_refuses_a_valid_decimal(self) -> None:
+        """Why the extension exists: float modulo calls 0.7 not a multiple of 1e-9."""
+        assert list(jsonschema.Draft7Validator(self.SCHEMA).iter_errors(0.7))
 
 
 class TestDeepMerge:
