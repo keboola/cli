@@ -40,6 +40,7 @@ from ._data_app_password import (
     register_password_command,
 )
 from ._data_app_runtime import register_secrets_commands
+from ._data_app_writable_tables import register_writable_tables_commands
 from ._helpers import (
     _confirm_or_abort,
     check_cli_permission,
@@ -49,6 +50,7 @@ from ._helpers import (
     get_service,
     map_error_to_exit_code,
     read_input_file,
+    split_multi,
 )
 from ._project_ref import PROJECT_HELP
 from ._url_copy import LINK_STYLE
@@ -218,7 +220,9 @@ def data_app_detail(
 def _print_create_result(console: Console, result: dict[str, Any]) -> None:
     """Human output of `data-app create` (the --json output is the result dict)."""
     if result.get("dry_run"):
-        console.print("[bold]DRY RUN -- no API calls were made.[/bold]")
+        # Writable tables are read to check them, so only then is "no API calls" untrue.
+        done = "nothing was written" if result.get("writable_tables") else "no API calls were made"
+        console.print(f"[bold]DRY RUN -- {done}.[/bold]")
         console.print(result["requests"])
     else:
         console.print(f"[bold green]Success:[/bold green] {result.get('message', '')}")
@@ -365,6 +369,15 @@ def data_app_create(
             "--no-workspace only for an app that never touches Storage."
         ),
     ),
+    writable_table: list[str] | None = typer.Option(
+        None,
+        "--writable-table",
+        help=(
+            "Table the app may write to (writable table, 'direct-grant'). Repeat once per "
+            "table. It must exist in a bucket that is not read-only, linked or an external "
+            "schema; checked before the app is created. Needs --workspace."
+        ),
+    ),
     branch: int | None = typer.Option(
         None,
         "--branch",
@@ -493,6 +506,7 @@ def data_app_create(
             auto_suspend_after_seconds=auto_suspend,
             type_=type_,
             workspace=workspace,
+            writable_tables=split_multi(writable_table, label="--writable-table"),
             branch_id=branch,
             deploy=not no_deploy,
             wait=wait,
@@ -1028,4 +1042,5 @@ def data_app_validate_repo(
 # sub-app.
 register_git_commands(data_app_app)
 register_secrets_commands(data_app_app)
+register_writable_tables_commands(data_app_app)
 register_password_command(data_app_app)

@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 
+from ...services._data_app_writable_tables import DEFAULT_LIST_LIMIT
 from ...services.base import resolve_fanout_aliases
 from ..dependencies import ALL_PROJECTS_HELP, ServiceRegistry, get_registry
 
@@ -58,6 +59,8 @@ class DataAppCreate(BaseModel):
     type: str = "python-js"
     # Storage access switch -- defaults ON, mirroring `--workspace` on the CLI.
     workspace: bool = True
+    # Writable tables (`--writable-table`), checked before the app is created.
+    writable_tables: list[str] | None = None
     branch_id: int | None = None
     deploy: bool = True
     wait: bool = False
@@ -81,6 +84,16 @@ class SecretsMerge(SecretsSet):
 
 class SecretsRemove(BaseModel):
     keys: list[str]
+    branch_id: int | None = None
+    dry_run: bool = False
+
+
+class WritableTablesChange(BaseModel):
+    """The body of the writable-tables add / remove routes: undeclared fields are refused (V5)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tables: list[str]
     branch_id: int | None = None
     dry_run: bool = False
 
@@ -194,6 +207,7 @@ def create(
         auto_suspend_after_seconds=body.auto_suspend_after_seconds,
         type_=body.type,
         workspace=body.workspace,
+        writable_tables=body.writable_tables,
         branch_id=body.branch_id,
         deploy=body.deploy,
         wait=body.wait,
@@ -396,6 +410,56 @@ def secrets_remove(
         alias=project,
         app_id=app_id,
         keys=body.keys,
+        branch_id=body.branch_id,
+        dry_run=body.dry_run,
+    )
+
+
+@router.get("/{project}/{app_id}/writable-tables", summary="List data app writable tables")
+def writable_tables_list(
+    project: str,
+    app_id: str,
+    branch_id: int | None = None,
+    limit: int = Query(DEFAULT_LIST_LIMIT, ge=1),
+    registry: ServiceRegistry = Depends(get_registry),
+) -> dict[str, Any]:
+    """List the writable tables of a data app. Mirrors `kbagent data-app writable-tables-list`."""
+    return registry.data_app.list_writable_tables(
+        alias=project, app_id=app_id, branch_id=branch_id, limit=limit
+    )
+
+
+@router.post("/{project}/{app_id}/writable-tables", summary="Add data app writable tables")
+def writable_tables_add(
+    project: str,
+    app_id: str,
+    body: WritableTablesChange,
+    registry: ServiceRegistry = Depends(get_registry),
+) -> dict[str, Any]:
+    """Add writable tables to a data app. Mirrors `kbagent data-app writable-tables-add`."""
+    return registry.data_app.add_writable_tables(
+        alias=project,
+        app_id=app_id,
+        table_ids=body.tables,
+        branch_id=body.branch_id,
+        dry_run=body.dry_run,
+    )
+
+
+@router.post(
+    "/{project}/{app_id}/writable-tables/remove", summary="Remove data app writable tables"
+)
+def writable_tables_remove(
+    project: str,
+    app_id: str,
+    body: WritableTablesChange,
+    registry: ServiceRegistry = Depends(get_registry),
+) -> dict[str, Any]:
+    """Remove writable tables from a data app. Mirrors `kbagent data-app writable-tables-remove`."""
+    return registry.data_app.remove_writable_tables(
+        alias=project,
+        app_id=app_id,
+        table_ids=body.tables,
         branch_id=body.branch_id,
         dry_run=body.dry_run,
     )

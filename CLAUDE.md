@@ -1246,7 +1246,7 @@ kbagent workspace from-transformation [--project ALIAS] --component-id ID --conf
 
 kbagent data-app list [--project NAME ... | --all-projects] [--branch ID]
 kbagent data-app detail [--project NAME] --app-id ID [--branch ID]
-kbagent data-app create [--project ALIAS] --name NAME --slug SLUG (--git-repo URL | --use-managed-git-repo) [--description STR | --description-file PATH] [--git-branch main] [--git-public/--no-git-public] [--git-username USER] [--git-pat-env VAR | --git-pat-file PATH | --git-pat-encrypted KBC::Project...] [--git-auth organization] [--auth password|public] [--size tiny|small|medium|large] [--auto-suspend SECONDS] [--type python-js|streamlit] [--workspace/--no-workspace] [--branch ID] [--no-deploy] [--wait] [--timeout SECONDS] [--keep-on-failure] [--dry-run] [--copy] [--reveal]
+kbagent data-app create [--project ALIAS] --name NAME --slug SLUG (--git-repo URL | --use-managed-git-repo) [--description STR | --description-file PATH] [--git-branch main] [--git-public/--no-git-public] [--git-username USER] [--git-pat-env VAR | --git-pat-file PATH | --git-pat-encrypted KBC::Project...] [--git-auth organization] [--auth password|public] [--size tiny|small|medium|large] [--auto-suspend SECONDS] [--type python-js|streamlit] [--workspace/--no-workspace] [--writable-table TABLE_ID ...] [--branch ID] [--no-deploy] [--wait] [--timeout SECONDS] [--keep-on-failure] [--dry-run] [--copy] [--reveal]
 # --git-auth organization: a private GitHub repo cloned through the Keboola organization's GitHub
 #   App connection; the git block is {repository, branch, authType: organization, private: true}
 #   with NO credential (sandboxes-service mints a read-only token at deploy). Needs an
@@ -1314,6 +1314,19 @@ kbagent data-app secrets-set [--project ALIAS] --app-id ID --secret '#KEY=VALUE'
 kbagent data-app secrets-list [--project ALIAS] --app-id ID [--branch ID] [--show-fingerprint]
 kbagent data-app secrets-get [--project ALIAS] --app-id ID --key 'KEY' [--branch ID]   # '#' optional; plain values return their value, encrypted return metadata only
 kbagent data-app secrets-remove [--project ALIAS] --app-id ID --key 'KEY' [--key ...] [--branch ID] [--yes] [--dry-run]   # '#' optional
+kbagent data-app writable-tables-list [--project ALIAS] --app-id ID [--branch ID] [--limit N]
+kbagent data-app writable-tables-add [--project ALIAS] --app-id ID --table TABLE_ID [--table ...] [--branch ID] [--dry-run]
+kbagent data-app writable-tables-remove [--project ALIAS] --app-id ID --table TABLE_ID [--table ...] [--branch ID] [--dry-run] [--yes]
+# writable tables (AJDA-3994): the app writes back to Storage. Each is a {destination, unload_strategy:
+#   direct-grant} entry of storage.output.tables (full-config read-modify-write, one PUT, no PUT when
+#   nothing changed; status updated|unchanged, per table added|unchanged|conflict|removed). The platform
+#   grants the app's workspace write access at DEPLOY (never auto-deployed: deploy_required + next_step)
+#   and never creates a table: add and `create --writable-table` refuse a bad ID, a missing table or
+#   bucket, and a read-only, linked (sourceBucket) or external-schema bucket (VALIDATION_ERROR, exit 2;
+#   create checks before POST /apps, and with --no-workspace). remove checks only the ID format.
+#   warnings[] WORKSPACE_NOT_ENABLED (with the fix command) and GOVERNED_APP_REFUSES_WRITES.
+#   remove is destructive-class. REST: GET|POST /data-apps/{p}/{app}/writable-tables, POST
+#   .../writable-tables/remove, `writable_tables` on POST /data-apps/{p}. Version gate in gotchas.md.
 kbagent data-app validate-repo --git-repo URL [--git-branch BRANCH] [--git-public/--no-git-public] [--git-pat-env VAR | --git-pat-file PATH] [--type python-js] [--strict]
 kbagent data-app git-repo [--project NAME] --app-id ID
 kbagent data-app git-credentials [--project NAME] --app-id ID

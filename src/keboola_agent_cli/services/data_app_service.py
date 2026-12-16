@@ -64,7 +64,12 @@ from ._data_app_password import (
     data_app_auth_kind,
     require_password_auth,
 )
-from .base import BaseService, ClientFactory, make_session_aware_client_factory, project_error_entry
+from ._data_app_writable_tables import (
+    WritableTablesMixin,
+    apply_create_preview,
+    apply_create_writable_tables,
+)
+from .base import ClientFactory, make_session_aware_client_factory, project_error_entry
 from .encrypt_service import EncryptService
 
 logger = logging.getLogger(__name__)
@@ -144,7 +149,7 @@ SECRET_KEY_PATTERN = re.compile(r"^#[A-Za-z][A-Za-z0-9_-]{0,63}$")
 SECRET_OR_PLAIN_KEY_PATTERN = re.compile(r"^#?[A-Za-z][A-Za-z0-9_-]{0,63}$")
 
 
-class DataAppService(BaseService):
+class DataAppService(WritableTablesMixin):
     """Lifecycle service for Keboola data apps.
 
     Wires together the Data Science API (deployment record), the Storage
@@ -320,6 +325,7 @@ class DataAppService(BaseService):
         auto_suspend_after_seconds: int = DEFAULT_AUTO_SUSPEND_SECONDS,
         type_: str = DEFAULT_TYPE,
         workspace: bool = True,
+        writable_tables: list[str] | None = None,
         branch_id: int | None = None,
         deploy: bool = True,
         wait: bool = False,
@@ -373,9 +379,11 @@ class DataAppService(BaseService):
         # then runs `data-app deploy`. Force no-deploy regardless of --wait.
         if use_managed_git_repo:
             deploy = False
+        # Writable tables are checked before POST /apps, so a bad one leaves no orphan app.
+        writable = self.check_create_writable_tables(alias, writable_tables, workspace, branch_id)
 
         if dry_run:
-            return self._build_dry_run_payload(
+            preview = self._build_dry_run_payload(
                 alias=alias,
                 name=name,
                 description=description,
@@ -389,6 +397,7 @@ class DataAppService(BaseService):
                 branch_id=branch_id,
                 deploy=deploy,
             )
+            return apply_create_preview(preview, writable)
 
         projects = self.resolve_projects([alias])
         project = projects[alias]
@@ -445,6 +454,7 @@ class DataAppService(BaseService):
                 app_id=app_id,
                 workspace=workspace,
             )
+            apply_create_writable_tables(full_config, writable)
             storage_response = storage_client.update_config(
                 component_id=DATA_APP_COMPONENT_ID,
                 config_id=config_id,
@@ -493,6 +503,7 @@ class DataAppService(BaseService):
                 "auto_suspend_after_seconds": auto_suspend_after_seconds,
                 "auth": auth,
                 "workspace": bool(workspace),
+                "writable_tables": writable,
                 "git": _redact_git_block(git_block) if git_block else {},
                 "use_managed_git_repo": use_managed_git_repo,
                 "git_auth": git_auth,
@@ -858,42 +869,6 @@ class DataAppService(BaseService):
     # ------------------------------------------------------------------
     # Secrets lifecycle (parameters.dataApp.secrets in the Storage config)
     # ------------------------------------------------------------------
-
-    def _load_data_app_storage_config(
-        self,
-        *,
-        ds_client: DataScienceClient,
-        storage_client: Any,
-        app_id: str,
-        branch_id: int | None,
-    ) -> tuple[str, dict[str, Any], dict[str, Any]]:
-        """Resolve ``configId`` from the Data Science app and load the Storage config.
-
-        Returns ``(config_id, storage_envelope, body)`` where ``body`` is a
-        deep-copy of ``storage_envelope.configuration`` so callers can
-        mutate it freely. Mirrors the pattern at
-        :meth:`deploy_data_app` (data_app_service.py:586-594).
-        """
-        app = ds_client.get_app(app_id)
-        config_id = str(app.get("configId") or "")
-        if not config_id:
-            raise KeboolaApiError(
-                message=f"Data app {app_id} has no associated configId",
-                status_code=500,
-                error_code=ErrorCode.API_ERROR,
-                retryable=False,
-            )
-        envelope = storage_client.get_config_detail(
-            DATA_APP_COMPONENT_ID, config_id, branch_id=branch_id
-        )
-        if not isinstance(envelope, dict):
-            envelope = {}
-        configuration = envelope.get("configuration")
-        if not isinstance(configuration, dict):
-            configuration = {}
-        # Deep-copy so caller mutations don't reach the cached upstream.
-        body = json.loads(json.dumps(configuration))
-        return config_id, envelope, body
 
     def _read_secrets_block(self, body: dict[str, Any]) -> dict[str, str]:
         """Return ``parameters.dataApp.secrets`` from a config body, or ``{}``."""

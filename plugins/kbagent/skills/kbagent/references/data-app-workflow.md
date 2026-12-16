@@ -124,6 +124,44 @@ container.
 > kbagent deliberately does **not** implement MCP's legacy
 > `parameters.dataApp.secrets.WORKSPACE_ID` fallback.
 
+## Write back to Storage: Writable Tables
+
+*(since vNEXT)*
+
+An app that writes results to Storage gets **Writable Tables**: entries of
+`storage.output.tables` in its `keboola.data-apps` config, each exactly
+`{"destination": "<table id>", "unload_strategy": "direct-grant"}` (the shape
+the Keboola UI writes). At **deploy** time the platform grants the app's
+workspace direct write access to those tables. Never put a Storage API token
+into the app secrets to write to Storage.
+
+```bash
+# The table must exist first: the platform never creates it.
+kbagent storage create-table --project P --bucket-id out.c-app --name results --column id:INTEGER
+kbagent data-app writable-tables-add --project P --app-id <ID> --table out.c-app.results
+kbagent data-app deploy --project P --app-id <ID> --wait     # the grant takes effect here
+kbagent data-app writable-tables-list --project P --app-id <ID>   # exists / grantable per table
+kbagent data-app writable-tables-remove --project P --app-id <ID> --table out.c-app.results --yes
+# At create time: data-app create ... --writable-table out.c-app.results
+```
+
+- **Needs Storage access** (`runtime.workspace.enabled: true`, see above) and an
+  app that is **not governed** (`runtime.workspace.rlsPolicies` /
+  `clsPolicies`): a governed workspace refuses writes. Both come back as
+  `warnings[]` (`WORKSPACE_NOT_ENABLED` with the fix command,
+  `GOVERNED_APP_REFUSES_WRITES`), exit 0. `create --writable-table` with
+  `--no-workspace` is refused.
+- `add` and `create --writable-table` refuse (`VALIDATION_ERROR`, exit 2,
+  nothing written; create checks before the app exists) a bad ID, a missing
+  table or bucket, and a read-only, linked or external-schema bucket. The
+  platform silently skips a missing table and fails the WHOLE deploy on such a
+  bucket.
+- `remove` checks only the ID format: it is how you drop a table that is gone
+  or whose bucket became read-only or linked.
+- Every other key of the config stays bit-identical (input mapping,
+  `default_bucket`, output entries with another strategy). No auto-deploy:
+  results carry `deploy_required` and `next_step`.
+
 ## Quick recipes
 
 ### Public-repo Python/JS app from scratch (no auth gate)
@@ -581,6 +619,7 @@ yours at runtime.
 | Inspect what's set (secrets + plain env vars) | `data-app secrets-list --app-id N` (metadata only, never decrypts) |
 | Read one key | `data-app secrets-get --app-id N --key KEY` (`#` optional; encrypted → metadata only, plain → value) |
 | Remove a key | `data-app secrets-remove --app-id N --key KEY --yes` (`#` optional; idempotent) |
+| Let the app write to Storage tables | `data-app writable-tables-add --app-id N --table TABLE_ID` (table must exist) then `data-app deploy --wait` (since vNEXT; `create --writable-table` at create time) |
 | Pre-flight a repo before create | `data-app validate-repo --git-repo URL` (GitHub-only, python-js for now) |
 | Triage a stuck deploy or runtime crash | `data-app logs --app-id N [--lines N \| --since ISO8601]` (since 0.43.8; plain-text container log tail, default `--lines 500`, `--lines 0` for full buffer) |
 | Tear it all down | `data-app delete --app-id N` (Storage config goes to the trash) |
