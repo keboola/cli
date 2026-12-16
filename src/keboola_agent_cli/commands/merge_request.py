@@ -56,6 +56,7 @@ from ._merge_request_common import (
     _PROJECT_OPT,
     _emit_warnings,
     _handle_error,
+    _hint_merge,
     _hint_next,
     _resolve_target,
     _stamp_target,
@@ -240,7 +241,14 @@ def merge_request_conflicts(
             "then `merge-request resolve --take ours|theirs|delete`",
         )
     else:
-        _hint_next(formatter, "`merge-request merge` -- nothing blocks it on the conflict side")
+        _hint_merge(
+            formatter,
+            service,
+            target.alias,
+            target.merge_request_id,
+            "`merge-request merge` -- nothing blocks it on the conflict side",
+            row=target.row,
+        )
 
 
 @merge_request_app.command("diff")

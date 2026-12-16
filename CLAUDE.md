@@ -1161,6 +1161,8 @@ kbagent merge-request resolve --component-id C --config-id I (--take ours|theirs
 #   with the MCP server). Warning only: mergeable and merge ignore it. A failed read is available: false +
 #   unavailable_reason, never an error; a terminal MR has storage_changes: null. In human mode a Next line
 #   that recommends `merge-request merge` starts with the removed-in-production warnings (at most 3).
+#   The same holds for `conflicts` with none left, `resolve` and the writes that list the merge (DMD-3594,
+#   human mode only; their --json makes no extra call). New merge hints go through _hint_merge.
 #   Version gate lives in gotchas.md.
 
 kbagent workspace create [--project ALIAS] [--name NAME] [--backend TYPE] [--ui] [--read-only/--no-read-only] [--governed]
