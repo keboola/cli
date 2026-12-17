@@ -13,6 +13,16 @@ import yaml
 
 from ..sync.apply_receipt import is_receipt_name
 from ._change_actor import attribution
+from ._sync_bindings import (
+    _RUN_TARGET_LINK_TYPES,
+    _SCRIPT_FILENAMES,
+    _repoint_shared_code,
+    remap_run_targets_in_place,
+    rewrite_shared_code_placeholders,
+)
+from ._sync_link_pending import LinkMaps
+from ._sync_link_recovery import resolve_links
+from ._sync_models import VARIABLES_COMPONENT_ID
 from ._sync_receipt_prs import pr_number
 from ._sync_report_sources import Runner, _run
 
@@ -34,11 +44,7 @@ def _blob(root: Path, runner: Runner, sha: str, path: str) -> str:
 
 
 def _state_paths(root: Path, runner: Runner, rev: Revision) -> set[str]:
-    """Ignore only ID insertions explained by the commit's own persisted receipt.
-
-    A state-looking subject is just a hint. Other paths (including SQL) and
-    any change in the YAML values stay visible as direct edits.
-    """
+    """Ignore only changes reproducible from the parent and persisted create IDs."""
     hint = re.fullmatch(
         r"kbagent: record sync push state for ([0-9a-f]{7,40}) \[skip ci\]", rev.title
     )
@@ -57,24 +63,7 @@ def _state_paths(root: Path, runner: Runner, rev: Revision) -> set[str]:
                 or not str(receipt.get("source_sha")).startswith(hint[1])
             ):
                 continue
-            for created in receipt.get("created", []):
-                filename = f"{created['path']}/_config.yml"
-                candidate = next((f for f in rev.files if f.partition("/")[2] == filename), None)
-                if not candidate or created.get("outcome") == "unknown":
-                    continue
-                old = yaml.safe_load(_blob(root, runner, rev.parents[0], candidate))
-                new = yaml.safe_load(_blob(root, runner, rev.sha, candidate))
-                meta = new["_keboola"]
-                field = "row_id" if created.get("row_id") else "config_id"
-                if (
-                    not created.get(field)
-                    or meta.get("component_id") != created.get("component_id")
-                    or meta.pop(field, None) != created[field]
-                ):
-                    continue
-                # JSON distinguishes true, 1 and 1.0, unlike Python dict equality.
-                if json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True):
-                    proven.add(candidate)
+            proven.update(_created_paths(root, runner, rev, receipt.get("created", [])))
     except (
         OSError,
         ValueError,
@@ -87,6 +76,82 @@ def _state_paths(root: Path, runner: Runner, rev: Revision) -> set[str]:
     ):
         return set()
     return proven
+
+
+def _created_paths(
+    root: Path, runner: Runner, rev: Revision, created: list[dict[str, Any]]
+) -> set[str]:
+    """Collect all placeholders before resolving links, independent of receipt order."""
+    files = {f.partition("/")[2]: f for f in rev.files}
+    maps = LinkMaps()
+    expected = {}
+    for item in created:
+        if item.get("outcome") == "unknown":
+            continue
+        row = "row_id" in item
+        field = "row_id" if row else "config_id"
+        folder = item["path"]
+        if row:
+            folder += "/" + item["row_path"]
+        path = files.get(f"{folder}/_config.yml")
+        if not path or not item.get(field):
+            continue
+        old = yaml.safe_load(_blob(root, runner, rev.parents[0], path))
+        meta = old["_keboola"]
+        component = item["component_id"]
+        if meta.get("component_id") != component:
+            continue
+        if row:
+            maps.target_rows.setdefault((component, item["config_id"]), set()).add(item[field])
+        if meta.get(field):
+            mapping = maps.rows if row else maps.configs
+            key = (item["config_id"] if row else component, str(meta[field]))
+            if mapping.setdefault(key, item[field]) != item[field]:
+                return set()  # Ambiguous placeholder.
+        meta[field] = item[field]
+        expected[path] = old
+
+    proven = set()
+    for path, old in expected.items():
+        scripts = _rewrite_links(old, maps) if "config_id" in old["_keboola"] else {}
+        new = yaml.safe_load(_blob(root, runner, rev.sha, path))
+        # JSON distinguishes true, 1 and 1.0, unlike Python dict equality.
+        if json.dumps(old, sort_keys=True) != json.dumps(new, sort_keys=True):
+            continue
+        proven.add(path)
+        if scripts:
+            for name in _SCRIPT_FILENAMES:
+                script = path.removesuffix("_config.yml") + name
+                if script in rev.files:
+                    before = _blob(root, runner, rev.parents[0], script)
+                    after = _blob(root, runner, rev.sha, script)
+                    if rewrite_shared_code_placeholders(before, scripts) == after:
+                        proven.add(script)
+    return proven
+
+
+def _rewrite_links(old: dict[str, Any], maps: LinkMaps) -> dict[str, str]:
+    """Replay push's field-specific rewrites and return the shared script row map."""
+    component = old["_keboola"]["component_id"]
+    extra = old.get("_configuration_extra") or {}
+    if component in _RUN_TARGET_LINK_TYPES:
+        remap_run_targets_in_place(
+            component, extra, maps.configs, maps.rows, target_rows=maps.target_rows
+        )
+        return {}
+    links = resolve_links(extra, maps)
+    if links.variables_id:
+        extra["variables_id"] = links.variables_id
+        rows = maps.target_rows.get((VARIABLES_COMPONENT_ID, links.variables_id), set())
+        # Push selects the only newly created values row for an unspecified link.
+        if not extra.get("variables_values_id") and len(rows) == 1:
+            extra["variables_values_id"] = next(iter(rows))
+    if links.variables_values_id:
+        extra["variables_values_id"] = links.variables_values_id
+    if links.shared_code:
+        _repoint_shared_code(old, links.shared_code)
+        return links.shared_code.row_id_map
+    return {}
 
 
 def history(root: Path, runner: Runner, stop: str | None = None) -> list[Revision]:
