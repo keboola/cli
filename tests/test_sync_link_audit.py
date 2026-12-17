@@ -10,6 +10,7 @@ import pytest
 
 from formal_sync_fake import SQL, FakeStorage, Workspace, client_for
 from keboola_agent_cli.commands._sync_report import _successful
+from keboola_agent_cli.services._sync_apply_receipt import finalize
 from keboola_agent_cli.services._sync_report_evidence import changes, record_origins
 from keboola_agent_cli.services.sync_drift_service import DriftOptions, SyncDriftService
 from keboola_agent_cli.sync.apply_receipt import list_receipts
@@ -61,6 +62,20 @@ def commit(root: Path, message: str) -> str:
     return git(root, "rev-parse", "HEAD")
 
 
+def workspace(tmp_config_dir: Path, root: Path, api: Storage) -> Workspace:
+    ws = Workspace(tmp_config_dir, root, api)
+    ws.init_and_pull()
+    m = ws.root / ".keboola/manifest.json"
+    d = json.loads(m.read_text())
+    d.update(prMode=True, gitBranching={"enabled": True, "defaultBranch": "main"})
+    m.write_text(json.dumps(d))
+    git(ws.root, "init", "-qb", "main")
+    ws.pull()
+    commit(ws.root, "base")
+
+    return ws
+
+
 @pytest.mark.parametrize("kind", ["flow", "race", "schedule", "variables", "shared_code"])
 def test_link_put(tmp_path: Path, tmp_config_dir: Path, kind: str) -> None:
     api = Storage()
@@ -96,15 +111,7 @@ def test_link_put(tmp_path: Path, tmp_config_dir: Path, kind: str) -> None:
             component_id="keboola.variables" if kind == "variables" else "keboola.shared-code",
             configuration={"variables": []} if kind == "variables" else {"componentId": SQL},
         )
-    ws = Workspace(tmp_config_dir, tmp_path / "tree", api)
-    ws.init_and_pull()
-    m = ws.root / ".keboola/manifest.json"
-    d = json.loads(m.read_text())
-    d.update(prMode=True, gitBranching={"enabled": True, "defaultBranch": "main"})
-    m.write_text(json.dumps(d))
-    git(ws.root, "init", "-qb", "main")
-    ws.pull()
-    commit(ws.root, "base")
+    ws = workspace(tmp_config_dir, tmp_path / "tree", api)
 
     def add(template: str, name: str, placeholder: str) -> Path:
         folder = ws.new_local_config(ws.dir_of(template), name)
@@ -134,7 +141,7 @@ def test_link_put(tmp_path: Path, tmp_config_dir: Path, kind: str) -> None:
             name = "NewSchedule"
     if kind == "race":
         api.on("update_config", "before", lambda cid: api.ui_describe(cid, "human edit"))
-    commit(ws.root, "pipeline (#5)")
+    base = commit(ws.root, "pipeline (#5)")
     result = ws.service().push(
         alias="prod", project_root=ws.root, change_description=DESC, included_prs=[5]
     )
@@ -152,7 +159,8 @@ def test_link_put(tmp_path: Path, tmp_config_dir: Path, kind: str) -> None:
     entry = ws.entry(remote["id"])
     assert entry is not None
     assert entry.metadata["observed_version"] == expected
-    commit(ws.root, "state")
+    finalize(ws.root, True)
+    state = commit(ws.root, f"kbagent: record sync push state for {base[:7]} [skip ci]")
     drift = SyncDriftService(
         config_store=ws.store, client_factory=lambda u, t: client_for(api)
     ).drift(DriftOptions(project_root=ws.root, alias="prod"))
@@ -164,39 +172,93 @@ def test_link_put(tmp_path: Path, tmp_config_dir: Path, kind: str) -> None:
             for change in group["changes"]
         )
 
+    if kind != "race":
+        check_next_pr(ws.root, ws.dir_of(remote["id"]), base, state, kind)
 
-@pytest.mark.parametrize("case", ["state", "forged", "direct", "unconfirmed"])
-def test_commit_back(tmp_path: Path, case: str) -> None:
-    git(tmp_path, "init", "-qb", "main")
-    root = tmp_path / "sync"
-    file = root / "main/sql/a/_config.yml"
-    file.parent.mkdir(parents=True)
-    file.write_text('name: "orders"\n_keboola:\n  component_id: c\n')
-    base = commit(tmp_path, "base")
-    name = f"20261216T123000Z-{base[:12]}-abcdef.json"
-    receipt = root / ".keboola/receipts" / name
-    receipt.parent.mkdir(parents=True)
-    receipt.write_text(
-        json.dumps(
-            {
-                "source_sha": base,
-                "receipt": name,
-                "state_persisted": True,
-                "created": [{"component_id": "c", "path": "sql/a", "config_id": "new"}],
-            }
-        )
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "state",
+        "plain_new",
+        "forged",
+        "direct",
+        "unconfirmed",
+        "vars",
+        "vars_rows",
+        "shared",
+        "forged_sql",
+    ],
+)
+def test_commit_back(tmp_path: Path, tmp_config_dir: Path, case: str) -> None:
+    api = Storage()
+    sql = api.add("Orders")
+    shared = case in {"shared", "forged_sql"}
+    component = "keboola.shared-code" if shared else "keboola.variables"
+    source = api.add(
+        "Source",
+        component_id=component,
+        configuration={"componentId": SQL} if shared else {"variables": []},
     )
+    api.create_config_row(
+        component,
+        source,
+        name="values",
+        configuration={"code_content": ["SELECT 0;"]} if shared else {"values": []},
+    )
+    if case == "vars_rows":
+        api.create_config_row(SQL, sql, name="row", configuration={"parameters": {"x": 1}})
+    root = tmp_path / "sync"
+    ws = workspace(tmp_config_dir, root, api)
+    folder = ws.new_local_config(ws.dir_of(sql), "Fresh")
+    body = ws.read_yaml(folder)
+    if case != "state":
+        body["_keboola"]["config_id"] = "tmp-tr"
+    if shared or case.startswith("vars"):
+        linked = ws.new_local_config(ws.dir_of(source), "NewSource")
+        data = ws.read_yaml(linked)
+        data["_keboola"]["config_id"] = "tmp-source"
+        ws.write_yaml(linked, data)
+        row = next((linked / "rows").iterdir())
+        data = ws.read_yaml(row)
+        data["_keboola"]["row_id"] = "tmp-row"
+        ws.write_yaml(row, data)
+        extra = body.setdefault("_configuration_extra", {})
+        if shared:
+            extra.update(shared_code_id="tmp-source", shared_code_row_ids=["tmp-row"])
+            ws.edit_sql(folder, "{{tmp-row}}\nSELECT 1;")
+        else:
+            extra["variables_id"] = "tmp-source"
+    ws.write_yaml(folder, body)
+    base = commit(root, "pipeline (#5)")
+    result = ws.service().push(
+        alias="prod", project_root=root, change_description=DESC, included_prs=[5]
+    )
+    assert not result["errors"]
+    finalize(root, True)
+    assert ws.read_yaml(folder)["_keboola"]["config_id"] != "tmp-tr"
+    if shared:
+        [row_id] = ws.read_yaml(folder)["_configuration_extra"]["shared_code_row_ids"]
+        assert row_id != "tmp-row"
+        script = folder / "transform.sql"
+        assert "{{" + row_id + "}}" in script.read_text()
+        if case == "forged_sql":
+            script.write_text(script.read_text().replace("SELECT 1", "SELECT 2"))
+    if case in {"direct", "forged"}:
+        ws.edit_description(folder, "sneaky")
     title = f"kbagent: record sync push state for {base[:7]} [skip ci]"
-    value = "changed" if case in {"direct", "forged"} else "orders"
-    file.write_text(f"name: {value}\n_keboola:\n  component_id: c\n  config_id: new\n")
-    state = commit(tmp_path, "direct" if case == "direct" else title)
-    file.with_name("transform.sql").write_text("SELECT 1")
-    head = commit(tmp_path, "change (#5)")
+    state = commit(root, "direct" if case == "direct" else title)
+    check_next_pr(root, folder, base, state, case)
+
+
+def check_next_pr(root: Path, folder: Path, base: str, state: str, case: str) -> None:
+    (folder / "_description.md").write_text("second PR")
+    head = commit(root, "change (#6)")
     current = {
         "source_sha": head,
         "previous_source_sha": base,
-        "included_prs": [5],
-        "configs": [{"path": "sql/a"}],
+        "included_prs": [6],
+        "configs": [{"path": folder.relative_to(root / "main").as_posix()}],
     }
     with patch(
         "keboola_agent_cli.services._sync_report_evidence._confirm",
@@ -204,7 +266,10 @@ def test_commit_back(tmp_path: Path, case: str) -> None:
     ):
         record_origins(root, current, "main")
     (row,) = changes(current, "main", [])
-    assert row["direct_commits"] == ([state] if case in {"direct", "forged"} else [])
-    assert _successful({"status": "ok", "changes": [row]}) == (case == "state")
-    if case == "state":
-        assert row["pr"] == 5
+    direct = case in {"direct", "forged", "forged_sql"}
+    assert row["direct_commits"] == ([state] if direct else [])
+    success = not direct and case != "unconfirmed"
+    assert _successful({"status": "ok", "changes": [row]}) == success
+    if success:
+        assert row["pr"] == 6
+        assert row["match"] == "unique_path"
