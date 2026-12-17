@@ -52,6 +52,7 @@ from ._sync_companions import merge_with_remote, record_companions
 from ._sync_disabled import record_disabled
 from ._sync_link_pending import carries_transformation_link
 from ._sync_models import (
+    AMBIGUOUS_CONFIG_PLACEHOLDER_KEY,
     AMBIGUOUS_ROW_PLACEHOLDERS_KEY,
     CREATED_FROM_KEY,
     LINK_PENDING_KEY,
@@ -608,8 +609,10 @@ def record_created_config(
         )
         if placeholder and placeholder != new_id:
             entry.metadata[CREATED_FROM_KEY] = placeholder
-        if (component_id, config_path_str) in ledger.ambiguous:
-            warnings.append(ledger.ambiguous[(component_id, config_path_str)])
+        ambiguity = ledger.ambiguous.get((component_id, config_path_str))
+        if ambiguity:
+            entry.metadata[AMBIGUOUS_CONFIG_PLACEHOLDER_KEY] = ambiguity["placeholder"]
+            warnings.append(ambiguity)
         shared = ledger.ambiguous_rows.get((component_id, config_path_str))
         if shared:  # in the create's own checkpoint: a retry must not forget it
             entry.metadata[AMBIGUOUS_ROW_PLACEHOLDERS_KEY] = sorted(shared)
