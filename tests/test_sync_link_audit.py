@@ -76,8 +76,23 @@ def workspace(tmp_config_dir: Path, root: Path, api: Storage) -> Workspace:
     return ws
 
 
-@pytest.mark.parametrize("kind", ["flow", "race", "schedule", "variables", "shared_code"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "flow",
+        "race",
+        "schedule",
+        "variables",
+        "shared_code",
+        "existing_flow",
+        "existing_schedule",
+        "existing_variables",
+        "existing_shared_code",
+    ],
+)
 def test_link_put(tmp_path: Path, tmp_config_dir: Path, kind: str) -> None:
+    existing = kind.startswith("existing_")
+    kind = kind.removeprefix("existing_")
     api = Storage()
     sql = api.add("Orders")
     flow = api.add(
@@ -120,25 +135,31 @@ def test_link_put(tmp_path: Path, tmp_config_dir: Path, kind: str) -> None:
         ws.write_yaml(folder, body)
         return folder
 
-    tr = add(sql, "Fresh", "tmp-tr")
+    tr = (
+        ws.dir_of(sql)
+        if existing and kind in {"variables", "shared_code"}
+        else add(sql, "Fresh", "tmp-tr")
+    )
     if kind in {"variables", "shared_code"}:
         add(target, "NewSource", "tmp-source")
         data = ws.read_yaml(tr)
         data.setdefault("_configuration_extra", {})[kind + "_id"] = "tmp-source"
         ws.write_yaml(tr, data)
-        name = "Fresh"
+        name = "Orders" if existing else "Fresh"
     else:
-        folder = add(flow, "FreshFlow", "tmp-flow")
+        folder = (
+            ws.dir_of(flow) if existing and kind == "flow" else add(flow, "FreshFlow", "tmp-flow")
+        )
         data = ws.read_yaml(folder)
         data["_configuration_extra"]["tasks"][0]["task"]["configId"] = "tmp-tr"
         ws.write_yaml(folder, data)
-        name = "FreshFlow"
+        name = "Daily" if existing else "FreshFlow"
         if kind == "schedule":
-            folder = add(target, "NewSchedule", "tmp-schedule")
+            folder = ws.dir_of(target) if existing else add(target, "NewSchedule", "tmp-schedule")
             data = ws.read_yaml(folder)
             data["_configuration_extra"]["target"]["configurationId"] = "tmp-flow"
             ws.write_yaml(folder, data)
-            name = "NewSchedule"
+            name = "Nightly" if existing else "NewSchedule"
     if kind == "race":
         api.on("update_config", "before", lambda cid: api.ui_describe(cid, "human edit"))
     base = commit(ws.root, "pipeline (#5)")
@@ -151,7 +172,9 @@ def test_link_put(tmp_path: Path, tmp_config_dir: Path, kind: str) -> None:
     receipt = list_receipts(ws.root)[-1][1]
     key = f"{remote['component_id']}/{remote['id']}"
     expected = 1 if kind == "race" else 2
-    assert receipt["versions"][key] == [0, expected]
+    assert receipt["versions"][key] == [int(existing), expected]
+    if existing:
+        assert api.updates_of(remote["id"]) == 1
     assert (
         next(c for c in receipt["configs"] if c["config_id"] == remote["id"])["written_version"]
         == expected
@@ -188,12 +211,17 @@ def test_link_put(tmp_path: Path, tmp_config_dir: Path, kind: str) -> None:
         "vars_rows",
         "shared",
         "forged_sql",
+        "existing_shared",
+        "existing_forged_sql",
+        "existing_forged",
     ],
 )
 def test_commit_back(tmp_path: Path, tmp_config_dir: Path, case: str) -> None:
     api = Storage()
     sql = api.add("Orders")
-    shared = case in {"shared", "forged_sql"}
+    existing = case.startswith("existing_")
+    case = case.removeprefix("existing_")
+    shared = case in {"shared", "forged_sql"} or existing
     component = "keboola.shared-code" if shared else "keboola.variables"
     source = api.add(
         "Source",
@@ -210,9 +238,9 @@ def test_commit_back(tmp_path: Path, tmp_config_dir: Path, case: str) -> None:
         api.create_config_row(SQL, sql, name="row", configuration={"parameters": {"x": 1}})
     root = tmp_path / "sync"
     ws = workspace(tmp_config_dir, root, api)
-    folder = ws.new_local_config(ws.dir_of(sql), "Fresh")
+    folder = ws.dir_of(sql) if existing else ws.new_local_config(ws.dir_of(sql), "Fresh")
     body = ws.read_yaml(folder)
-    if case != "state":
+    if case != "state" and not existing:
         body["_keboola"]["config_id"] = "tmp-tr"
     if shared or case.startswith("vars"):
         linked = ws.new_local_config(ws.dir_of(source), "NewSource")
