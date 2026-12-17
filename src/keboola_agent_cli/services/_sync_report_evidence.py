@@ -63,7 +63,7 @@ def _state_paths(root: Path, runner: Runner, rev: Revision) -> set[str]:
                 or not str(receipt.get("source_sha")).startswith(hint[1])
             ):
                 continue
-            proven.update(_created_paths(root, runner, rev, receipt.get("created", [])))
+            proven.update(_writeback_paths(root, runner, rev, receipt))
     except (
         OSError,
         ValueError,
@@ -78,14 +78,14 @@ def _state_paths(root: Path, runner: Runner, rev: Revision) -> set[str]:
     return proven
 
 
-def _created_paths(
-    root: Path, runner: Runner, rev: Revision, created: list[dict[str, Any]]
+def _writeback_paths(
+    root: Path, runner: Runner, rev: Revision, receipt: dict[str, Any]
 ) -> set[str]:
     """Collect all placeholders before resolving links, independent of receipt order."""
     files = {f.partition("/")[2]: f for f in rev.files}
     maps = LinkMaps()
     expected = {}
-    for item in created:
+    for item in receipt.get("created", []):
         if item.get("outcome") == "unknown":
             continue
         row = "row_id" in item
@@ -111,12 +111,34 @@ def _created_paths(
         meta[field] = item[field]
         expected[path] = old
 
+    # Existing consumers keep their own IDs. Only the created objects above
+    # supply mappings, never a hash or a replacement ID from the update.
+    updates = set()
+    for item in receipt.get("configs", []):
+        if item.get("change_type") != "modified" or item.get("is_row") or item.get("error"):
+            continue
+        path = files.get(f"{item['path']}/_config.yml")
+        if not path or path in expected or not item.get("config_id"):
+            continue
+        old = yaml.safe_load(_blob(root, runner, rev.parents[0], path))
+        meta = old["_keboola"]
+        if (
+            meta.get("component_id") == item["component_id"]
+            and meta.get("config_id") == item["config_id"]
+        ):
+            expected[path] = old
+            updates.add(path)
+
     proven = set()
     for path, old in expected.items():
+        original = json.dumps(old, sort_keys=True) if path in updates else None
         scripts = _rewrite_links(old, maps) if "config_id" in old["_keboola"] else {}
+        rewritten = json.dumps(old, sort_keys=True)
+        if rewritten == original:
+            continue  # No link substitution explains this update.
         new = yaml.safe_load(_blob(root, runner, rev.sha, path))
         # JSON distinguishes true, 1 and 1.0, unlike Python dict equality.
-        if json.dumps(old, sort_keys=True) != json.dumps(new, sort_keys=True):
+        if rewritten != json.dumps(new, sort_keys=True):
             continue
         proven.add(path)
         if scripts:
