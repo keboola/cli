@@ -394,7 +394,11 @@ def register(app: typer.Typer) -> None:
 
 def _successful(item: dict) -> bool:
     return item.get("status") == "ok" and not any(
-        c["has_error"] or c["history_status"] == "mismatch" or c["output_verification"] == "failed"
+        c.get("direct_commits")
+        or c.get("match") == "unconfirmed"
+        or c["has_error"]
+        or c["history_status"] == "mismatch"
+        or c["output_verification"] == "failed"
         for c in item.get("changes", [])
     )
 

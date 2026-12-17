@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import yaml
+
+from ..sync.apply_receipt import is_receipt_name
 from ._change_actor import attribution
 from ._sync_receipt_prs import pr_number
 from ._sync_report_sources import Runner, _run
@@ -22,7 +26,70 @@ class Revision:
     files: list[str]
 
 
-def history(root: Path, runner: Runner) -> list[Revision]:
+def _blob(root: Path, runner: Runner, sha: str, path: str) -> str:
+    result = _run(runner, ["git", "show", f"{sha}:./{path}"], root)
+    if result.returncode:
+        raise ValueError("Missing state file")
+    return result.stdout
+
+
+def _state_paths(root: Path, runner: Runner, rev: Revision) -> set[str]:
+    """Ignore only ID insertions explained by the commit's own persisted receipt.
+
+    A state-looking subject is just a hint. Other paths (including SQL) and
+    any change in the YAML values stay visible as direct edits.
+    """
+    hint = re.fullmatch(
+        r"kbagent: record sync push state for ([0-9a-f]{7,40}) \[skip ci\]", rev.title
+    )
+    if not hint or len(rev.parents) != 1:
+        return set()
+    proven = set()
+    try:
+        for path in rev.files:
+            name = path.removeprefix(".keboola/receipts/")
+            if name == path or not is_receipt_name(name):
+                continue
+            receipt = json.loads(_blob(root, runner, rev.sha, path))
+            if (
+                receipt.get("state_persisted") is not True
+                or receipt.get("receipt") != name
+                or not str(receipt.get("source_sha")).startswith(hint[1])
+            ):
+                continue
+            for created in receipt.get("created", []):
+                filename = f"{created['path']}/_config.yml"
+                candidate = next((f for f in rev.files if f.partition("/")[2] == filename), None)
+                if not candidate or created.get("outcome") == "unknown":
+                    continue
+                old = yaml.safe_load(_blob(root, runner, rev.parents[0], candidate))
+                new = yaml.safe_load(_blob(root, runner, rev.sha, candidate))
+                meta = new["_keboola"]
+                field = "row_id" if created.get("row_id") else "config_id"
+                if (
+                    not created.get(field)
+                    or meta.get("component_id") != created.get("component_id")
+                    or meta.pop(field, None) != created[field]
+                ):
+                    continue
+                # JSON distinguishes true, 1 and 1.0, unlike Python dict equality.
+                if json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True):
+                    proven.add(candidate)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RecursionError,
+        yaml.YAMLError,
+        subprocess.SubprocessError,
+    ):
+        return set()
+    return proven
+
+
+def history(root: Path, runner: Runner, stop: str | None = None) -> list[Revision]:
     """One bounded lookup across all receipts. Include workflow-only merges."""
     args = [
         "git",
@@ -49,13 +116,18 @@ def history(root: Path, runner: Runner) -> list[Revision]:
         if fields[i] or i + 4 >= len(fields):
             return []
         sha, parents, subject, body = fields[i + 1 : i + 5]
+        if sha == stop:
+            break
         i += 5
         paths = []
         while i < len(fields) and fields[i]:
             paths.append(fields[i] if paths else fields[i].removeprefix("\n"))
             i += 1
         title = body.partition("\n")[0] if subject.startswith("Merge pull request #") else subject
-        revisions.append(Revision(sha, parents.split(), pr_number(subject), title, paths))
+        revision = Revision(sha, parents.split(), pr_number(subject), title, paths)
+        if revision.pr is None and (ignored := _state_paths(root, runner, revision)):
+            paths[:] = [p for p in paths if p not in ignored]
+        revisions.append(revision)
     return revisions
 
 
@@ -101,7 +173,7 @@ def record_origins(
     root: Path, receipt: dict[str, Any], tree: str, runner: Runner = subprocess.run
 ) -> None:
     """Persist only GitHub-confirmed origins. A PR-shaped subject is just a hint."""
-    candidates = changes(receipt, tree, history(root, runner))
+    candidates = changes(receipt, tree, history(root, runner, receipt.get("previous_source_sha")))
     cache: dict[int, dict[str, str] | None] = {}
     for item, row in zip(receipt["configs"], candidates, strict=True):
         number = row["pr"]

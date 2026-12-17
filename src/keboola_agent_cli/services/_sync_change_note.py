@@ -31,6 +31,26 @@ CHANGE_DESCRIPTION_MAX_BYTES = 65535
 _NOTE: ContextVar[str | None] = ContextVar("kbagent_sync_push_change_description", default=None)
 
 
+# Confirmed parent versions from link PUTs, scoped to one recorded push.
+_LINK_WRITES: ContextVar[dict[str, list[int]] | None] = ContextVar("sync_link_writes", default=None)
+
+
+@contextmanager
+def collect_link_writes() -> Iterator[dict[str, list[int]]]:
+    writes: dict[str, list[int]] = {}
+    token = _LINK_WRITES.set(writes)
+    try:
+        yield writes
+    finally:
+        _LINK_WRITES.reset(token)
+
+
+def record_link_write(component: str, config: str, version: int) -> None:
+    writes = _LINK_WRITES.get()
+    if writes is not None:
+        writes.setdefault(f"{component}/{config}", []).append(version)
+
+
 def clamp_change_description(text: str) -> str:
     """*text* cut to :data:`CHANGE_DESCRIPTION_MAX_BYTES` UTF-8 bytes, start kept.
 

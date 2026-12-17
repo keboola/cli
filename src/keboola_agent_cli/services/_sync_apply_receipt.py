@@ -41,6 +41,7 @@ from ..sync.manifest import Manifest, load_manifest
 from . import _sync_apply_record as record_ops
 from ._change_actor import apply_attribution
 from ._drift_github import GitHub
+from ._sync_change_note import collect_link_writes
 from ._sync_project_guard import load_project_manifest
 from ._sync_push_update import RESOLVE_STEPS
 from ._sync_schedules import ActivationLog, pending_activations, restore_pending_activations
@@ -186,7 +187,8 @@ def _run_recorded(
     # Listings are observations only. A later write may belong to another actor.
     before_versions = _versions(client, branch_id, receipt)
     try:
-        result = run()
+        with collect_link_writes() as links:
+            result = run()
     except BaseException as exc:  # also KeyboardInterrupt: a cancelled CI run
         receipt["status"] = receipts.STATUS_FAILED
         receipt["errors"] = [_exception_item(exc)]
@@ -220,6 +222,7 @@ def _run_recorded(
         result,
         (before_versions, after_versions),
         keep_file=not noop,
+        links=links,
     )
     result["receipt"] = {
         "path": str(path.relative_to(root).as_posix()) if path else None,
@@ -249,6 +252,7 @@ def _close(
     result: dict[str, Any] | None = None,
     versions: tuple[dict[str, int], dict[str, int]] | None = None,
     keep_file: bool = True,
+    links: dict[str, list[int]] | None = None,
 ) -> Path | None:
     """Record the outcome in the file and in Keboola; a failure here never hides the push's.
 
@@ -268,6 +272,8 @@ def _close(
     if result is not None and versions is not None:
         receipt["configs"] = config_items(result, versions, receipt["created"])
         receipt["versions"] = written_versions(receipt["configs"], receipt["created"], versions)
+        if links:
+            _extend_link_writes(receipt, links)
         if receipt.get("previous_source_sha") and receipt.get("configs"):
             from ..sync.branch_scope import branch_tree_path
             from ._sync_report_evidence import record_origins
@@ -400,6 +406,22 @@ def _item(
     if change.get("adopted_pending"):  # found by its pending id, not created (`sync recover`)
         item["adopted"] = True
     return item
+
+
+def _extend_link_writes(receipt: dict[str, Any], links: dict[str, list[int]]) -> None:
+    """Extend across confirmed link PUTs only. Leave row versions on their own items."""
+    intervals = receipt["versions"]
+    for key, writes in links.items():
+        for version in writes:
+            previous = intervals.get(key)
+            if previous is None:
+                intervals[key] = [version - 1, version]
+            elif previous[1] == version - 1:
+                previous[1] = version
+    for item in receipt["configs"]:
+        key = f"{item['component_id']}/{item['config_id']}"
+        if key in links and not item["is_row"] and not item["error"] and not item.get("adopted"):
+            item["written_version"] = links[key][-1]
 
 
 def written_versions(
