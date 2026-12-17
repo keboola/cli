@@ -19,6 +19,35 @@ if TYPE_CHECKING:
 
 
 @dataclass
+class RowBatches:
+    """Keep each parent's rows together behind its own version check."""
+
+    before_updates: list[dict[str, Any]] = field(default_factory=list)
+    after_updates: list[dict[str, Any]] = field(default_factory=list)
+
+    @classmethod
+    def split(cls, configs: list[dict[str, Any]], rows: list[dict[str, Any]]) -> RowBatches:
+        # Only bring forward groups with creates. A modified parent must
+        # first pass its conditional PUT, even if another config needs a row.
+        modified = {
+            (c["component_id"], c["config_id"]) for c in configs if c["change_type"] == "modified"
+        }
+        early = {
+            (r["component_id"], r.get("parent_config_id") or r.get("parent_path"))
+            for r in rows
+            if r["change_type"] == "added"
+        } - modified
+        batches = cls()
+        for row in rows:
+            key = (row["component_id"], row.get("parent_config_id") or row.get("parent_path"))
+            if key in early:
+                batches.before_updates.append(row)
+            else:
+                batches.after_updates.append(row)
+        return batches
+
+
+@dataclass
 class UpdateLinks:
     """One push's claims, including durable created_from_id mappings for retries."""
 

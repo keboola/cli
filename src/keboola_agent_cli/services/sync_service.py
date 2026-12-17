@@ -186,7 +186,7 @@ from ._sync_untracked import (
     component_change_problem,
     raise_on_component_change,
 )
-from ._sync_update_links import UpdateLinks
+from ._sync_update_links import RowBatches, UpdateLinks
 from ._sync_writeback import reconcile_promote_links
 from .base import BaseService, ClientFactory, find_default_branch_id
 from .data_app_service import (
@@ -1681,17 +1681,9 @@ class SyncService(BaseService):
                     remap.refresh(manifest, branch_id, ledger.created_id_map, created_row_id_map)
 
                 if change_type == "modified" and not promoting and links is None:
-                    modified = {
-                        (c["component_id"], c["config_id"])
-                        for c in config_changes
-                        if c["change_type"] == "modified"
-                    }
-                    early_rows = []
-                    remaining_rows = []
-                    for row in row_changes:
-                        parent = (row["component_id"], row.get("parent_config_id"))
-                        (remaining_rows if parent in modified else early_rows).append(row)
-                    write_rows(early_rows)
+                    batches = RowBatches.split(config_changes, row_changes)
+                    write_rows(batches.before_updates)
+                    remaining_rows = batches.after_updates
                     links = UpdateLinks.from_phase(phase, row_changes)
 
                 try:
