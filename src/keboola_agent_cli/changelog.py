@@ -28,6 +28,26 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
+    "1.5.0": [
+        "New (#1113): `rls create` and `rls update` write typed range conditions: a "
+        "`gt`/`gte`/`lt`/`lte` condition can say how the column is compared. "
+        'Add `"type": "number" | "date" | "text"` and, for `date`, an optional `"format"` '
+        "(`YYYY-MM-DD` when absent, `MM/DD/YYYY`, `DD.MM.YYYY`, `ISO8601`), and write the value in "
+        "the cells' own format. The engine casts each cell; a cell it cannot cast hides the row. "
+        "On `rls-policy` schema 1.3.0 or later the type is required and an untyped range is "
+        "refused with a hint showing the typed form; below 1.3.0 `type` and `format` are refused. "
+        "The version is the policy's own: a create uses the stack's default schema, an update "
+        "keeps the stored one. The `--dry-run` preview shows the cast.",
+        "New (#1113): the local checks of a typed range value match the engine, so a value the "
+        "engine would refuse fails before any write. "
+        "A number is a JSON number or a decimal string with at most 29 integer and 9 fraction "
+        "digits (leading and trailing zeros of a string count), checked against `multipleOf` and "
+        "the 1.3.0 number pattern exactly; a date must be a real date in the chosen format.",
+        "New (#1113): `rls setup` asks `Compare as (number/date/text)` and the date format for a "
+        "range condition when the default schema is 1.3.0 or later. "
+        "It stores the value as the text typed (a number as a decimal string, a date in the chosen "
+        "format), checks it like the engine and asks again when it is refused.",
+    ],
     "1.4.8": [
         "Fix (#1131): every kbagent hint that recommends `merge-request merge` now starts with "
         "the warning about tables removed in production. "

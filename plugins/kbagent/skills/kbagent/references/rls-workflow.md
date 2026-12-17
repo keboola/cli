@@ -429,7 +429,7 @@ live, authoritative JSON Schema; this is the quick-reference version.
 
 ### Typed range conditions (schema 1.3.0)
 
-*(since vNEXT)*
+*(since 1.5.0)*
 
 On a policy of `rls-policy` schema 1.3.0 or later, every range condition
 (`gt` / `gte` / `lt` / `lte`) declares how the column is compared:
