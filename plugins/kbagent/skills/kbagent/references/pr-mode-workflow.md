@@ -1443,6 +1443,12 @@ requires manual review. PR attribution needs a complete first-parent range from
 the previous successful apply (up to 500 commits), one contributing PR and a
 matching GitHub merge SHA. Older receipts stay unattributed.
 
+**Known audit limitation (since vNEXT).** If one apply creates a target and a
+later apply finishes its link, `sync report` can flag the later workflow state
+commit as a direct commit. The audit reconstructs ID substitutions from the
+current receipt only. Compare the earlier receipt's `created` IDs with the later
+commit's diff before attributing the change. Keep any unrelated edits under review.
+
 Unsupported config, flow and transformation writes in a recognized PR project
 require a confirmed dev branch. State resets, restores and metadata have no
 production override here. Use an authorized incident process. The CLI guard
