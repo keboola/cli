@@ -63,6 +63,9 @@ AUTHORED_ROW_KEY = "promoted_authored"
 # ``sync clone`` reference id, a scaffold's id) a push created this config or
 # row from. Lets a later push map a reference still naming that id (D9).
 CREATED_FROM_KEY = "created_from_id"
+# A duplicated source ID is never a mapping. Remember it after create
+# replaces the placeholder in the file, so retries still require a real ID.
+AMBIGUOUS_CONFIG_PLACEHOLDER_KEY = "ambiguous_config_placeholder"
 # Config metadata of a flow, orchestration or schedule a push created outside
 # the promote path whose references may still name placeholder ids: set in its
 # create checkpoint, cleared once every reference resolves (D9).

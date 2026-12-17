@@ -45,6 +45,7 @@ from ._sync_disabled import DISABLED_BASELINE_KEY, carry_disabled, file_disables
 from ._sync_local_files import UNREADABLE_SKIP_REASON
 from ._sync_models import (
     ADOPTED_ROW_IDS_KEY,
+    AMBIGUOUS_CONFIG_PLACEHOLDER_KEY,
     AMBIGUOUS_ROW_PLACEHOLDERS_KEY,
     AUTHORED_ROW_KEY,
     CREATED_FROM_KEY,
@@ -517,6 +518,7 @@ def carry_promote_metadata(
         CREATED_FROM_KEY,
         LINK_PENDING_KEY,
         ADOPTED_ROW_IDS_KEY,
+        AMBIGUOUS_CONFIG_PLACEHOLDER_KEY,
         AMBIGUOUS_ROW_PLACEHOLDERS_KEY,
         FALLBACK_LINKS_KEY,
     ):
