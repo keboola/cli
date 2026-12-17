@@ -154,3 +154,41 @@ def test_existing_link(tmp_path: Path, tmp_config_dir: Path, case: str) -> None:
                 assert cfg["tasks"][1]["task"]["configId"] == live
     assert ws.push()["status"] == "no_changes"
     assert not ws.diff()["changes"]
+
+
+def test_ambiguous_link_stays_held_until_real_id(tmp_path: Path, tmp_config_dir: Path) -> None:
+    api = FakeStorage()
+    sql = api.add("Orders")
+    flow = api.add(
+        "Daily",
+        component_id=FLOW,
+        configuration={
+            "phases": [{"id": "p", "name": "p", "next": []}],
+            "tasks": [{"id": "t", "name": "t", "phase": "p", "enabled": True, "task": task(sql)}],
+        },
+    )
+    ws = Workspace(tmp_config_dir, tmp_path / "tree", api)
+    ws.init_and_pull()
+    first = fresh(ws, sql, "tmp-new")
+    second = fresh(ws, sql, "tmp-new", "Other")
+    folder = ws.dir_of(flow)
+    data = ws.read_yaml(folder)
+    job = data["_configuration_extra"]["tasks"][0]["task"]
+    job["configId"] = "tmp-new"
+    ws.write_yaml(folder, data)
+
+    for attempt in (1, 2):
+        result = ws.push()
+        assert any(e.get("error_code") == ErrorCode.LINK_UNRESOLVED for e in result["errors"]), (
+            attempt
+        )
+        assert api.updates_of(flow) == 0
+        assert ws.read_yaml(folder) == data
+    chosen = ws.read_yaml(second)["_keboola"]["config_id"]
+    assert chosen != ws.read_yaml(first)["_keboola"]["config_id"]
+    job["configId"] = chosen
+    ws.write_yaml(folder, data)
+    assert not ws.push()["errors"]
+    assert api.configs[flow]["configuration"]["tasks"][0]["task"]["configId"] == chosen
+    assert ws.push()["status"] == "no_changes"
+    assert not ws.diff()["changes"]
