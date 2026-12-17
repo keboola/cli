@@ -50,9 +50,9 @@ from ..sync.branch_scope import branch_tree_path, find_branch_entry
 from ..sync.code_extraction import PYPROJECT_FILENAME
 from ..sync.config_format import local_config_to_api
 from ..sync.manifest import Manifest, ManifestConfiguration
+from . import _sync_bindings
 from ._encryption import SecretCache, collect_secrets, encrypt_secrets_in_config
 from ._sync_baseline import raise_on_legacy_boundary
-from ._sync_bindings import rewrite_scripts_from
 from ._sync_companions import require_decided_packages
 from ._sync_disabled import baseline_entry, pushed_disabled
 from ._sync_local_snapshot import (
@@ -319,7 +319,9 @@ def settle_local_files(
     )
     extra = dict(captured.hashes.extra_hashes)
     if script_rows:
-        extra.update(rewrite_scripts_from(config_dir, captured.contents, script_rows))
+        extra.update(
+            _sync_bindings.rewrite_scripts_from(config_dir, captured.contents, script_rows)
+        )
     pyproject = written.pyproject
     if pyproject is not None and pyproject.edited:
         sink.append(local_edit_warning(component_id, config_id, config_dir, secrets=False))

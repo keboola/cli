@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..errors import ErrorCode, KeboolaApiError
 from ._sync_bindings import _repoint_shared_code, remap_run_targets_in_place
-from ._sync_link_pending import LinkMaps, read_target
+from ._sync_link_pending import LinkMaps, build_link_maps, planned_row_refs, read_target
 from ._sync_link_recovery import resolve_links
 from ._sync_local_snapshot import CapturedInput
 from ._sync_models import RUN_TARGET_COMPONENTS, VARIABLES_COMPONENT_ID, TargetCache
 from ._sync_promote_remap import _references
+
+if TYPE_CHECKING:
+    from ._sync_push_rows import RowPhase
 
 
 @dataclass
@@ -22,11 +25,31 @@ class UpdateLinks:
     maps: LinkMaps
     cache: TargetCache = field(default_factory=TargetCache)
 
+    @classmethod
+    def from_phase(cls, phase: RowPhase, row_changes: list[dict[str, Any]]) -> UpdateLinks:
+        ledger = phase.ledger
+        claims = ledger.uncreated_claims()
+        claims.update(
+            (component, warning["placeholder"])
+            for (component, _), warning in ledger.ambiguous.items()
+        )
+        return cls(
+            build_link_maps(
+                phase.manifest,
+                phase.branch_id,
+                created_id_map=ledger.created_id_map,
+                created_row_id_map=phase.created_row_id_map,
+                source_dir=phase.target.project_root / phase.target.branch_path,
+                uncreated_claims=claims,
+                planned_rows=planned_row_refs(row_changes),
+            )
+        )
+
     def _selected(
         self, client: Any, branch_id: int | None, component: str, extra: dict[str, Any]
     ) -> LinkMaps:
         """Limit recovery to claimed references. A live id wins over a placeholder."""
-        selected = LinkMaps(rows=self.maps.rows, planned_rows=self.maps.planned_rows)
+        selected = LinkMaps(planned_rows=self.maps.planned_rows)
         for key, rows in _references(component, extra):
             target = self.maps.configs.get(key)
             if target or key in self.maps.uncreated:
@@ -62,6 +85,10 @@ class UpdateLinks:
                             message=f"Linked row {row} is missing under {parent[0]}/{parent[1]}.",
                             error_code=ErrorCode.LINK_UNRESOLVED,
                         )
+            for row in rows:
+                mapping = (parent[1], row)
+                if mapping in self.maps.rows:
+                    selected.rows[mapping] = self.maps.rows[mapping]
         return selected
 
     def resolve(

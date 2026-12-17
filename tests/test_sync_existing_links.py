@@ -79,6 +79,13 @@ def test_existing_link(tmp_path: Path, tmp_config_dir: Path, case: str) -> None:
         )
     ws = Workspace(tmp_config_dir, tmp_path / "tree", api)
     ws.init_and_pull()
+    if case == "live":
+        # A previous push owned this placeholder. It now names a real config.
+        live = "123456"
+        fresh(ws, sql, live, "Other")
+        assert not ws.push()["errors"]
+        api.add("External", config_id=live)
+        ws.pull()
     new = fresh(ws, source, "tmp-new")
     folder = ws.dir_of(consumer)
     data = ws.read_yaml(folder)
@@ -96,8 +103,6 @@ def test_existing_link(tmp_path: Path, tmp_config_dir: Path, case: str) -> None:
         if case == "flow_rows":
             job["configRowIds"] = ["tmp-row"]
         if case == "live":
-            live = api.add("External")
-            fresh(ws, sql, live, "Other")
             extra["tasks"].append(
                 {"id": "t2", "name": "other", "phase": "p", "enabled": True, "task": task(live)}
             )

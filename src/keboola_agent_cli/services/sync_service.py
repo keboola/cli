@@ -127,7 +127,7 @@ from ._sync_data_app import (
 from ._sync_deletes import DeleteInputs, DeleteTarget, source_deletions, track_source_deletions
 from ._sync_diff_report import DiffExtras, DiffSides, diff_report
 from ._sync_disabled import file_disables
-from ._sync_link_pending import build_link_maps, link_pending_entries, planned_row_refs
+from ._sync_link_pending import link_pending_entries, planned_row_refs
 from ._sync_link_recovery import resolve_transformation_links
 from ._sync_local_files import check_local_files, drop_held, load_config_yaml
 from ._sync_models import LocalConfigHashes
@@ -1692,17 +1692,7 @@ class SyncService(BaseService):
                         parent = (row["component_id"], row.get("parent_config_id"))
                         (remaining_rows if parent in modified else early_rows).append(row)
                     write_rows(early_rows)
-                    links = UpdateLinks(
-                        build_link_maps(
-                            manifest,
-                            branch_id,
-                            created_id_map=ledger.created_id_map,
-                            created_row_id_map=created_row_id_map,
-                            source_dir=project_root / branch_path,
-                            uncreated_claims=ledger.uncreated_claims(),
-                            planned_rows=planned_row_refs(row_changes),
-                        )
-                    )
+                    links = UpdateLinks.from_phase(phase, row_changes)
 
                 try:
                     if change_type == "added":
