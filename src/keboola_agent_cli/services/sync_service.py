@@ -127,7 +127,7 @@ from ._sync_data_app import (
 from ._sync_deletes import DeleteInputs, DeleteTarget, source_deletions, track_source_deletions
 from ._sync_diff_report import DiffExtras, DiffSides, diff_report
 from ._sync_disabled import file_disables
-from ._sync_link_pending import link_pending_entries, planned_row_refs
+from ._sync_link_pending import build_link_maps, link_pending_entries, planned_row_refs
 from ._sync_link_recovery import resolve_transformation_links
 from ._sync_local_files import check_local_files, drop_held, load_config_yaml
 from ._sync_models import LocalConfigHashes
@@ -186,6 +186,7 @@ from ._sync_untracked import (
     component_change_problem,
     raise_on_component_change,
 )
+from ._sync_update_links import UpdateLinks
 from ._sync_writeback import reconcile_promote_links
 from .base import BaseService, ClientFactory, find_default_branch_id
 from .data_app_service import (
@@ -1635,6 +1636,41 @@ class SyncService(BaseService):
             held: set[tuple[str, str]] = set()
             # Configs Phase A updated: their version for the row precheck (R2).
             parent_writes: dict[tuple[str, str], ParentWrite] = {}
+            phase = RowPhase(
+                self,
+                client,
+                project_root,
+                manifest,
+                branch_id,
+                target,
+                ledger,
+                remap,
+                checkpoint,
+                held,
+                parent_writes,
+                allow_plaintext_fallback,
+                warnings,
+                known_secrets,
+                errors,
+                pushed_details,
+                created_row_id_map,
+                created_rows_by_parent,
+            )
+
+            def write_rows(batch: list[dict[str, Any]]) -> None:
+                nonlocal created, updated, deleted, manifest_dirty
+                rows = push_rows(phase, batch)
+                created += rows.created
+                updated += rows.updated
+                deleted += rows.deleted
+                manifest_dirty |= rows.manifest_dirty
+
+            # Same-tree updates must see the IDs assigned by creates. A modified
+            # parent's own rows still wait for its conditional PUT (R1-R4).
+            links = None
+            remaining_rows = row_changes
+            if not promoting:
+                config_changes.sort(key=lambda c: c["change_type"] != "added")
             # ---- Phase A: config creates / updates / deletes -------------
             for change in config_changes:
                 change_type = change["change_type"]
@@ -1643,6 +1679,30 @@ class SyncService(BaseService):
                 config_path_str = change.get("path", "")
                 if remap is not None:
                     remap.refresh(manifest, branch_id, ledger.created_id_map, created_row_id_map)
+
+                if change_type == "modified" and not promoting and links is None:
+                    modified = {
+                        (c["component_id"], c["config_id"])
+                        for c in config_changes
+                        if c["change_type"] == "modified"
+                    }
+                    early_rows = []
+                    remaining_rows = []
+                    for row in row_changes:
+                        parent = (row["component_id"], row.get("parent_config_id"))
+                        (remaining_rows if parent in modified else early_rows).append(row)
+                    write_rows(early_rows)
+                    links = UpdateLinks(
+                        build_link_maps(
+                            manifest,
+                            branch_id,
+                            created_id_map=ledger.created_id_map,
+                            created_row_id_map=created_row_id_map,
+                            source_dir=project_root / branch_path,
+                            uncreated_claims=ledger.uncreated_claims(),
+                            planned_rows=planned_row_refs(row_changes),
+                        )
+                    )
 
                 try:
                     if change_type == "added":
@@ -1690,6 +1750,7 @@ class SyncService(BaseService):
                             manifest=manifest,
                             branch_id=branch_id,
                             held=held,
+                            links=links,
                             allow_plaintext_fallback=allow_plaintext_fallback,
                             warnings=warnings,
                             known_secrets=known_secrets,
@@ -1732,36 +1793,7 @@ class SyncService(BaseService):
                     if change_type == "added":  # its new rows carry this code (round 1, 5)
                         ledger.record_failed_create(component_id, config_path_str, config_id, exc)
 
-            # ---- Phase B: rows, behind the parent version check (R1-R4) --
-            rows = push_rows(
-                RowPhase(
-                    self,
-                    client,
-                    project_root,
-                    manifest,
-                    branch_id,
-                    target,
-                    ledger,
-                    remap,
-                    checkpoint,
-                    held,
-                    parent_writes,
-                    allow_plaintext_fallback,
-                    warnings,
-                    known_secrets,
-                    errors,
-                    pushed_details,
-                    created_row_id_map,
-                    created_rows_by_parent,
-                ),
-                row_changes,
-            )
-            created, updated, deleted = (
-                created + rows.created,
-                updated + rows.updated,
-                deleted + rows.deleted,
-            )
-            manifest_dirty |= rows.manifest_dirty
+            write_rows(remaining_rows)
 
             # ---- Promote path: references to configs created this push (D24)
             # Also after a pull moved promoted entries into their own tree.

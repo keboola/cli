@@ -52,6 +52,7 @@ from ..sync.config_format import local_config_to_api
 from ..sync.manifest import Manifest, ManifestConfiguration
 from ._encryption import SecretCache, collect_secrets, encrypt_secrets_in_config
 from ._sync_baseline import raise_on_legacy_boundary
+from ._sync_bindings import rewrite_scripts_from
 from ._sync_companions import require_decided_packages
 from ._sync_disabled import baseline_entry, pushed_disabled
 from ._sync_local_snapshot import (
@@ -64,6 +65,7 @@ from ._sync_local_snapshot import (
 )
 from ._sync_models import LocalConfigHashes
 from ._sync_push_ops import guard_script_shape
+from ._sync_update_links import UpdateLinks
 from ._sync_workspace import SANDBOXES_COMPONENT_ID, warn_on_backend_size_change
 from ._sync_writeback import stamp_updated_config, writeback_after_push
 from .data_app_service import DATA_APP_COMPONENT_ID
@@ -292,6 +294,7 @@ def settle_local_files(
     file_config_id: str,
     configuration: dict[str, Any],
     warnings: list[dict[str, Any]] | None,
+    script_rows: dict[str, str] | None = None,
 ) -> LocalConfigHashes:
     """Write the pushed state back unless the files changed; return the hashes to stamp (D7, D8).
 
@@ -315,6 +318,8 @@ def settle_local_files(
         expected_pyproject_hash=captured.hashes.extra_hashes.get(PYPROJECT_FILENAME),
     )
     extra = dict(captured.hashes.extra_hashes)
+    if script_rows:
+        extra.update(rewrite_scripts_from(config_dir, captured.contents, script_rows))
     pyproject = written.pyproject
     if pyproject is not None and pyproject.edited:
         sink.append(local_edit_warning(component_id, config_id, config_dir, secrets=False))
@@ -343,6 +348,7 @@ def push_update(
     known_secrets: SecretCache | None = None,
     remap: PromoteRemap | None = None,
     remote_version: int | None = None,
+    links: UpdateLinks | None = None,
 ) -> UpdateOutcome:
     """Update an existing config from its local files.
 
@@ -365,6 +371,7 @@ def push_update(
         raise FileNotFoundError(f"Config file not found: {config_dir / CONFIG_FILENAME}")
     if not same_files(before_read, captured.hashes):
         raise local_file_changed_error(config_dir)
+    script_rows = links.resolve(client, branch_id, component_id, captured) if links else {}
     local_data = captured.merged
     # Packages a silent pyproject.toml left undecided: the target's own (T1).
     require_decided_packages(
@@ -458,6 +465,7 @@ def push_update(
         component_id=component_id,
         config_id=config_id,
         file_config_id="" if promote else config_id,
+        script_rows=script_rows,
         configuration=configuration,
         warnings=warnings,
     )
@@ -521,6 +529,7 @@ def push_modified(
     warnings: list[dict[str, Any]],
     known_secrets: SecretCache,
     remap: PromoteRemap | None,
+    links: UpdateLinks | None = None,
 ) -> ParentWrite:
     """Push one ``modified`` config and stamp its manifest entry (Phase A).
 
@@ -559,6 +568,7 @@ def push_modified(
             known_secrets=known_secrets,
             remap=remap,
             remote_version=change.get("remote_version"),
+            links=links,
         )
     except Exception as exc:
         held.add(key)

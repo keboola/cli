@@ -1,0 +1,110 @@
+"""Resolve same-tree links before the conditional PUT of an existing config."""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+from typing import Any
+
+from ..errors import ErrorCode, KeboolaApiError
+from ._sync_bindings import _repoint_shared_code, remap_run_targets_in_place
+from ._sync_link_pending import LinkMaps, read_target
+from ._sync_link_recovery import resolve_links
+from ._sync_local_snapshot import CapturedInput
+from ._sync_models import RUN_TARGET_COMPONENTS, VARIABLES_COMPONENT_ID, TargetCache
+from ._sync_promote_remap import _references
+
+
+@dataclass
+class UpdateLinks:
+    """One push's claims, including durable created_from_id mappings for retries."""
+
+    maps: LinkMaps
+    cache: TargetCache = field(default_factory=TargetCache)
+
+    def _selected(
+        self, client: Any, branch_id: int | None, component: str, extra: dict[str, Any]
+    ) -> LinkMaps:
+        """Limit recovery to claimed references. A live id wins over a placeholder."""
+        selected = LinkMaps(rows=self.maps.rows, planned_rows=self.maps.planned_rows)
+        for key, rows in _references(component, extra):
+            target = self.maps.configs.get(key)
+            if target or key in self.maps.uncreated:
+                read = read_target(client, self.cache, *key, branch_id)
+                if read.rows is not None:
+                    continue
+                if not read.gone or not target or key in self.maps.uncreated:
+                    raise KeboolaApiError(
+                        message=f"Cannot resolve {key[0]}/{key[1]} yet. Retry sync push after the target is created.",
+                        error_code=ErrorCode.LINK_UNRESOLVED,
+                    )
+                selected.configs[key] = target
+            elif not any(
+                (key[1], row) in self.maps.rows or (key[1], row) in self.maps.planned_rows
+                for row in rows
+            ):
+                continue
+            parent = (key[0], target or key[1])
+            if parent[1] in self.maps.created_ids:
+                selected.target_rows[parent] = self.maps.target_rows.get(parent, set())
+            else:
+                live = read_target(client, self.cache, *parent, branch_id)
+                if live.rows is None:
+                    raise KeboolaApiError(
+                        message=f"Linked config {parent[0]}/{parent[1]} {live.message}",
+                        error_code=ErrorCode.LINK_UNRESOLVED,
+                    )
+                selected.target_rows[parent] = live.rows
+                for row in rows:
+                    mapped = self.maps.rows.get((parent[1], row))
+                    if row not in live.rows and mapped and mapped not in live.rows:
+                        raise KeboolaApiError(
+                            message=f"Linked row {row} is missing under {parent[0]}/{parent[1]}.",
+                            error_code=ErrorCode.LINK_UNRESOLVED,
+                        )
+        return selected
+
+    def resolve(
+        self, client: Any, branch_id: int | None, component: str, captured: CapturedInput
+    ) -> dict[str, str]:
+        """Rewrite both snapshots in memory. Only settle files after a successful PUT."""
+        extra = captured.data.get("_configuration_extra")
+        if not isinstance(extra, dict):
+            return {}
+        maps = self._selected(client, branch_id, component, extra)
+        if not maps.target_rows:
+            return {}
+        if component in RUN_TARGET_COMPONENTS:
+            result = remap_run_targets_in_place(
+                component,
+                extra,
+                maps.configs,
+                maps.rows,
+                target_rows=maps.target_rows,
+                planned_rows=maps.planned_rows,
+            )
+            if result.pending:
+                raise KeboolaApiError(
+                    message=" ".join(result.unmapped_rows), error_code=ErrorCode.LINK_UNRESOLVED
+                )
+            captured.merged["_configuration_extra"] = copy.deepcopy(extra)
+            return {}
+
+        links = resolve_links(extra, maps)
+        if links.pending:
+            raise KeboolaApiError(
+                message=" ".join(links.unresolved), error_code=ErrorCode.LINK_UNRESOLVED
+            )
+        if links.variables_id and not extra.get("variables_values_id"):
+            rows = maps.target_rows[(VARIABLES_COMPONENT_ID, links.variables_id)]
+            if len(rows) == 1:
+                links.variables_values_id = next(iter(rows))
+        for data in (captured.data, captured.merged):
+            local = data["_configuration_extra"]
+            if links.variables_id:
+                local["variables_id"] = links.variables_id
+            if links.variables_values_id:
+                local["variables_values_id"] = links.variables_values_id
+            if links.shared_code:
+                _repoint_shared_code(data, links.shared_code)
+        return links.shared_code.row_id_map if links.shared_code else {}
