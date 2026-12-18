@@ -1421,6 +1421,13 @@ Sync project configurations with local filesystem
       [--branch N]
     Show detailed diff between local and remote configurations.
 
+  kbagent sync drift [--project PROJECT] [--directory PATH] [--gap-minutes N]
+      [--open-pr] [--dry-run]
+    Find changes made in Keboola outside git and group them into Drift PRs.
+
+  kbagent sync drift-merge --pr N ... [--directory PATH] [--dry-run]
+    Combine Drift PRs into the first one and close the others.
+
   kbagent sync init [--project PROJECT] [--directory PATH] [--git-branching]
       [--adopt-existing] [--with-workspaces]
     Initialize a sync working directory for a Keboola project.
@@ -1435,6 +1442,10 @@ Sync project configurations with local filesystem
       [--dry-run] [--force] [--allow-plaintext-on-encrypt-failure]
       [--branch N] [--no-name-drift-warnings]
     Push local configuration changes to a Keboola project.
+
+  kbagent sync reconcile [--project PROJECT] [--directory PATH]
+      [--component-id ID] [--config-id ID] [--from-pr N] [--dry-run] [--yes]
+    Write the base branch version of configs over production (rejects drift).
 
   kbagent sync status [--directory PATH]
     Show which local configurations have been modified, added, or deleted.

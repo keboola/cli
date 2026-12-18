@@ -1427,3 +1427,10 @@ def sync_branch_status(
                 f"Status: [red]Not linked[/red]\n\n"
                 f"Run 'kbagent sync branch-link --project ALIAS' to link."
             )
+
+
+# `sync drift` / `reconcile` / `drift-merge` live in their own module (this file
+# is near the commands hard ceiling).
+from ._sync_drift import register as _register_drift_commands  # noqa: E402
+
+_register_drift_commands(sync_app)
