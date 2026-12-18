@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from keboola_agent_cli.config_store import ConfigStore
+from keboola_agent_cli.constants import ENV_PROJECT_ALIAS
 from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
 from keboola_agent_cli.models import (
     AppConfig,
@@ -1086,6 +1087,32 @@ class TestDoctorServiceCheckLegacyTokenProjects:
 
         assert result["status"] == "pass"
         assert "details" not in result
+
+    def test_env_project_is_not_reported_as_legacy(self) -> None:
+        config = self._config_with(
+            {
+                "web": "kbc-session://1001",
+                ENV_PROJECT_ALIAS: "901-zzz-statictoken",
+            }
+        )
+
+        result = DoctorService._check_legacy_token_projects(config)
+
+        assert result["status"] == "pass"
+        assert "details" not in result
+
+    def test_env_project_is_left_out_of_the_listed_aliases(self) -> None:
+        config = self._config_with(
+            {
+                "ci": "901-xxx-statictoken",
+                ENV_PROJECT_ALIAS: "901-zzz-statictoken",
+            }
+        )
+
+        result = DoctorService._check_legacy_token_projects(config)
+
+        assert result["status"] == "warn"
+        assert result["details"] == {"aliases": ["ci"]}
 
     def test_warn_lists_static_token_projects(self) -> None:
         config = self._config_with(

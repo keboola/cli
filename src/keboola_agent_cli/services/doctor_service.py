@@ -26,7 +26,7 @@ from packaging.version import InvalidVersion, Version
 
 from .. import __version__
 from ..config_store import ConfigStore
-from ..constants import ENV_CONVERSATION_ID
+from ..constants import ENV_CONVERSATION_ID, ENV_PROJECT_ALIAS
 from ..errors import KeboolaApiError
 from ..models import AppConfig
 from ..permissions import (
@@ -385,7 +385,7 @@ class DoctorService:
         legacy = sorted(
             alias
             for alias, project in config.projects.items()
-            if auth_mode_of(project.token) == AUTH_MODE_STATIC
+            if alias != ENV_PROJECT_ALIAS and auth_mode_of(project.token) == AUTH_MODE_STATIC
         )
         if not legacy:
             return {
