@@ -1427,3 +1427,9 @@ def sync_branch_status(
                 f"Status: [red]Not linked[/red]\n\n"
                 f"Run 'kbagent sync branch-link --project ALIAS' to link."
             )
+
+
+# `sync report` lives in its own module (this file is near the commands hard ceiling).
+from ._sync_report import register as _register_report_command  # noqa: E402
+
+_register_report_command(sync_app)
