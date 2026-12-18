@@ -34,6 +34,7 @@ if importlib.util.find_spec("fastapi") is None:  # pragma: no cover
 from fastapi import Depends
 from fastapi.testclient import TestClient
 
+from keboola_agent_cli.auth.sentinel import make_session_token
 from keboola_agent_cli.commands._helpers import DEPRECATIONS
 from keboola_agent_cli.config_store import ConfigStore
 from keboola_agent_cli.errors import (
@@ -129,6 +130,58 @@ def _targets(res: Any) -> list[dict[str, Any]]:
 
 def _warnings(res: Any) -> list[dict[str, Any]]:
     return json.loads(res.headers.get(WARNINGS_HEADER, "[]"))
+
+
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+@pytest.mark.parametrize("master", [True, False])
+def test_project_token_warnings_header(
+    app: Any, api_client: MagicMock, method: str, master: bool
+) -> None:
+    api_client.verify_token.return_value.is_master_token = master
+    body = {"token": TOKEN}
+    if method == "POST":
+        body.update(alias="new", stack_url="https://connection.keboola.com")
+    res = _send(app, method, "/projects" if method == "POST" else "/projects/prod", {"json": body})
+
+    assert res.status_code == 200, res.text
+    if master:
+        assert "warnings" not in res.json()
+        assert WARNINGS_HEADER not in res.headers
+    else:
+        assert "not a master token" in res.json()["warnings"][0]
+        assert _warnings(res) == [
+            {"code": "WARNING", "message": warning} for warning in res.json()["warnings"]
+        ]
+
+
+def test_project_edit_session_conversion_warning_header(app: Any, api_client: MagicMock) -> None:
+    api_client.verify_token.return_value.is_master_token = True
+    app.state.registry.config_store.edit_project(
+        "prod", allow_credential_type_change=True, token=make_session_token(4242)
+    )
+    res = _send(app, "PATCH", "/projects/prod", {"json": {"token": TOKEN}})
+
+    assert res.status_code == 200, res.text
+    assert "auth logout --remove-projects" in res.json()["warnings"][0]
+    assert _warnings(res) == [
+        {"code": "WARNING", "message": warning} for warning in res.json()["warnings"]
+    ]
+
+
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_project_token_verification_error_has_no_warning(
+    app: Any, api_client: MagicMock, method: str
+) -> None:
+    api_client.verify_token.side_effect = KeboolaApiError(
+        error_code=ErrorCode.INVALID_TOKEN, message="Invalid token", status_code=401
+    )
+    body = {"token": TOKEN}
+    if method == "POST":
+        body.update(alias="new", stack_url="https://connection.keboola.com")
+    res = _send(app, method, "/projects" if method == "POST" else "/projects/prod", {"json": body})
+
+    assert res.status_code == 401
+    assert WARNINGS_HEADER not in res.headers
 
 
 def _send(app: Any, method: str, path: str, kwargs: dict[str, Any]) -> Any:
