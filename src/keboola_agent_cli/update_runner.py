@@ -47,7 +47,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import platformdirs
 
@@ -97,6 +97,11 @@ _CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 # Fallback location of the in-box Windows PowerShell, used when PATH lookup
 # fails (a stripped PATH in a service context, a broken shell profile).
 _WINDOWS_POWERSHELL_RELATIVE = r"System32\WindowsPowerShell\v1.0\powershell.exe"
+_WINDOWS_UPDATE_POLL_MS = 200
+_WINDOWS_UPDATE_IDLE_SECONDS = 5
+_WINDOWS_UV_ENTRYPOINT_CONFLICT = (
+    "Executable already exists: kbagent.exe (use `--force` to overwrite)"
+)
 
 
 class InstallStatus(Enum):
@@ -353,6 +358,29 @@ def _hardlink_retry_lines(request: DeferredUpdateRequest) -> list[str]:
     ]
 
 
+def _force_retry_lines(request: DeferredUpdateRequest) -> list[str]:
+    command = request.install_command
+    if (
+        command[1:3] != ("tool", "install")
+        or PureWindowsPath(command[0]).name.casefold() not in {"uv", "uv.exe"}
+        or "--force" in command
+    ):
+        return []
+    # This conflict leaves no working install. Keep the ordinary in-place
+    # update for other failures; force would rebuild (and could lose) the venv.
+    retry = request.hardlink_retry_command or command
+    argv = " ".join(quote_for_powershell(part) for part in (*retry[:3], "--force", *retry[3:]))
+    conflict = quote_for_powershell(_WINDOWS_UV_ENTRYPOINT_CONFLICT)
+    notice = quote_for_powershell("kbagent: the executable already exists; retrying with --force")
+    return [
+        f"  if (($code -ne 0) -and ($output -cmatch [regex]::Escape({conflict}))) {{",
+        f"    $output += {notice} + [Environment]::NewLine",
+        f"    $output += (& {argv} 2>&1 | Out-String -Width 4096)",
+        "    $code = $LASTEXITCODE",
+        "  }",
+    ]
+
+
 def build_waiter_script(
     request: DeferredUpdateRequest,
     *,
@@ -360,7 +388,8 @@ def build_waiter_script(
     exit_file: Path,
     install_log: Path,
     max_wait_seconds: int = DEFERRED_UPDATE_MAX_WAIT_SECONDS,
-    poll_seconds: int = DEFERRED_UPDATE_POLL_SECONDS,
+    poll_milliseconds: int = _WINDOWS_UPDATE_POLL_MS,
+    idle_seconds: int = _WINDOWS_UPDATE_IDLE_SECONDS,
     process_name: str = DEFERRED_UPDATE_PROCESS_NAME,
     abandoned_marker: str = DEFERRED_UPDATE_ABANDONED_MARKER,
 ) -> str:
@@ -370,13 +399,13 @@ def build_waiter_script(
     scheduled the update even when it is not named ``kbagent`` (``python -m
     keboola_agent_cli``); the ``Get-Process -Name`` loop then covers every
     *other* kbagent still holding the environment open, which is the case the
-    PID wait cannot see. Only when both are clear is the installer allowed to
-    touch the venv.
+    PID wait cannot see. Require a quiet window across multiple samples, so a
+    short gap between calls does not start the install. This cannot stop a
+    caller from launching again after the helper starts the install.
 
-    If kbagent is still running when the window closes -- a ``kbagent serve``
-    left open for the day -- the helper installs **nothing** and records that
-    it gave up. Doing nothing is always safe here; the update simply retries on
-    a later run.
+    If the helper does not observe sustained idleness within the wait budget,
+    it installs **nothing** and records that it gave up. The update can retry
+    on a later run.
 
     The installer's output is appended through ``UTF8Encoding($false)`` rather
     than a ``*>>`` redirection. Windows PowerShell 5.1 writes redirections as
@@ -398,15 +427,22 @@ def build_waiter_script(
             f"$exitFile = {exit_literal}",
             f"$logFile = {log_literal}",
             "try {",
+            "  $timer = [System.Diagnostics.Stopwatch]::StartNew()",
             f"  Wait-Process -Id {pid} -Timeout {max_wait_seconds} -ErrorAction SilentlyContinue",
-            f"  $deadline = (Get-Date).AddSeconds({max_wait_seconds})",
-            (
-                f"  while ((Get-Process -Name {name_literal} -ErrorAction SilentlyContinue)"
-                " -and ((Get-Date) -lt $deadline)) {"
-            ),
-            f"    Start-Sleep -Seconds {poll_seconds}",
+            "  $idleSince = $null",
+            "  $idle = $false",
+            f"  while ($timer.Elapsed.TotalSeconds -lt {max_wait_seconds}) {{",
+            f"    if (Get-Process -Name {name_literal} -ErrorAction SilentlyContinue) {{",
+            "      $idleSince = $null",
+            "    } elseif ($null -eq $idleSince) {",
+            "      $idleSince = $timer.Elapsed.TotalSeconds",
+            f"    }} elseif (($timer.Elapsed.TotalSeconds - $idleSince) -ge {idle_seconds}) {{",
+            "      $idle = $true",
+            "      break",
+            "    }",
+            f"    Start-Sleep -Milliseconds {poll_milliseconds}",
             "  }",
-            f"  if (Get-Process -Name {name_literal} -ErrorAction SilentlyContinue) {{",
+            "  if (-not $idle) {",
             f"    Set-Content -LiteralPath $exitFile -Value {abandoned_literal}",
             "    exit 0",
             "  }",
@@ -416,6 +452,7 @@ def build_waiter_script(
             # Captured before anything else runs, so nothing can clobber it.
             "  $code = $LASTEXITCODE",
             *_hardlink_retry_lines(request),
+            *_force_retry_lines(request),
             (
                 "  [System.IO.File]::AppendAllText("
                 "$logFile, $output, (New-Object System.Text.UTF8Encoding $false))"
