@@ -427,6 +427,10 @@ OPERATION_REGISTRY: dict[str, str] = {
     "sync.pull": "read",
     "sync.status": "read",
     "sync.diff": "read",
+    # The PR checks of a code-first tree (#1065): plan computes what push would
+    # do without writing, so it needs no write permission (push --dry-run does).
+    "sync.validate": "read",
+    "sync.plan": "read",
     "sync.push": "write",
     "sync.clone": "write",
     "sync.branch-link": "write",
