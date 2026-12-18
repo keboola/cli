@@ -241,6 +241,9 @@ class Manifest(BaseModel):
     # this tree. kbagent-only: ``kbc`` ignores unknown manifest keys on load.
     # ``save_manifest`` writes the key only while it is true.
     sync_workspaces: bool = Field(default=False, alias="syncWorkspaces")
+    # Code-first mode switch (#1065), kbagent-only like ``syncWorkspaces`` and
+    # written only while true.
+    gitops: bool = False
     branches: list[ManifestBranch] = Field(default_factory=list)
     configurations: list[ManifestConfiguration] = Field(default_factory=list)
     # kbagent-only (#827): directories a pull has not finished deleting.
@@ -329,6 +332,8 @@ def save_manifest(project_root: Path, manifest: Manifest) -> None:
         payload.pop("syncWorkspaces", None)
     if not manifest.pending_removals:
         payload.pop("pendingRemovals", None)
+    if not manifest.gitops:
+        payload.pop("gitops", None)
     data = (json.dumps(payload, indent=4, ensure_ascii=False) + "\n").encode("utf-8")
     # Atomic: a temp file in the same directory, flushed to disk, then renamed
     # over the manifest. ``sync push`` saves after every create (a crash must
