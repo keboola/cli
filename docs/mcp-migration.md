@@ -47,17 +47,18 @@ generated, authoritative list).
 | `get_data_apps` | `kbagent data-app list` | or `data-app detail` |
 | `modify_python_js_data_app` | `kbagent data-app create` | update via `config update` + `data-app secrets-set` |
 | `modify_streamlit_data_app` | `kbagent data-app create` | update via `config update` + `data-app secrets-set` |
-| `get_project_info` | `kbagent project info` | |
+| `get_project_info` | `kbagent project info` | `row_level_security` reports whether the project feature is enabled, not the state of a particular workspace (since vNEXT). |
+| `get_accessible_projects` | `kbagent auth status` | Each accessible project includes `row_level_security`; `null` means the feature could not be verified (since vNEXT). |
 | `update_project_description` | `kbagent project description-set` | |
-| `query_data` | `kbagent workspace query` | intentionally unported (#390): `workspace query` composes multi-step SQL over a persistent workspace instead of an implicit one-shot SELECT |
+| `query_data` | `kbagent workspace query` | intentionally unported (#390): `workspace query` composes multi-step SQL over a persistent workspace instead of an implicit one-shot SELECT. The MCP server's automatic skip of governed workspaces when the RLS feature is off (#921) does not apply: `workspace query` requires an explicit `--workspace-id`. |
 | `find_component_id` | `kbagent component list` | use `--query` |
-| `search` | `kbagent search` | |
+| `search` | `kbagent search` | Does not report `tables_hidden_by_policy`: table search reads Storage metadata, not through a governed workspace. Inspect policies with `kbagent rls list`. |
 | `get_semantic_context` | `kbagent semantic-layer show` | or `semantic-layer get-context` |
 | `get_semantic_schema` | `kbagent semantic-layer schema` | |
 | `search_semantic_context` | `kbagent semantic-layer search-context` | |
 | `validate_semantic_query` | `kbagent semantic-layer validate` | intentionally unported (#390): model-level validation; the MCP tool's per-query string heuristics were rejected as drift-prone |
 | `get_buckets` | `kbagent storage buckets` | or `storage bucket-detail` |
-| `get_tables` | `kbagent storage tables` | or `storage table-detail` |
+| `get_tables` | `kbagent storage tables` | or `storage table-detail`. Neither reports `tables_hidden_by_policy`: both read Storage metadata, not through a governed workspace. Inspect policies with `kbagent rls list`. |
 | `update_descriptions` | `kbagent storage describe-batch` | or `describe-table` / `describe-bucket` / `describe-column` |
 | `get_shared_buckets` | `kbagent sharing list` | Data Catalog "Shared with me": buckets other projects share with this one, whether or not they are linked yet. `storage buckets` lists only buckets already in the project. |
 | `link_shared_bucket` | `kbagent sharing link` | `--source-project-id` + `--bucket-id` + `--name`. kbagent always links into the `in` stage; the MCP tool defaults to the source bucket's own stage and accepts a `target_stage` override. |

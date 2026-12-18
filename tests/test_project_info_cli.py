@@ -20,6 +20,7 @@ FULL_INFO = {
     "project_name": "Production",
     "stack_url": "https://connection.keboola.com",
     "default_backend": "snowflake",
+    "row_level_security": False,
     "features": ["storage-branches", "orchestrator-tasks"],
     "limits": {"dataSizeBytes": {"name": "dataSizeBytes", "value": 5000000000}},
     "metrics": {"dataSizeBytes": 123456},
@@ -74,6 +75,7 @@ class TestProjectInfoJson:
         assert info["project_name"] == "Production"
         assert info["default_backend"] == "snowflake"
         assert "storage-branches" in info["features"]
+        assert info["row_level_security"] is False
         assert info["token_description"] == "Agent token"
         assert info["is_master_token"] is False
         assert info["token_expires"] is None
@@ -201,6 +203,7 @@ class TestProjectInfoHuman:
 
         assert result.exit_code == 0
         assert "storage-branches" in result.output
+        assert "Row-level security" in result.output
 
     def test_human_no_features_shows_none(self, tmp_path: Path) -> None:
         """project info human output gracefully handles empty features list."""

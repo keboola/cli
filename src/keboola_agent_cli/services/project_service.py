@@ -13,7 +13,7 @@ from typing import Any
 
 from ..auth.sentinel import is_session_token
 from ..config_store import project_not_found_error, validate_alias_format
-from ..constants import ENV_KBAGENT_PROJECT
+from ..constants import ENV_KBAGENT_PROJECT, RLS_FEATURE
 from ..errors import ConfigError, KeboolaApiError, mask_token
 from ..models import ProjectConfig, normalize_stack_url
 from ..project_ref import resolve_project_ref
@@ -1005,7 +1005,7 @@ class ProjectService(BaseService):
 
         Returns:
             Dict with project_id, project_name, stack_url, auth_mode,
-            default_backend, features, limits, metrics, token_id,
+            default_backend, features, row_level_security, limits, metrics, token_id,
             token_description, is_master_token, token_expires, and description
             fields. The token_* fields describe the session's current access
             token when ``auth_mode`` is ``session``.
@@ -1027,6 +1027,7 @@ class ProjectService(BaseService):
             client.close()
 
         owner = raw.get("owner", {})
+        features = owner.get("features", [])
         return {
             "alias": alias,
             "project_id": owner.get("id"),
@@ -1034,7 +1035,8 @@ class ProjectService(BaseService):
             "stack_url": project.stack_url,
             "auth_mode": auth_mode_of(project.token),
             "default_backend": owner.get("defaultBackend", "snowflake"),
-            "features": owner.get("features", []),
+            "features": features,
+            "row_level_security": RLS_FEATURE in (features or []),
             "limits": owner.get("limits", {}),
             "metrics": owner.get("metrics", {}),
             "token_id": str(raw.get("id", "")),

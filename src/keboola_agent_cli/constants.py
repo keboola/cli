@@ -751,6 +751,7 @@ SNOWFLAKE_WORKSPACE_LOGIN_TYPE: str = "snowflake-person-keypair"
 # row- and column-level policies of the project. Snowflake and BigQuery. A Snowflake one is on
 # QUERY_SERVICE_COMPATIBLE_LOGIN_TYPES; a BigQuery one stays off the BigQuery list until a query
 # against one has been verified on a stack (that list is "confirmed", not "expected").
+RLS_FEATURE: str = "row-level-security"
 GOVERNED_WORKSPACE_LOGIN_TYPE: str = "governed"
 GOVERNED_WORKSPACE_BACKENDS: frozenset[str] = frozenset({"snowflake", "bigquery"})
 

@@ -88,6 +88,23 @@ class TestGetInfo:
         assert "storage-branches" in result["features"]
         assert "orchestrator-tasks" in result["features"]
 
+    @pytest.mark.parametrize(
+        ("owner", "expected"),
+        [
+            ({"features": ["storage-branches", "row-level-security"]}, True),
+            ({"features": ["storage-branches"]}, False),
+            ({"features": []}, False),
+            ({"features": None}, False),
+            ({}, False),
+        ],
+    )
+    def test_get_info_row_level_security(
+        self, tmp_config_dir: Path, owner: dict[str, Any], expected: bool
+    ) -> None:
+        service, _ = _make_service(tmp_config_dir, {"owner": owner})
+
+        assert service.get_info(alias="prod")["row_level_security"] is expected
+
     def test_get_info_limits_and_metrics(self, tmp_config_dir: Path) -> None:
         """get_info includes limits and metrics dicts."""
         service, _ = _make_service(tmp_config_dir, RAW_API_RESPONSE)
