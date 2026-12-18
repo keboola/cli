@@ -391,6 +391,7 @@ class _ConfigsMixin(_CoreClient):
         is_disabled: bool = False,
         folder: str | None = None,
         configuration_id: str | None = None,
+        change_description: str | None = None,
     ) -> dict[str, Any]:
         """Create a new configuration for a component.
 
@@ -410,6 +411,8 @@ class _ConfigsMixin(_CoreClient):
                 unique in the component on this branch: the Storage API
                 answers 400 (``configurationAlreadyExists``) when a live
                 configuration has it. ``None`` lets the API generate one.
+            change_description: The version's change description. ``None``
+                or empty sends none (the API then leaves it empty).
 
         Returns:
             Created configuration dict including the assigned 'id'.
@@ -426,6 +429,8 @@ class _ConfigsMixin(_CoreClient):
             data["folder"] = folder
         if configuration_id is not None:
             data["configurationId"] = configuration_id
+        if change_description:
+            data["changeDescription"] = change_description
         resp = self._request(
             "POST",
             f"{prefix}/components/{quote(component_id)}/configs",
@@ -546,6 +551,7 @@ class _ConfigsMixin(_CoreClient):
         is_disabled: bool = False,
         branch_id: int | None = None,
         row_id: str | None = None,
+        change_description: str | None = None,
     ) -> dict[str, Any]:
         """Create a new configuration row.
 
@@ -564,6 +570,8 @@ class _ConfigsMixin(_CoreClient):
                 configuration: the Storage API answers 400
                 (``configurationRowAlreadyExists``) when a live row has it.
                 ``None`` lets the API generate one.
+            change_description: The row version's change description.
+                ``None`` or empty sends none.
 
         Returns:
             Created row dict including the assigned 'id'.
@@ -578,6 +586,8 @@ class _ConfigsMixin(_CoreClient):
             data["isDisabled"] = "1"
         if row_id is not None:
             data["rowId"] = row_id
+        if change_description:
+            data["changeDescription"] = change_description
         resp = self._request(
             "POST",
             f"{prefix}/components/{quote(component_id)}/configs/{quote(config_id)}/rows",

@@ -38,6 +38,7 @@ from ..sync.config_format import api_config_to_local, local_config_to_api
 from ..sync.diff_engine import config_hash
 from ..sync.manifest import Manifest
 from ._sync_baseline import apply_stamp, config_baseline
+from ._sync_change_note import change_note
 from ._sync_companions import record_companions
 from ._sync_disabled import record_disabled
 from ._sync_link_pending import (
@@ -497,7 +498,7 @@ def _apply_variable_binding(
             component_id=created.component_id,
             config_id=created.config_id,
             configuration=configuration,
-            change_description="Resolve variables link via kbagent sync push",
+            change_description=change_note("Resolve variables link via kbagent sync push"),
             branch_id=branch_id,
         )
     finally:
@@ -870,7 +871,7 @@ def _apply_shared_code_binding(
             component_id=created.component_id,
             config_id=created.config_id,
             configuration=configuration,
-            change_description="Resolve shared code link via kbagent sync push",
+            change_description=change_note("Resolve shared code link via kbagent sync push"),
             branch_id=branch_id,
         )
     finally:
@@ -1081,7 +1082,7 @@ def put_configuration_only(
         component_id=component_id,
         config_id=config_id,
         configuration=configuration,
-        change_description=change_description,
+        change_description=change_note(change_description),
         branch_id=branch_id,
     )
 
@@ -1422,7 +1423,7 @@ def _apply_run_target_binding(
             component_id=created.component_id,
             config_id=created.config_id,
             configuration=configuration,
-            change_description="Remap linked config IDs via kbagent sync push",
+            change_description=change_note("Remap linked config IDs via kbagent sync push"),
             branch_id=branch_id,
         )
     finally:

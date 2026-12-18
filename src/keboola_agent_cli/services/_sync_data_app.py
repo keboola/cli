@@ -19,6 +19,7 @@ from typing import Any
 from ..client import KeboolaClient
 from ..data_science_client import DataScienceClient
 from ..errors import ErrorCode, KeboolaApiError
+from ._sync_change_note import change_note, create_note_kwargs
 from .base import find_default_branch_id
 from .data_app_service import DATA_APP_COMPONENT_ID, VALID_TYPES
 
@@ -273,7 +274,7 @@ def create_synced_data_app(
             name=name,
             description=description,
             configuration=configuration,
-            change_description="Created via kbagent sync",
+            change_description=change_note("Created via kbagent sync"),
             branch_id=branch_id,
             is_disabled=is_disabled,
             folder=folder,
@@ -286,3 +287,28 @@ def create_synced_data_app(
         except Exception:
             logger.warning("Failed to delete orphan data app %s after a failed sync create", app_id)
         raise
+
+
+def first_version_note_warning(config_path: str) -> dict[str, Any] | None:
+    """Warning that a data app's FIRST Storage version carries no change description.
+
+    ``POST /v2/apps`` (Data Science) creates the Storage config itself and its
+    payload has no ``changeDescription`` (keboola/sandboxes-service
+    ``CreateAppPayload``: branchId, name, type, description, config,
+    useManagedGitRepo), so only the second version -- the full body push
+    writes right after -- carries ``--change-description``. ``None`` when no
+    text was given.
+    """
+    if not create_note_kwargs():
+        return None
+    return {
+        "change_type": "change_description_first_version",
+        "component_id": DATA_APP_COMPONENT_ID,
+        "config_id": "",
+        "config_path": config_path,
+        "message": (
+            f"Data app {config_path or '(new config)'}: its first configuration version, "
+            "made by the Data Science API, has no change description (the API takes none); "
+            "the next version, with the full configuration, carries it."
+        ),
+    }

@@ -1096,8 +1096,8 @@ class FlowService(BaseService):
 
         schedule_id = str(result.get("id", existing_id or ""))
 
-        # The service re-reads the config on activation, so this also
-        # deregisters a disabled schedule.
+        # The service re-reads the config on activation and applies its state:
+        # a disabled schedule stays registered but paused (nextRunAt null).
         warnings: list[str] = []
         activated = False
         with self._scheduler_client_factory(project.stack_url, project.token) as scheduler:
