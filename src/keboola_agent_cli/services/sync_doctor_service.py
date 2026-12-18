@@ -88,7 +88,7 @@ from .sync_ci_service import (
 # vNEXT: UNCONFIRMED until the release PR that ships PR mode sets it to
 # the real version (CONTRIBUTING.md "Releasing a new version"). While it is a
 # guess, a pin below it is only a warning, never a failure.
-PR_MODE_MIN_VERSION = "1.5.0"
+PR_MODE_MIN_VERSION = "1.6.0"
 # The branch metadata key of the project marker (#1065, D5).
 MARKER_KEY = PR_MODE_MARKER_KEY
 

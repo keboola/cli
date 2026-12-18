@@ -138,7 +138,7 @@ def _checks(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {c["check"]: c for c in report["checks"]}
 
 
-def _workflows(repo: Path, version: str = "1.5.0", **kwargs: Any) -> None:
+def _workflows(repo: Path, version: str = "1.6.0", **kwargs: Any) -> None:
     ci_init(repo, kbagent_version=version, **kwargs)
 
 
@@ -562,7 +562,7 @@ class TestWorkflows:
         check = _checks(_service(store, FakeGh()).run(repo))["workflows"]
         assert check["status"] == "warn"
         assert WORKFLOWS[0].path in check["message"]
-        assert "--kbagent-version 1.5.0 --force" in check["fix"]
+        assert "--kbagent-version 1.6.0 --force" in check["fix"]
 
     def test_crlf_checkout_and_no_plan_comment_still_match(
         self, repo: Path, store: ConfigStore
@@ -579,11 +579,11 @@ class TestWorkflows:
         for template in WORKFLOWS:
             path = repo / template.path
             path.write_text(
-                path.read_text().replace('KBAGENT_VERSION: "1.5.0"', 'KBAGENT_VERSION: "1.4.0"')
+                path.read_text().replace('KBAGENT_VERSION: "1.6.0"', 'KBAGENT_VERSION: "1.4.0"')
             )
         check = _checks(_service(store, FakeGh()).run(repo))["kbagent_version"]
         assert check["status"] == "warn"
-        assert "1.5.0" in check["message"]
+        assert "1.6.0" in check["message"]
 
     def test_beta_pin_before_the_rename_is_never_suggested_again(
         self, repo: Path, store: ConfigStore
@@ -594,7 +594,7 @@ class TestWorkflows:
             path = repo / template.path
             path.write_text(
                 path.read_text()
-                .replace('KBAGENT_VERSION: "1.5.0"', 'KBAGENT_VERSION: "1.5.0b2"')
+                .replace('KBAGENT_VERSION: "1.6.0"', 'KBAGENT_VERSION: "1.5.0b2"')
                 .replace("sync reconcile --pr ", "sync reconcile --from-pr ")
             )
         checks = _checks(_service(store, FakeGh()).run(repo))
@@ -604,7 +604,7 @@ class TestWorkflows:
         assert "1.5.0b2" in checks["kbagent_version"]["message"]
 
     def test_pre_release_of_the_minimum_is_supported(self, repo: Path, store: ConfigStore) -> None:
-        _workflows(repo, version="1.5.0rc1")
+        _workflows(repo, version="1.6.0rc1")
         check = _checks(_service(store, FakeGh()).run(repo))["kbagent_version"]
         assert "expected from" not in check["message"]
 
@@ -612,7 +612,7 @@ class TestWorkflows:
         _workflows(repo)
         path = repo / WORKFLOWS[1].path
         path.write_text(
-            path.read_text().replace('KBAGENT_VERSION: "1.5.0"', 'KBAGENT_VERSION: "1.4.0"')
+            path.read_text().replace('KBAGENT_VERSION: "1.6.0"', 'KBAGENT_VERSION: "1.4.0"')
         )
         check = _checks(_service(store, FakeGh()).run(repo))["kbagent_version"]
         assert check["status"] == "warn"
@@ -622,7 +622,7 @@ class TestWorkflows:
         _workflows(repo)
         path = repo / WORKFLOWS[1].path
         path.write_text(
-            path.read_text().replace('KBAGENT_VERSION: "1.5.0"', 'KBAGENT_VERSION: "1.6.0"')
+            path.read_text().replace('KBAGENT_VERSION: "1.6.0"', 'KBAGENT_VERSION: "1.7.0"')
         )
         assert _checks(_service(store, FakeGh()).run(repo))["kbagent_version"]["status"] == "warn"
 
@@ -774,7 +774,7 @@ class TestCli:
                 app,
                 [
                     "--config-dir", str(tmp_path / "none"), "--json", "sync", "ci-init",
-                    "--kbagent-version", "1.5.0",
+                    "--kbagent-version", "1.6.0",
                     "--verify",
                 ],
             )  # fmt: skip
@@ -794,7 +794,7 @@ class TestCli:
                 app,
                 [
                     "--config-dir", str(tmp_path / "none"), "--json", "sync", "ci-init",
-                    "--kbagent-version", "1.5.0", "--verify",
+                    "--kbagent-version", "1.6.0", "--verify",
                 ],
             )  # fmt: skip
         assert result.exit_code == 1, result.output
@@ -810,7 +810,7 @@ class TestCli:
                 app,
                 [
                     "--config-dir", str(tmp_path / "none"), "--json", "sync", "ci-init",
-                    "--kbagent-version", "1.5.0", "--verify", "--dry-run",
+                    "--kbagent-version", "1.6.0", "--verify", "--dry-run",
                 ],
             )  # fmt: skip
         assert result.exit_code == 0, result.output
@@ -853,7 +853,7 @@ class TestPermissionsBeforeWrites:
         result = runner.invoke(
             app,
             ["--config-dir", str(tmp_path / "none"), "sync", "ci-init", "--kbagent-version",
-             "1.5.0", "--verify"],
+             "1.6.0", "--verify"],
         )  # fmt: skip
         assert result.exit_code == 6
         assert not (repo / WORKFLOWS[0].path).exists()
@@ -896,7 +896,7 @@ class TestPermissionsBeforeWrites:
             result = runner.invoke(
                 app,
                 ["--config-dir", str(config_dir), "--json", "sync", "ci-init",
-                 "--kbagent-version", "1.5.0", "--force", *extra],
+                 "--kbagent-version", "1.6.0", "--force", *extra],
             )  # fmt: skip
             assert result.exit_code == 0, result.output
             codes = {w.get("code") for w in json.loads(result.stdout).get("warnings") or []}
