@@ -190,7 +190,7 @@ class SyncReportService(BaseService):
         }
         report["activity"]["git_available"] = history.unavailable_reason is None
 
-        report["apply_evidence"] = _apply_evidence(root, since, manifest)
+        report["apply_evidence"] = _apply_evidence(root, since, manifest, self._runner)
         flows = _production_flows(manifest, root)
         stale_flows = None
         if history.unavailable_reason is None:
@@ -561,7 +561,9 @@ class _VersionLookup:
         return reason
 
 
-def _apply_evidence(root: Path, since: datetime, manifest: Manifest) -> list[dict[str, Any]]:
+def _apply_evidence(
+    root: Path, since: datetime, manifest: Manifest, runner: Runner
+) -> list[dict[str, Any]]:
     """One row per apply. A batched receipt does not establish a single actor."""
     project_id = manifest.project.id
     rows = []
@@ -575,12 +577,14 @@ def _apply_evidence(root: Path, since: datetime, manifest: Manifest) -> list[dic
                 "receipt": path.name,
                 "changes": evidence.changes(receipt, str(branch_tree_path(manifest, None)), []),
                 "source_sha": receipt.get("source_sha"),
+                "previous_source_sha": receipt.get("previous_source_sha"),
                 "prs": receipt.get("included_prs"),
                 "status": receipt.get("status"),
                 "description": receipt.get("change_description"),
                 "actor": actor if isinstance(actor, dict) else {"mode": "unknown"},
             }
         )
+    evidence.confirm_later(root, str(branch_tree_path(manifest, None)), rows, runner)
     return rows
 
 

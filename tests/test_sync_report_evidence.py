@@ -195,3 +195,37 @@ def test_guard_checks_effective_branch_and_preserves_no_branch_commands() -> Non
         blocked.assert_called_once_with("config.state-set", 42, store, project)
         _guard_config_write(Mock(), "config.restore", {"project": "p"}, store, project)
         blocked.assert_called_with("config.restore", None, store, project)
+
+
+@pytest.mark.parametrize(
+    "oid, candidate, confirmed", [("a", 5, True), ("other", 5, False), ("a", 6, False)]
+)
+def test_late_confirmation_keeps_apply_exception(
+    tmp_path: Path, oid: str, candidate: int, confirmed: bool
+) -> None:
+    from keboola_agent_cli.commands._sync_report import _change_label, _successful
+    from keboola_agent_cli.services._sync_report_evidence import confirm_later
+
+    raw = "\0a\0b\0[human] Change (#5)\0\0\nmain/sql/a/x\0"
+    response = (
+        '{"mergedAt":"2026-01-01","mergeCommit":{"oid":"' + oid + '"},"title":"[human] Edited"}'
+    )
+    runner = Mock(side_effect=[subprocess.CompletedProcess([], 0, s) for s in (raw, response)])
+    origin = {"match": "unconfirmed", "candidate_prs": [candidate], "actor": {"mode": "unknown"}}
+    receipt = {"configs": [{"path": "sql/a", "origin": origin}] * 2}
+    rows = changes(receipt, "main", [])
+    entry = {
+        "changes": rows,
+        "status": "ok",
+        "source_sha": "a",
+        "previous_source_sha": "b",
+        "prs": [5],
+    }
+    confirm_later(tmp_path, "main", [entry], runner)
+    assert runner.call_count == (2 if candidate == 5 else 1)
+    assert not _successful(entry)
+    for row in rows:
+        assert row["actor"] == {"mode": "unknown"} and row["pr"] is None
+        assert row.get("confirmed_later") == ({"pr": 5, "pr_sha": "a"} if confirmed else None)
+        assert ("after apply" in _change_label(row)) == confirmed
+    assert "confirmed_later" not in origin

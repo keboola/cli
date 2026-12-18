@@ -414,6 +414,8 @@ def _change_label(change: dict) -> str:
     job = change["verification"].get("job_id")
     if job:
         check += f" job {job}"
+    if later := change.get("confirmed_later"):
+        check += f" GitHub confirmed #{later['pr']} after apply"
     if change["has_error"]:
         check += " WRITE ERROR"
     for sha in change["direct_commits"]:

@@ -349,3 +349,36 @@ def changes(receipt: dict[str, Any], tree: str, revisions: list[Revision]) -> li
                 if key in origin:
                     rows[-1][key] = origin[key]
     return rows
+
+
+def confirm_later(root: Path, tree: str, applies: list[dict[str, Any]], runner: Runner) -> None:
+    """Recheck only unresolved paths. Preserve the apply verdict and never infer a past actor."""
+    revisions: list[Revision] | None = None
+    checked: dict[tuple[int, str], bool] = {}
+    for entry in applies:
+        pending = [
+            row
+            for row in entry["changes"]
+            if row["match"] == "unconfirmed" and not row["direct_commits"]
+        ]
+        if not pending:
+            continue
+        if revisions is None:
+            revisions = history(root, runner)
+        batch = {
+            "configs": pending,
+            "included_prs": entry["prs"],
+            "source_sha": entry["source_sha"],
+            "previous_source_sha": entry["previous_source_sha"],
+        }
+        for row, fresh in zip(pending, changes(batch, tree, revisions), strict=True):
+            number, sha = fresh["pr"], fresh["pr_sha"]
+            if not number or row["candidate_prs"] != [number]:
+                continue
+            key = (number, sha)
+            if key not in checked:
+                if len(checked) >= 20:
+                    continue
+                checked[key] = _confirm(root, runner, number, sha) is not None
+            if checked[key]:
+                row["confirmed_later"] = {"pr": number, "pr_sha": sha}
