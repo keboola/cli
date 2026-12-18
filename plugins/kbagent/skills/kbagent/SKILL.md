@@ -151,6 +151,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Pre-flight check that a git repo follows the Keboola data-app Golden Rule | `kbagent data-app validate-repo --git-repo GIT-REPO` |
 | Switch a data app's external GitHub repo to organization auth | `kbagent data-app git-auth-set --project PROJECT --app-id APP-ID --git-auth GIT-AUTH` |
 | Switch a data app between a Keboola-managed and an external Git repository | `kbagent data-app git-change --project PROJECT --app-id APP-ID --git-repo GIT-REPO --git-auth organization` |
+| Check, without changing anything, whether `data-app git-change` would be accepted | `kbagent data-app git-check --project PROJECT` |
 | Show the clone URLs of a data app's configured git repository | `kbagent data-app git-repo --project PROJECT --app-id APP-ID` |
 | List the credentials of a data app's MANAGED git repository | `kbagent data-app git-credentials --project PROJECT --app-id APP-ID` |
 | Create a git credential (SSH key or HTTP token) for a MANAGED repo | `kbagent data-app git-credentials-create --project PROJECT --app-id APP-ID --type CRED-TYPE --permissions PERMISSIONS` |

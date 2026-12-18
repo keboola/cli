@@ -854,6 +854,7 @@ class TestVerbAndRiskClassAgree:
     # POST because the request needs a request BODY, not because it mutates.
     _NON_MUTATING_POSTS: ClassVar[set[str]] = {
         "POST /data-apps/validate-repo",
+        "POST /data-apps/{project}/git-repo/check",
         "POST /documentation/query",
         "POST /flows/validate",
         "POST /kai/ask",
