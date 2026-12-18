@@ -43,6 +43,7 @@ from ._data_app_runtime import register_secrets_commands
 from ._data_app_writable_tables import register_writable_tables_commands
 from ._helpers import (
     _confirm_or_abort,
+    check_cli_operation,
     check_cli_permission,
     emit_api_error,
     existing_file_or_dash,
@@ -424,6 +425,9 @@ def data_app_create(
     without --reveal.
     """
     formatter = get_formatter(ctx)
+    if writable_table:
+        # The writable tables are the same grants `writable-tables-add` writes.
+        check_cli_operation(ctx, "data-app.writable-tables-add")
     flags = PasswordFlags(copy=copy, reveal=reveal)
     blocker = deploy_blocker(
         wait=wait, no_deploy=no_deploy, use_managed_git_repo=use_managed_git_repo

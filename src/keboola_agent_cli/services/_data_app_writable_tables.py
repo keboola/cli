@@ -34,11 +34,11 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from http import HTTPStatus
 from typing import Any
 
 from ..data_science_client import DataScienceClient
 from ..errors import ErrorCode, KeboolaApiError
+from ._conditional_update import SentUpdate, put_if_unchanged
 from ._data_app_bodies import DATA_APP_COMPONENT_ID, _redact_storage_config
 from ._data_app_git_change import deploy_command
 from .base import BaseService
@@ -612,27 +612,9 @@ def _update_if_unchanged(
     retry of a PUT that landed, so the config is read back: when it holds exactly
     ``body``, the write is done.
     """
-    precondition = {"expected_version": int(config.version)} if config.version.isdigit() else {}
-    try:
-        response = storage_client.update_config(
-            component_id=DATA_APP_COMPONENT_ID,
-            config_id=config.config_id,
-            configuration=body,
-            change_description=change_description,
-            branch_id=branch_id,
-            **precondition,
-        )
-    except KeboolaApiError as exc:
-        if exc.status_code != HTTPStatus.PRECONDITION_FAILED:
-            raise
-        remote = _as_dict(
-            storage_client.get_config_detail(
-                DATA_APP_COMPONENT_ID, config.config_id, branch_id=branch_id
-            )
-        )
-        if remote.get("configuration") == body:
-            return str(remote.get("version", "") or "")
-        raise KeboolaApiError(
+
+    def conflict(exc: KeboolaApiError) -> KeboolaApiError:
+        return KeboolaApiError(
             message=(
                 f"Configuration {config.config_id} of the data app changed in Keboola after "
                 f"this command read it at version {config.version}, so nothing was written. "
@@ -641,8 +623,19 @@ def _update_if_unchanged(
             status_code=exc.status_code,
             error_code=ErrorCode.CONFIG_CHANGED,
             retryable=True,
-        ) from exc
-    return str(_as_dict(response).get("version", "") or "")
+        )
+
+    answer = put_if_unchanged(
+        storage_client,
+        component_id=DATA_APP_COMPONENT_ID,
+        config_id=config.config_id,
+        branch_id=branch_id,
+        expected_version=int(config.version) if config.version.isdigit() else None,
+        sent=SentUpdate(configuration=body),
+        change_description=change_description,
+        conflict_error=conflict,
+    )
+    return str(answer.response.get("version", "") or "")
 
 
 def _summary(action: str, plan: TablesPlan) -> str:

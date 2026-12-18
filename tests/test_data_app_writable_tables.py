@@ -23,9 +23,11 @@ from typer.testing import CliRunner
 from keboola_agent_cli.cli import app
 from keboola_agent_cli.config_store import ConfigStore
 from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
-from keboola_agent_cli.models import ProjectConfig
+from keboola_agent_cli.models import PermissionPolicy, ProjectConfig
+from keboola_agent_cli.permissions import OPERATION_REGISTRY
 from keboola_agent_cli.services.data_app_service import DataAppService
 
+_HAS_FASTAPI = importlib.util.find_spec("fastapi") is not None
 TEST_TOKEN = "901-55555-fakeTestTokenDoNotUseXXXXXXXX"
 TABLE = "out.c-app.results"
 OTHER = "out.c-app.audit"
@@ -327,6 +329,43 @@ def test_branch_reaches_reads_and_put(tmp_path: Path, action: str) -> None:
     assert storage.update_config.call_args.kwargs["branch_id"] == 123
 
 
+@pytest.mark.parametrize("status", [403, 500])
+@pytest.mark.parametrize("action", ["add", "remove"])
+def test_put_error_other_than_412_is_raised_unchanged(
+    tmp_path: Path, action: str, status: int
+) -> None:
+    configuration = {**_WORKSPACE, "storage": {"output": {"tables": [_entry(OTHER)]}}}
+    service, _ds, storage = _service(tmp_path, configuration)
+    error = KeboolaApiError(
+        message="PUT failed", status_code=status, error_code=ErrorCode.API_ERROR
+    )
+    storage.update_config.side_effect = error
+    with pytest.raises(KeboolaApiError) as excinfo:
+        if action == "add":
+            service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE])
+        else:
+            service.remove_writable_tables(alias="prod", app_id="42", table_ids=[OTHER])
+    assert excinfo.value is error
+    assert excinfo.value.status_code == status
+    assert excinfo.value.error_code == ErrorCode.API_ERROR
+    storage.get_config_detail.assert_called_once()
+
+
+def test_create_probes_writable_tables_on_the_branch(tmp_path: Path) -> None:
+    service, _ds, storage = _service(tmp_path, {})
+    service.create_data_app(**_create_kwargs(writable_tables=[TABLE], branch_id=123, dry_run=True))
+    assert storage.get_bucket_detail.call_args.kwargs["branch_id"] == 123
+    assert storage.get_table_detail.call_args.kwargs["branch_id"] == 123
+
+
+def test_list_probes_writable_tables_on_the_branch(tmp_path: Path) -> None:
+    configuration = {**_WORKSPACE, "storage": {"output": {"tables": [_entry(TABLE)]}}}
+    service, _ds, storage = _service(tmp_path, configuration)
+    service.list_writable_tables(alias="prod", app_id="42", branch_id=123)
+    assert storage.get_bucket_detail.call_args.kwargs["branch_id"] == 123
+    assert storage.get_table_detail.call_args.kwargs["branch_id"] == 123
+
+
 @pytest.mark.parametrize("probe", ["get_bucket_detail", "get_table_detail"])
 @pytest.mark.parametrize("action", ["add", "list"])
 def test_non_404_probe_errors_are_raised(tmp_path: Path, probe: str, action: str) -> None:
@@ -427,7 +466,9 @@ def test_remove_keeps_siblings_and_order(tmp_path: Path) -> None:
     original = _full_config()
     original["storage"]["output"]["tables"].append(_entry(TABLE))
     service, _ds, storage = _service(tmp_path, original)
-    result = service.remove_writable_tables(alias="prod", app_id="42", table_ids=[OTHER])
+    result = service.remove_writable_tables(
+        alias="prod", app_id="42", table_ids=[OTHER, "out.c-app.copy"]
+    )
     expected = copy.deepcopy(original)
     expected["storage"]["output"]["tables"] = [
         expected["storage"]["output"]["tables"][0],
@@ -435,10 +476,34 @@ def test_remove_keeps_siblings_and_order(tmp_path: Path) -> None:
     ]
     assert _put_body(storage) == expected
     assert result["status"] == "updated"
-    assert result["tables"] == [{"destination": OTHER, "status": "removed"}]
+    assert result["tables"] == [
+        {"destination": OTHER, "status": "removed"},
+        {"destination": "out.c-app.copy", "status": "unchanged"},
+    ]
     assert storage.update_config.call_args.kwargs["change_description"] == (
         f"Remove writable table(s) via kbagent data-app writable-tables-remove: {OTHER}"
     )
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"source": "copy.csv", "destination": "out.c-app.copy"},
+        {"destination": "out.c-app.copy", "unload_strategy": "other-strategy"},
+    ],
+    ids=["no-strategy", "other-strategy"],
+)
+def test_remove_keeps_entry_with_another_strategy(tmp_path: Path, entry: dict[str, Any]) -> None:
+    configuration = {**_WORKSPACE, "storage": {"output": {"tables": [entry]}}}
+    service, _ds, storage = _service(tmp_path, configuration)
+    result = service.remove_writable_tables(alias="prod", app_id="42", table_ids=["out.c-app.copy"])
+    storage.update_config.assert_not_called()
+    assert result["status"] == "unchanged"
+    assert result["tables"] == [{"destination": "out.c-app.copy", "status": "unchanged"}]
+    preview = service.remove_writable_tables(
+        alias="prod", app_id="42", table_ids=["out.c-app.copy"], dry_run=True
+    )["put_storage_config_preview"]["configuration"]
+    assert preview["storage"] == configuration["storage"]
 
 
 def test_remove_last_entry_leaves_empty_list(tmp_path: Path) -> None:
@@ -661,6 +726,50 @@ def test_create_refuses_bad_id_before_any_read(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Permission classes
+# ---------------------------------------------------------------------------
+
+_ROUTE = "/data-apps/{project}/{app_id}/writable-tables"
+
+
+def test_permission_classes() -> None:
+    assert OPERATION_REGISTRY["data-app.writable-tables-list"] == "read"
+    assert OPERATION_REGISTRY["data-app.writable-tables-add"] == "write"
+    assert OPERATION_REGISTRY["data-app.writable-tables-remove"] == "destructive"
+
+
+@pytest.mark.skipif(not _HAS_FASTAPI, reason="FastAPI not installed")
+def test_route_permissions() -> None:
+    from keboola_agent_cli.server.route_permissions import ROUTE_OPERATIONS
+
+    assert ROUTE_OPERATIONS[("GET", _ROUTE)] == "data-app.writable-tables-list"
+    assert ROUTE_OPERATIONS[("POST", _ROUTE)] == "data-app.writable-tables-add"
+    assert ROUTE_OPERATIONS[("POST", f"{_ROUTE}/remove")] == "data-app.writable-tables-remove"
+
+
+def _deny(store: ConfigStore, *patterns: str) -> ConfigStore:
+    config = store.load()
+    config.permissions = PermissionPolicy(mode="allow", deny=list(patterns))
+    store.save(config)
+    return store
+
+
+def _policy_store(tmp_path: Path) -> ConfigStore:
+    """The config dir `_client` serves, without the project `_client` adds."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(exist_ok=True)
+    return ConfigStore(config_dir=config_dir)
+
+
+def _store_with_active_branch(tmp_path: Path) -> ConfigStore:
+    store = _store(tmp_path)
+    config = store.load()
+    config.projects["prod"].active_branch_id = 456
+    store.save(config)
+    return store
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -865,13 +974,75 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert mock.create_data_app.call_args.kwargs["writable_tables"] == [TABLE, OTHER]
 
+    @pytest.mark.parametrize(
+        ("command", "method", "extra"),
+        [
+            ("writable-tables-list", "list_writable_tables", []),
+            ("writable-tables-add", "add_writable_tables", ["--table", TABLE]),
+            ("writable-tables-remove", "remove_writable_tables", ["--table", TABLE, "--yes"]),
+        ],
+    )
+    @pytest.mark.parametrize(("branch_args", "branch_id"), [([], None), (["--branch", "123"], 123)])
+    def test_active_branch_is_not_applied(
+        self,
+        tmp_path: Path,
+        command: str,
+        method: str,
+        extra: list[str],
+        branch_args: list[str],
+        branch_id: int | None,
+    ) -> None:
+        mock = MagicMock()
+        getattr(mock, method).return_value = _change_result()
+        args = ["--json", *BASE, command, *APP, *extra, *branch_args]
+        result = _invoke(args, _store_with_active_branch(tmp_path), mock)
+        assert result.exit_code == 0, result.output
+        assert getattr(mock, method).call_args.kwargs["branch_id"] == branch_id
+
+    @staticmethod
+    def _create_args(*extra: str) -> list[str]:
+        return [
+            "--json",
+            *BASE,
+            "create",
+            "--project",
+            "prod",
+            "--name",
+            "App",
+            "--slug",
+            "my-app",
+            "--git-repo",
+            "https://github.com/o/r",
+            "--git-public",
+            *extra,
+        ]
+
+    @pytest.mark.parametrize("dry_run", [[], ["--dry-run"]], ids=["write", "dry-run"])
+    def test_create_writable_table_needs_add_permission(
+        self, tmp_path: Path, dry_run: list[str]
+    ) -> None:
+        mock = MagicMock()
+        store = _deny(_store(tmp_path), "data-app.writable-tables-add")
+        result = _invoke(self._create_args("--writable-table", TABLE, *dry_run), store, mock)
+        assert result.exit_code == 6, result.output
+        assert json.loads(result.stdout)["error"]["code"] == "PERMISSION_DENIED"
+        mock.create_data_app.assert_not_called()
+
+    def test_create_without_writable_table_ignores_add_permission(self, tmp_path: Path) -> None:
+        mock = MagicMock()
+        mock.create_data_app.return_value = {"dry_run": True, "requests": {}, "message": "m"}
+        store = _deny(_store(tmp_path), "data-app.writable-tables-add")
+        result = _invoke(self._create_args("--dry-run"), store, mock)
+        assert result.exit_code == 0, result.output
+        mock.create_data_app.assert_called_once()
+
 
 # ---------------------------------------------------------------------------
 # Server
 # ---------------------------------------------------------------------------
 
-_HAS_FASTAPI = importlib.util.find_spec("fastapi") is not None
 AUTH = {"Authorization": "Bearer test-token"}
+_CREATE_BODY = {"name": "App", "slug": "my-app", "git_repo": "https://github.com/o/r"}
 
 
 def _client(tmp_path: Path, data_app: MagicMock) -> Any:
@@ -948,3 +1119,39 @@ class TestServer:
             )
         assert res.status_code == 200, res.text
         assert mock.create_data_app.call_args.kwargs["writable_tables"] == [TABLE]
+
+    def test_create_writable_tables_needs_add_permission(self, tmp_path: Path) -> None:
+        mock = MagicMock()
+        _deny(_policy_store(tmp_path), "data-app.writable-tables-add")
+        with _client(tmp_path, mock) as client:
+            res = client.post(
+                "/data-apps/prod", json={**_CREATE_BODY, "writable_tables": [TABLE]}, headers=AUTH
+            )
+        assert res.status_code == 403, res.text
+        assert res.json()["error"]["code"] == "PERMISSION_DENIED"
+        mock.create_data_app.assert_not_called()
+
+    def test_create_without_writable_tables_ignores_add_permission(self, tmp_path: Path) -> None:
+        mock = MagicMock()
+        mock.create_data_app.return_value = {"app_id": "9"}
+        _deny(_policy_store(tmp_path), "data-app.writable-tables-add")
+        with _client(tmp_path, mock) as client:
+            res = client.post("/data-apps/prod", json=_CREATE_BODY, headers=AUTH)
+        assert res.status_code == 200, res.text
+        mock.create_data_app.assert_called_once()
+
+    def test_deny_destructive_blocks_remove_not_add(self, tmp_path: Path) -> None:
+        mock = MagicMock()
+        mock.add_writable_tables.return_value = {"status": "updated"}
+        _deny(_policy_store(tmp_path), "cli:destructive")
+        body = {"tables": [TABLE]}
+        with _client(tmp_path, mock) as client:
+            removed = client.post(
+                "/data-apps/prod/42/writable-tables/remove", json=body, headers=AUTH
+            )
+            added = client.post("/data-apps/prod/42/writable-tables", json=body, headers=AUTH)
+        assert removed.status_code == 403, removed.text
+        assert removed.json()["error"]["code"] == "PERMISSION_DENIED"
+        mock.remove_writable_tables.assert_not_called()
+        assert added.status_code == 200, added.text
+        mock.add_writable_tables.assert_called_once()

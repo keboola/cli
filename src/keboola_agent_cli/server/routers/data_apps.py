@@ -9,9 +9,11 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 
+from ...permissions import PermissionEngine
 from ...services._data_app_writable_tables import DEFAULT_LIST_LIMIT
 from ...services.base import resolve_fanout_aliases
-from ..dependencies import ALL_PROJECTS_HELP, ServiceRegistry, get_registry
+from ..dependencies import ALL_PROJECTS_HELP, ServiceRegistry, get_permission_engine, get_registry
+from ..response_meta import note_operation
 
 router = APIRouter(prefix="/data-apps", tags=["data-apps"])
 
@@ -186,9 +188,16 @@ def validate_repo(
 
 @router.post("/{project}", summary="Create a data app")
 def create(
-    project: str, body: DataAppCreate, registry: ServiceRegistry = Depends(get_registry)
+    project: str,
+    body: DataAppCreate,
+    registry: ServiceRegistry = Depends(get_registry),
+    engine: PermissionEngine = Depends(get_permission_engine),
 ) -> dict[str, Any]:
     """Create a new data app, optionally deploy and wait. Mirrors `kbagent data-app create`."""
+    if body.writable_tables:
+        # The writable tables are the same grants `writable-tables-add` writes.
+        engine.check_or_raise("data-app.writable-tables-add")
+        note_operation("data-app.writable-tables-add")
     return registry.data_app.create_data_app(
         alias=project,
         name=body.name,

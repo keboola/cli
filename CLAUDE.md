@@ -1327,7 +1327,8 @@ kbagent data-app writable-tables-remove [--project ALIAS] --app-id ID --table TA
 #   warnings[] WORKSPACE_NOT_ENABLED (with the fix command; its config update always has --branch, 0 =
 #   production) and GOVERNED_APP_REFUSES_WRITES. add/remove PUT with If-Match on the version read; a
 #   412 whose read-back differs from the sent body is CONFIG_CHANGED (exit 1, retryable, nothing written).
-#   remove is destructive-class. REST: GET|POST /data-apps/{p}/{app}/writable-tables, POST
+#   remove is destructive-class. create --writable-table (REST: `writable_tables`) also checks the
+#   data-app.writable-tables-add permission. REST: GET|POST /data-apps/{p}/{app}/writable-tables, POST
 #   .../writable-tables/remove, `writable_tables` on POST /data-apps/{p}. Version gate in gotchas.md.
 kbagent data-app validate-repo --git-repo URL [--git-branch BRANCH] [--git-public/--no-git-public] [--git-pat-env VAR | --git-pat-file PATH] [--type python-js] [--strict]
 kbagent data-app git-repo [--project NAME] --app-id ID
