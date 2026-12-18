@@ -6343,6 +6343,204 @@ def _make_list_buckets_client(buckets: list[dict]) -> MagicMock:
     return mock_client
 
 
+class TestLegacyTokenDemotion:
+    """Phase 1 of the legacy-token demotion: --legacy-token / KBAGENT_LEGACY_TOKEN.
+
+    A token source without the flag still works (backward compatible) but emits
+    a LEGACY_TOKEN_DEPRECATED warning -- on stderr in human mode, in the
+    warnings[] envelope in --json mode (stdout stays one clean JSON document).
+    """
+
+    @staticmethod
+    @contextmanager
+    def _patched_add(tmp_path: Path, mock_client: MagicMock) -> Iterator[None]:
+        config_dir = tmp_path / "config"
+        config_dir.mkdir(exist_ok=True)
+        with (
+            patch("keboola_agent_cli.cli.ConfigStore") as MockStore,
+            patch("keboola_agent_cli.cli.ProjectService") as MockService,
+        ):
+            store_instance = ConfigStore(config_dir=config_dir)
+            MockStore.return_value = store_instance
+            MockService.return_value = ProjectService(
+                config_store=store_instance,
+                client_factory=lambda url, token: mock_client,
+            )
+            yield
+
+    def test_token_source_without_flag_warns_in_json(self, tmp_path: Path) -> None:
+        """--json: the warning lands in warnings[], stdout stays parseable."""
+        with self._patched_add(tmp_path, make_mock_client(project_name="WarnProject")):
+            result = runner.invoke(
+                app,
+                ["--json", "project", "add", "--alias", "warntest", "--token-stdin"],
+                input=f"{TEST_TOKEN}\n",
+            )
+
+        assert result.exit_code == 0, f"Exit code {result.exit_code}: {result.output}"
+        output = json.loads(result.stdout)
+        assert output["status"] == "ok"
+        assert output["data"]["alias"] == "warntest"
+        codes = [w["code"] for w in output.get("warnings", [])]
+        assert "LEGACY_TOKEN_DEPRECATED" in codes
+        warning = next(w for w in output["warnings"] if w["code"] == "LEGACY_TOKEN_DEPRECATED")
+        assert warning["source"] == "--token-stdin"
+        assert "auth login" in warning["message"]
+        assert TEST_TOKEN not in result.output
+
+    def test_token_source_with_flag_no_warning(self, tmp_path: Path) -> None:
+        with self._patched_add(tmp_path, make_mock_client()):
+            result = runner.invoke(
+                app,
+                [
+                    "--json",
+                    "project",
+                    "add",
+                    "--alias",
+                    "flagtest",
+                    "--legacy-token",
+                    "--token-stdin",
+                ],
+                input=f"{TEST_TOKEN}\n",
+            )
+
+        assert result.exit_code == 0, f"Exit code {result.exit_code}: {result.output}"
+        output = json.loads(result.stdout)
+        assert output["status"] == "ok"
+        assert "warnings" not in output
+
+    def test_token_source_with_env_opt_in_no_warning(self, tmp_path: Path) -> None:
+        with (
+            self._patched_add(tmp_path, make_mock_client()),
+            patch.dict(os.environ, {"KBAGENT_LEGACY_TOKEN": "1"}),
+        ):
+            result = runner.invoke(
+                app,
+                ["--json", "project", "add", "--alias", "envoptin", "--token-stdin"],
+                input=f"{TEST_TOKEN}\n",
+            )
+
+        assert result.exit_code == 0, f"Exit code {result.exit_code}: {result.output}"
+        output = json.loads(result.stdout)
+        assert output["status"] == "ok"
+        assert "warnings" not in output
+
+    def test_kbc_token_env_without_flag_warns(self, tmp_path: Path) -> None:
+        """KBC_TOKEN is a legacy source too: works, warns, names the source."""
+        with (
+            self._patched_add(tmp_path, make_mock_client(project_name="EnvProject")),
+            patch.dict(os.environ, {"KBC_TOKEN": TEST_TOKEN}),
+        ):
+            result = runner.invoke(
+                app,
+                ["--json", "project", "add", "--alias", "envwarn"],
+            )
+
+        assert result.exit_code == 0, f"Exit code {result.exit_code}: {result.output}"
+        output = json.loads(result.stdout)
+        assert output["status"] == "ok"
+        warning = next(
+            w for w in output.get("warnings", []) if w["code"] == "LEGACY_TOKEN_DEPRECATED"
+        )
+        assert warning["source"] == "KBC_TOKEN"
+
+    def test_human_mode_warning_on_stderr_not_stdout(self, tmp_path: Path) -> None:
+        with self._patched_add(tmp_path, make_mock_client(project_name="HumanProject")):
+            result = runner.invoke(
+                app,
+                ["project", "add", "--alias", "humantest", "--token-stdin"],
+                input=f"{TEST_TOKEN}\n",
+            )
+
+        assert result.exit_code == 0, f"Exit code {result.exit_code}: {result.output}"
+        assert "LEGACY" in result.stderr or "deprecated" in result.stderr.lower()
+        assert "auth login" in result.stderr
+        assert "deprecated" not in result.stdout.lower()
+        assert TEST_TOKEN not in result.output
+
+    def test_project_edit_token_without_flag_warns(self, tmp_path: Path) -> None:
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        mock_client = make_mock_client()
+        with (
+            patch("keboola_agent_cli.cli.ConfigStore") as MockStore,
+            patch("keboola_agent_cli.cli.ProjectService") as MockService,
+            patch.dict(os.environ, {"KBC_TOKEN": TEST_TOKEN}),
+        ):
+            store_instance = ConfigStore(config_dir=config_dir)
+            MockStore.return_value = store_instance
+            MockService.return_value = ProjectService(
+                config_store=store_instance,
+                client_factory=lambda url, token: mock_client,
+            )
+            runner.invoke(
+                app,
+                ["project", "add", "--alias", "editme", "--legacy-token"],
+            )
+            result = runner.invoke(
+                app,
+                [
+                    "--json",
+                    "project",
+                    "edit",
+                    "--project",
+                    "editme",
+                    "--token-stdin",
+                ],
+                input=f"{TEST_TOKEN}\n",
+            )
+
+        assert result.exit_code == 0, f"Exit code {result.exit_code}: {result.output}"
+        output = json.loads(result.stdout)
+        codes = [w["code"] for w in output.get("warnings", [])]
+        assert "LEGACY_TOKEN_DEPRECATED" in codes
+
+    def test_no_token_non_tty_points_to_auth_login(self, tmp_path: Path) -> None:
+        """No token and no TTY: exit 2, message names auth login AND --legacy-token."""
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        with (
+            patch("keboola_agent_cli.cli.ConfigStore") as MockStore,
+            patch("keboola_agent_cli.cli.ProjectService") as MockService,
+        ):
+            MockStore.return_value = ConfigStore(config_dir=config_dir)
+            MockService.return_value = ProjectService(
+                config_store=MockStore.return_value,
+                client_factory=lambda url, token: make_mock_client(),
+            )
+            result = runner.invoke(
+                app,
+                ["project", "add", "--alias", "notoken"],
+            )
+
+        assert result.exit_code == 2
+        assert "auth login" in result.stderr
+        assert "--legacy-token" in result.stderr
+
+    def test_project_list_marks_static_auth_as_legacy(self, tmp_path: Path) -> None:
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        with (
+            patch("keboola_agent_cli.cli.ConfigStore") as MockStore,
+            patch("keboola_agent_cli.cli.ProjectService") as MockService,
+            patch.dict(os.environ, {"KBC_TOKEN": TEST_TOKEN}),
+        ):
+            store_instance = ConfigStore(config_dir=config_dir)
+            MockStore.return_value = store_instance
+            MockService.return_value = ProjectService(
+                config_store=store_instance,
+                client_factory=lambda url, token: make_mock_client(),
+            )
+            runner.invoke(
+                app,
+                ["project", "add", "--alias", "legacy", "--legacy-token"],
+            )
+            result = runner.invoke(app, ["project", "list"])
+
+        assert result.exit_code == 0
+        assert "static (legacy)" in result.output
+
+
 class TestSharingEdgesIntegration:
     """Tests for `kbagent sharing edges` command with real LineageService."""
 

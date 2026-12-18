@@ -304,8 +304,9 @@ printf '    %sIn Claude Code:%s %s/kbagent:setup%s   %s# connect + verify in one
 printf '    %s(needs the plugin:%s %skbagent doctor%s %sprints the exact /plugin commands)%s\n' "$DIM" "$RESET" "$BOLD" "$RESET" "$DIM" "$RESET" >&2
 info ""
 printf '  %sOr do it by hand%s\n' "$BOLD" "$RESET" >&2
-printf '    %skbagent project add%s --alias myproject \\\n' "$BOLD" "$RESET" >&2
-printf '        --url https://connection.keboola.com --token-stdin   %s# connect a project%s\n' "$DIM" "$RESET" >&2
+printf '    %skbagent auth login%s --stack https://connection.keboola.com --register-projects   %s# connect a project (browser login)%s\n' "$BOLD" "$RESET" "$DIM" "$RESET" >&2
+printf '    %sCI / headless (legacy Storage token):%s kbagent project add --alias myproject \\\n' "$DIM" "$RESET" >&2
+printf '        --url https://connection.keboola.com --legacy-token --token-stdin   %s\n' "$RESET" >&2
 printf '    %skbagent --help%s     %s# see everything you can do%s\n' "$BOLD" "$RESET" "$DIM" "$RESET" >&2
 printf '    %skbagent doctor%s     %s# verify your setup%s\n' "$BOLD" "$RESET" "$DIM" "$RESET" >&2
 info ""

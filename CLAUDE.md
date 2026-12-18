@@ -583,10 +583,15 @@ kbagent project create --url URL [--alias ALIAS] [--name NAME] [--backend snowfl
 #   delivered and may have succeeded (retryable:false, message says not to repeat -- check
 #   `auth status`, whose stored session + claim link is the evidence). `--sync-backend-init`
 #   raises that call's read timeout to 300s, which can outlast an agent's foreground shell.
-kbagent project add --alias NAME --url URL [--token-stdin | --token-file PATH [--keep-token-file] | --token-env NAME | --token TOKEN]
+# project add/edit: the primary way to connect a project is `auth login --stack URL
+#   --register-projects` (PKCE browser login, no token to paste). The token options of `project add` /
+#   `project edit` are the LEGACY path, grouped in the "Legacy" help panel: they still work without
+#   --legacy-token but print a LEGACY_TOKEN_DEPRECATED warning (stderr / warnings[] in --json); a future
+#   release will require --legacy-token (or KBAGENT_LEGACY_TOKEN=1) for token input. Version gate in gotchas.md.
+kbagent project add --alias NAME --url URL [--legacy-token] [--token-stdin | --token-file PATH [--keep-token-file] | --token-env NAME | --token TOKEN]
 kbagent project list
 kbagent project remove [--project NAME] [--dry-run] [--yes]
-kbagent project edit [--project NAME] [--url URL] [--token-stdin | --token-file PATH [--keep-token-file] | --token-env NAME | --token TOKEN] [--new-alias NEW]
+kbagent project edit [--project NAME] [--url URL] [--legacy-token] [--token-stdin | --token-file PATH [--keep-token-file] | --token-env NAME | --token TOKEN] [--new-alias NEW]
 kbagent project status [--project NAME | --all-projects]
 kbagent project refresh [--project ALIAS] [--dry-run] [--force] [--yes] [--token-description DESC] [--token-expires-in N]
 kbagent project refresh --all-projects [--dry-run] [--force] [--yes] [--token-description DESC] [--token-expires-in N]

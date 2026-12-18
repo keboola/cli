@@ -350,10 +350,13 @@ Expired tokens clean themselves up. No manual rotation needed.
 # Install
 uv pip install keboola-cli
 
-# Add your first project
+# Connect your first project (browser login; legacy token path below)
+kbagent auth login --stack https://connection.keboola.com --register-projects
+
+# Legacy alternative (CI/unattended): a Storage API token with --legacy-token
 kbagent project add --alias analytics \
   --url https://connection.keboola.com \
-  --token-stdin
+  --legacy-token --token-stdin
 
 # The name you give here is used in all other commands: --project analytics
 # If you omit --project, read commands query ALL connected projects.

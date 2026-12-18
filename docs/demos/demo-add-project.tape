@@ -36,12 +36,18 @@ Sleep 300ms
 Enter
 Sleep 200ms
 
-Type "# Example invocation (not executed -- would expose a real token):"
+Type "# Primary: browser login (no token to paste):"
 Enter
 Sleep 200ms
-Type "#   kbagent project add --project prod \\"
+Type "#   kbagent auth login --stack https://connection.keboola.com --register-projects"
 Enter
-Type "#     --url https://connection.keboola.com --token-stdin"
+Sleep 200ms
+Type "# Legacy (CI/unattended; not executed -- would expose a real token):"
+Enter
+Sleep 200ms
+Type "#   kbagent project add --alias prod \\"
+Enter
+Type "#     --url https://connection.keboola.com --legacy-token --token-stdin"
 Enter
 Sleep 200ms
 Type "# After it completes, the project appears in the list:"
