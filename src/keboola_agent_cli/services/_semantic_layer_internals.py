@@ -799,9 +799,12 @@ def synthesize_role_classified_fields(
 ) -> list[dict[str, Any]]:
     """Synthesise ``fields[]`` with role heuristics from a table-detail payload.
 
-    Used by ``add_dataset --deep-fields``. Returns the list of
-    ``{name, type, role}`` dicts (one per column); empty when the
-    storage table has no columns.
+    Used by ``add_dataset --deep-fields`` and ``heuristic_generate_model``.
+    Normalises warehouse-native basetypes into the Metastore's closed lowercase
+    type vocabulary (``string``, ``integer``, ``decimal``, ``boolean``,
+    ``date``, ``datetime``, ``json``) via :func:`_normalize_field_type`.
+    Returns the list of ``{name, type, role}`` dicts (one per column); empty
+    when the storage table has no columns.
     """
     fields: list[dict[str, Any]] = []
     for col in detail.get("column_details", []) or []:
@@ -810,7 +813,7 @@ def synthesize_role_classified_fields(
         fields.append(
             {
                 "name": cname,
-                "type": basetype,
+                "type": _normalize_field_type(basetype),
                 "role": classify_role(cname, basetype),
             }
         )
@@ -1269,23 +1272,7 @@ def heuristic_generate_model(
             .lower()
         )
         fqn = derive_fqn(tid, detail)
-        fields: list[dict[str, Any]] = []
-        for col in detail.get("column_details", []) or []:
-            cname = col.get("name", "")
-            basetype = col.get("type", "") or col.get("native_type", "")
-            # Metastore validates field types against a closed lowercase set:
-            #   {string, integer, decimal, boolean, date, datetime, json}
-            # Storage returns warehouse-native types (VARCHAR, INTEGER, ...)
-            # or empty strings for untyped legacy tables. Map both to the
-            # metastore vocabulary; fall back to "string" for unknown /
-            # empty types so the builder doesn't 422 on legacy buckets.
-            fields.append(
-                {
-                    "name": cname,
-                    "type": _normalize_field_type(basetype),
-                    "role": classify_role(cname, basetype),
-                }
-            )
+        fields = synthesize_role_classified_fields(detail, classify_role)
         datasets.append(
             {
                 "name": ds_name,

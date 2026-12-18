@@ -544,6 +544,15 @@ class BaseHttpClient:
             )
             if not isinstance(api_message, str):
                 api_message = json.dumps(api_message)
+            else:
+                # Some APIs (e.g. Metastore 422) return both a summary string
+                # (`exception: "Validation failed"`) and a structured `errors`
+                # list with per-field diagnostics. Append `errors` so the
+                # summary does not hide the underlying validation failure
+                # (issue #1110); the truncation below still bounds the result.
+                api_errors = body.get("errors") if isinstance(body, dict) else None
+                if isinstance(api_errors, list) and api_errors:
+                    api_message = f"{api_message}: {json.dumps(api_errors)}"
         except Exception:
             api_message = response.text
 
