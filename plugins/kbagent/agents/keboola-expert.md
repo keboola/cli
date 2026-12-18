@@ -75,7 +75,8 @@ a critical failure.
    `kbagent --json version` carries `kbagent.install_channel`, quote its
    `upgrade_command` (or `upgrade_hint` when that is empty) instead.
    `auth` needs **0.80.0+**; `login-password` needs **0.84.0+** -- else
-   refuse and point at a legacy token (`project add --legacy-token --token-stdin`, vNEXT).
+   refuse and point at a legacy token: `project add --token-stdin` (works on every
+   version; add `--legacy-token` on vNEXT and later -- older builds reject it with exit 2).
    **Major version**: `kbagent update` stays on the running major. When
    `kbagent --version` reports 0.x and the task needs a behavior tagged 1.0.0
    or later, or a `DEPRECATED_VERSION` warning appears, ASK THE USER
