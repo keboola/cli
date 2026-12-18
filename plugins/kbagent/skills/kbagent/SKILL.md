@@ -153,7 +153,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Switch a data app between a Keboola-managed and an external Git repository | `kbagent data-app git-change --project PROJECT --app-id APP-ID --git-repo GIT-REPO --git-auth organization` |
 | Show the clone URLs of a data app's configured git repository | `kbagent data-app git-repo --project PROJECT --app-id APP-ID` |
 | List the credentials of a data app's MANAGED git repository | `kbagent data-app git-credentials --project PROJECT --app-id APP-ID` |
-| Create a git credential (SSH key or HTTP token) for a MANAGED repo | `kbagent data-app git-credentials-create --project PROJECT --app-id APP-ID --type CRED-TYPE --permissions PERMISSIONS` |
+| Create a managed git credential or an organization GitHub HTTP token | `kbagent data-app git-credentials-create --project PROJECT --app-id APP-ID --type CRED-TYPE` |
 | Encrypt and write app-runtime secrets to the linked Storage config | `kbagent data-app secrets-set --project PROJECT --app-id APP-ID` |
 | List the keys in parameters.dataApp.secrets, with derived runtime env-var names | `kbagent data-app secrets-list --project PROJECT --app-id APP-ID` |
 | Show ONE key from parameters.dataApp.secrets | `kbagent data-app secrets-get --project PROJECT --app-id APP-ID --key KEY` |

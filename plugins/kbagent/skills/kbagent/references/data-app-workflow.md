@@ -347,7 +347,7 @@ block is synced from the Storage config into the Data Science app record at
 deploy time, so a fresh `--no-deploy` app returns 409 "no Git repository
 configured". Run `data-app deploy` first.
 
-### Manage git credentials for a managed repo
+### Create git credentials
 
 ```bash
 # List credentials of a MANAGED git repo (the secret is never returned):
@@ -364,13 +364,18 @@ kbagent data-app git-credentials-create \
   --type ssh_key --permissions readWrite --public-key-file ./deploy_key.pub
 ```
 
-Credential management applies **only to managed git repos**
-(`app.managedGitRepoId` set, provisioned in the UI or via
-`data-app create --use-managed-git-repo`). Apps created via
-`data-app create --git-repo <url>` are **external**, so `git-credentials-create`
-returns 409 "no managed Git repository" for them. Both credential commands also
-need an **admin** storage token (`CanManageAppRepoCredentials`), unlike `git-repo`
-above which needs only the ordinary project storage token.
+Listing credentials and registering SSH keys apply only to **managed git
+repos**. Managed credentials require an **admin** storage token
+(`CanManageAppRepoCredentials`).
+
+The same `--type http_token` command also works for repositories using the
+organization's GitHub connection, when the stack supports issuing tokens
+(since vNEXT). Pair `credential.username` with `credential.secret` as the
+HTTPS credentials; the token expires at `credential.expires_at`. External
+repositories without this support return 409. Use `--permissions readOnly` to
+clone or fetch without push access. The default is `readWrite` (since vNEXT).
+For REST, send `{"type":"http_token","permissions":"readOnly"}` to
+`POST /data-apps/{project}/{app_id}/git-repo/credentials`.
 
 ### Create an app on a Keboola-MANAGED git repo
 
@@ -618,7 +623,8 @@ yours at runtime.
 | `GET` | `data-science.<stack>/v2/apps/{id}/password` | `data-app password` (project token only, since 0.96.1) |
 | `GET` | `data-science.<stack>/v2/apps/{id}/logs/tail` | `data-app logs` (since 0.43.8; `lines` / `since` mutex) |
 | `GET` | `data-science.<stack>/v2/apps/{id}/runs` | `data-app runs` (since 0.65.0; deployment attempts + failure_reason / startup_logs) |
-| `GET` / `POST` | `data-science.<stack>/v2/apps/{id}/git-repo[/credentials]` | `data-app git-repo`, `git-credentials-list`, `git-credentials-create` |
+| `GET` / `POST` | `data-science.<stack>/v2/apps/{id}/git-repo[/credentials]` | `data-app git-repo`, `git-credentials`, `git-credentials-create` |
+| `POST` | `data-science.<stack>/v2/apps/{id}/git-repo/access-token` | `data-app git-credentials-create` for an organization GitHub repository (since vNEXT) |
 | `POST` | `encryption.<stack>/encrypt` | `data-app create` step 2 (private repo) |
 | `PUT` | `connection.<stack>/v2/storage/.../keboola.data-apps/configs/{id}` | `data-app create` step 3, also `config update` |
 | `GET` | `connection.<stack>/v2/storage/.../keboola.data-apps/configs/{id}` | `data-app detail` (latest version), `data-app deploy` (read latest), `data-app password` (auth check) |

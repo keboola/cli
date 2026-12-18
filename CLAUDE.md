@@ -1317,7 +1317,7 @@ kbagent data-app secrets-remove [--project ALIAS] --app-id ID --key 'KEY' [--key
 kbagent data-app validate-repo --git-repo URL [--git-branch BRANCH] [--git-public/--no-git-public] [--git-pat-env VAR | --git-pat-file PATH] [--type python-js] [--strict]
 kbagent data-app git-repo [--project NAME] --app-id ID
 kbagent data-app git-credentials [--project NAME] --app-id ID
-kbagent data-app git-credentials-create [--project NAME] --app-id ID --type ssh_key|http_token --permissions readOnly|readWrite [--public-key KEY | --public-key-file PATH] [--name LABEL] [--yes]
+kbagent data-app git-credentials-create [--project NAME] --app-id ID --type ssh_key|http_token [--permissions readOnly|readWrite] [--public-key KEY | --public-key-file PATH] [--name LABEL] [--yes]
 kbagent data-app git-auth-set [--project NAME] --app-id ID --git-auth organization [--git-repo URL] [--git-branch BRANCH] [--branch ID] [--dry-run]
 # git-auth-set: switches an EXTERNAL repo to organization auth through POST git-repo/change (since 1.4.5; before,
 #   a Storage PUT): it reads the stored git block and sends the same repository (or --git-repo) with
@@ -1347,7 +1347,10 @@ kbagent data-app git-change [--project NAME] --app-id ID (--git-repo URL | --man
 #   (the command, so --deny-destructive blocks it also for a dry run).
 #   serve: POST /data-apps/{project}/{app_id}/git-repo/change (target, repository, branch, entrypoint,
 #   auth_type, username, password, ssh_key, dry_run).
-# git-repo introspects the deployed-from git repo (sandboxes-service /v2/apps/{id}/git-repo); it returns 409 "no Git repository configured" until the app has been DEPLOYED at least once (git config syncs Storage->DS record at deploy). git-credentials* manage credentials for a MANAGED repo only; apps from `data-app create --git-repo` are external => git-credentials-create returns 409. http_token mints a ONE-TIME secret (shown once); credentials endpoints need an admin storage token.
+# git-repo introspects the deployed-from git repo; it can return 409 before the first deploy.
+# git-credentials lists only managed credentials (admin storage token). git-credentials-create
+# also mints expiring HTTP tokens for organization GitHub repos (since vNEXT).
+# Use --permissions readOnly for clone/fetch without push access; default readWrite (since vNEXT).
 
 kbagent component list [--project NAME | --all-projects] [--type TYPE] [--query QUERY]
 kbagent component detail --component-id ID [--project NAME]

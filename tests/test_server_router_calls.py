@@ -1290,6 +1290,35 @@ def test_data_app_deploy_passes_git_branch(
     assert data_app_svc.deploy_data_app.call_args.kwargs["git_branch"] == branch
 
 
+@pytest.mark.parametrize(
+    ("options", "permissions"), [({"permissions": "readOnly"}, "readOnly"), ({}, "readWrite")]
+)
+def test_data_app_git_credentials_create_permissions(
+    tmp_path: Path, options: dict[str, str], permissions: str
+) -> None:
+    data_app_git_svc = MagicMock()
+    data_app_git_svc.create_data_app_git_credential.return_value = {"app_id": APP_ID}
+    registry = _mock_registry(data_app_git=data_app_git_svc)
+    app = _make_app_with_registry(tmp_path, registry)
+
+    with TestClient(app) as client:
+        res = client.post(
+            f"/data-apps/{PROJECT}/{APP_ID}/git-repo/credentials",
+            json={"type": "http_token", **options},
+            headers=AUTH,
+        )
+
+    assert res.status_code == 200, res.text
+    data_app_git_svc.create_data_app_git_credential.assert_called_once_with(
+        alias=PROJECT,
+        app_id=APP_ID,
+        type_="http_token",
+        permissions=permissions,
+        public_key=None,
+        name=None,
+    )
+
+
 def test_data_app_create_workspace_defaults_on_over_rest(tmp_path: Path) -> None:
     """The REST surface must default Storage access ON, like the CLI."""
     data_app_svc = MagicMock()
