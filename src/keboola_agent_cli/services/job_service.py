@@ -28,7 +28,7 @@ from ..effective_branch import resolve_branch
 from ..errors import ErrorCode, KeboolaApiError
 from ..job_wait_errors import RAW_POLL_ERRORS, created_job_error, raw_poll_error
 from ..models import ProjectConfig
-from .base import BaseService, item_failure
+from .base import BaseService, find_default_branch_id, item_failure
 from .flow_run_selection import check_runnable_flow
 from .job_idempotency_store import JobIdempotencyStore, run_idempotent_job
 
@@ -158,7 +158,9 @@ def resolve_events_run_id(job: dict[str, Any]) -> str:
     return run_id.rsplit(".", 1)[-1]
 
 
-def _safe_fetch_log_tail(client: Any, job: dict[str, Any], limit: int) -> list[dict[str, Any]]:
+def _safe_fetch_log_tail(
+    client: Any, job: dict[str, Any], limit: int, *, branch_id: int | None = None
+) -> list[dict[str, Any]]:
     """Fetch the last ``limit`` events for a job; never raises.
 
     The events key comes from :func:`resolve_events_run_id` (job ``id``
@@ -184,7 +186,20 @@ def _safe_fetch_log_tail(client: Any, job: dict[str, Any], limit: int) -> list[d
         )
         return []
     try:
-        events = client.fetch_job_events(run_id, limit=limit)
+        job_branch = str(job.get("branchId"))
+        events_branch = int(job_branch) if job_branch.isdecimal() else branch_id
+        if events_branch:
+            try:
+                default_branch = find_default_branch_id(client.list_dev_branches())
+            except KeboolaApiError as exc:
+                logger.debug("Could not resolve default branch for job %s: %s", run_id, exc)
+                default_branch = None
+            if events_branch == default_branch:
+                events_branch = None
+        if events_branch:
+            events = client.fetch_job_events(run_id, limit=limit, branch_id=events_branch)
+        else:
+            events = client.fetch_job_events(run_id, limit=limit)
     except KeboolaApiError as exc:
         logger.debug(
             "fetch_job_events(%s) failed (%s): %s; surfacing empty logTail",
@@ -759,6 +774,7 @@ class JobService(BaseService):
                             timeout=timeout,
                             kill_on_timeout=kill_on_timeout,
                             alias=alias,
+                            branch_id=branch_id,
                         )
                     except RAW_POLL_ERRORS as broken:
                         # The job read, the kill or the log tail broke on an odd
@@ -777,7 +793,9 @@ class JobService(BaseService):
                     # terminated statuses (not raised; just surfaced).
                     status = str(job.get("status") or "")
                     if status in _LOG_TAIL_STATUSES and log_tail_lines > 0:
-                        job["logTail"] = _safe_fetch_log_tail(client, job, log_tail_lines)
+                        job["logTail"] = _safe_fetch_log_tail(
+                            client, job, log_tail_lines, branch_id=branch_id
+                        )
         finally:
             client.close()
 
@@ -807,6 +825,7 @@ class JobService(BaseService):
         timeout: float,
         kill_on_timeout: bool = True,
         alias: str = "",
+        branch_id: int | None = None,
     ) -> dict[str, Any]:
         """Handle a terminal wait_for_queue_job error.
 
@@ -842,7 +861,7 @@ class JobService(BaseService):
             except Exception:
                 fetched = None
             failed_job = fetched if isinstance(fetched, dict) else {"id": job_id}
-            tail = _safe_fetch_log_tail(client, failed_job, log_tail_lines)
+            tail = _safe_fetch_log_tail(client, failed_job, log_tail_lines, branch_id=branch_id)
             details = _enrich_with_tail(exc.details, tail)
             raise QueueJobFailedError(
                 message=exc.message,
@@ -872,7 +891,9 @@ class JobService(BaseService):
             cancelled = _terminate_and_wait(
                 client, job_id, grace_seconds=JOB_TERMINATE_GRACE_SECONDS
             )
-            tail = _safe_fetch_log_tail(client, cancelled or {"id": job_id}, log_tail_lines)
+            tail = _safe_fetch_log_tail(
+                client, cancelled or {"id": job_id}, log_tail_lines, branch_id=branch_id
+            )
             if cancelled is not None:
                 raise KeboolaApiError(
                     message=(

@@ -190,7 +190,9 @@ class _QueueMixin(_CoreClient):
         response = self._queue_request("POST", f"/jobs/{safe_job_id}/kill")
         return response.json()
 
-    def fetch_job_events(self, run_id: str, limit: int | None = None) -> list[dict[str, Any]]:
+    def fetch_job_events(
+        self, run_id: str, limit: int | None = None, *, branch_id: int | None = None
+    ) -> list[dict[str, Any]]:
         """Fetch events emitted during a job's run.
 
         Wraps the Storage API's ``GET /v2/storage/events?runId={runId}``
@@ -208,6 +210,7 @@ class _QueueMixin(_CoreClient):
                 (issue #787). For top-level jobs ``runId == id``.
             limit: Optional server-side event cap. Storage API default is
                 about 100; pass an explicit value to cover long runs.
+            branch_id: Development branch ID. Omit for the default branch.
 
         Returns:
             List of event dicts. Each event typically has ``uuid``,
@@ -218,7 +221,8 @@ class _QueueMixin(_CoreClient):
         params: dict[str, Any] = {"runId": run_id}
         if limit is not None and limit > 0:
             params["limit"] = limit
-        response = self._request("GET", "/v2/storage/events", params=params)
+        prefix = f"/v2/storage/branch/{branch_id}" if branch_id else "/v2/storage"
+        response = self._request("GET", f"{prefix}/events", params=params)
         payload = response.json()
         # Storage events returns a bare list. Tolerate a dict-wrapped
         # future shape defensively.
