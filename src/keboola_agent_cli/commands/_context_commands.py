@@ -1412,6 +1412,10 @@ Sync project configurations with local filesystem
   kbagent sync branch-unlink [--directory PATH]
     Remove the branch mapping for the current git branch.
 
+  kbagent sync ci-init [--directory PATH] [--kbagent-version VERSION]
+      [--environment ENVIRONMENT] [--force] [--dry-run] [--no-plan-comment]
+    Write GitHub Actions workflows that check pull requests and apply merges.
+
   kbagent sync clone --source PATH --target TARGET --target-dir PATH
       [--bucket-map PATH] [--variable-values PATH] [--instance-rename PATH]
       [--dry-run] [--branch N] [--create-buckets/--no-create-buckets]
