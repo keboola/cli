@@ -436,7 +436,8 @@ Keboola data-app lifecycle (create, deploy, manage)
 
   kbagent data-app writable-tables-add [--project PROJECT] --app-id ID
       --table TABLE ... [--branch N] [--dry-run]
-    Add writable tables: the app may write to them after the next deploy.
+    Add writable tables: the app may write to them after the next deploy
+    (dev-branch app: deploy --branch).
 
   kbagent data-app writable-tables-list [--project PROJECT] --app-id ID
       [--branch N] [--limit N]

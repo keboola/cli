@@ -205,6 +205,24 @@ def test_add_existing_entry_is_unchanged_without_put(tmp_path: Path) -> None:
     assert "next_step" not in result
 
 
+@pytest.mark.parametrize(
+    ("buckets", "tables"),
+    [(None, set()), ({"out.c-app": {"id": "out.c-app", "isReadOnly": True}}, {TABLE})],
+    ids=["table-dropped", "bucket-read-only"],
+)
+def test_add_existing_entry_of_an_ungrantable_table_is_unchanged_without_probe(
+    tmp_path: Path, buckets: Any, tables: set[str]
+) -> None:
+    configuration = {**_WORKSPACE, "storage": {"output": {"tables": [_entry(TABLE)]}}}
+    service, _ds, storage = _service(tmp_path, configuration, buckets=buckets, tables=tables)
+    result = service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE])
+    assert result["status"] == "unchanged"
+    assert result["tables"] == [{"destination": TABLE, "status": "unchanged"}]
+    storage.update_config.assert_not_called()
+    storage.get_bucket_detail.assert_not_called()
+    storage.get_table_detail.assert_not_called()
+
+
 def test_add_conflict_with_other_strategy_warns(tmp_path: Path) -> None:
     service, _ds, storage = _service(tmp_path, _full_config(), tables={"out.c-app.copy"})
     result = service.add_writable_tables(alias="prod", app_id="42", table_ids=["out.c-app.copy"])
@@ -424,8 +442,7 @@ def test_other_branch_is_refused_before_any_read_or_write(
     assert excinfo.value.error_code == ErrorCode.VALIDATION_ERROR
     assert excinfo.value.message == (
         f"Data app 42 is configured in {where}, not in branch {passed}. Writable tables "
-        "are read and changed in the app's own branch, where `data-app deploy` reads "
-        "them: omit --branch."
+        "are read and changed in the app's own branch: omit --branch."
     )
     storage.get_config_detail.assert_not_called()
     storage.get_bucket_detail.assert_not_called()
@@ -1250,6 +1267,23 @@ class TestServer:
         assert res.status_code == 200, res.text
         getattr(mock, method).assert_called_once_with(
             alias="prod", app_id="42", table_ids=[TABLE], branch_id=None, dry_run=True
+        )
+
+    @pytest.mark.parametrize(
+        ("path", "method"),
+        [
+            ("/data-apps/prod/42/writable-tables", "add_writable_tables"),
+            ("/data-apps/prod/42/writable-tables/remove", "remove_writable_tables"),
+        ],
+    )
+    def test_change_routes_forward_branch_id(self, tmp_path: Path, path: str, method: str) -> None:
+        mock = MagicMock()
+        getattr(mock, method).return_value = {"status": "updated"}
+        with _client(tmp_path, mock) as client:
+            res = client.post(path, json={"tables": [TABLE], "branch_id": 123}, headers=AUTH)
+        assert res.status_code == 200, res.text
+        getattr(mock, method).assert_called_once_with(
+            alias="prod", app_id="42", table_ids=[TABLE], branch_id=123, dry_run=False
         )
 
     def test_change_route_refuses_extra_fields(self, tmp_path: Path) -> None:

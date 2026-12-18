@@ -114,13 +114,15 @@ def data_app_writable_tables_add(
         False, "--dry-run", help="Check the tables and show the proposed config without writing."
     ),
 ) -> None:
-    """Add writable tables: the app may write to them after the next deploy.
+    """Add writable tables: the app may write to them after the next deploy (dev-branch app: deploy --branch).
 
     Each table must exist, must not be an alias, and must be in a bucket that
     is not read-only, linked or an external schema (the platform never creates
     a table). The app needs
     Storage access (runtime.workspace.enabled) and must not be governed.
-    Never deploys: run 'kbagent data-app deploy' afterwards.
+    Never deploys: run 'kbagent data-app deploy' afterwards, with
+    '--branch <app branch>' for an app in a dev branch (without --branch,
+    deploy reads the latest config version from production).
     """
     formatter = get_formatter(ctx)
     table_ids = split_multi(table, label="--table")

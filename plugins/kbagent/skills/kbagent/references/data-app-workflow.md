@@ -140,6 +140,8 @@ into the app secrets to write to Storage.
 kbagent storage create-table --project P --bucket-id out.c-app --name results --column id:INTEGER
 kbagent data-app writable-tables-add --project P --app-id <ID> --table out.c-app.results
 kbagent data-app deploy --project P --app-id <ID> --wait     # the grant takes effect here
+# An app in a dev branch: deploy --branch <app branch>, as `next_step` prints; without
+# --branch, deploy reads the latest config version from production.
 kbagent data-app writable-tables-list --project P --app-id <ID>   # exists / grantable per table
 kbagent data-app writable-tables-remove --project P --app-id <ID> --table out.c-app.results --yes
 # At create time: data-app create ... --writable-table out.c-app.results

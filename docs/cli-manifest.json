@@ -1287,7 +1287,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Add writable tables: the app may write to them after the next deploy.\n\nEach table must exist, must not be an alias, and must be in a bucket that\nis not read-only, linked or an external schema (the platform never creates\na table). The app needs\nStorage access (runtime.workspace.enabled) and must not be governed.\nNever deploys: run 'kbagent data-app deploy' afterwards.",
+      "help": "Add writable tables: the app may write to them after the next deploy (dev-branch app: deploy --branch).\n\nEach table must exist, must not be an alias, and must be in a bucket that\nis not read-only, linked or an external schema (the platform never creates\na table). The app needs\nStorage access (runtime.workspace.enabled) and must not be governed.\nNever deploys: run 'kbagent data-app deploy' afterwards, with\n'--branch <app branch>' for an app in a dev branch (without --branch,\ndeploy reads the latest config version from production).",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "app_id", "opts": ["--app-id"], "type": "text", "required": true, "default": null, "help": "Data Science numeric app id"},

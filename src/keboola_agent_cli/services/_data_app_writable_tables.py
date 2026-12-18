@@ -60,10 +60,7 @@ WORKSPACE_DISABLED_CODE = "WORKSPACE_NOT_ENABLED"
 GOVERNED_APP_CODE = "GOVERNED_APP_REFUSES_WRITES"
 ALREADY_MAPPED_CODE = "TABLE_ALREADY_MAPPED"
 
-OWN_BRANCH_RULE = (
-    "Writable tables are read and changed in the app's own branch, where "
-    "`data-app deploy` reads them: omit --branch."
-)
+OWN_BRANCH_RULE = "Writable tables are read and changed in the app's own branch: omit --branch."
 
 
 def _validation_error(message: str) -> KeboolaApiError:

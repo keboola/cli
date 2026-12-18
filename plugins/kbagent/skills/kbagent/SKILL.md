@@ -159,7 +159,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Show ONE key from parameters.dataApp.secrets | `kbagent data-app secrets-get --project PROJECT --app-id APP-ID --key KEY` |
 | Remove one or more app-runtime secrets. | `kbagent data-app secrets-remove --project PROJECT --app-id APP-ID --key KEY` |
 | List the writable tables of a data app, with whether each exists and can be granted | `kbagent data-app writable-tables-list --project PROJECT --app-id APP-ID` |
-| Add writable tables: the app may write to them after the next deploy | `kbagent data-app writable-tables-add --project PROJECT --app-id APP-ID --table TABLE` |
+| Add writable tables: the app may write to them after the next deploy (dev-branch app: deploy --branch) | `kbagent data-app writable-tables-add --project PROJECT --app-id APP-ID --table TABLE` |
 | Remove writable tables: the app loses write access at the next deploy | `kbagent data-app writable-tables-remove --project PROJECT --app-id APP-ID --table TABLE` |
 | Copy the password of a password-protected data app to the clipboard | `kbagent data-app password --project PROJECT --app-id APP-ID` |
 | List jobs of the active project, the given projects, or all projects | `kbagent job list --project PROJECT` |
