@@ -2208,6 +2208,12 @@ A linked (shared) bucket is **linked** in the target to the same source as in th
 
 Only the buckets are created, never their tables or their data -- the pull export carries table metadata (columns / primary key) but no table data, only truncated samples. Move the actual data by bucket sharing, `storage upload-table`, or by running the flows that populate the output tables. The old Go CLI `kbc` did not materialize storage into the tree at all, so this is strictly more than parity.
 
+## `sync push` resolves new targets of existing configurations
+
+*(since vNEXT)*
+
+When editing an existing flow, orchestration, schedule or transformation, you can refer to a new configuration in the same push by its unique placeholder ID. Push resolves the link before the version-checked update and writes the assigned IDs back to the local files, including task rows and shared-code placeholders in SQL and Python. An ID already live in the project keeps its meaning. If creation fails, the dependent update stays local. Fix the creation error and rerun `sync push`. For a `SYNC_CONFLICT`, reconcile the concurrent edit first.
+
 ## `sync clone` re-points shared code, orchestrator tasks and schedules, and lists what the target still needs
 
 *(since 0.96.1)*
