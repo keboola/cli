@@ -161,6 +161,10 @@ kbagent data-app writable-tables-remove --project P --app-id <ID> --table out.c-
 - Every other key of the config stays bit-identical (input mapping,
   `default_bucket`, output entries with another strategy). No auto-deploy:
   results carry `deploy_required` and `next_step`.
+- `add` / `remove` write only while the configuration is at the version they
+  read. A change in between (UI, `secrets-set`, a parallel add) fails with
+  `CONFIG_CHANGED` (exit 1, `retryable: true`, nothing written): run the
+  command again.
 
 ## Quick recipes
 

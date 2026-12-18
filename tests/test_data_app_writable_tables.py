@@ -206,10 +206,12 @@ def test_add_warns_when_workspace_off_and_governed(tmp_path: Path) -> None:
     codes = [w["code"] for w in result["warnings"]]
     assert codes == ["WORKSPACE_NOT_ENABLED", "GOVERNED_APP_REFUSES_WRITES"]
     hint = result["warnings"][0]["hint"]
-    assert "--config-id cfg-1 --merge --set 'runtime.workspace.enabled=true'" in hint
-    assert "kbagent data-app deploy --project prod --app-id 42 --wait" in hint
-    assert "--branch" not in hint
-    assert "--branch" not in result["next_step"]
+    config_part, deploy_part = hint.split(" then ")
+    assert config_part.endswith(
+        "--config-id cfg-1 --branch 0 --merge --set 'runtime.workspace.enabled=true'"
+    )
+    assert deploy_part == "kbagent data-app deploy --project prod --app-id 42 --wait"
+    assert result["next_step"] == deploy_part
 
 
 def test_add_follow_up_commands_keep_branch(tmp_path: Path) -> None:
@@ -230,6 +232,126 @@ def test_list_workspace_hint_keeps_branch(tmp_path: Path) -> None:
     hint = result["warnings"][0]["hint"]
     assert "--config-id cfg-1 --branch 123 --merge" in hint
     assert hint.endswith("kbagent data-app deploy --project prod --app-id 42 --branch 123 --wait")
+
+
+def test_add_mixed_names_only_added_tables_in_change_description(tmp_path: Path) -> None:
+    service, _ds, storage = _service(tmp_path, _full_config(), tables={TABLE, "out.c-app.copy"})
+    result = service.add_writable_tables(
+        alias="prod", app_id="42", table_ids=[TABLE, "out.c-app.copy"]
+    )
+    statuses = {t["destination"]: t["status"] for t in result["tables"]}
+    assert statuses == {TABLE: "added", "out.c-app.copy": "conflict"}
+    assert storage.update_config.call_args.kwargs["change_description"] == (
+        f"Add writable table(s) via kbagent data-app writable-tables-add: {TABLE}"
+    )
+
+
+def test_add_conflict_only_says_why_not_added(tmp_path: Path) -> None:
+    service, _ds, _storage = _service(tmp_path, _full_config(), tables={"out.c-app.copy"})
+    result = service.add_writable_tables(alias="prod", app_id="42", table_ids=["out.c-app.copy"])
+    assert result["status"] == "unchanged"
+    assert result["message"] == (
+        "No change: not added because already mapped in storage.output.tables with another "
+        "unload strategy: out.c-app.copy (see the TABLE_ALREADY_MAPPED warning)."
+    )
+
+
+# ---------------------------------------------------------------------------
+# add / remove -- conditional PUT, branch, errors
+# ---------------------------------------------------------------------------
+
+
+def _precondition_failed() -> KeboolaApiError:
+    return KeboolaApiError(
+        message="Precondition failed", status_code=412, error_code=ErrorCode.API_ERROR
+    )
+
+
+def _access_denied() -> KeboolaApiError:
+    return KeboolaApiError(message="Forbidden", status_code=403, error_code=ErrorCode.ACCESS_DENIED)
+
+
+def test_put_carries_the_version_read(tmp_path: Path) -> None:
+    service, _ds, storage = _service(tmp_path, _WORKSPACE)
+    service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE])
+    assert storage.update_config.call_args.kwargs["expected_version"] == 7
+
+
+def test_put_without_numeric_version_has_no_precondition(tmp_path: Path) -> None:
+    service, _ds, storage = _service(tmp_path, _WORKSPACE)
+    storage.get_config_detail.return_value = {"id": "cfg-1", "configuration": _WORKSPACE}
+    service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE])
+    assert "expected_version" not in storage.update_config.call_args.kwargs
+
+
+def test_412_with_a_changed_remote_raises_config_changed(tmp_path: Path) -> None:
+    service, _ds, storage = _service(tmp_path, _WORKSPACE)
+    storage.update_config.side_effect = _precondition_failed()
+    read = storage.get_config_detail.return_value
+    remote = {"id": "cfg-1", "version": "8", "configuration": {"runtime": {}}}
+    storage.get_config_detail.side_effect = [read, remote]
+    with pytest.raises(KeboolaApiError) as excinfo:
+        service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE])
+    assert excinfo.value.error_code == ErrorCode.CONFIG_CHANGED
+    assert excinfo.value.retryable is True
+    assert "at version 7" in excinfo.value.message
+    storage.update_config.assert_called_once()
+
+
+def test_412_with_the_sent_body_on_the_remote_is_done(tmp_path: Path) -> None:
+    service, _ds, storage = _service(tmp_path, _WORKSPACE)
+    storage.update_config.side_effect = _precondition_failed()
+    sent = copy.deepcopy(_WORKSPACE) | {"storage": {"output": {"tables": [_entry(TABLE)]}}}
+    read = storage.get_config_detail.return_value
+    storage.get_config_detail.side_effect = [
+        read,
+        {"id": "cfg-1", "version": "8", "configuration": sent},
+    ]
+    result = service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE])
+    assert result["status"] == "updated"
+    assert result["config_version_after"] == "8"
+    storage.update_config.assert_called_once()
+
+
+@pytest.mark.parametrize("action", ["add", "remove"])
+def test_branch_reaches_reads_and_put(tmp_path: Path, action: str) -> None:
+    configuration = {**_WORKSPACE, "storage": {"output": {"tables": [_entry(OTHER)]}}}
+    service, _ds, storage = _service(tmp_path, configuration)
+    if action == "add":
+        service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE], branch_id=123)
+        assert storage.get_bucket_detail.call_args.kwargs["branch_id"] == 123
+        assert storage.get_table_detail.call_args.kwargs["branch_id"] == 123
+    else:
+        service.remove_writable_tables(alias="prod", app_id="42", table_ids=[OTHER], branch_id=123)
+    assert storage.get_config_detail.call_args.kwargs["branch_id"] == 123
+    assert storage.update_config.call_args.kwargs["branch_id"] == 123
+
+
+@pytest.mark.parametrize("probe", ["get_bucket_detail", "get_table_detail"])
+@pytest.mark.parametrize("action", ["add", "list"])
+def test_non_404_probe_errors_are_raised(tmp_path: Path, probe: str, action: str) -> None:
+    configuration = {**_WORKSPACE, "storage": {"output": {"tables": [_entry(TABLE)]}}}
+    service, _ds, storage = _service(tmp_path, configuration)
+    getattr(storage, probe).side_effect = _access_denied()
+    with pytest.raises(KeboolaApiError) as excinfo:
+        if action == "add":
+            service.add_writable_tables(alias="prod", app_id="42", table_ids=[OTHER])
+        else:
+            service.list_writable_tables(alias="prod", app_id="42")
+    assert excinfo.value.error_code == ErrorCode.ACCESS_DENIED
+    storage.update_config.assert_not_called()
+
+
+def test_dry_run_preview_redacts_secrets(tmp_path: Path) -> None:
+    secret = "KBC::ProjectSecure::plain-ciphertext"
+    configuration = _full_config()
+    configuration["parameters"]["dataApp"]["secrets"] = {"#KEY": secret}
+    configuration["parameters"]["dataApp"]["git"] = {"#password": secret}
+    service, _ds, _storage = _service(tmp_path, configuration)
+    result = service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE], dry_run=True)
+    preview = result["put_storage_config_preview"]
+    assert secret not in json.dumps(preview)
+    assert "#KEY" in preview["configuration"]["parameters"]["dataApp"]["secrets"]
 
 
 def test_add_dry_run_reads_and_checks_but_does_not_put(tmp_path: Path) -> None:

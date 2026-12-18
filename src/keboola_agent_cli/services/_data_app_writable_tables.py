@@ -34,11 +34,13 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from http import HTTPStatus
 from typing import Any
 
 from ..data_science_client import DataScienceClient
 from ..errors import ErrorCode, KeboolaApiError
 from ._data_app_bodies import DATA_APP_COMPONENT_ID, _redact_storage_config
+from ._data_app_git_change import deploy_command
 from .base import BaseService
 
 DIRECT_GRANT = "direct-grant"
@@ -216,22 +218,100 @@ def alias_problem(table: dict[str, Any]) -> str | None:
     return f"table is an alias of {source_id}" if source_id else "table is an alias"
 
 
+# Bucket ID -> its detail, or None when the bucket does not exist.
+BucketCache = dict[str, dict[str, Any] | None]
+
+
+@dataclass(frozen=True)
+class TableProbe:
+    """What Storage says about one writable table.
+
+    ``problem`` is the short list-row text; ``reason`` is the sentence an add
+    refusal uses. Both are ``None`` when the platform can grant write access.
+    """
+
+    exists: bool
+    grantable: bool
+    problem: str | None = None
+    reason: str | None = None
+
+    def list_row(self, table_id: str) -> dict[str, Any]:
+        return {
+            "destination": table_id,
+            "exists": self.exists,
+            "grantable": self.grantable,
+            "problem": self.problem,
+        }
+
+
+def _detail_or_none(
+    read: Callable[..., Any], resource_id: str, branch_id: int | None
+) -> dict[str, Any] | None:
+    """The detail ``read`` returns, or ``None`` on NOT_FOUND; any other error is raised."""
+    try:
+        return _as_dict(read(resource_id, branch_id=branch_id))
+    except KeboolaApiError as exc:
+        if exc.error_code != ErrorCode.NOT_FOUND:
+            raise
+        return None
+
+
+def probe_writable_table(
+    storage_client: Any, table_id: str, branch_id: int | None, buckets: BucketCache
+) -> TableProbe:
+    """Read the bucket (cached in ``buckets``) and the table of a writable table."""
+    bucket_id = bucket_id_of(table_id)
+    if bucket_id not in buckets:
+        buckets[bucket_id] = _detail_or_none(storage_client.get_bucket_detail, bucket_id, branch_id)
+    bucket = buckets[bucket_id]
+    if bucket is None:
+        return TableProbe(
+            exists=False,
+            grantable=False,
+            problem="bucket does not exist",
+            reason=f"bucket {bucket_id} does not exist.",
+        )
+    table = _detail_or_none(storage_client.get_table_detail, table_id, branch_id)
+    bucket_problem = grantability_problem(bucket)
+    if bucket_problem:
+        return TableProbe(
+            exists=table is not None,
+            grantable=False,
+            problem=bucket_problem,
+            reason=(
+                f"{bucket_id} is a {bucket_problem}, and the platform cannot grant write "
+                "access to it (the whole deploy would fail)."
+            ),
+        )
+    if table is None:
+        return TableProbe(
+            exists=False,
+            grantable=True,
+            problem="table does not exist",
+            reason=(
+                "the table does not exist, and the platform never creates it. "
+                "Create it first (kbagent storage create-table)."
+            ),
+        )
+    table_problem = alias_problem(table)
+    if table_problem:
+        return TableProbe(
+            exists=True,
+            grantable=False,
+            problem=table_problem,
+            reason=(
+                f"the {table_problem}, and an alias is read-only, so the platform cannot grant "
+                "write access to it (the whole deploy would fail). Use a real table instead."
+            ),
+        )
+    return TableProbe(exists=True, grantable=True)
+
+
 def is_governed(body: dict[str, Any]) -> bool:
     workspace = _as_dict(_as_dict(body.get("runtime")).get("workspace"))
     return any(
         isinstance(workspace.get(key), list) and workspace.get(key)
         for key in ("rlsPolicies", "clsPolicies")
-    )
-
-
-def _branch_option(branch_id: int | None) -> str:
-    return "" if branch_id is None else f" --branch {branch_id}"
-
-
-def deploy_command(alias: str, app_id: str, branch_id: int | None = None) -> str:
-    return (
-        f"kbagent data-app deploy --project {alias} --app-id {app_id}"
-        f"{_branch_option(branch_id)} --wait"
     )
 
 
@@ -245,9 +325,12 @@ def app_warnings(
     """D6: the app setups in which writable tables are never written."""
     warnings: list[dict[str, str]] = []
     if not storage_access_enabled(body):
+        # `config update` applies the active branch when --branch is left out, so
+        # production is named explicitly (0); `data-app deploy` ignores it.
+        config_branch = 0 if branch_id is None else branch_id
         enable = (
             f"kbagent config update --project {alias} --component-id {DATA_APP_COMPONENT_ID} "
-            f"--config-id {config_id}{_branch_option(branch_id)} --merge "
+            f"--config-id {config_id} --branch {config_branch} --merge "
             "--set 'runtime.workspace.enabled=true'"
         )
         warnings.append(
@@ -257,7 +340,7 @@ def app_warnings(
                     "Storage access is off (runtime.workspace.enabled is not true), so the app "
                     "gets no workspace and its writable tables are never written."
                 ),
-                "hint": f"{enable} then {deploy_command(alias, app_id, branch_id)}",
+                "hint": f"{enable} then {deploy_command(alias, app_id, None, branch_id)}",
             }
         )
     if is_governed(body):
@@ -349,54 +432,15 @@ class WritableTablesMixin(BaseService):
         return AppConfig(config_id, str(envelope.get("version", "") or ""), body)
 
     @staticmethod
-    def _check_writable_table(
-        storage_client: Any,
-        table_id: str,
-        branch_id: int | None,
-        buckets: dict[str, dict[str, Any]],
+    def _check_writable_tables(
+        storage_client: Any, table_ids: list[str], branch_id: int | None
     ) -> None:
         """D1: refuse a missing or not grantable bucket, and a missing or alias table."""
-        bucket_id = bucket_id_of(table_id)
-        if bucket_id not in buckets:
-            try:
-                buckets[bucket_id] = storage_client.get_bucket_detail(
-                    bucket_id, branch_id=branch_id
-                )
-            except KeboolaApiError as exc:
-                if exc.error_code != ErrorCode.NOT_FOUND:
-                    raise
-                raise _validation_error(
-                    f"Cannot add writable table {table_id}: bucket {bucket_id} does not exist."
-                ) from exc
-        problem = grantability_problem(buckets[bucket_id])
-        if problem:
-            raise _validation_error(
-                f"Cannot add writable table {table_id}: {bucket_id} is a {problem}, and the "
-                "platform cannot grant write access to it (the whole deploy would fail)."
-            )
-        try:
-            table = storage_client.get_table_detail(table_id, branch_id=branch_id)
-        except KeboolaApiError as exc:
-            if exc.error_code != ErrorCode.NOT_FOUND:
-                raise
-            raise _validation_error(
-                f"Cannot add writable table {table_id}: the table does not exist, and the "
-                "platform never creates it. Create it first (kbagent storage create-table)."
-            ) from exc
-        problem = alias_problem(_as_dict(table))
-        if problem:
-            raise _validation_error(
-                f"Cannot add writable table {table_id}: the {problem}, and an alias is "
-                "read-only, so the platform cannot grant write access to it (the whole deploy "
-                "would fail). Use a real table instead."
-            )
-
-    def _check_writable_tables(
-        self, storage_client: Any, table_ids: list[str], branch_id: int | None
-    ) -> None:
-        buckets: dict[str, dict[str, Any]] = {}
+        buckets: BucketCache = {}
         for table_id in table_ids:
-            self._check_writable_table(storage_client, table_id, branch_id, buckets)
+            probe = probe_writable_table(storage_client, table_id, branch_id, buckets)
+            if probe.problem:
+                raise _validation_error(f"Cannot add writable table {table_id}: {probe.reason}")
 
     def check_create_writable_tables(
         self, alias: str, table_ids: list[str] | None, workspace: bool, branch_id: int | None
@@ -433,9 +477,9 @@ class WritableTablesMixin(BaseService):
         try:
             config = self._load_app_config(ds_client, storage_client, str(app_id), branch_id)
             destinations = writable_destinations(config.body)
-            buckets: dict[str, str | None] = {}
+            buckets: BucketCache = {}
             entries = [
-                self._describe_writable_table(storage_client, dest, branch_id, buckets)
+                probe_writable_table(storage_client, dest, branch_id, buckets).list_row(dest)
                 for dest in destinations[:limit]
             ]
         finally:
@@ -453,41 +497,6 @@ class WritableTablesMixin(BaseService):
             "has_more": len(destinations) > limit,
             "other_output_tables": other_output_tables(config.body),
             "warnings": app_warnings(config.body, alias, str(app_id), config.config_id, branch_id),
-        }
-
-    @staticmethod
-    def _describe_writable_table(
-        storage_client: Any,
-        table_id: str,
-        branch_id: int | None,
-        buckets: dict[str, str | None],
-    ) -> dict[str, Any]:
-        """One list row; a missing bucket or table is reported, never raised."""
-        bucket_id = bucket_id_of(table_id)
-        if bucket_id not in buckets:
-            try:
-                bucket = storage_client.get_bucket_detail(bucket_id, branch_id=branch_id)
-                buckets[bucket_id] = grantability_problem(bucket)
-            except KeboolaApiError as exc:
-                if exc.error_code != ErrorCode.NOT_FOUND:
-                    raise
-                buckets[bucket_id] = "bucket does not exist"
-        problem = buckets[bucket_id]
-        exists = problem != "bucket does not exist"
-        if exists:
-            try:
-                table = storage_client.get_table_detail(table_id, branch_id=branch_id)
-            except KeboolaApiError as exc:
-                if exc.error_code != ErrorCode.NOT_FOUND:
-                    raise
-                exists = False
-            else:
-                problem = problem or alias_problem(_as_dict(table))
-        return {
-            "destination": table_id,
-            "exists": exists,
-            "grantable": problem is None,
-            "problem": problem or (None if exists else "table does not exist"),
         }
 
     def add_writable_tables(
@@ -561,18 +570,19 @@ class WritableTablesMixin(BaseService):
             version_after = config.version
             if plan.changed:
                 verb = "Add" if action == "add" else "Remove"
-                changed = [t["destination"] for t in plan.tables if t["status"] != STATUS_UNCHANGED]
-                response = storage_client.update_config(
-                    component_id=DATA_APP_COMPONENT_ID,
-                    config_id=config.config_id,
-                    configuration=plan.body,
-                    change_description=(
-                        f"{verb} writable table(s) via kbagent data-app "
-                        f"writable-tables-{action}: {', '.join(changed)}"
-                    ),
-                    branch_id=branch_id,
+                changed = [
+                    t["destination"]
+                    for t in plan.tables
+                    if t["status"] in (STATUS_ADDED, STATUS_REMOVED)
+                ]
+                version_after = _update_if_unchanged(
+                    storage_client,
+                    config,
+                    plan.body,
+                    f"{verb} writable table(s) via kbagent data-app "
+                    f"writable-tables-{action}: {', '.join(changed)}",
+                    branch_id,
                 )
-                version_after = str(response.get("version", "") or "")
         finally:
             ds_client.close()
             storage_client.close()
@@ -584,13 +594,67 @@ class WritableTablesMixin(BaseService):
             "message": _summary(action, plan),
         }
         if plan.changed:
-            result["next_step"] = deploy_command(alias, app_id, branch_id)
+            result["next_step"] = deploy_command(alias, app_id, None, branch_id)
         return result
+
+
+def _update_if_unchanged(
+    storage_client: Any,
+    config: AppConfig,
+    body: dict[str, Any],
+    change_description: str,
+    branch_id: int | None,
+) -> str:
+    """PUT the full body only while the config is at the version read; return the new version.
+
+    Without the precondition an edit made after the read (the UI, ``secrets-set``,
+    a parallel add) would be silently reverted. A 412 can also answer a transport
+    retry of a PUT that landed, so the config is read back: when it holds exactly
+    ``body``, the write is done.
+    """
+    precondition = {"expected_version": int(config.version)} if config.version.isdigit() else {}
+    try:
+        response = storage_client.update_config(
+            component_id=DATA_APP_COMPONENT_ID,
+            config_id=config.config_id,
+            configuration=body,
+            change_description=change_description,
+            branch_id=branch_id,
+            **precondition,
+        )
+    except KeboolaApiError as exc:
+        if exc.status_code != HTTPStatus.PRECONDITION_FAILED:
+            raise
+        remote = _as_dict(
+            storage_client.get_config_detail(
+                DATA_APP_COMPONENT_ID, config.config_id, branch_id=branch_id
+            )
+        )
+        if remote.get("configuration") == body:
+            return str(remote.get("version", "") or "")
+        raise KeboolaApiError(
+            message=(
+                f"Configuration {config.config_id} of the data app changed in Keboola after "
+                f"this command read it at version {config.version}, so nothing was written. "
+                "Run the command again: it reads the configuration again."
+            ),
+            status_code=exc.status_code,
+            error_code=ErrorCode.CONFIG_CHANGED,
+            retryable=True,
+        ) from exc
+    return str(_as_dict(response).get("version", "") or "")
 
 
 def _summary(action: str, plan: TablesPlan) -> str:
     done = STATUS_ADDED if action == "add" else STATUS_REMOVED
     count = sum(1 for t in plan.tables if t["status"] == done)
+    conflicts = [t["destination"] for t in plan.tables if t["status"] == STATUS_CONFLICT]
+    if not count and conflicts:
+        return (
+            "No change: not added because already mapped in storage.output.tables with "
+            f"another unload strategy: {', '.join(conflicts)} (see the {ALREADY_MAPPED_CODE} "
+            "warning)."
+        )
     if not count:
         return "No change: the writable tables already match."
     return f"{count} writable table(s) {done}. The running app keeps the old grants until you redeploy."

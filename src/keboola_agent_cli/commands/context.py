@@ -863,7 +863,9 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     platform never creates a table: add (and create --writable-table) refuse
     a missing table or bucket, an alias table and a read-only, linked or
     external-schema bucket (VALIDATION_ERROR, exit 2). remove checks only the ID format, so
-    it also drops a table that is gone. Never put a Storage API token into
+    it also drops a table that is gone. add/remove write only while the
+    config is at the version they read; else CONFIG_CHANGED (exit 1,
+    retryable, nothing written): run again. Never put a Storage API token into
     app secrets to write to Storage; use writable tables.
 
   data-app validate-repo

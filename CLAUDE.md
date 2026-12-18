@@ -1324,7 +1324,9 @@ kbagent data-app writable-tables-remove [--project ALIAS] --app-id ID --table TA
 #   and never creates a table: add and `create --writable-table` refuse a bad ID, a missing table or
 #   bucket, an alias table, and a read-only, linked (sourceBucket) or external-schema bucket (VALIDATION_ERROR, exit 2;
 #   create checks before POST /apps, and with --no-workspace). remove checks only the ID format.
-#   warnings[] WORKSPACE_NOT_ENABLED (with the fix command) and GOVERNED_APP_REFUSES_WRITES.
+#   warnings[] WORKSPACE_NOT_ENABLED (with the fix command; its config update always has --branch, 0 =
+#   production) and GOVERNED_APP_REFUSES_WRITES. add/remove PUT with If-Match on the version read; a
+#   412 whose read-back differs from the sent body is CONFIG_CHANGED (exit 1, retryable, nothing written).
 #   remove is destructive-class. REST: GET|POST /data-apps/{p}/{app}/writable-tables, POST
 #   .../writable-tables/remove, `writable_tables` on POST /data-apps/{p}. Version gate in gotchas.md.
 kbagent data-app validate-repo --git-repo URL [--git-branch BRANCH] [--git-public/--no-git-public] [--git-pat-env VAR | --git-pat-file PATH] [--type python-js] [--strict]
