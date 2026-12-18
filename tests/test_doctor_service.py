@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from keboola_agent_cli.config_store import ConfigStore
+from keboola_agent_cli.constants import ENV_PROJECT_ALIAS
 from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
 from keboola_agent_cli.models import (
     AppConfig,
@@ -1051,3 +1052,81 @@ class TestDoctorServiceCheckSkippedSelects:
 
         assert check["status"] == "skip"
         client.list_component_configs.assert_not_called()
+
+
+class TestDoctorServiceCheckLegacyTokenProjects:
+    """Tests for DoctorService._check_legacy_token_projects() (check 10)."""
+
+    @staticmethod
+    def _config_with(tokens: dict) -> AppConfig:
+        return AppConfig(
+            projects={
+                alias: ProjectConfig(
+                    stack_url="https://connection.keboola.com",
+                    token=token,
+                    project_name=alias,
+                    project_id=1000 + i,
+                )
+                for i, (alias, token) in enumerate(tokens.items())
+            }
+        )
+
+    def test_skip_without_projects(self) -> None:
+        result = DoctorService._check_legacy_token_projects(AppConfig())
+
+        assert result["check"] == "legacy_token_projects"
+        assert result["status"] == "skip"
+
+    def test_skip_when_config_could_not_be_parsed(self) -> None:
+        assert DoctorService._check_legacy_token_projects(None)["status"] == "skip"
+
+    def test_pass_when_all_projects_are_sessions(self) -> None:
+        config = self._config_with({"web": "kbc-session://1001"})
+
+        result = DoctorService._check_legacy_token_projects(config)
+
+        assert result["status"] == "pass"
+        assert "details" not in result
+
+    def test_env_project_is_not_reported_as_legacy(self) -> None:
+        config = self._config_with(
+            {
+                "web": "kbc-session://1001",
+                ENV_PROJECT_ALIAS: "901-zzz-statictoken",
+            }
+        )
+
+        result = DoctorService._check_legacy_token_projects(config)
+
+        assert result["status"] == "pass"
+        assert "details" not in result
+
+    def test_env_project_is_left_out_of_the_listed_aliases(self) -> None:
+        config = self._config_with(
+            {
+                "ci": "901-xxx-statictoken",
+                ENV_PROJECT_ALIAS: "901-zzz-statictoken",
+            }
+        )
+
+        result = DoctorService._check_legacy_token_projects(config)
+
+        assert result["status"] == "warn"
+        assert result["details"] == {"aliases": ["ci"]}
+
+    def test_warn_lists_static_token_projects(self) -> None:
+        config = self._config_with(
+            {
+                "web": "kbc-session://1001",
+                "ci": "901-xxx-statictoken",
+                "etl": "901-yyy-statictoken",
+            }
+        )
+
+        result = DoctorService._check_legacy_token_projects(config)
+
+        assert result["status"] == "warn"
+        assert "2 project(s)" in result["message"]
+        assert "ci" in result["message"] and "etl" in result["message"]
+        assert "auth login" in result["message"]
+        assert result["details"] == {"aliases": ["ci", "etl"]}

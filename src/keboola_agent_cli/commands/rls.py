@@ -43,6 +43,14 @@ from rich.table import Table
 
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..services._rls_condition import COMPARISON_SQL, Dialect
+from ..services._rls_typed_range import (
+    DATE_FORMATS,
+    DEFAULT_DATE_FORMAT,
+    RANGE_OPS,
+    RANGE_TYPES,
+    typed_range_errors,
+    typed_ranges_for_version,
+)
 from ..services.rls_service import PolicyScope
 from ._checkbox_select import CheckboxItem, CheckboxUnavailable, _stdio_is_tty, checkbox_select
 from ._helpers import (
@@ -483,7 +491,8 @@ def rls_create(
             "JSON|@file|- array of {subjects|groups, condition} objects (subjects are '<idp>|<sub>', "
             "an administrator behind a Storage token is 'keboola|<user id>', yours: 'kbagent rls subject'; "
             "'[\"*\"]' is every identified "
-            "reader; an email is not allowed); rules matching one identity combine with OR "
+            "reader; an email is not allowed); rules matching one identity combine with OR; from "
+            "schema 1.3.0 a gt/gte/lt/lte condition also needs 'type' (number|date|text) "
             "(see rls-workflow.md for the condition shape)"
         ),
     ),
@@ -652,7 +661,45 @@ def _prompt_typed(formatter: Any, text: str, *, many: bool = False) -> Any:
             formatter.err_console.print(str(exc), markup=False, highlight=False)
 
 
-def _prompt_condition(formatter: Any) -> dict[str, Any]:
+def _prompt_checked_value(
+    formatter: Any, condition: dict[str, Any], prompt_text: str
+) -> dict[str, Any]:
+    """Prompt until the value passes the engine's check for the condition's type; stored as typed text.
+
+    The text is kept as written (stripped): parsing it as JSON would round a decimal to a float before
+    it is checked, so ``0.10000000000000000001`` would pass as ``0.1``, and a date must match its format.
+    """
+    while True:
+        raw = typer.prompt(prompt_text)
+        candidate = {**condition, "value": raw.strip()}
+        errors = typed_range_errors(candidate["op"], candidate)
+        if not errors:
+            return candidate
+        formatter.err_console.print("\n".join(errors), markup=False, highlight=False)
+
+
+def _prompt_typed_range(formatter: Any, column: str, op: str) -> dict[str, Any]:
+    """A range condition of schema 1.3.0: how to compare the column, then a value of that type.
+
+    Every value is stored as the text typed: a number as a decimal string (``"10"``) and a date in its
+    format, both checked like the engine checks them and asked again until they pass; text as written.
+    """
+    kind = _prompt_choice(formatter, "Compare as (number/date/text)", RANGE_TYPES, default="number")
+    condition: dict[str, Any] = {"column": column, "op": op, "type": kind}
+    if kind == "number":
+        return _prompt_checked_value(formatter, condition, "Value (a decimal number like -12.5)")
+    if kind == "date":
+        date_format = _prompt_choice(
+            formatter, f"Date format ({'/'.join(DATE_FORMATS)})", DATE_FORMATS, DEFAULT_DATE_FORMAT
+        )
+        condition["format"] = date_format
+        return _prompt_checked_value(formatter, condition, f"Value (written as {date_format})")
+    # Text values stay strings: the text "2024" must not become the number 2024.
+    condition["value"] = typer.prompt("Value (written like the cells)")
+    return condition
+
+
+def _prompt_condition(formatter: Any, typed_ranges: bool | None = None) -> dict[str, Any]:
     formatter.err_console.print(_CONDITION_MENU, markup=False, highlight=False)
     choice = _prompt_choice(formatter, "Choice", ("1", "2", "3", "4"), default="1")
     if choice == "4":
@@ -660,6 +707,8 @@ def _prompt_condition(formatter: Any) -> dict[str, Any]:
     column = typer.prompt("Column name")
     if choice == "1":
         op = _prompt_choice(formatter, "Operator", _COMPARISON_OPS, default="eq")
+        if typed_ranges and op in RANGE_OPS:
+            return _prompt_typed_range(formatter, column, op)
         value = _prompt_typed(formatter, f"Value ({_VALUE_HINT})")
         return {"column": column, "op": op, "value": value}
     if choice == "2":
@@ -695,11 +744,13 @@ def _prompt_selector(formatter: Any) -> dict[str, Any]:
     return {kind: [name.strip() for name in raw.split(",") if name.strip()]}
 
 
-def _build_rules_interactively(formatter: Any) -> list[dict[str, Any]]:
+def _build_rules_interactively(
+    formatter: Any, typed_ranges: bool | None = None
+) -> list[dict[str, Any]]:
     rules: list[dict[str, Any]] = []
     while True:
         selector = _prompt_selector(formatter)
-        rules.append({**selector, "condition": _prompt_condition(formatter)})
+        rules.append({**selector, "condition": _prompt_condition(formatter, typed_ranges)})
         if (
             _prompt_choice(formatter, "Add another rule to this policy? (y/n)", ("y", "n"), "n")
             == "n"
@@ -763,12 +814,17 @@ def rls_setup(
         formatter.console.print("No tables selected.")
         raise typer.Exit(code=0)
 
+    service = get_service(ctx, RLS.service)
     parsed_rules = (
         _parse_rules_arg(formatter, rules, RLS.rules_shape)
         if rules is not None
-        else _build_rules_interactively(formatter)
+        else _build_rules_interactively(
+            formatter,
+            typed_ranges_for_version(
+                handle_service_call(ctx, service.default_schema_version, alias=project)
+            ),
+        )
     )
-    service = get_service(ctx, RLS.service)
     selected_tables = [str(tables[i]["id"]) for i in indices]
     policies = f"{len(selected_tables)} RLS polic{'y' if len(selected_tables) == 1 else 'ies'}"
     kwargs = {

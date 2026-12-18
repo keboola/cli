@@ -8,10 +8,13 @@ losing sibling keys -- the exact problem that MCP server's
 from __future__ import annotations
 
 import copy
+import decimal
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
 import jsonschema
+import jsonschema.validators
 
 # Sentinel marking "the key does not exist on this side" in a DiffEntry --
 # distinct from an explicit ``None`` value, which is a legal JSON value.
@@ -223,9 +226,46 @@ def find_matches_in_json(
     return paths
 
 
+_STOCK_MULTIPLE_OF = jsonschema.Draft7Validator.VALIDATORS["multipleOf"]
+_EXACT_CONTEXT = decimal.Context(prec=100)
+
+
+def _exact_multiple_of(
+    validator: Any, multiple_of: Any, instance: Any, schema: dict[str, Any]
+) -> Iterator[jsonschema.ValidationError]:
+    """``multipleOf`` checked in decimal arithmetic, on the shortest repr of each number.
+
+    Falls back to the stock float check for nan/inf, a zero divisor, or a quotient
+    too large for the context.
+    """
+    if isinstance(instance, bool) or not validator.is_type(instance, "number"):
+        return
+    try:
+        dividend = decimal.Decimal(str(instance))
+        divisor = decimal.Decimal(str(multiple_of))
+        if not (dividend.is_finite() and divisor.is_finite()) or divisor.is_zero():
+            raise decimal.InvalidOperation
+        remainder = _EXACT_CONTEXT.remainder(dividend, divisor)
+    except decimal.InvalidOperation:
+        yield from _STOCK_MULTIPLE_OF(validator, multiple_of, instance, schema)
+        return
+    if not remainder.is_zero():
+        yield jsonschema.ValidationError(f"{instance!r} is not a multiple of {multiple_of}")
+
+
+ExactDraft7Validator = jsonschema.validators.extend(
+    jsonschema.Draft7Validator, {"multipleOf": _exact_multiple_of}
+)
+"""Draft7 with an exact ``multipleOf``.
+
+The metastore checks ``multipleOf`` exactly; python-jsonschema uses float division,
+which refuses valid decimals such as 0.7 (or even 1) against ``multipleOf: 1e-9``.
+"""
+
+
 def draft7_errors(document: Any, schema: dict[str, Any]) -> list[str]:
     """Every Draft7 violation of ``document`` against ``schema``, as "Schema error at PATH: MSG"."""
-    validator = jsonschema.Draft7Validator(schema)
+    validator = ExactDraft7Validator(schema)
     return [
         f"Schema error at {'/'.join(str(p) for p in err.path) or '(root)'}: {err.message}"
         for err in sorted(validator.iter_errors(document), key=lambda e: list(e.path))

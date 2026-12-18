@@ -675,6 +675,52 @@ class TestResolveStorageTokenInput:
         err = capsys.readouterr().err
         for flag in ("--token-stdin", "--token-file", "--token-env", "KBC_TOKEN"):
             assert flag in err
+        # The primary flow is named first, the legacy flag second.
+        assert "auth login" in err
+        assert "--legacy-token" in err
+
+    # ----- legacy token demotion (phase 1: warn, still works) -----
+
+    def test_legacy_source_without_opt_in_reports_source(self) -> None:
+        seen: list[str] = []
+        result = resolve_storage_token_input(
+            token=self._SENTINEL,
+            required=True,
+            token_from_cli=False,
+            legacy_opt_in=False,
+            on_legacy_source=seen.append,
+        )
+        assert result == self._SENTINEL
+        assert seen == ["KBC_TOKEN"]
+
+    def test_legacy_opt_in_suppresses_the_report(self) -> None:
+        seen: list[str] = []
+        result = resolve_storage_token_input(
+            token=self._SENTINEL,
+            required=True,
+            legacy_opt_in=True,
+            on_legacy_source=seen.append,
+        )
+        assert result == self._SENTINEL
+        assert seen == []
+
+    def test_no_source_no_report(self) -> None:
+        seen: list[str] = []
+        assert (
+            resolve_storage_token_input(token=None, required=False, on_legacy_source=seen.append)
+            is None
+        )
+        assert seen == []
+
+    def test_cli_token_source_is_reported_as_token(self) -> None:
+        seen: list[str] = []
+        resolve_storage_token_input(
+            token=self._SENTINEL,
+            required=True,
+            token_from_cli=True,
+            on_legacy_source=seen.append,
+        )
+        assert seen == ["--token"]
 
     # ----- leak regression -----
 
