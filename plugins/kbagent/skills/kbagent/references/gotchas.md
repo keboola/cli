@@ -127,6 +127,21 @@ These lists keep `error`, because their entries are not failed items with an err
 - **A data check that must stop the job is `SET ABORT_TRANSFORMATION = (SELECT IFF(<ok>, '', '<message>') ...)`**, never `SELECT ... 1/0`: the SELECT form is skipped, so the job succeeds with bad data and sends no failure notification. Until Snowflake transformation 1.7.1 a comment or line break before the SELECT made such a check run by accident. `kbagent doctor --check skipped-selects` lists every skipped SELECT in the connected projects (production branch; a plain `doctor` only names this optional check and its command), `ran_before_fix: true` for those that ran until 1.7.1. Details: [transformation-workflow.md](transformation-workflow.md).
 - **`config update` / `config row-update` do not check.** Other SQL transformation components (Synapse, Redshift, ...) are not checked: their runtime was not verified.
 
+## Data apps write to Storage through Writable Tables: `data-app writable-tables-add`, `create --writable-table`
+
+*(since vNEXT)*
+
+- **A data app that writes to Storage gets Writable Tables**, never a Storage API token in its secrets: `data-app writable-tables-add --app-id ID --table TABLE_ID` (or `data-app create --writable-table TABLE_ID`) writes a `{"destination": TABLE_ID, "unload_strategy": "direct-grant"}` entry to `storage.output.tables`. Every other key of the config stays as it was.
+- **It needs the workspace on**: `runtime.workspace.enabled: true` (the `create --workspace` default). Without it the app gets no workspace and nothing is written; `add` and `list` add a `WORKSPACE_NOT_ENABLED` entry to `warnings[]` with the fix command, exit 0. `create --writable-table --no-workspace` is refused.
+- **A governed app refuses writes**: with `runtime.workspace.rlsPolicies` or `clsPolicies` set, the governed workspace refuses every write (`GOVERNED_APP_REFUSES_WRITES` warning).
+- **It takes effect on deploy.** The command never deploys; the result has `deploy_required: true` and `next_step` (`data-app deploy --wait`).
+- **The table must exist; the platform never creates it** (it silently skips a missing table, and an alias table or a read-only, linked or external-schema bucket fails the whole deploy). `add` and `create --writable-table` refuse those cases with `VALIDATION_ERROR` (exit 2) before writing anything (create: before the app exists). Create the table first with `storage create-table`.
+- **`writable-tables-remove` checks only the ID format**, so it also removes a table that was dropped or whose bucket became read-only or linked. It is destructive-class and asks unless `--yes`. `add` is write-class; `create --writable-table` (REST: `writable_tables`) also checks the `data-app.writable-tables-add` permission, so a policy that denies it refuses that create (`PERMISSION_DENIED`, exit 6 / HTTP 403).
+- **`add` / `remove` write only if the configuration did not change since they read it.** An edit made in between (the UI, `secrets-set`, another add) stops the write with `CONFIG_CHANGED` (exit 1, `retryable: true`, nothing written): run the command again, it reads the configuration again.
+- **A table already mapped with another unload strategy is not added** (`status` `conflict` per table, a `TABLE_ALREADY_MAPPED` warning, and a `message` naming it); change it in the Keboola UI if it should be a writable table.
+- **The writable-tables commands work only in the app's own branch.** They read the app record first; leave `--branch` out. An app in a dev branch gets the grant only from `data-app deploy --branch <app branch>` (what `next_step` prints): without `--branch`, deploy reads the latest config version from production. A `--branch` that names another branch is refused with `VALIDATION_ERROR` (exit 2) before anything is read or written, `--dry-run` included (`0` and the default branch ID both mean production). The `Target:` line / `targets` name the app's branch, never the active branch (`branch use`).
+- **`next_step` and the `WORKSPACE_NOT_ENABLED` hint always name the app's branch** (`--branch 0` for a production app), because `config update` would otherwise apply the active branch.
+
 ## `data-app git-change` moves an app between managed and external Git
 
 *(since 1.4.5)*

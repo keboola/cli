@@ -998,6 +998,7 @@
         {"kind": "option", "name": "auto_suspend", "opts": ["--auto-suspend"], "type": "integer", "default": 900, "help": "Auto-suspend after N seconds idle (0 disables)."},
         {"kind": "option", "name": "type_", "opts": ["--type", "-t"], "type": "text", "default": "python-js", "help": "Runtime type. Default 'python-js' covers Python AND Node apps."},
         {"kind": "option", "name": "workspace", "opts": ["--workspace"], "secondary_opts": ["--no-workspace"], "type": "boolean", "is_flag": true, "default": true, "help": "Grant the app Storage access by writing runtime.workspace.enabled=true (default). This is what makes the platform inject WORKSPACE_ID / QUERY_SERVICE_URL / KBC_WORKSPACE_MANIFEST_PATH -- without it an app that reads Storage deploys and reports running while serving no data. Pass --no-workspace only for an app that never touches Storage."},
+        {"kind": "option", "name": "writable_table", "opts": ["--writable-table"], "type": "text", "multiple": true, "default": null, "help": "Table the app may write to (writable table, 'direct-grant'). Repeat once per table. It must exist in a bucket that is not read-only, linked or an external schema; checked before the app is created. Needs --workspace."},
         {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Keboola dev branch ID (defaults to production)."},
         {"kind": "option", "name": "no_deploy", "opts": ["--no-deploy"], "type": "boolean", "is_flag": true, "default": false, "help": "Skip the deploy step; create the app + Storage config only."},
         {"kind": "option", "name": "wait", "opts": ["--wait"], "type": "boolean", "is_flag": true, "default": false, "help": "Block until the deployment serves production (or fails). Default: no wait."},
@@ -1279,6 +1280,48 @@
         {"kind": "option", "name": "git_pat_file", "opts": ["--git-pat-file"], "type": "file", "default": null, "help": "Read GitHub PAT from this file."},
         {"kind": "option", "name": "type_", "opts": ["--type", "-t"], "type": "text", "default": "python-js", "help": "Repo layout to validate against. Currently only 'python-js' is supported; other types tracked as follow-up."},
         {"kind": "option", "name": "strict", "opts": ["--strict"], "type": "boolean", "is_flag": true, "default": false, "help": "Treat WARN findings as failures (exit 1)."}
+      ]
+    },
+    {
+      "path": "data-app writable-tables-add",
+      "kind": "command",
+      "hidden": false,
+      "category": "write",
+      "help": "Add writable tables: the app may write to them after the next deploy (dev-branch app: deploy --branch).\n\nEach table must exist, must not be an alias, and must be in a bucket that\nis not read-only, linked or an external schema (the platform never creates\na table). The app needs\nStorage access (runtime.workspace.enabled) and must not be governed.\nNever deploys: run 'kbagent data-app deploy' afterwards, with\n'--branch <app branch>' for an app in a dev branch (without --branch,\ndeploy reads the latest config version from production).",
+      "params": [
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
+        {"kind": "option", "name": "app_id", "opts": ["--app-id"], "type": "text", "required": true, "default": null, "help": "Data Science numeric app id"},
+        {"kind": "option", "name": "table", "opts": ["--table"], "type": "text", "required": true, "multiple": true, "default": null, "help": "Table ID <stage>.<bucket>.<table>, for example in.c-app.results. Repeat the option once per table."},
+        {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "The app's own Storage branch; any other branch is refused. Omit it."},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Check the tables and show the proposed config without writing."}
+      ]
+    },
+    {
+      "path": "data-app writable-tables-list",
+      "kind": "command",
+      "hidden": false,
+      "category": "read",
+      "help": "List the writable tables of a data app, with whether each exists and can be granted.\n\nA writable table is a 'direct-grant' entry of storage.output.tables: at\ndeploy time the platform grants the app's workspace write access to it.\nA missing table is skipped by the platform; an alias table or a\nread-only, linked or external-schema bucket fails the whole deploy.",
+      "params": [
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
+        {"kind": "option", "name": "app_id", "opts": ["--app-id"], "type": "text", "required": true, "default": null, "help": "Data Science numeric app id"},
+        {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "The app's own Storage branch; any other branch is refused. Omit it."},
+        {"kind": "option", "name": "limit", "opts": ["--limit", "-L"], "type": "integer", "default": 100, "help": "Check at most N writable tables (one table read each). Default: 100."}
+      ]
+    },
+    {
+      "path": "data-app writable-tables-remove",
+      "kind": "command",
+      "hidden": false,
+      "category": "destructive",
+      "help": "Remove writable tables: the app loses write access at the next deploy.\n\nChecks only the table ID format, so it also removes a table that was\ndropped or whose bucket became read-only or linked. A table that is not\na writable table of the app is reported as unchanged (exit 0).",
+      "params": [
+        {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
+        {"kind": "option", "name": "app_id", "opts": ["--app-id"], "type": "text", "required": true, "default": null, "help": "Data Science numeric app id"},
+        {"kind": "option", "name": "table", "opts": ["--table"], "type": "text", "required": true, "multiple": true, "default": null, "help": "Table ID <stage>.<bucket>.<table>, for example in.c-app.results. Repeat the option once per table."},
+        {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "The app's own Storage branch; any other branch is refused. Omit it."},
+        {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Show the proposed config without writing."},
+        {"kind": "option", "name": "yes", "opts": ["--yes", "-y"], "type": "boolean", "is_flag": true, "default": false, "help": "Skip the confirmation prompt."}
       ]
     },
     {

@@ -65,6 +65,9 @@ class ErrorCode(StrEnum):
     CONFIG_ERROR = "CONFIG_ERROR"
     NOT_INITIALIZED = "NOT_INITIALIZED"
     INIT_ERROR = "INIT_ERROR"
+    # A conditional PUT of a Keboola component configuration answered 412: the
+    # configuration changed after the command read it. A re-run reads it again.
+    CONFIG_CHANGED = "CONFIG_CHANGED"
     # A client-side pre-flight found the project lacks a required feature
     # flag (raised via FeatureNotEnabledError). The value matches the string
     # SearchService already emits in its per-project error envelopes, so the
@@ -469,6 +472,7 @@ ERROR_CODE_TABLE: dict[str, ErrorClass] = {
     ErrorCode.CONFIG_ERROR: ErrorClass("configuration", 5),
     ErrorCode.NOT_INITIALIZED: ErrorClass("api", 1),
     ErrorCode.INIT_ERROR: ErrorClass("api", 1),
+    ErrorCode.CONFIG_CHANGED: ErrorClass("conflict", 1),
     ErrorCode.FEATURE_NOT_ENABLED: ErrorClass("configuration", 5),
     # Jobs
     ErrorCode.QUEUE_JOB_FAILED: ErrorClass("api", 1),
