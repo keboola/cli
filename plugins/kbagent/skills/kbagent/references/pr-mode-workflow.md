@@ -1457,9 +1457,9 @@ SDK or UI. Enforce access on the platform.
 
 *(since vNEXT)* In PR mode a held conflict on a dev branch also fails `sync push` with `SYNC_CONFLICT`. Check the exit code and errors even when the write count is zero. Keep the local edit and reapply against a fresh dev baseline.
 
-### Checking an upgraded workflow (vNEXT)
+### Checking an upgraded workflow
 
-Regenerate the workflows with `sync ci-init --force` and review the diff before merging.
+(since vNEXT) Regenerate the workflows with `sync ci-init --force` and review the diff before merging.
 Changing the installer alone leaves old steps in place. Both PR discovery and **Push to Keboola**
 need GitHub access. Check for **Verify applied transformation output** before enabling
 `KBAGENT_OUTPUT_CHECK`. An unconfirmed apply stays an exception. When the original candidate,
