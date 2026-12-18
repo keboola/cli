@@ -28,7 +28,7 @@ from ..ai_client import AiServiceClient
 from ..config_store import ConfigStore
 from ..constants import DEFAULT_JOB_RUN_TIMEOUT
 from ..effective_branch import resolve_branch
-from ..errors import ErrorCode, KeboolaApiError
+from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..models import ComponentDetail, ProjectConfig
 from ..scheduler_client import SchedulerClient
 from ._flow_data_app_tasks import normalize_flow_config
@@ -394,9 +394,8 @@ class FlowService(BaseService):
 
         When ``with_schedules`` is True, each flow row is enriched with a
         ``schedules`` list pulled from the same project's
-        ``keboola.scheduler`` configs. The enrichment costs **one** extra
-        ``list_component_configs`` call per project (NOT per flow) -- the
-        join happens in memory by (component_id, config_id) key.
+        ``keboola.scheduler`` configs and the Scheduler Service. Both lists
+        are fetched at most once per project and joined in memory.
 
         Args:
             aliases: Project aliases to query; None means every project.
@@ -453,12 +452,14 @@ class FlowService(BaseService):
                     else:
                         raise
 
-                # One extra list call per project, then a map-join in memory.
                 if with_schedules and flows:
                     schedules_by_parent = _collect_schedules_by_parent(client, effective_branch)
                     for flow_row in flows:
                         key = (flow_row["component_id"], flow_row["config_id"])
                         flow_row["schedules"] = schedules_by_parent.get(key, [])
+                    self._add_scheduler_states(
+                        project, effective_branch, [s for f in flows for s in f["schedules"]]
+                    )
 
                 return (alias, flows, legacy_count)
             except Exception as exc:
@@ -924,6 +925,25 @@ class FlowService(BaseService):
             "schedules": schedules,
         }
 
+    def _add_scheduler_states(
+        self, project: ProjectConfig, branch_id: int | None, schedules: list[dict[str, Any]]
+    ) -> None:
+        if not schedules:
+            return
+        states = None
+        if not branch_id:
+            try:
+                with self._scheduler_client_factory(project.stack_url, project.token) as scheduler:
+                    states = scheduler.list_schedule_states()
+            except (ConfigError, KeboolaApiError, ValueError) as exc:
+                logger.debug("Could not read Scheduler Service registrations: %s", exc)
+        for schedule in schedules:
+            schedule["scheduler_state"] = (
+                states.get(schedule["schedule_id"], "not_registered")
+                if states is not None and schedule["schedule_id"]
+                else "unknown"
+            )
+
     def get_flow_triggers(
         self,
         alias: str,
@@ -959,6 +979,7 @@ class FlowService(BaseService):
         effective_branch = resolve_branch(self._config_store, alias, branch_id)
 
         schedules = self.list_flow_schedules(alias, config_id, branch_id=branch_id)["schedules"]
+        self._add_scheduler_states(project, effective_branch, schedules)
 
         client = self._client_factory(project.stack_url, project.token)
         try:
@@ -1021,7 +1042,7 @@ class FlowService(BaseService):
         registered with the Scheduler Service so the cron trigger actually
         fires. An activation failure (e.g. token without the activation
         privilege) is non-fatal: the config stays written and the failure is
-        reported via ``warnings`` + ``activated: False`` in the result.
+        reported via ``warnings``, ``activation_error``, and ``activated: False``.
 
         Args:
             alias: Project alias.
@@ -1099,34 +1120,19 @@ class FlowService(BaseService):
         # The service re-reads the config on activation, so this also
         # deregisters a disabled schedule.
         warnings: list[str] = []
-        activated = False
-        with self._scheduler_client_factory(project.stack_url, project.token) as scheduler:
-            try:
+        activation_error = None
+        try:
+            with self._scheduler_client_factory(project.stack_url, project.token) as scheduler:
                 scheduler.activate_schedule(schedule_id)
-                activated = True
-            except KeboolaApiError as exc:
-                logger.warning("Scheduler Service activation failed: %s", exc.message)
-                warnings.append(
-                    f"Schedule config {schedule_id} was {status} but could not be "
-                    f"activated on the Scheduler Service: {exc.message}. The service "
-                    "may not reflect the updated configuration until activation "
-                    "succeeds -- re-run this command with a token that can manage "
-                    "schedules."
-                )
-            except Exception as exc:
-                # Intentionally broad, mirroring _fetch_flow_schema: activation is
-                # documented as non-fatal, so ANY failure here (e.g. a malformed
-                # 2xx response raising json.JSONDecodeError in activate_schedule)
-                # must degrade to a warning, never crash a command that already
-                # wrote the Storage config successfully.
-                logger.warning("Scheduler Service activation failed unexpectedly: %s", exc)
-                warnings.append(
-                    f"Schedule config {schedule_id} was {status} but could not be "
-                    f"activated on the Scheduler Service: {exc}. The service "
-                    "may not reflect the updated configuration until activation "
-                    "succeeds -- re-run this command with a token that can manage "
-                    "schedules."
-                )
+        except Exception as exc:
+            activation_error = exc.message if isinstance(exc, KeboolaApiError) else str(exc)
+            logger.warning("Scheduler Service activation failed: %s", activation_error)
+            warnings.append(
+                f"Schedule config {schedule_id} was {status} but could not be "
+                f"activated on the Scheduler Service: {activation_error}. The service "
+                "may not reflect the updated configuration until activation "
+                "succeeds -- re-run this command with a token that can manage schedules."
+            )
 
         return {
             "status": status,
@@ -1138,7 +1144,8 @@ class FlowService(BaseService):
             "cron_tab": cron_tab,
             "timezone": timezone,
             "state": "enabled" if enabled else "disabled",
-            "activated": activated,
+            "activated": activation_error is None,
+            "activation_error": activation_error,
             "branch_id": effective_branch,
             "warnings": warnings,
         }

@@ -129,7 +129,15 @@ If you prefer the **flow-centric** view (flows with their schedules attached as 
 kbagent --json flow list --with-schedules --project prod
 ```
 
-Each flow row gains a `schedules: [{schedule_id, cron, timezone, enabled}, ...]` key. Flows without a schedule get `schedules: []`. Under the hood this is **one** extra `list_component_configs(keboola.scheduler)` call per project, not per flow -- the join happens in memory by `(parent_component_id, parent_config_id)`.
+Each flow row gains a `schedules: [{schedule_id, cron, timezone, enabled, scheduler_state}, ...]` key. Flows without a schedule get `schedules: []`. The CLI lists `keboola.scheduler` Storage configs and reads Scheduler Service registrations at most once each per project, not per flow.
+
+Since vNEXT, both `flow list --with-schedules` and `flow triggers` show the
+Storage config setting (`enabled` or `state`, respectively) separately from
+`scheduler_state`. The latter is `enabled` or `disabled` for a matching
+registration, `not_registered` if the service returned no match, or `unknown`
+if live state could not be checked (including for dev branches). The config
+cron and timezone describe the saved settings, which can differ from those
+used by an existing registration after a failed activation.
 
 Prefer `schedule list` when you care about schedules (e.g. "how many cron-triggered jobs run between 2-4am across 14 projects?"). Prefer `flow list --with-schedules` when you care about flows (e.g. "list every flow in prod and tell me which ones are triggered on cron").
 
@@ -181,7 +189,8 @@ They are safe to run under `--deny-writes` and `--deny-destructive`.
 `sync pull` writes each schedule to `<branch folder>/other/keboola.scheduler/<name>/`,
 not under the flow it triggers, and `sync push` writes the schedule config only:
 nothing in `sync` activates it on the Scheduler Service. `flow schedule` exits 0
-with `activated: false` when activation is refused -- always check `activated`.
+with `activated: false` when activation is refused unless you pass
+`--require-activation` (since vNEXT), which makes that outcome exit 1.
 `flow schedule` rewrites the first schedule of a flow, so on a flow with two or
 more schedules it overwrites one of them. See
 [gitops-cicd-workflow.md](gitops-cicd-workflow.md) pitfalls 2.5, 3.5 and 3.8.

@@ -218,7 +218,8 @@ entry says whether it was already in 1.0.0rc4.
 - **Workaround:** always check `data.activated` is `true`; fail the pipeline
   otherwise and re-run with a token that can manage schedules. See
   [schedule-workflow.md](schedule-workflow.md).
-- **Status:** not changed; by design a documented partial outcome.
+- **Status:** since vNEXT, pass `--require-activation` to exit 1 with the write
+  result in `error.details`. Without the flag the default exit code is unchanged.
 
 ### 2.6 / 3.7 `branch create` on `__env__` reports an error but creates the branch
 

@@ -53,6 +53,24 @@ class SchedulerClient(BaseHttpClient):
     def __exit__(self, *args: object) -> None:
         self.close()
 
+    def list_schedule_states(self) -> dict[str, str]:
+        """Read live registrations, keyed by Storage scheduler configuration ID."""
+        response = self._do_request("GET", "/schedules")
+        schedules = response.json()
+        if not isinstance(schedules, list):
+            raise ValueError("Expected a list of Scheduler Service registrations")
+        states: dict[str, str] = {}
+        for item in schedules:
+            if not isinstance(item, dict) or not isinstance(
+                item.get("configurationId"), (int, str)
+            ):
+                raise ValueError("Scheduler Service registration has no configuration ID")
+            schedule = item.get("schedule")
+            state = schedule.get("state") if isinstance(schedule, dict) else None
+            config_id = str(item["configurationId"])
+            states[config_id] = state if state in ("enabled", "disabled") else "unknown"
+        return states
+
     def activate_schedule(self, configuration_id: str) -> dict[str, Any]:
         """Register (or refresh) a schedule with the Scheduler Service.
 

@@ -577,6 +577,7 @@ Manage conditional flows (keboola.flow)
 
   kbagent flow schedule [--project PROJECT] --flow-id ID --cron CRON
       [--timezone TIMEZONE] [--enabled/--disabled] [--name NAME] [--branch N]
+      [--require-activation]
     Bind a cron schedule to a flow (upsert: creates or updates).
 
   kbagent flow schedule-remove [--project PROJECT] --flow-id ID [--branch N]
