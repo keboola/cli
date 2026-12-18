@@ -153,9 +153,9 @@ kbagent data-app writable-tables-remove --project P --app-id <ID> --table out.c-
   `--no-workspace` is refused.
 - `add` and `create --writable-table` refuse (`VALIDATION_ERROR`, exit 2,
   nothing written; create checks before the app exists) a bad ID, a missing
-  table or bucket, and a read-only, linked or external-schema bucket. The
-  platform silently skips a missing table and fails the WHOLE deploy on such a
-  bucket.
+  table or bucket, an alias table, and a read-only, linked or external-schema
+  bucket. The platform silently skips a missing table and fails the WHOLE
+  deploy on an alias table or such a bucket.
 - `remove` checks only the ID format: it is how you drop a table that is gone
   or whose bucket became read-only or linked.
 - Every other key of the config stays bit-identical (input mapping,

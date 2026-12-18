@@ -8,8 +8,8 @@ Storage configuration at ``storage.output.tables``, each exactly::
 This is the shape the Keboola UI writes (it dedups by ``destination``). At
 deploy time the platform grants the app's workspace direct write access to
 those tables. It never creates a destination table: a missing table is
-silently skipped, and a bad bucket (read-only, linked, external schema) fails
-the whole deploy. That is why ``add`` (and ``data-app create
+silently skipped, and a bad bucket (read-only, linked, external schema) or an
+alias table fails the whole deploy. That is why ``add`` (and ``data-app create
 --writable-table``) checks every table before writing, while ``remove`` only
 checks the ID format: removing is the recovery path for a dropped table or a
 bucket that went read-only or linked.
@@ -208,6 +208,14 @@ def storage_access_enabled(body: dict[str, Any]) -> bool:
     return _as_dict(_as_dict(body.get("runtime")).get("workspace")).get("enabled") is True
 
 
+def alias_problem(table: dict[str, Any]) -> str | None:
+    """Why the platform cannot grant write access to this alias table; ``None`` for a real table."""
+    if not table.get("isAlias"):
+        return None
+    source_id = _as_dict(table.get("sourceTable")).get("id")
+    return f"table is an alias of {source_id}" if source_id else "table is an alias"
+
+
 def is_governed(body: dict[str, Any]) -> bool:
     workspace = _as_dict(_as_dict(body.get("runtime")).get("workspace"))
     return any(
@@ -216,17 +224,31 @@ def is_governed(body: dict[str, Any]) -> bool:
     )
 
 
-def deploy_command(alias: str, app_id: str) -> str:
-    return f"kbagent data-app deploy --project {alias} --app-id {app_id} --wait"
+def _branch_option(branch_id: int | None) -> str:
+    return "" if branch_id is None else f" --branch {branch_id}"
 
 
-def app_warnings(body: dict[str, Any], alias: str, app_id: str, config_id: str) -> list[dict]:
+def deploy_command(alias: str, app_id: str, branch_id: int | None = None) -> str:
+    return (
+        f"kbagent data-app deploy --project {alias} --app-id {app_id}"
+        f"{_branch_option(branch_id)} --wait"
+    )
+
+
+def app_warnings(
+    body: dict[str, Any],
+    alias: str,
+    app_id: str,
+    config_id: str,
+    branch_id: int | None = None,
+) -> list[dict]:
     """D6: the app setups in which writable tables are never written."""
     warnings: list[dict[str, str]] = []
     if not storage_access_enabled(body):
         enable = (
             f"kbagent config update --project {alias} --component-id {DATA_APP_COMPONENT_ID} "
-            f"--config-id {config_id} --merge --set 'runtime.workspace.enabled=true'"
+            f"--config-id {config_id}{_branch_option(branch_id)} --merge "
+            "--set 'runtime.workspace.enabled=true'"
         )
         warnings.append(
             {
@@ -235,7 +257,7 @@ def app_warnings(body: dict[str, Any], alias: str, app_id: str, config_id: str) 
                     "Storage access is off (runtime.workspace.enabled is not true), so the app "
                     "gets no workspace and its writable tables are never written."
                 ),
-                "hint": f"{enable} then {deploy_command(alias, app_id)}",
+                "hint": f"{enable} then {deploy_command(alias, app_id, branch_id)}",
             }
         )
     if is_governed(body):
@@ -333,7 +355,7 @@ class WritableTablesMixin(BaseService):
         branch_id: int | None,
         buckets: dict[str, dict[str, Any]],
     ) -> None:
-        """D1: refuse a table whose bucket is missing or not grantable, or that does not exist."""
+        """D1: refuse a missing or not grantable bucket, and a missing or alias table."""
         bucket_id = bucket_id_of(table_id)
         if bucket_id not in buckets:
             try:
@@ -353,7 +375,7 @@ class WritableTablesMixin(BaseService):
                 "platform cannot grant write access to it (the whole deploy would fail)."
             )
         try:
-            storage_client.get_table_detail(table_id, branch_id=branch_id)
+            table = storage_client.get_table_detail(table_id, branch_id=branch_id)
         except KeboolaApiError as exc:
             if exc.error_code != ErrorCode.NOT_FOUND:
                 raise
@@ -361,6 +383,13 @@ class WritableTablesMixin(BaseService):
                 f"Cannot add writable table {table_id}: the table does not exist, and the "
                 "platform never creates it. Create it first (kbagent storage create-table)."
             ) from exc
+        problem = alias_problem(_as_dict(table))
+        if problem:
+            raise _validation_error(
+                f"Cannot add writable table {table_id}: the {problem}, and an alias is "
+                "read-only, so the platform cannot grant write access to it (the whole deploy "
+                "would fail). Use a real table instead."
+            )
 
     def _check_writable_tables(
         self, storage_client: Any, table_ids: list[str], branch_id: int | None
@@ -423,7 +452,7 @@ class WritableTablesMixin(BaseService):
             "limit": limit,
             "has_more": len(destinations) > limit,
             "other_output_tables": other_output_tables(config.body),
-            "warnings": app_warnings(config.body, alias, str(app_id), config.config_id),
+            "warnings": app_warnings(config.body, alias, str(app_id), config.config_id, branch_id),
         }
 
     @staticmethod
@@ -447,11 +476,13 @@ class WritableTablesMixin(BaseService):
         exists = problem != "bucket does not exist"
         if exists:
             try:
-                storage_client.get_table_detail(table_id, branch_id=branch_id)
+                table = storage_client.get_table_detail(table_id, branch_id=branch_id)
             except KeboolaApiError as exc:
                 if exc.error_code != ErrorCode.NOT_FOUND:
                     raise
                 exists = False
+            else:
+                problem = problem or alias_problem(_as_dict(table))
         return {
             "destination": table_id,
             "exists": exists,
@@ -508,7 +539,7 @@ class WritableTablesMixin(BaseService):
             else:
                 plan = plan_remove(config.body, table_ids)
             warnings = plan.warnings + (
-                app_warnings(config.body, alias, app_id, config.config_id)
+                app_warnings(config.body, alias, app_id, config.config_id, branch_id)
                 if action == "add"
                 else []
             )
@@ -553,7 +584,7 @@ class WritableTablesMixin(BaseService):
             "message": _summary(action, plan),
         }
         if plan.changed:
-            result["next_step"] = deploy_command(alias, app_id)
+            result["next_step"] = deploy_command(alias, app_id, branch_id)
         return result
 
 

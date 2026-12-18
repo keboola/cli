@@ -72,8 +72,8 @@ def data_app_writable_tables_list(
 
     A writable table is a 'direct-grant' entry of storage.output.tables: at
     deploy time the platform grants the app's workspace write access to it.
-    A missing table is skipped by the platform; a read-only, linked or
-    external-schema bucket fails the whole deploy.
+    A missing table is skipped by the platform; an alias table or a
+    read-only, linked or external-schema bucket fails the whole deploy.
     """
     formatter = get_formatter(ctx)
     branch = resolve_branch(ctx.obj["config_store"], project, branch, ignore_active_branch=True)
@@ -118,8 +118,9 @@ def data_app_writable_tables_add(
 ) -> None:
     """Add writable tables: the app may write to them after the next deploy.
 
-    Each table must exist in a bucket that is not read-only, linked or an
-    external schema (the platform never creates a table). The app needs
+    Each table must exist, must not be an alias, and must be in a bucket that
+    is not read-only, linked or an external schema (the platform never creates
+    a table). The app needs
     Storage access (runtime.workspace.enabled) and must not be governed.
     Never deploys: run 'kbagent data-app deploy' afterwards.
     """

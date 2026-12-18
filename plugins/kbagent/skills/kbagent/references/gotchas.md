@@ -135,7 +135,7 @@ These lists keep `error`, because their entries are not failed items with an err
 - **It needs the workspace on**: `runtime.workspace.enabled: true` (the `create --workspace` default). Without it the app gets no workspace and nothing is written; `add` and `list` add a `WORKSPACE_NOT_ENABLED` entry to `warnings[]` with the fix command, exit 0. `create --writable-table --no-workspace` is refused.
 - **A governed app refuses writes**: with `runtime.workspace.rlsPolicies` or `clsPolicies` set, the governed workspace refuses every write (`GOVERNED_APP_REFUSES_WRITES` warning).
 - **It takes effect on deploy.** The command never deploys; the result has `deploy_required: true` and `next_step` (`data-app deploy --wait`).
-- **The table must exist; the platform never creates it** (it silently skips a missing table, and a read-only, linked or external-schema bucket fails the whole deploy). `add` and `create --writable-table` refuse those cases with `VALIDATION_ERROR` (exit 2) before writing anything (create: before the app exists). Create the table first with `storage create-table`.
+- **The table must exist; the platform never creates it** (it silently skips a missing table, and an alias table or a read-only, linked or external-schema bucket fails the whole deploy). `add` and `create --writable-table` refuse those cases with `VALIDATION_ERROR` (exit 2) before writing anything (create: before the app exists). Create the table first with `storage create-table`.
 - **`writable-tables-remove` checks only the ID format**, so it also removes a table that was dropped or whose bucket became read-only or linked. It is destructive-class and asks unless `--yes`.
 
 ## `data-app git-change` moves an app between managed and external Git

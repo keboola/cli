@@ -60,8 +60,13 @@ def _service(
     *,
     buckets: dict[str, dict[str, Any]] | None = None,
     tables: set[str] | None = None,
+    aliases: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[DataAppService, MagicMock, MagicMock]:
-    """A service whose app has ``configuration``; ``buckets`` / ``tables`` exist in Storage."""
+    """A service whose app has ``configuration``; ``buckets`` / ``tables`` exist in Storage.
+
+    ``aliases`` maps a table ID in ``tables`` to the alias keys of its table detail.
+    """
+    aliases = aliases or {}
     buckets = {"out.c-app": {"id": "out.c-app"}} if buckets is None else buckets
     tables = {TABLE, OTHER} if tables is None else tables
     ds = MagicMock()
@@ -81,7 +86,7 @@ def _service(
     def table_detail(table_id: str, branch_id: int | None = None) -> dict[str, Any]:
         if table_id not in tables:
             raise _not_found(table_id)
-        return {"id": table_id}
+        return {"id": table_id, **aliases.get(table_id, {})}
 
     storage.get_bucket_detail.side_effect = bucket_detail
     storage.get_table_detail.side_effect = table_detail
@@ -203,6 +208,28 @@ def test_add_warns_when_workspace_off_and_governed(tmp_path: Path) -> None:
     hint = result["warnings"][0]["hint"]
     assert "--config-id cfg-1 --merge --set 'runtime.workspace.enabled=true'" in hint
     assert "kbagent data-app deploy --project prod --app-id 42 --wait" in hint
+    assert "--branch" not in hint
+    assert "--branch" not in result["next_step"]
+
+
+def test_add_follow_up_commands_keep_branch(tmp_path: Path) -> None:
+    service, _ds, _storage = _service(tmp_path, {})
+    result = service.add_writable_tables(
+        alias="prod", app_id="42", table_ids=[TABLE], branch_id=123
+    )
+    deploy = "kbagent data-app deploy --project prod --app-id 42 --branch 123 --wait"
+    assert result["next_step"] == deploy
+    hint = result["warnings"][0]["hint"]
+    assert "--config-id cfg-1 --branch 123 --merge --set 'runtime.workspace.enabled=true'" in hint
+    assert hint.endswith(f"then {deploy}")
+
+
+def test_list_workspace_hint_keeps_branch(tmp_path: Path) -> None:
+    service, _ds, _storage = _service(tmp_path, {})
+    result = service.list_writable_tables(alias="prod", app_id="42", branch_id=123)
+    hint = result["warnings"][0]["hint"]
+    assert "--config-id cfg-1 --branch 123 --merge" in hint
+    assert hint.endswith("kbagent data-app deploy --project prod --app-id 42 --branch 123 --wait")
 
 
 def test_add_dry_run_reads_and_checks_but_does_not_put(tmp_path: Path) -> None:
@@ -247,6 +274,23 @@ def test_add_refuses_ungrantable_tables(
     service, _ds, storage = _service(tmp_path, _WORKSPACE, buckets=buckets, tables=tables)
     with pytest.raises(KeboolaApiError) as excinfo:
         service.add_writable_tables(alias="prod", app_id="42", table_ids=[table_id])
+    assert excinfo.value.error_code == ErrorCode.VALIDATION_ERROR
+    assert fragment in excinfo.value.message
+    storage.update_config.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("alias_keys", "fragment"),
+    [
+        ({"isAlias": True, "sourceTable": {"id": "in.c-src.t"}}, "an alias of in.c-src.t"),
+        ({"isAlias": True}, "the table is an alias, and an alias is read-only"),
+    ],
+    ids=["with-source", "without-source"],
+)
+def test_add_refuses_alias_table(tmp_path: Path, alias_keys: dict[str, Any], fragment: str) -> None:
+    service, _ds, storage = _service(tmp_path, _WORKSPACE, aliases={TABLE: alias_keys})
+    with pytest.raises(KeboolaApiError) as excinfo:
+        service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE])
     assert excinfo.value.error_code == ErrorCode.VALIDATION_ERROR
     assert fragment in excinfo.value.message
     storage.update_config.assert_not_called()
@@ -371,6 +415,21 @@ def test_list_tolerates_odd_shapes(tmp_path: Path, storage_value: Any) -> None:
     assert [w["code"] for w in result["warnings"]] == ["WORKSPACE_NOT_ENABLED"]
 
 
+def test_list_reports_alias_table_as_not_grantable(tmp_path: Path) -> None:
+    configuration = {**_WORKSPACE, "storage": {"output": {"tables": [_entry(TABLE)]}}}
+    alias_keys = {"isAlias": True, "sourceTable": {"id": "in.c-src.t"}}
+    service, _ds, _storage = _service(tmp_path, configuration, aliases={TABLE: alias_keys})
+    result = service.list_writable_tables(alias="prod", app_id="42")
+    assert result["writable_tables"] == [
+        {
+            "destination": TABLE,
+            "exists": True,
+            "grantable": False,
+            "problem": "table is an alias of in.c-src.t",
+        }
+    ]
+
+
 def test_list_limit_sets_has_more(tmp_path: Path) -> None:
     configuration = {"storage": {"output": {"tables": [_entry(TABLE), _entry(OTHER)]}}}
     service, _ds, storage = _service(tmp_path, configuration)
@@ -458,6 +517,17 @@ def test_create_refuses_bad_bucket_before_post_apps(tmp_path: Path, buckets: Any
         service.create_data_app(**_create_kwargs(writable_tables=[TABLE]))
     assert excinfo.value.error_code == ErrorCode.VALIDATION_ERROR
     ds.create_app.assert_not_called()
+
+
+def test_create_refuses_alias_table_before_post_apps(tmp_path: Path) -> None:
+    alias_keys = {"isAlias": True, "sourceTable": {"id": "in.c-src.t"}}
+    service, ds, storage = _service(tmp_path, {}, aliases={TABLE: alias_keys})
+    with pytest.raises(KeboolaApiError) as excinfo:
+        service.create_data_app(**_create_kwargs(writable_tables=[TABLE]))
+    assert excinfo.value.error_code == ErrorCode.VALIDATION_ERROR
+    assert "an alias of in.c-src.t" in excinfo.value.message
+    ds.create_app.assert_not_called()
+    storage.update_config.assert_not_called()
 
 
 def test_create_refuses_bad_id_before_any_read(tmp_path: Path) -> None:

@@ -1322,7 +1322,7 @@ kbagent data-app writable-tables-remove [--project ALIAS] --app-id ID --table TA
 #   nothing changed; status updated|unchanged, per table added|unchanged|conflict|removed). The platform
 #   grants the app's workspace write access at DEPLOY (never auto-deployed: deploy_required + next_step)
 #   and never creates a table: add and `create --writable-table` refuse a bad ID, a missing table or
-#   bucket, and a read-only, linked (sourceBucket) or external-schema bucket (VALIDATION_ERROR, exit 2;
+#   bucket, an alias table, and a read-only, linked (sourceBucket) or external-schema bucket (VALIDATION_ERROR, exit 2;
 #   create checks before POST /apps, and with --no-workspace). remove checks only the ID format.
 #   warnings[] WORKSPACE_NOT_ENABLED (with the fix command) and GOVERNED_APP_REFUSES_WRITES.
 #   remove is destructive-class. REST: GET|POST /data-apps/{p}/{app}/writable-tables, POST

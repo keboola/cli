@@ -861,8 +861,8 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     default) and an app that is NOT governed (rlsPolicies / clsPolicies: a
     governed workspace refuses writes); both are warnings[], exit 0. The
     platform never creates a table: add (and create --writable-table) refuse
-    a missing table or bucket and a read-only, linked or external-schema
-    bucket (VALIDATION_ERROR, exit 2). remove checks only the ID format, so
+    a missing table or bucket, an alias table and a read-only, linked or
+    external-schema bucket (VALIDATION_ERROR, exit 2). remove checks only the ID format, so
     it also drops a table that is gone. Never put a Storage API token into
     app secrets to write to Storage; use writable tables.
 
