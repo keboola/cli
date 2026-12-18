@@ -389,11 +389,10 @@ its absence is NOT a promise the entry is version-independent (see §1 Rule 6).
 
 **Data apps**
 
-- **`data-app deploy` required after `config update`**: `configVersion` is a
-  pinned pointer that does NOT auto-advance. Deploy creates a `/v2`
-  deployment pinned to the latest Storage version; `--wait` ends when it
-  serves production. `start` wakes a parked app without bumping the version;
-  on 1.0.0+, `stop` suspends it until the next request.
+- **`data-app deploy` after `config update`**: pins the latest Storage version;
+  `--wait` waits for production. `start` wakes without bumping the version;
+  on 1.0.0+, `stop` parks until the next request. Fix legacy scripts flagged by
+  `data-app detail` (since vNEXT) before redeploying.
 - **Data app Storage access fails SILENTLY**: no `runtime.workspace.enabled`
   -> deploys green, reads nothing, platform logs nothing. Empty results -> read
   `config detail` -> `configuration.runtime` FIRST (an empty `data-app logs`

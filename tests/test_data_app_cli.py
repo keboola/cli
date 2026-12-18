@@ -426,7 +426,7 @@ RESET = "\x1b[0m"
 
 
 class TestDataAppLinkOutput:
-    def _detail(self, tmp_path: Path) -> Any:
+    def _detail(self, tmp_path: Path, *, json_mode: bool = False, notice: str | None = None) -> Any:
         config_dir = tmp_path / "config"
         config_dir.mkdir()
         store = _setup_config(config_dir, {"prod": {"token": TEST_TOKEN}})
@@ -436,12 +436,36 @@ class TestDataAppLinkOutput:
             "app_id": "42",
             "name": "App",
             "url": APP_URL,
+            "deprecation_notice": notice,
         }
         return _invoke(
-            ["data-app", "detail", "--project", "prod", "--app-id", "42"],
+            [
+                *(["--json"] if json_mode else []),
+                "data-app",
+                "detail",
+                "--project",
+                "prod",
+                "--app-id",
+                "42",
+            ],
             store=store,
             data_app_mock=mock,
         )
+
+    @pytest.mark.parametrize("json_mode", [True, False])
+    @pytest.mark.parametrize("notice", ["Update the legacy script (BYTES: [104 105]).", None])
+    def test_detail_deprecation_notice(
+        self, tmp_path: Path, json_mode: bool, notice: str | None
+    ) -> None:
+        result = self._detail(tmp_path, json_mode=json_mode, notice=notice)
+
+        assert result.exit_code == 0, result.output
+        if json_mode:
+            assert json.loads(result.stdout)["data"]["deprecation_notice"] == notice
+        elif notice is not None:
+            assert f"Warning: {notice}" in result.stderr
+        else:
+            assert "Warning:" not in result.stderr
 
     def _create(self, tmp_path: Path) -> Any:
         config_dir = tmp_path / "config"

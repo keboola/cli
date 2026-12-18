@@ -208,6 +208,8 @@ def data_app_detail(
             c.print(f"  [bold]Git:[/bold] {d.get('git', {})}"),
         ),
     )
+    if not formatter.json_mode and (notice := result.get("deprecation_notice")):
+        formatter.warning(escape(notice))
 
 
 # ---------------------------------------------------------------------------

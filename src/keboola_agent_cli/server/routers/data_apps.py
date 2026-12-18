@@ -149,7 +149,7 @@ def detail(
     branch_id: int | None = None,
     registry: ServiceRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
-    """Fetch detail for a single data app. Mirrors `kbagent data-app detail`."""
+    """Fetch one app, mirroring `kbagent data-app detail` and its nullable `deprecation_notice`."""
     return registry.data_app.get_data_app(alias=project, app_id=app_id, branch_id=branch_id)
 
 

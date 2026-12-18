@@ -574,6 +574,7 @@ yours at runtime.
 | Grant Storage access to an app that lacks it | `config update --merge --set 'runtime.workspace.enabled=true'` → `data-app deploy` |
 | Roll out new code already pushed to git | `data-app deploy --app-id N` |
 | Roll out a new Storage config | `config update` (any field) → `data-app deploy` |
+| Fix a legacy injected workspace query (since vNEXT) | Read the `data-app detail` warning, edit the stored `parameters.script` to use Query Service, then `config update` → `data-app deploy` |
 | Wake an auto-suspended app | `data-app start --app-id N` |
 | Pause a running app (wakes on the next request; since 1.0.0) | `data-app stop --app-id N` |
 | Give the user the simpleAuth password | `data-app password --app-id N` in the user's terminal (press `c`; `deploy --wait` does the same when a deploy is needed anyway), or `--copy` (since 0.96.1; never printed without `--reveal`) |
