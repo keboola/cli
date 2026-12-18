@@ -1724,7 +1724,7 @@ These lists keep `error`, because their entries are not failed items with an err
   #599) — exactly the shape `org setup` / `project refresh` mint. Since v0.89.0
   `token create` pre-flights `isMasterToken` and fails fast with
   `MISSING_MASTER_TOKEN` (exit 3) naming the fix (`kbagent project edit
-  --project ALIAS --legacy-token --token-stdin`).
+  --project ALIAS --legacy-token --token-stdin`; `--legacy-token` since vNEXT).
 - **That defect is CREATE-ONLY — `refresh` / `list` / `delete` are NOT
   master-guarded.** `RefreshTokenVoter` lets any token rotate **itself** and a
   `canManageTokens` token rotate another, so rotating a leaked device token
@@ -1886,7 +1886,8 @@ Before this, only `sync init --adopt-existing` and `config new --push
 
 - A registered project without a stored `project_id` gets the ID from one
   token verification call. If that call fails, the command stops with
-  `CONFIG_ERROR` and names `kbagent project edit --project P --legacy-token --token-stdin`.
+  `CONFIG_ERROR` and names `kbagent project edit --project P --legacy-token --token-stdin`
+  (`--legacy-token` since vNEXT).
 - A directory without a manifest behaves as before: `pull` initializes it,
   `diff` and `push` report `NOT_INITIALIZED`.
 - To copy configs from one project to another, use `sync clone`. The
@@ -3373,7 +3374,7 @@ response. Now:
   `lineage build`.
 - Combined invocations are atomic in the obvious order: `--new-alias` is
   applied first, then `--url` / `--token` mutations target the new alias key.
-  So `kbagent project edit --project foo --new-alias bar --legacy-token --token-stdin` does
+  So `kbagent project edit --project foo --new-alias bar --legacy-token --token-stdin` (`--legacy-token` since vNEXT) does
   the rename, then writes the new token under `bar`. If `--new-alias` is
   identical to the current alias, it's a no-op (matches "rename to same name"
   idempotency).
@@ -5304,7 +5305,7 @@ requires a **master (admin) token** — `canManageTokens` alone is not enough
   guard the Storage API returns a vague 500 "Application error" that misleads
   operators into thinking the OAuth wizard is broken.
 - Fix path: re-add the project with a master token
-  (`kbagent project edit --project <ALIAS> --legacy-token --token-stdin`) or open
+  (`kbagent project edit --project <ALIAS> --legacy-token --token-stdin`; `--legacy-token` since vNEXT) or open
   the OAuth flow via the Keboola UI instead.
 - AI agents creating the project token via `kbagent project add` /
   `kbagent project refresh` get a non-master token by default — they must
