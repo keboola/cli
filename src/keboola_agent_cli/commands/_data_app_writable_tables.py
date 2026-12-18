@@ -15,7 +15,6 @@ from typing import Any
 
 import typer
 
-from ..effective_branch import resolve_branch
 from ..output import OutputFormatter
 from ..services._data_app_writable_tables import DEFAULT_LIST_LIMIT, unique_table_ids
 from ._helpers import (
@@ -28,7 +27,7 @@ from ._helpers import (
 from ._project_ref import PROJECT_HELP
 
 _APP_ID_HELP = "Data Science numeric app id"
-_BRANCH_HELP = "Storage branch ID for the linked config (defaults to production)."
+_BRANCH_HELP = "The app's own Storage branch; any other branch is refused. Omit it."
 _TABLE_HELP = (
     "Table ID <stage>.<bucket>.<table>, for example in.c-app.results. "
     "Repeat the option once per table."
@@ -76,7 +75,6 @@ def data_app_writable_tables_list(
     read-only, linked or external-schema bucket fails the whole deploy.
     """
     formatter = get_formatter(ctx)
-    branch = resolve_branch(ctx.obj["config_store"], project, branch, ignore_active_branch=True)
     service = get_service(ctx, "data_app_service")
     result = handle_service_call(
         ctx,
@@ -126,7 +124,6 @@ def data_app_writable_tables_add(
     """
     formatter = get_formatter(ctx)
     table_ids = split_multi(table, label="--table")
-    branch = resolve_branch(ctx.obj["config_store"], project, branch, ignore_active_branch=True)
     service = get_service(ctx, "data_app_service")
     result = handle_service_call(
         ctx,
@@ -160,7 +157,6 @@ def data_app_writable_tables_remove(
     """
     formatter = get_formatter(ctx)
     table_ids = handle_service_call(ctx, unique_table_ids, split_multi(table, label="--table"))
-    branch = resolve_branch(ctx.obj["config_store"], project, branch, ignore_active_branch=True)
     service = get_service(ctx, "data_app_service")
     if not dry_run:
         _confirm_or_abort(

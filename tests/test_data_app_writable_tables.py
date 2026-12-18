@@ -22,6 +22,7 @@ from typer.testing import CliRunner
 
 from keboola_agent_cli.cli import app
 from keboola_agent_cli.config_store import ConfigStore
+from keboola_agent_cli.effective_branch import record_targets
 from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
 from keboola_agent_cli.models import PermissionPolicy, ProjectConfig
 from keboola_agent_cli.permissions import OPERATION_REGISTRY
@@ -31,6 +32,11 @@ _HAS_FASTAPI = importlib.util.find_spec("fastapi") is not None
 TEST_TOKEN = "901-55555-fakeTestTokenDoNotUseXXXXXXXX"
 TABLE = "out.c-app.results"
 OTHER = "out.c-app.audit"
+DEFAULT_BRANCH = 1
+DEV_BRANCH = 123
+OTHER_DEV_BRANCH = 456
+PROD_DEPLOY = "kbagent data-app deploy --project prod --app-id 42 --branch 0 --wait"
+DEV_DEPLOY = f"kbagent data-app deploy --project prod --app-id 42 --branch {DEV_BRANCH} --wait"
 runner = CliRunner()
 
 
@@ -63,17 +69,29 @@ def _service(
     buckets: dict[str, dict[str, Any]] | None = None,
     tables: set[str] | None = None,
     aliases: dict[str, dict[str, Any]] | None = None,
+    app_branch: str | None = None,
+    store: ConfigStore | None = None,
 ) -> tuple[DataAppService, MagicMock, MagicMock]:
     """A service whose app has ``configuration``; ``buckets`` / ``tables`` exist in Storage.
 
     ``aliases`` maps a table ID in ``tables`` to the alias keys of its table detail.
+    ``app_branch``: the ``branchId`` of the app record (none = production). The
+    project has the default branch ``DEFAULT_BRANCH`` and the dev branches
+    ``DEV_BRANCH`` and ``OTHER_DEV_BRANCH``.
     """
     aliases = aliases or {}
     buckets = {"out.c-app": {"id": "out.c-app"}} if buckets is None else buckets
     tables = {TABLE, OTHER} if tables is None else tables
     ds = MagicMock()
     ds.get_app.return_value = {"id": "42", "configId": "cfg-1"}
+    if app_branch is not None:
+        ds.get_app.return_value["branchId"] = app_branch
     storage = MagicMock()
+    storage.list_dev_branches.return_value = [
+        {"id": str(DEFAULT_BRANCH), "isDefault": True},
+        {"id": str(DEV_BRANCH), "isDefault": False},
+        {"id": str(OTHER_DEV_BRANCH), "isDefault": False},
+    ]
     storage.get_config_detail.return_value = {
         "id": "cfg-1",
         "version": "7",
@@ -94,7 +112,7 @@ def _service(
     storage.get_table_detail.side_effect = table_detail
     storage.update_config.return_value = {"version": "8"}
     service = DataAppService(
-        config_store=_store(tmp_path),
+        config_store=store or _store(tmp_path),
         client_factory=lambda url, token: storage,
         ds_client_factory=lambda url, token: ds,
         encrypt_service=MagicMock(),
@@ -159,7 +177,7 @@ def test_add_normalises_odd_storage_shapes(tmp_path: Path, configuration: Any) -
     assert result["status"] == "updated"
     assert result["tables"] == [{"destination": TABLE, "status": "added"}]
     assert result["deploy_required"] is True
-    assert result["next_step"] == "kbagent data-app deploy --project prod --app-id 42 --wait"
+    assert result["next_step"] == PROD_DEPLOY
 
 
 def test_add_keeps_every_other_key_bit_identical(tmp_path: Path) -> None:
@@ -212,28 +230,28 @@ def test_add_warns_when_workspace_off_and_governed(tmp_path: Path) -> None:
     assert config_part.endswith(
         "--config-id cfg-1 --branch 0 --merge --set 'runtime.workspace.enabled=true'"
     )
-    assert deploy_part == "kbagent data-app deploy --project prod --app-id 42 --wait"
+    assert deploy_part == PROD_DEPLOY
     assert result["next_step"] == deploy_part
 
 
-def test_add_follow_up_commands_keep_branch(tmp_path: Path) -> None:
-    service, _ds, _storage = _service(tmp_path, {})
-    result = service.add_writable_tables(
-        alias="prod", app_id="42", table_ids=[TABLE], branch_id=123
+def test_dev_branch_app_follow_up_commands_name_its_branch(tmp_path: Path) -> None:
+    service, _ds, _storage = _service(tmp_path, {}, app_branch=str(DEV_BRANCH))
+    result = service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE])
+    assert result["next_step"] == DEV_DEPLOY
+    hint = result["warnings"][0]["hint"]
+    assert (
+        f"--config-id cfg-1 --branch {DEV_BRANCH} --merge --set 'runtime.workspace.enabled=true'"
+        in hint
     )
-    deploy = "kbagent data-app deploy --project prod --app-id 42 --branch 123 --wait"
-    assert result["next_step"] == deploy
-    hint = result["warnings"][0]["hint"]
-    assert "--config-id cfg-1 --branch 123 --merge --set 'runtime.workspace.enabled=true'" in hint
-    assert hint.endswith(f"then {deploy}")
+    assert hint.endswith(f"then {DEV_DEPLOY}")
 
 
-def test_list_workspace_hint_keeps_branch(tmp_path: Path) -> None:
-    service, _ds, _storage = _service(tmp_path, {})
-    result = service.list_writable_tables(alias="prod", app_id="42", branch_id=123)
+def test_list_workspace_hint_names_the_apps_branch(tmp_path: Path) -> None:
+    service, _ds, _storage = _service(tmp_path, {}, app_branch=str(DEV_BRANCH))
+    result = service.list_writable_tables(alias="prod", app_id="42")
     hint = result["warnings"][0]["hint"]
-    assert "--config-id cfg-1 --branch 123 --merge" in hint
-    assert hint.endswith("kbagent data-app deploy --project prod --app-id 42 --branch 123 --wait")
+    assert f"--config-id cfg-1 --branch {DEV_BRANCH} --merge" in hint
+    assert hint.endswith(DEV_DEPLOY)
 
 
 def test_add_mixed_names_only_added_tables_in_change_description(tmp_path: Path) -> None:
@@ -315,18 +333,159 @@ def test_412_with_the_sent_body_on_the_remote_is_done(tmp_path: Path) -> None:
     storage.update_config.assert_called_once()
 
 
+def _change(service: DataAppService, action: str) -> dict[str, Any]:
+    if action == "add":
+        return service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE])
+    return service.remove_writable_tables(alias="prod", app_id="42", table_ids=[OTHER])
+
+
 @pytest.mark.parametrize("action", ["add", "remove"])
-def test_branch_reaches_reads_and_put(tmp_path: Path, action: str) -> None:
+def test_put_sends_only_the_configuration(tmp_path: Path, action: str) -> None:
+    configuration = {**_WORKSPACE, "storage": {"output": {"tables": [_entry(OTHER)]}}}
+    service, _ds, storage = _service(tmp_path, configuration)
+    _change(service, action)
+    kwargs = storage.update_config.call_args.kwargs
+    assert kwargs.get("name") is None
+    assert kwargs.get("description") is None
+    assert kwargs.get("is_disabled") is None
+
+
+@pytest.mark.parametrize("action", ["add", "remove"])
+def test_412_read_back_compares_only_the_configuration(tmp_path: Path, action: str) -> None:
+    configuration = {**_WORKSPACE, "storage": {"output": {"tables": [_entry(OTHER)]}}}
+    service, _ds, storage = _service(tmp_path, configuration)
+    storage.update_config.side_effect = _precondition_failed()
+    tables = [_entry(OTHER), _entry(TABLE)] if action == "add" else []
+    sent = copy.deepcopy(_WORKSPACE) | {"storage": {"output": {"tables": tables}}}
+    remote = {
+        "id": "cfg-1",
+        "version": "8",
+        "name": "My app",
+        "description": "Sales dashboard",
+        "isDisabled": True,
+        "configuration": sent,
+    }
+    storage.get_config_detail.side_effect = [storage.get_config_detail.return_value, remote]
+    result = _change(service, action)
+    assert result["status"] == "updated"
+    assert result["config_version_after"] == "8"
+
+
+@pytest.mark.parametrize("passed", [None, DEV_BRANCH], ids=["omitted", "same-branch"])
+@pytest.mark.parametrize("action", ["add", "remove"])
+def test_apps_branch_reaches_reads_put_and_next_step(
+    tmp_path: Path, action: str, passed: int | None
+) -> None:
+    configuration = {**_WORKSPACE, "storage": {"output": {"tables": [_entry(OTHER)]}}}
+    service, _ds, storage = _service(tmp_path, configuration, app_branch=str(DEV_BRANCH))
+    if action == "add":
+        result = service.add_writable_tables(
+            alias="prod", app_id="42", table_ids=[TABLE], branch_id=passed
+        )
+        assert storage.get_bucket_detail.call_args.kwargs["branch_id"] == DEV_BRANCH
+        assert storage.get_table_detail.call_args.kwargs["branch_id"] == DEV_BRANCH
+    else:
+        result = service.remove_writable_tables(
+            alias="prod", app_id="42", table_ids=[OTHER], branch_id=passed
+        )
+    assert storage.get_config_detail.call_args.kwargs["branch_id"] == DEV_BRANCH
+    assert storage.update_config.call_args.kwargs["branch_id"] == DEV_BRANCH
+    assert result["next_step"] == DEV_DEPLOY
+
+
+def _call(service: DataAppService, action: str, branch_id: int | None, dry_run: bool) -> Any:
+    if action == "list":
+        return service.list_writable_tables(alias="prod", app_id="42", branch_id=branch_id)
+    method = service.add_writable_tables if action == "add" else service.remove_writable_tables
+    return method(
+        alias="prod", app_id="42", table_ids=[OTHER], branch_id=branch_id, dry_run=dry_run
+    )
+
+
+@pytest.mark.parametrize(
+    ("app_branch", "passed", "where"),
+    [
+        (None, DEV_BRANCH, "the production branch"),
+        (str(DEV_BRANCH), OTHER_DEV_BRANCH, f"branch {DEV_BRANCH}"),
+        (str(DEV_BRANCH), 0, f"branch {DEV_BRANCH}"),
+        (str(DEV_BRANCH), DEFAULT_BRANCH, f"branch {DEV_BRANCH}"),
+    ],
+    ids=["prod-app-dev-branch", "dev-app-other-dev", "dev-app-zero", "dev-app-default-id"],
+)
+@pytest.mark.parametrize("dry_run", [False, True], ids=["write", "dry-run"])
+@pytest.mark.parametrize("action", ["add", "remove", "list"])
+def test_other_branch_is_refused_before_any_read_or_write(
+    tmp_path: Path, action: str, dry_run: bool, app_branch: str | None, passed: int, where: str
+) -> None:
+    configuration = {**_WORKSPACE, "storage": {"output": {"tables": [_entry(OTHER)]}}}
+    service, _ds, storage = _service(tmp_path, configuration, app_branch=app_branch)
+    with pytest.raises(KeboolaApiError) as excinfo:
+        _call(service, action, passed, dry_run)
+    assert excinfo.value.error_code == ErrorCode.VALIDATION_ERROR
+    assert excinfo.value.message == (
+        f"Data app 42 is configured in {where}, not in branch {passed}. Writable tables "
+        "are read and changed in the app's own branch, where `data-app deploy` reads "
+        "them: omit --branch."
+    )
+    storage.get_config_detail.assert_not_called()
+    storage.get_bucket_detail.assert_not_called()
+    storage.get_table_detail.assert_not_called()
+    storage.update_config.assert_not_called()
+
+
+@pytest.mark.parametrize("passed", [None, 0, DEFAULT_BRANCH], ids=["omitted", "zero", "default-id"])
+@pytest.mark.parametrize("action", ["add", "remove"])
+def test_production_app_accepts_production_and_deploys_with_branch_0(
+    tmp_path: Path, action: str, passed: int | None
+) -> None:
     configuration = {**_WORKSPACE, "storage": {"output": {"tables": [_entry(OTHER)]}}}
     service, _ds, storage = _service(tmp_path, configuration)
     if action == "add":
-        service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE], branch_id=123)
-        assert storage.get_bucket_detail.call_args.kwargs["branch_id"] == 123
-        assert storage.get_table_detail.call_args.kwargs["branch_id"] == 123
+        result = service.add_writable_tables(
+            alias="prod", app_id="42", table_ids=[TABLE], branch_id=passed
+        )
+        assert storage.get_table_detail.call_args.kwargs["branch_id"] is None
     else:
-        service.remove_writable_tables(alias="prod", app_id="42", table_ids=[OTHER], branch_id=123)
-    assert storage.get_config_detail.call_args.kwargs["branch_id"] == 123
-    assert storage.update_config.call_args.kwargs["branch_id"] == 123
+        result = service.remove_writable_tables(
+            alias="prod", app_id="42", table_ids=[OTHER], branch_id=passed
+        )
+    assert storage.get_config_detail.call_args.kwargs["branch_id"] is None
+    assert storage.update_config.call_args.kwargs["branch_id"] is None
+    assert result["next_step"] == PROD_DEPLOY
+
+
+def test_app_record_naming_the_default_branch_is_production(tmp_path: Path) -> None:
+    service, _ds, storage = _service(tmp_path, _WORKSPACE, app_branch=str(DEFAULT_BRANCH))
+    result = service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE], branch_id=0)
+    assert storage.update_config.call_args.kwargs["branch_id"] is None
+    assert result["next_step"] == PROD_DEPLOY
+
+
+@pytest.mark.parametrize(
+    ("app_branch", "passed", "expected"),
+    [
+        (None, None, [(None, "production")]),
+        (str(DEV_BRANCH), None, [(DEV_BRANCH, "data_app")]),
+        (str(DEV_BRANCH), DEV_BRANCH, [(DEV_BRANCH, "explicit")]),
+    ],
+    ids=["production", "dev-omitted", "dev-typed"],
+)
+@pytest.mark.parametrize("action", ["add", "remove", "list"])
+def test_target_is_the_apps_branch_not_the_active_branch(
+    tmp_path: Path,
+    action: str,
+    app_branch: str | None,
+    passed: int | None,
+    expected: list[tuple[int | None, str]],
+) -> None:
+    configuration = {**_WORKSPACE, "storage": {"output": {"tables": [_entry(OTHER)]}}}
+    store = _store_with_active_branch(tmp_path)
+    service, _ds, _storage = _service(tmp_path, configuration, app_branch=app_branch, store=store)
+    recorded: list[Any] = []
+    with record_targets(recorded.append):
+        _call(service, action, passed, dry_run=True)
+    assert [(t.branch_id, t.branch_source) for t in recorded] == expected
+    assert all(t.active_id is None for t in recorded)
 
 
 @pytest.mark.parametrize("status", [403, 500])
@@ -358,12 +517,13 @@ def test_create_probes_writable_tables_on_the_branch(tmp_path: Path) -> None:
     assert storage.get_table_detail.call_args.kwargs["branch_id"] == 123
 
 
-def test_list_probes_writable_tables_on_the_branch(tmp_path: Path) -> None:
+def test_list_probes_writable_tables_on_the_apps_branch(tmp_path: Path) -> None:
     configuration = {**_WORKSPACE, "storage": {"output": {"tables": [_entry(TABLE)]}}}
-    service, _ds, storage = _service(tmp_path, configuration)
-    service.list_writable_tables(alias="prod", app_id="42", branch_id=123)
-    assert storage.get_bucket_detail.call_args.kwargs["branch_id"] == 123
-    assert storage.get_table_detail.call_args.kwargs["branch_id"] == 123
+    service, _ds, storage = _service(tmp_path, configuration, app_branch=str(DEV_BRANCH))
+    service.list_writable_tables(alias="prod", app_id="42")
+    assert storage.get_config_detail.call_args.kwargs["branch_id"] == DEV_BRANCH
+    assert storage.get_bucket_detail.call_args.kwargs["branch_id"] == DEV_BRANCH
+    assert storage.get_table_detail.call_args.kwargs["branch_id"] == DEV_BRANCH
 
 
 @pytest.mark.parametrize("probe", ["get_bucket_detail", "get_table_detail"])

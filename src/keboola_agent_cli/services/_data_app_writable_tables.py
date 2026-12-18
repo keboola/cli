@@ -40,7 +40,9 @@ from ..data_science_client import DataScienceClient
 from ..errors import ErrorCode, KeboolaApiError
 from ._conditional_update import SentUpdate, put_if_unchanged
 from ._data_app_bodies import DATA_APP_COMPONENT_ID, _redact_storage_config
+from ._data_app_branch import record_app_branch, refuse_other_branch
 from ._data_app_git_change import deploy_command
+from ._data_app_password import app_branch_id
 from .base import BaseService
 
 DIRECT_GRANT = "direct-grant"
@@ -57,6 +59,11 @@ DEFAULT_LIST_LIMIT = 100
 WORKSPACE_DISABLED_CODE = "WORKSPACE_NOT_ENABLED"
 GOVERNED_APP_CODE = "GOVERNED_APP_REFUSES_WRITES"
 ALREADY_MAPPED_CODE = "TABLE_ALREADY_MAPPED"
+
+OWN_BRANCH_RULE = (
+    "Writable tables are read and changed in the app's own branch, where "
+    "`data-app deploy` reads them: omit --branch."
+)
 
 
 def _validation_error(message: str) -> KeboolaApiError:
@@ -315,6 +322,20 @@ def is_governed(body: dict[str, Any]) -> bool:
     )
 
 
+def hint_branch(branch_id: int | None) -> int:
+    """The ``--branch`` of a follow-up command: 0 names production.
+
+    ``config update`` applies the active branch when ``--branch`` is left out, so
+    production is always named explicitly.
+    """
+    return 0 if branch_id is None else branch_id
+
+
+def _deploy_hint(alias: str, app_id: str, branch_id: int | None) -> str:
+    """``data-app deploy`` of the latest config version in the app's branch."""
+    return deploy_command(alias, app_id, None, hint_branch(branch_id))
+
+
 def app_warnings(
     body: dict[str, Any],
     alias: str,
@@ -325,12 +346,9 @@ def app_warnings(
     """D6: the app setups in which writable tables are never written."""
     warnings: list[dict[str, str]] = []
     if not storage_access_enabled(body):
-        # `config update` applies the active branch when --branch is left out, so
-        # production is named explicitly (0); `data-app deploy` ignores it.
-        config_branch = 0 if branch_id is None else branch_id
         enable = (
             f"kbagent config update --project {alias} --component-id {DATA_APP_COMPONENT_ID} "
-            f"--config-id {config_id} --branch {config_branch} --merge "
+            f"--config-id {config_id} --branch {hint_branch(branch_id)} --merge "
             "--set 'runtime.workspace.enabled=true'"
         )
         warnings.append(
@@ -340,7 +358,7 @@ def app_warnings(
                     "Storage access is off (runtime.workspace.enabled is not true), so the app "
                     "gets no workspace and its writable tables are never written."
                 ),
-                "hint": f"{enable} then {deploy_command(alias, app_id, None, branch_id)}",
+                "hint": f"{enable} then {_deploy_hint(alias, app_id, branch_id)}",
             }
         )
     if is_governed(body):
@@ -376,11 +394,15 @@ def apply_create_preview(payload: dict[str, Any], table_ids: list[str]) -> dict[
 
 @dataclass(frozen=True)
 class AppConfig:
-    """The Storage config of a data app: its id, its version and a mutable body copy."""
+    """The Storage config of a data app: its id, its version, a mutable body copy and its branch.
+
+    ``branch_id`` is the app's own branch, ``None`` for production.
+    """
 
     config_id: str
     version: str
     body: dict[str, Any]
+    branch_id: int | None = None
 
 
 class WritableTablesMixin(BaseService):
@@ -395,14 +417,17 @@ class WritableTablesMixin(BaseService):
         storage_client: Any,
         app_id: str,
         branch_id: int | None,
+        app: dict[str, Any] | None = None,
     ) -> tuple[str, dict[str, Any], dict[str, Any]]:
         """Resolve ``configId`` from the Data Science app and load the Storage config.
 
         Returns ``(config_id, storage_envelope, body)`` where ``body`` is a
         deep-copy of ``storage_envelope.configuration`` so callers can
         mutate it freely. Mirrors the pattern of ``deploy_data_app``.
+        ``app``: the app record when the caller has read it already.
         """
-        app = ds_client.get_app(app_id)
+        if app is None:
+            app = ds_client.get_app(app_id)
         config_id = str(app.get("configId") or "")
         if not config_id:
             raise KeboolaApiError(
@@ -424,12 +449,28 @@ class WritableTablesMixin(BaseService):
         return config_id, envelope, body
 
     def _load_app_config(
-        self, ds_client: DataScienceClient, storage_client: Any, app_id: str, branch_id: int | None
+        self,
+        alias: str,
+        ds_client: DataScienceClient,
+        storage_client: Any,
+        app_id: str,
+        requested_branch: int | None,
     ) -> AppConfig:
-        config_id, envelope, body = self._load_data_app_storage_config(
-            ds_client=ds_client, storage_client=storage_client, app_id=app_id, branch_id=branch_id
+        """The config in the app's own branch; a ``requested_branch`` that is another is refused."""
+        app = ds_client.get_app(app_id)
+        app_branch = app_branch_id(app)
+        refuse_other_branch(storage_client, app_id, app_branch, requested_branch, OWN_BRANCH_RULE)
+        branch_id = record_app_branch(
+            self._config_store, alias, storage_client, app_branch, requested_branch
         )
-        return AppConfig(config_id, str(envelope.get("version", "") or ""), body)
+        config_id, envelope, body = self._load_data_app_storage_config(
+            ds_client=ds_client,
+            storage_client=storage_client,
+            app_id=app_id,
+            branch_id=branch_id,
+            app=app,
+        )
+        return AppConfig(config_id, str(envelope.get("version", "") or ""), body, branch_id)
 
     @staticmethod
     def _check_writable_tables(
@@ -475,11 +516,11 @@ class WritableTablesMixin(BaseService):
         ds_client = self._ds_client_factory(project.stack_url, project.token)
         storage_client = self._client_factory(project.stack_url, project.token)
         try:
-            config = self._load_app_config(ds_client, storage_client, str(app_id), branch_id)
+            config = self._load_app_config(alias, ds_client, storage_client, str(app_id), branch_id)
             destinations = writable_destinations(config.body)
             buckets: BucketCache = {}
             entries = [
-                probe_writable_table(storage_client, dest, branch_id, buckets).list_row(dest)
+                probe_writable_table(storage_client, dest, config.branch_id, buckets).list_row(dest)
                 for dest in destinations[:limit]
             ]
         finally:
@@ -496,7 +537,9 @@ class WritableTablesMixin(BaseService):
             "limit": limit,
             "has_more": len(destinations) > limit,
             "other_output_tables": other_output_tables(config.body),
-            "warnings": app_warnings(config.body, alias, str(app_id), config.config_id, branch_id),
+            "warnings": app_warnings(
+                config.body, alias, str(app_id), config.config_id, config.branch_id
+            ),
         }
 
     def add_writable_tables(
@@ -540,15 +583,15 @@ class WritableTablesMixin(BaseService):
         ds_client = self._ds_client_factory(project.stack_url, project.token)
         storage_client = self._client_factory(project.stack_url, project.token)
         try:
-            config = self._load_app_config(ds_client, storage_client, app_id, branch_id)
+            config = self._load_app_config(alias, ds_client, storage_client, app_id, branch_id)
             if action == "add":
                 plan = plan_add(config.body, table_ids)
                 new_ids = [t["destination"] for t in plan.tables if t["status"] == STATUS_ADDED]
-                self._check_writable_tables(storage_client, new_ids, branch_id)
+                self._check_writable_tables(storage_client, new_ids, config.branch_id)
             else:
                 plan = plan_remove(config.body, table_ids)
             warnings = plan.warnings + (
-                app_warnings(config.body, alias, app_id, config.config_id, branch_id)
+                app_warnings(config.body, alias, app_id, config.config_id, config.branch_id)
                 if action == "add"
                 else []
             )
@@ -581,7 +624,6 @@ class WritableTablesMixin(BaseService):
                     plan.body,
                     f"{verb} writable table(s) via kbagent data-app "
                     f"writable-tables-{action}: {', '.join(changed)}",
-                    branch_id,
                 )
         finally:
             ds_client.close()
@@ -594,16 +636,12 @@ class WritableTablesMixin(BaseService):
             "message": _summary(action, plan),
         }
         if plan.changed:
-            result["next_step"] = deploy_command(alias, app_id, None, branch_id)
+            result["next_step"] = _deploy_hint(alias, app_id, config.branch_id)
         return result
 
 
 def _update_if_unchanged(
-    storage_client: Any,
-    config: AppConfig,
-    body: dict[str, Any],
-    change_description: str,
-    branch_id: int | None,
+    storage_client: Any, config: AppConfig, body: dict[str, Any], change_description: str
 ) -> str:
     """PUT the full body only while the config is at the version read; return the new version.
 
@@ -629,7 +667,7 @@ def _update_if_unchanged(
         storage_client,
         component_id=DATA_APP_COMPONENT_ID,
         config_id=config.config_id,
-        branch_id=branch_id,
+        branch_id=config.branch_id,
         expected_version=int(config.version) if config.version.isdigit() else None,
         sent=SentUpdate(configuration=body),
         change_description=change_description,

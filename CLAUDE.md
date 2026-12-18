@@ -1327,6 +1327,11 @@ kbagent data-app writable-tables-remove [--project ALIAS] --app-id ID --table TA
 #   warnings[] WORKSPACE_NOT_ENABLED (with the fix command; its config update always has --branch, 0 =
 #   production) and GOVERNED_APP_REFUSES_WRITES. add/remove PUT with If-Match on the version read; a
 #   412 whose read-back differs from the sent body is CONFIG_CHANGED (exit 1, retryable, nothing written).
+#   list/add/remove (and their REST routes) read the app record first and work only in the app's own
+#   branch (data-app deploy reads the config there): --branch / branch_id omitted = that branch; another
+#   branch (0 and the default branch ID both mean production) is VALIDATION_ERROR (exit 2) before any
+#   config read, table probe or PUT, --dry-run too. `targets`, next_step and the hint name the app's
+#   branch (next_step `--branch 0` for a production app). The active branch is never applied.
 #   remove is destructive-class. create --writable-table (REST: `writable_tables`) also checks the
 #   data-app.writable-tables-add permission. REST: GET|POST /data-apps/{p}/{app}/writable-tables, POST
 #   .../writable-tables/remove, `writable_tables` on POST /data-apps/{p}. Version gate in gotchas.md.

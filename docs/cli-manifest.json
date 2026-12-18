@@ -1292,7 +1292,7 @@
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "app_id", "opts": ["--app-id"], "type": "text", "required": true, "default": null, "help": "Data Science numeric app id"},
         {"kind": "option", "name": "table", "opts": ["--table"], "type": "text", "required": true, "multiple": true, "default": null, "help": "Table ID <stage>.<bucket>.<table>, for example in.c-app.results. Repeat the option once per table."},
-        {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Storage branch ID for the linked config (defaults to production)."},
+        {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "The app's own Storage branch; any other branch is refused. Omit it."},
         {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Check the tables and show the proposed config without writing."}
       ]
     },
@@ -1305,7 +1305,7 @@
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "app_id", "opts": ["--app-id"], "type": "text", "required": true, "default": null, "help": "Data Science numeric app id"},
-        {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Storage branch ID for the linked config (defaults to production)."},
+        {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "The app's own Storage branch; any other branch is refused. Omit it."},
         {"kind": "option", "name": "limit", "opts": ["--limit", "-L"], "type": "integer", "default": 100, "help": "Check at most N writable tables (one table read each). Default: 100."}
       ]
     },
@@ -1319,7 +1319,7 @@
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "app_id", "opts": ["--app-id"], "type": "text", "required": true, "default": null, "help": "Data Science numeric app id"},
         {"kind": "option", "name": "table", "opts": ["--table"], "type": "text", "required": true, "multiple": true, "default": null, "help": "Table ID <stage>.<bucket>.<table>, for example in.c-app.results. Repeat the option once per table."},
-        {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Storage branch ID for the linked config (defaults to production)."},
+        {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "The app's own Storage branch; any other branch is refused. Omit it."},
         {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Show the proposed config without writing."},
         {"kind": "option", "name": "yes", "opts": ["--yes", "-y"], "type": "boolean", "is_flag": true, "default": false, "help": "Skip the confirmation prompt."}
       ]
