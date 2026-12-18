@@ -376,6 +376,10 @@ class SyncDriftService(BaseService):
             since = None
             if block is None and gh is not None and path:
                 since = parse_time(gh.last_commit_time(tree / path))
+            if block is None and entry is not None:
+                baseline = entry.metadata.get("observed_version")
+                if type(baseline) is int:
+                    recorded = baseline
             pick = pick_versions(history, recorded, since, applied, key)
             reading.versions[key] = pick.newest
             if pick.git_only:

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import typer
 from rich.markup import escape
 
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
@@ -199,6 +200,31 @@ def _object_label(params: dict[str, Any]) -> str:
     return ", ".join(parts)
 
 
+def _guard_config_write(
+    formatter: Any, operation: str, params: dict[str, Any], config_store: Any, project: Any
+) -> None:
+    """Stop unsupported production configuration changes before a service writes."""
+    from ..effective_branch import resolve_branch
+    from ..services._config_sink_marker import unsupported_write_blocked
+
+    branch = params.get("branch")
+    alias = params.get("project")
+    if (
+        "branch" in params
+        and project is not None
+        and alias
+        and operation != "config.clone"
+        and operation.startswith(("config.", "flow.", "transformation."))
+    ):
+        branch = resolve_branch(config_store, alias, branch)
+    if unsupported_write_blocked(operation, branch, config_store, project):
+        formatter.error(
+            message=f"'{operation.replace('.', ' ')}' cannot stage this change in PR mode. No write made. Use a reviewed sync tree change or a confirmed dev branch.",
+            error_code=ErrorCode.PR_MODE_PROJECT,
+        )
+        raise typer.Exit(1)
+
+
 def warn_not_via_pr(
     formatter: Any, config_store: Any, operation: str, category: str, params: dict[str, Any]
 ) -> None:
@@ -207,8 +233,7 @@ def warn_not_via_pr(
     Only for write and destructive commands, not for a ``--dry-run``; the tree
     lookup is cached for the command, so the sink does not read it again.
 
-    Never raises: a broken config or manifest is left to the command, which
-    reports it itself.
+    Unsupported production config writes in a marked project exit before dispatch.
     """
     if category not in ("write", "destructive") or is_exempt(operation):
         return
@@ -238,6 +263,7 @@ def warn_not_via_pr(
         # Outside the project's PR-mode tree: the project marker (#1065 W17).
         _warn_marked_project(formatter, config_store, operation, params, alias, project)
         return
+    _guard_config_write(formatter, operation, params, config_store, project)
     command = operation.replace(".", " ")
     target = _object_label(params)
     formatter.warning(
@@ -282,6 +308,7 @@ def _warn_marked_project(
     marker = read_marker(project, make_client_factory(config_store)).marker
     if marker is None:
         return
+    _guard_config_write(formatter, operation, params, config_store, project)
     command = operation.replace(".", " ")
     target = _object_label(params)
     formatter.warning(

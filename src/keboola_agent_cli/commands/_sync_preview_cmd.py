@@ -123,6 +123,11 @@ def preview_markdown(result: dict[str, Any]) -> str:
         for error in result["errors"]:
             reason = _comment_reason(error, statuses.get(error["config"], ""))
             lines.append(f"- {_code(error['config'])}: {_cell(error['error_code'])}: {reason}")
+    if check := result.get("verification"):
+        lines += [
+            "",
+            f"Output verified for job {_code(check['job_id'])}, {check['rows']} rows matched.",
+        ]
     for warning in result.get("warnings") or []:
         lines += ["", f"**{_cell(warning['code'])}**: {_cell(warning['message'])}"]
     if result["skipped"]:
@@ -175,6 +180,11 @@ def register(app: typer.Typer) -> None:
         project: str | None = typer.Option(None, "--project", "-p", help=PROJECT_HELP),
         directory: Path = typer.Option(Path("."), "--directory", "-d", help=DIRECTORY_HELP),
         repo: str | None = typer.Option(None, "--repo", help=REPO_HELP),
+        verify_output_file: Path | None = typer.Option(
+            None,
+            "--verify-output",
+            help="Check one small output against a trusted JSON contract (table_id, columns, rows).",
+        ),
         run_flows: bool = typer.Option(
             False,
             "--run-flows",
@@ -219,6 +229,7 @@ def register(app: typer.Typer) -> None:
             pr=pr,
             repo=repo,
             run_flows=run_flows,
+            verify_output_file=verify_output_file,
             timeout=float(timeout),
             dry_run=dry_run,
         )

@@ -293,6 +293,8 @@ kbagent sync report --project prod --directory ./kbc --days 7 --format markdown 
 kbagent --json sync report --project prod --directory ./kbc --days 30
 ```
 
+For an executive brief follow [Chief of Staff](../../chief-of-staff/SKILL.md). sync report apply_evidence[].changes[] shows apply-time PR evidence, self-declared actor, history_status and output_verification. Unknown evidence stays unverified.
+
 Sections (`--json` keys):
 
 | Key | What it holds |
@@ -470,7 +472,8 @@ kbagent change finish                                  # encrypt secrets, commit
   `outcome`: `ok` or the error code) to `.keboola/direct-writes.log` AFTER the
   API call, and adds a `DIRECT_WRITE` warning. Only on an
   explicit user request (an incident); the log is committed with the next change.
-- **Every other write or destructive command** run inside a PR-mode tree of
+- (since vNEXT) PR mode refuses unsupported production CLI writes in config, flow and transformation (PR_MODE_PROJECT).
+- **Other non-staged writes** run inside a PR-mode tree of
   its project (also `http post/patch/delete`) still writes to Keboola and adds a
   top-level `NOT_VIA_PR` warning naming the command and object. Not for a
   `--dry-run`, `job run` or `flow run`, and *(since vNEXT)* not for `config new` without
@@ -549,7 +552,8 @@ request:
 | PR-mode command (`flow schedule`, `flow update`, `config update`, `config row-*`, `transformation edit`) to production | Refused: `PR_MODE_PROJECT`, exit 1, `details.marker` | HTTP 409 |
 | The same with `--direct --reason` | Writes; `DIRECT_WRITE` (no log file outside the tree; the version comes back as a Drift PR) | no direct write form |
 | The same to a dev branch, or `--dry-run` | Writes / previews; a dev branch adds `NOT_VIA_PR` | writes |
-| Any other write or destructive command | Writes; `NOT_VIA_PR` with `project`, `repo`, `sync_dir` | `Kbagent-Warnings` header |
+| Unsupported CLI config, flow or transformation write | Refused on a marked project | Existing REST behavior |
+| Other write or destructive command | Writes; `NOT_VIA_PR` with `project`, `repo`, `sync_dir` | `Kbagent-Warnings` header |
 | Reads | Never read the marker | same |
 
 Which project a write is checked for: the CLI checks `--project` (filled from the active
@@ -878,7 +882,7 @@ rule working, not an error to work around.
   the remote.
 - **A "UI-like" WRITE (one meant to change Keboola directly, like a colleague in the UI)
   is no longer a kbagent command** *(since vNEXT)*: the project marker refuses the PR-mode
-  commands outside the tree too (`PR_MODE_PROJECT`), and any other write warns
+  commands outside the tree too (`PR_MODE_PROJECT`). Unsupported configuration CLI writes stop too. Other writes warn
   `NOT_VIA_PR`. Make such a change in the Keboola UI; it comes back as a Drift PR. Reads
   (`flow detail`, `flow triggers`, ...) are not PR-mode commands and run anywhere. The only direct
   kbagent write is the direct write form `--direct --reason TEXT` (logged inside the tree), which
@@ -953,8 +957,8 @@ What it writes (into `<git root>/.github/workflows/`):
 | `kbagent-drift-reject.yml` | `pull_request` `closed` | Only for an explicit rejection: a Drift PR closed WITHOUT merging that already carries both `kbagent-drift` and `kbagent-reject` when it is closed (head branch `kbagent-drift/...`, not from a fork). Until vNEXT `labeled` also triggered it, so "label, then close" started two runs and the second failed with `SYNC_CONFLICT`; now a label added after the close does nothing (reopen and close again). Job `preview` (read-only token, no environment, job permissions `contents: read` + `pull-requests: write`, checkout without persisted credentials) posts `sync reconcile --pr N --dry-run` as a PR comment; job `apply` (needs `preview`, in the production environment) runs `sync reconcile --pr N --yes` with the write token: Keboola goes back to what git holds. The PR number reaches the scripts through `env:`. No workflow-level concurrency: GitHub admits a run into a concurrency group before job `if:` filters, so a group shared with the apply would let any PR event replace a waiting apply run. The `apply` job has a job-level group per Drift PR (`kbagent-reject-<project id>-<PR>`); it may run beside an apply, and a config both write is refused by `If-Match` / the version guard, never overwritten. |
 | `kbagent-digest.yml` | `schedule` (Monday 06:00 UTC) + `workflow_dispatch` | One run at a time per project. Full history checkout (`fetch-depth: 0`), `sync report --days 7 --format markdown` with the READ-ONLY token, then `sync digest-publish` updates the pinned issue "kbagent weekly digest" (see "Weekly digest and PR labels"). Posts a one-line summary and the issue link to Slack when the secret `SLACK_WEBHOOK_URL` is set. A report that could not read part of Keboola is still published, then the job fails. |
 | `kbagent-apply-deletions.yml` | `workflow_dispatch` (run by hand) | Same environment and concurrency group. Runs `sync push --force --activate-schedules --change-description "deletions approved by <actor> in run <url>"` on the base branch tip, so each deletion run waits for the environment's required reviewers. |
-| `kbagent-preview.yml` | `pull_request` labeled / synchronize / reopened, same repository, only while the PR has the label `kbagent-preview` | OPT-IN: the repository variable `KBAGENT_PREVIEW=1` turns it on, then a reviewer adds the label to a PR. `sync preview --pr N --repo $GITHUB_REPOSITORY --format markdown` in the GitHub Environment `kbagent-preview` with the WRITE token `KBC_TOKEN_PREVIEW`, a secret of that environment ONLY (no repository-level fallback); the environment MUST have required reviewers. Then ONE PR comment whose first line is `<!-- kbagent-preview -->`. See "Pull-request preview" below. |
-| `kbagent-preview-cleanup.yml` | `pull_request` `closed` of a labelled PR + `workflow_dispatch` (input `pr`) | Same environment and token as the preview. `sync preview-delete --pr N --repo $GITHUB_REPOSITORY --yes`: deletes the dev branch `kbagent-pr-<N>` kbagent stamped. Shares one concurrency group per PR with the preview and never cancels, so it waits for a running preview. |
+| `kbagent-preview.yml` | `pull_request` opened / synchronize / reopened in the same repository, plus labeled in manual mode | Set `KBAGENT_PREVIEW=1`. A configured `KBAGENT_OUTPUT_CHECK` runs without a label. Otherwise use the `kbagent-preview` label. `sync preview --pr N --repo $GITHUB_REPOSITORY --format markdown` in the GitHub Environment `kbagent-preview` with the WRITE token `KBC_TOKEN_PREVIEW`, a secret of that environment ONLY (no repository-level fallback); the environment MUST have required reviewers. Then ONE PR comment whose first line is `<!-- kbagent-preview -->`. See "Pull-request preview" below. |
+| `kbagent-preview-cleanup.yml` | `pull_request` `closed` of a same-repository PR with the label or an output contract + `workflow_dispatch` (input `pr`) | Same environment and token as the preview. `sync preview-delete --pr N --repo $GITHUB_REPOSITORY --yes`: deletes the dev branch `kbagent-pr-<N>` kbagent stamped. Shares one concurrency group per PR with the preview and never cancels, so it waits for a running preview. |
 
 The two apply workflows and the drift reject then ALWAYS -- also after a failed or cancelled push -- commit
 back what the push rewrote (new IDs, ciphertext, manifest): only the files that
@@ -1135,20 +1139,22 @@ command on that machine, before any review. Therefore:
 transformations run in a Keboola dev branch and the PR gets a comment with each job's status,
 duration, output row counts and a link to the job.
 
-**A preview runs the pull request's code with a write token, so it is always
-reviewer-approved.** A pull request can edit the workflow file itself, and the only guard GitHub
+**Preview runs the pull request's code with a write token. Configure required
+reviewers before enabling it.** A pull request can edit the workflow file itself, and the only guard GitHub
 enforces before it hands a secret to a job is an Environment with required reviewers. So:
 
 - the token is `KBC_TOKEN_PREVIEW`, a secret of the GitHub Environment `kbagent-preview` ONLY,
   never a repository secret (the workflows have no fallback to `KBC_TOKEN`);
 - the environment `kbagent-preview` MUST have required reviewers: every preview and every cleanup
   waits for one;
-- a preview starts only when a reviewer adds the label `kbagent-preview` to the PR (and again on
-  every push while the label is on); the repository variable `KBAGENT_PREVIEW=1` turns the
-  workflows on at all. Forks never run it.
+- set `KBAGENT_PREVIEW=1` to enable preview and cleanup for same-repository PRs.
+  A configured `KBAGENT_OUTPUT_CHECK` requests preview on open,
+  reopen and push without a label. Label events do not repeat it. Otherwise add
+  `kbagent-preview` to request preview and keep it for later updates and cleanup.
 
-`sync ci-init` prints these as REQUIRED. *(TODO, S4: `sync doctor` checks the environment's
-required reviewers and that `KBC_TOKEN_PREVIEW` is not a repository secret.)*
+Use `sync doctor` to check environment reviewers and secret placement. A label
+does not enforce approval. See [automatic verification](#targeted-output-verification)
+before enabling production jobs.
 
 ```bash
 # Locally, in a checkout of the PR (writes Keboola: a dev branch, configs in it, jobs).
@@ -1373,3 +1379,90 @@ writes nothing and exits 1 (`status: out_of_date`) when the file differs from wh
 generates; the check workflow runs it whenever the tree has an `OWNERS.yml`. Refused with `SYNC_LOCAL_FILE_INVALID` (exit 1): no or an invalid
 `OWNERS.yml`, a CODEOWNERS that is a symbolic link or not UTF-8, unbalanced markers (fix them by
 hand). Ownership routes reviews and reports; it is not an access control.
+
+
+### Evidence
+
+*(since vNEXT, #1065)*
+
+Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
+`assisted:agent:owner` for collaboration. Only use a known owner. Missing attribution
+is unknown. This label is self-declared. Keep the GitHub author separately.
+For an isolated test output pass `--verify-output trusted.json` to `sync preview`
+and `job run --wait`. Require `verification.status=passed` before reporting verified data.
+
+Example contract from a trusted source outside the pull request
+
+```json
+{"table_id":"out.c-pilot.revenue","columns":["country","total"],"rows":[["CZ","100"],["DE","60"]]}
+```
+
+The check compares the current CSV export, including column order and duplicate
+counts, ignoring row order. Use string cells, up to 1000 rows and 1 MB. Keep
+other writers off this table during verification. A successful job alone
+does not assert data correctness. No contract means no check. Preview checks
+one reported table from one job. After merge, inspect the apply workflow first.
+With automatic verification configured it runs the matching transformation.
+Only run a manual check if no job ran and execution is authorized. If an export
+fails after job success, use `error.details.job_id` to investigate. The data
+remains unverified. Repeating `job run` would create a second job.
+
+In PR mode, pull and commit a fresh clean baseline for older trees before
+relying on version-only drift detection. A Drift PR may change only the
+manifest after a reverted edit. Review version history before merging.
+
+### Targeted output verification
+
+*(since vNEXT, #1065)*
+
+Regenerate workflows with `sync ci-init` and review the diff. Set
+`KBAGENT_PREVIEW=1` and `KBAGENT_OUTPUT_CHECK` to an independently supplied
+JSON contract or an array of contracts, one per component and configuration.
+Use synthetic rows only. Approval must cover the exact tested head and workflow
+changes. A PR can edit its workflow. Require environment reviewers, restrict
+production to the deployment branch and protect the workflow files themselves.
+The `output-check` job requires preview to complete on configured same-repository
+updates. It does not certify every configuration in the PR.
+
+```json
+{"component_id":"keboola.snowflake-transformation","config_id":"42","table_id":"out.c-pilot.revenue","columns":["country","total"],"rows":[["CZ","100"],["DE","60"],["UNKNOWN","40"]]}
+```
+
+Automatic preview selects matching changed transformations. It creates no job
+when none match. Manual `--verify-output` with a single object remains strict.
+After a successful apply the workflow runs each matching modified transformation
+on Main. Enable only safe, repeatable jobs with isolated outputs. A verification
+timeout leaves the remote job running. Check its ID before any retry.
+
+The apply status and data assertion are separate. The workflow records job,
+version, branch, timestamp and outcome before committing back, even for failed
+assertions. A failed assertion leaves the deployment in place. Interrupted or
+unavailable checks stay unverified. A report checks recorded versions and change
+descriptions against Keboola within the shared 50-read budget. Missing history
+requires manual review. PR attribution needs a complete first-parent range from
+the previous successful apply (up to 500 commits), one contributing PR and a
+matching GitHub merge SHA. Older receipts stay unattributed.
+
+**Known audit limitation (since vNEXT).** If one apply creates a target and a
+later apply finishes its link, `sync report` can flag the later workflow state
+commit as a direct commit. The audit reconstructs ID substitutions from the
+current receipt only. Compare the earlier receipt's `created` IDs with the later
+commit's diff before attributing the change. Keep any unrelated edits under review.
+
+Unsupported config, flow and transformation writes in a recognized PR project
+require a confirmed dev branch. State resets, restores and metadata have no
+production override here. Use an authorized incident process. The CLI guard
+does not enforce policy on HTTP calls, native merges, secrets, the REST API,
+SDK or UI. Enforce access on the platform.
+
+*(since vNEXT)* In PR mode a held conflict on a dev branch also fails `sync push` with `SYNC_CONFLICT`. Check the exit code and errors even when the write count is zero. Keep the local edit and reapply against a fresh dev baseline.
+
+### Checking an upgraded workflow
+
+(since vNEXT) Regenerate the workflows with `sync ci-init --force` and review the diff before merging.
+Changing the installer alone leaves old steps in place. Both PR discovery and **Push to Keboola**
+need GitHub access. Check for **Verify applied transformation output** before enabling
+`KBAGENT_OUTPUT_CHECK`. An unconfirmed apply stays an exception. When the original candidate,
+unique path and GitHub merge SHA agree later, `sync report` adds `confirmed_later` with
+`pr` and `pr_sha` (up to 20 lookups in the latest 500 first-parent commits). This does
+not change the receipt, identify the original actor or establish independent approval.

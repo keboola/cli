@@ -23,6 +23,7 @@ from typing import Any
 
 from ..sync import apply_receipt as receipts
 from ..sync.owners import Owners, TreeConfigRef
+from ._change_actor import attribution
 from ._change_status import apply_needs_recovery, receipt_summary
 from ._sync_report_sources import parse_time
 from ._team_view_github import GhResult, last_run
@@ -269,6 +270,7 @@ def build_changes(inputs: TeamInputs) -> list[dict[str, Any]]:
         configs = (apply or {}).get("configs") or []
         change = {
             **pr,
+            "actor": attribution(str(pr.get("title") or "")),
             "age_days": _age_days(parse_time(pr.get("created_at")), inputs.now),
             "apply": apply,
             "teams": sorted({c["team"] for c in configs if c.get("team")}),

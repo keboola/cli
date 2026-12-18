@@ -257,6 +257,7 @@ def format_merge_request_detail(console: Console, data: dict[str, Any]) -> None:
         console.print(table)
 
     _print_change_log(console, data)
+    _print_storage_changes(console, data)
 
     if "conflicts" in data:
         console.print()
@@ -299,6 +300,108 @@ def _print_change_log(console: Console, data: dict[str, Any]) -> None:
             "yes" if entry.get("isDeleted") else "",
         )
     console.print(table)
+
+
+_STORAGE_LABEL: dict[str, str] = {
+    "new": "new",
+    "modified": "modified",
+    "deleted": "deleted in branch",
+    "removedInProduction": "removed in production",
+}
+
+
+def storage_changes_unavailable_line(section: Any) -> str | None:
+    """The line for a failed read; ``None`` when the section was read, was not
+    needed, or does not apply (a project without branched storage)."""
+    if not isinstance(section, dict) or section.get("available"):
+        return None
+    error = section.get("unavailable_error") or {}
+    if error.get("api_error_code") == "storage.tables.changesRequireBranchedStorage":
+        return None  # nothing to show, nothing broken
+    reason = escape(str(section.get("unavailable_reason") or "unknown reason"))
+    return f"[bold]Storage changes[/bold]: unavailable ({reason})."
+
+
+def _print_storage_changes(console: Console, data: dict[str, Any]) -> None:
+    """How the source branch's tables differ from production (DMD-3542).
+    Informational: the merge does not wait for it and does not change storage."""
+    section = data.get("storage_changes")
+    if not isinstance(section, dict):
+        return  # not read: the merge request is not open
+    console.print()
+    if not section.get("available"):
+        line = storage_changes_unavailable_line(section)
+        if line:
+            console.print(line)
+        return
+    counts: dict[str, int] = section.get("counts") or {}
+    summary = ", ".join(f"{n} {escape(_STORAGE_LABEL.get(t, t))}" for t, n in counts.items())
+    since = section.get("tables_tracked_since")
+    if since:
+        tracked = f"tracked since {escape(str(since))}"
+    elif section.get("tracked") is False:
+        tracked = "not tracked"
+    else:
+        tracked = "tracking unknown"
+    console.print(f"[bold]Storage changes[/bold] ({tracked}): {summary or 'none'}")
+    for change_type, ids in (section.get("tables") or {}).items():
+        if not ids:
+            continue
+        more = (counts.get(change_type) or 0) - len(ids)
+        listed = ", ".join(escape(str(i)) for i in ids)
+        tail = f" (and {more} more)" if more > 0 else ""
+        name = _STORAGE_LABEL.get(change_type, change_type)
+        label = escape(name[:1].upper() + name[1:])
+        console.print(f"  {label}: {listed}{tail}")
+    for warning in section.get("warnings") or []:
+        console.print(f"  [yellow]Warning:[/yellow] {escape(str(warning.get('message')))}")
+
+
+def recommends_merge(data: dict[str, Any]) -> bool:
+    """Whether the detail's Next line recommends `merge-request merge` (DMD-3542).
+
+    `merge` is an allowed action and nothing but another running merge blocks
+    it: then the line either lists the merge or says "merge this one again".
+    Any other blocker (conflicts, approvals, state, review_not_requested, a
+    kind kbagent does not know) means the line does not recommend the merge,
+    even though `merge` stays in ``allowed_actions``.
+    """
+    blockers = {str(b) for b in (data.get("merge_blockers") or [])}
+    return "merge" in (data.get("allowed_actions") or []) and blockers <= {"merge_in_progress"}
+
+
+# At most this many removedInProduction sentences open the Next line.
+_NEXT_LINE_REMOVED_MAX = 3
+
+
+def removed_in_production_prefix(
+    data: dict[str, Any], *, full_list: str = "Storage changes"
+) -> str | None:
+    """The warnings that open a Next line recommending `merge-request merge`.
+
+    Same rule as the MCP server's next step (DMD-3541/3542): up to three
+    removedInProduction sentences in the endpoint's order, then a pointer to
+    the full list (``full_list`` names where it is). ``None`` when no table was
+    removed in production.
+    """
+    section = data.get("storage_changes")
+    if not isinstance(section, dict) or not section.get("available"):
+        return None
+    sentences = [
+        str(w.get("message"))
+        for w in section.get("warnings") or []
+        if w.get("code") == "TABLE_REMOVED_IN_PRODUCTION"
+    ]
+    total = (section.get("counts") or {}).get("removedInProduction") or len(sentences)
+    if not total:
+        return None
+    shown = sentences[:_NEXT_LINE_REMOVED_MAX]
+    parts = [escape(s) for s in shown]
+    if total > len(shown):
+        parts.append(
+            f"{total - len(shown)} more tables were removed in production: see {full_list}."
+        )
+    return " ".join(parts)
 
 
 # Server blockers (Connection MergeRequestMergeBlocker, DMD-1988 T4) that need words.

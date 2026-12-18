@@ -46,6 +46,7 @@ from ._sync_in_sync import row_matches_remote
 from ._sync_local_files import UNREADABLE_SKIP_REASON
 from ._sync_models import (
     ADOPTED_ROW_IDS_KEY,
+    AMBIGUOUS_CONFIG_PLACEHOLDER_KEY,
     AMBIGUOUS_ROW_PLACEHOLDERS_KEY,
     AUTHORED_ROW_KEY,
     CREATED_FROM_KEY,
@@ -527,6 +528,7 @@ def carry_promote_metadata(
         LINK_PENDING_KEY,
         SCHEDULE_PENDING_KEY,
         ADOPTED_ROW_IDS_KEY,
+        AMBIGUOUS_CONFIG_PLACEHOLDER_KEY,
         AMBIGUOUS_ROW_PLACEHOLDERS_KEY,
         FALLBACK_LINKS_KEY,
     ):

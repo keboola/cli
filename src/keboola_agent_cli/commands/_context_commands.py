@@ -143,8 +143,8 @@ Manage development branches
 
 Work on a PR-mode tree through reviewed changes (git branch + pull request).
 
-  kbagent change create TITLE [--directory PATH] [--with-dev-branch]
-      [--project PROJECT] [--dry-run]
+  kbagent change create TITLE [--directory PATH] [--actor ACTOR]
+      [--with-dev-branch] [--project PROJECT] [--dry-run]
     Create a change: a git branch from the base branch, checked out.
 
   kbagent change delete [--directory PATH] [--yes] [--dry-run]
@@ -667,7 +667,7 @@ Browse job history and run jobs
       [--row-id ID ...] [--wait] [--timeout N] [--branch N] [--mode run|debug]
       [--variable-values-id ID] [--no-variables]
       [--poll-strategy exponential|fixed] [--log-tail-lines N]
-      [--idempotency-key KEY] [--force-rerun]
+      [--idempotency-key KEY] [--verify-output PATH] [--force-rerun]
     Run a job for a component configuration.
 
   kbagent job terminate [--project PROJECT] [--job-id ID ...]
@@ -1490,8 +1490,8 @@ Sync project configurations with local filesystem
     the one.
 
   kbagent sync preview --pr N [--project PROJECT] [--directory PATH]
-      [--repo REPO] [--run-flows] [--timeout N] [--dry-run]
-      [--format text|markdown]
+      [--repo REPO] [--verify-output PATH] [--run-flows] [--timeout N]
+      [--dry-run] [--format text|markdown]
     Run a pull request's changed transformations in a Keboola dev branch.
 
   kbagent sync preview-delete --pr N [--project PROJECT] [--repo REPO]

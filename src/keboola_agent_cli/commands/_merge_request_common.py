@@ -28,7 +28,11 @@ from ._helpers import (
     map_error_to_exit_code,
     resolve_project_alias,
 )
-from ._merge_request_render import next_step_hints
+from ._merge_request_render import (
+    next_step_hints,
+    removed_in_production_prefix,
+    storage_changes_unavailable_line,
+)
 from ._project_ref import PROJECT_HELP
 
 # -- Shared option declarations ------------------------------------------------
@@ -318,10 +322,43 @@ def _hint_next(formatter: Any, text: str) -> None:
         formatter.console.print(f"[dim]Next:[/dim] {text}")
 
 
-def _hint_from_actions(formatter: Any, result: dict[str, Any]) -> None:
-    hints = next_step_hints(result.get("allowed_actions"))
-    if hints:
-        _hint_next(formatter, " | ".join(f"`{h}`" for h in hints))
+def _hint_merge(
+    formatter: Any,
+    service: Any,
+    alias: str,
+    merge_request_id: int,
+    text: str,
+    row: dict[str, Any] | None = None,
+) -> None:
+    """A Next line that recommends `merge-request merge`: the removed-in-production
+    warnings come first, as in `merge-request detail` (DMD-3594). ``--json`` prints
+    no Next line, so it must not pay for the read either."""
+    if formatter.json_mode:
+        return
+    section = service.storage_changes_for_merge_hint(alias, merge_request_id, row)
+    unavailable = storage_changes_unavailable_line(section)
+    if unavailable:  # else a missing warning would read as "no table was removed"
+        formatter.console.print(unavailable)
+    # These commands print no Storage changes section, so the full list is in `detail`.
+    prefix = removed_in_production_prefix(
+        {"storage_changes": section}, full_list="`merge-request detail`"
+    )
+    _hint_next(formatter, f"{prefix} {text}" if prefix else text)
+
+
+def _hint_from_actions(
+    formatter: Any, service: Any, alias: str, merge_request_id: int, result: dict[str, Any]
+) -> None:
+    """``allowed_actions`` of a write's own answer as the Next line."""
+    actions = result.get("allowed_actions") or []
+    hints = next_step_hints(actions)
+    if not hints:
+        return
+    text = " | ".join(f"`{h}`" for h in hints)
+    if "merge" in actions:
+        _hint_merge(formatter, service, alias, merge_request_id, text, row=result)
+    else:
+        _hint_next(formatter, text)
 
 
 def _print_row_success(formatter: Any, result: dict[str, Any], headline: str) -> None:

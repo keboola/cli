@@ -89,6 +89,30 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- Configurations touched: {len(activity['configs_touched'])}",
         "",
     ]
+    if evidence := report.get("apply_evidence"):
+        lines += [
+            "## Applied changes",
+            "",
+            "Actor is self-declared. Apply status does not establish output correctness.",
+            "",
+            _totals(evidence),
+            "",
+            "| Change | Mode | Agent | Delegated by | Apply | Receipt |",
+            "|---|---|---|---|---|---|",
+        ]
+        for item in sorted(evidence, key=_successful):
+            for change in item.get("changes") or [None]:
+                actor = change["actor"] if change else item["actor"]
+                cells = [
+                    _change_label(change) if change else item["description"],
+                    actor.get("mode"),
+                    actor.get("agent"),
+                    actor.get("delegated_by"),
+                    item["status"],
+                    item["receipt"],
+                ]
+                lines.append("| " + " | ".join(_md(value or "unknown") for value in cells) + " |")
+        lines.append("")
     if activity["authors"]:
         lines += ["| Author | Commits |", "| --- | ---: |"]
         lines += [f"| {_md(a['author'])} | {a['commits']} |" for a in activity["authors"][:TOP]]
@@ -202,6 +226,22 @@ def _print_text(formatter: Any, report: dict[str, Any]) -> None:
         console.print(f"  {escape(author['author'])}: {author['commits']}")
     for folder in activity["folders"][:TOP]:
         console.print(f"  [dim]folder[/dim] {escape(folder['folder'])}: {folder['commits']}")
+    evidence = report.get("apply_evidence", [])
+    if evidence:
+        console.print(_totals(evidence))
+    for item in sorted(evidence, key=_successful):
+        console.print(
+            escape(
+                f"Apply {item['status']} (self-declared actor) {item['description']} · {item['receipt']}"
+            )
+        )
+        for change in item.get("changes", []):
+            actor = change["actor"]
+            console.print(
+                escape(
+                    f"  {_change_label(change)} · {actor['mode']} {actor.get('agent', '')} {actor.get('delegated_by', '')}"
+                )
+            )
     drift = report["drift"]
     github = drift["github"]
     console.print(
@@ -350,3 +390,34 @@ def register(app: typer.Typer) -> None:
             summary=f"{KEBOOLA_SECTIONS - failed_sections} Keboola report section(s) read.",
             render=render,
         )
+
+
+def _successful(item: dict) -> bool:
+    return item.get("status") == "ok" and not any(
+        c.get("direct_commits")
+        or c.get("match") == "unconfirmed"
+        or c["has_error"]
+        or c["history_status"] == "mismatch"
+        or c["output_verification"] == "failed"
+        for c in item.get("changes", [])
+    )
+
+
+def _totals(items: list[dict]) -> str:
+    partial = sum(i["status"] == "partial" for i in items)
+    return f"Applies {len(items)} · partial {partial} · exceptions {sum(not _successful(i) for i in items)}"
+
+
+def _change_label(change: dict) -> str:
+    prs = ", ".join(f"#{pr}" for pr in change["candidate_prs"]) or "?"
+    check = f"history {change['history_status']} · data {change['output_verification']}"
+    job = change["verification"].get("job_id")
+    if job:
+        check += f" job {job}"
+    if later := change.get("confirmed_later"):
+        check += f" GitHub confirmed #{later['pr']} after apply"
+    if change["has_error"]:
+        check += " WRITE ERROR"
+    for sha in change["direct_commits"]:
+        check += f" direct {sha[:12]}"
+    return f"{check} · {prs} ({change['match']}) {change['config_id']} {change['change_type']} v{change['version_before']} → {change['written_version'] or '?'}"

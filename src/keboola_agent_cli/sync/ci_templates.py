@@ -90,6 +90,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .ci_output_check import POST_APPLY
 from .ci_templates_digest import (
     DIGEST_FILENAME,
     label_step,
@@ -619,6 +620,7 @@ def _push_step(force: bool) -> str:
         "      - name: Push to Keboola\n"
         "        id: push\n"
         "        env:\n"
+        "          GH_TOKEN: ${{ github.token }}\n"
         "          CHANGE_DESCRIPTION: ${{ steps.pr.outputs.description }}\n"
         "          # --included-pr N per PR (digits only, from `sync receipt prs`).\n"
         "          INCLUDED_PRS: ${{ steps.pr.outputs.included }}\n"
@@ -821,8 +823,7 @@ def _render_apply(params: CiTemplateParams) -> str:
         "      - name: List the schedules that do not run\n"
         "        if: ${{ !cancelled() }}\n"
         "        run: |\n"
-        f"{_indent(unregistered, 10)}"
-        f"{_commit_back_steps()}"
+        f"{_indent(unregistered, 10)}" + POST_APPLY + _commit_back_steps()
     )
 
 

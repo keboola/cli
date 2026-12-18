@@ -31,10 +31,13 @@ import yaml
 from ..config_store import ConfigStore
 from ..constants import MAX_JOB_LIMIT
 from ..errors import ErrorCode, KeboolaApiError
+from ..sync.apply_receipt import list_receipts
 from ..sync.branch_scope import branch_tree_path, entry_tree, promoted_from
 from ..sync.code_extraction import DESCRIPTION_FILENAME
 from ..sync.coverage import COVERAGE_LINE
 from ..sync.manifest import Manifest, ManifestNaming, load_manifest
+from . import _sync_report_evidence as evidence
+from ._change_actor import apply_attribution
 from ._sync_owners import report_ownership
 from ._sync_project_guard import load_project_manifest
 from ._sync_report_sources import (
@@ -187,6 +190,7 @@ class SyncReportService(BaseService):
         }
         report["activity"]["git_available"] = history.unavailable_reason is None
 
+        report["apply_evidence"] = _apply_evidence(root, since, manifest, self._runner)
         flows = _production_flows(manifest, root)
         stale_flows = None
         if history.unavailable_reason is None:
@@ -280,7 +284,7 @@ class SyncReportService(BaseService):
         errors: list[dict[str, str]],
     ) -> None:
         """Fill ``failures`` and ``unowned.untriggered_flows`` from Keboola."""
-        failures = self._failures(alias, since, errors)
+        failures = self._failures(alias, since, errors, report["apply_evidence"])
         if failures is not None:
             report["failures"] = failures
         if not flows:
@@ -297,7 +301,11 @@ class SyncReportService(BaseService):
         ]
 
     def _failures(
-        self, alias: str, since: datetime, errors: list[dict[str, str]]
+        self,
+        alias: str,
+        since: datetime,
+        errors: list[dict[str, str]],
+        applies: list[dict[str, Any]],
     ) -> dict[str, Any] | None:
         """Jobs in error in the window, each joined to the PR that made the version that ran."""
         listing = JobService(self._config_store, self._client_factory).list_jobs(
@@ -326,6 +334,7 @@ class SyncReportService(BaseService):
         versions = _VersionLookup(client)
         try:
             jobs = [versions.join(job) for job in in_window]
+            versions.check_writes(applies)
         finally:
             client.close()
         errors.extend(versions.errors)
@@ -464,6 +473,7 @@ class _VersionLookup:
             return entry
         description = str(found.get("changeDescription") or "")
         entry["change_description"] = description
+        entry["actor"] = apply_attribution(description)
         creator = found.get("creatorToken") if isinstance(found.get("creatorToken"), dict) else {}
         entry["version_author"] = (creator or {}).get("description")
         match = _PR_IN_DESCRIPTION.search(description)
@@ -477,6 +487,31 @@ class _VersionLookup:
         else:
             entry["pr_reason"] = "the version's change description names no PR"
         return entry
+
+    def check_writes(self, applies: list[dict[str, Any]]) -> None:
+        """Cross-check recorded writes with Main using the same read budget as failed jobs."""
+        for receipt in applies:
+            for row in receipt["changes"]:
+                number = row["written_version"]
+                if (
+                    type(number) is not int
+                    or number < 1
+                    or row["has_error"]
+                    or not row["component_id"]
+                    or not row["config_id"]
+                ):
+                    continue
+                actual = self._find(str(row["component_id"]), str(row["config_id"]), None, number)
+                if isinstance(actual, str):
+                    row["history_reason"] = actual
+                    continue
+                description = actual.get("changeDescription")
+                if not description or not receipt["description"] or actual.get("version") is None:
+                    continue
+                same = (
+                    str(actual["version"]) == str(number) and description == receipt["description"]
+                )
+                row["history_status"] = "matched" if same else "mismatch"
 
     def _find(self, component: str, config: str, branch: Any, version: int) -> dict[str, Any] | str:
         """The version dict, or a reason why there is none."""
@@ -524,6 +559,33 @@ class _VersionLookup:
         self._failed_configs[config_key] = reason
         self.errors.append({"section": "failures", "error_code": code, "message": message})
         return reason
+
+
+def _apply_evidence(
+    root: Path, since: datetime, manifest: Manifest, runner: Runner
+) -> list[dict[str, Any]]:
+    """One row per apply. A batched receipt does not establish a single actor."""
+    project_id = manifest.project.id
+    rows = []
+    for path, receipt in reversed(list_receipts(root)):
+        when = parse_time(receipt.get("finished_at") or receipt.get("started_at"))
+        if when is None or when < since or str(receipt.get("project_id")) != str(project_id):
+            continue
+        actor = receipt.get("actor")
+        rows.append(
+            {
+                "receipt": path.name,
+                "changes": evidence.changes(receipt, str(branch_tree_path(manifest, None)), []),
+                "source_sha": receipt.get("source_sha"),
+                "previous_source_sha": receipt.get("previous_source_sha"),
+                "prs": receipt.get("included_prs"),
+                "status": receipt.get("status"),
+                "description": receipt.get("change_description"),
+                "actor": actor if isinstance(actor, dict) else {"mode": "unknown"},
+            }
+        )
+    evidence.confirm_later(root, str(branch_tree_path(manifest, None)), rows, runner)
+    return rows
 
 
 def _activity(manifest: Manifest, commits: list[Commit], merges: list[Commit]) -> dict[str, Any]:

@@ -56,6 +56,7 @@ from ._merge_request_common import (
     _PROJECT_OPT,
     _emit_warnings,
     _handle_error,
+    _hint_merge,
     _hint_next,
     _resolve_target,
     _stamp_target,
@@ -68,6 +69,8 @@ from ._merge_request_render import (
     format_conflicts_table,
     format_merge_request_detail,
     format_merge_requests_table,
+    recommends_merge,
+    removed_in_production_prefix,
 )
 from ._merge_request_writes import register as _register_write_commands
 
@@ -185,9 +188,15 @@ def merge_request_detail(
     hints = [h for h in detail_next_actions(result) if f"`{h}`" not in (guidance or "")]
     actions = " | ".join(f"`{h}`" for h in hints)
     if guidance:
-        _hint_next(formatter, f"{guidance} Other actions: {actions}" if actions else guidance)
+        line = f"{guidance} Other actions: {actions}" if actions else guidance
     elif hints:
-        _hint_next(formatter, actions)
+        line = actions
+    else:
+        return
+    prefix = removed_in_production_prefix(result)
+    if prefix and recommends_merge(result):
+        line = f"{prefix} {line}"
+    _hint_next(formatter, line)
 
 
 @merge_request_app.command("conflicts")
@@ -232,7 +241,14 @@ def merge_request_conflicts(
             "then `merge-request resolve --take ours|theirs|delete`",
         )
     else:
-        _hint_next(formatter, "`merge-request merge` -- nothing blocks it on the conflict side")
+        _hint_merge(
+            formatter,
+            service,
+            target.alias,
+            target.merge_request_id,
+            "`merge-request merge` -- nothing blocks it on the conflict side",
+            row=target.row,
+        )
 
 
 @merge_request_app.command("diff")

@@ -14,7 +14,10 @@ creates, updates nor deletes it, and the command exits 1.
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -86,10 +89,29 @@ class FileIdentity:
     config_id: str
 
 
+_PARSED: ContextVar[dict[str, dict[str, Any]] | None] = ContextVar("sync_check_yaml", default=None)
+
+
+@contextmanager
+def reuse_parsed_configs() -> Iterator[None]:
+    """Reuse identical YAML within one read-only check, never across projects or runs."""
+    token = _PARSED.set({})
+    try:
+        yield
+    finally:
+        _PARSED.reset(token)
+
+
 def load_config_yaml(config_file: Path) -> ConfigYaml:
     """Parse *config_file*; unusable: not UTF-8, not valid YAML, or not a mapping (empty too)."""
     try:
-        data = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+        raw = config_file.read_text(encoding="utf-8")
+        cache = _PARSED.get()
+        if cache is not None and raw in cache:
+            return ConfigYaml(deepcopy(cache[raw]))
+        data = yaml.safe_load(raw)
+        if cache is not None and isinstance(data, dict) and len(raw) <= 4096 and len(cache) < 2048:
+            cache[raw] = deepcopy(data)
     except (yaml.YAMLError, UnicodeDecodeError) as exc:
         first = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
         return ConfigYaml(None, f"is not valid YAML ({first})")

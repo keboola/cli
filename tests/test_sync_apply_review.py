@@ -230,7 +230,7 @@ class TestDriftVersions:
         applied = record_ops.applied_versions(client, tmp_path)
         assert applied.active and applied.holds("c/1", 2) and not applied.holds("c/1", 3)
 
-    def test_the_receipt_records_the_version_range_it_wrote(self, tmp_path: Path) -> None:
+    def test_the_receipt_excludes_concurrent_ui_write(self, tmp_path: Path) -> None:
         root = _tree(tmp_path / "kbc")
 
         class Listing(FakeClient):
@@ -246,7 +246,12 @@ class TestDriftVersions:
         run, _ = _push(root, result={"status": "pushed", "errors": [], "pushed_details": [change]})
         push_with_receipt(_svc(client), run, _request(root))
         assert client.record is not None
-        assert client.record["versions"] == {"keboola.ex-db/201": [3, 5]}
+        assert client.record["versions"] == {}
+        client = Listing()
+        Listing.calls = 0
+        change["written_version"] = 4
+        push_with_receipt(_svc(client), run, _request(root))
+        assert client.record["versions"] == {"keboola.ex-db/201": [3, 4]}
 
 
 class TestRecordScope:
@@ -384,8 +389,11 @@ class TestDevinFindings:
 
         errors = unapplied(root, None)
         assert [(e["config_id"], e["error_code"]) for e in errors] == [("1", "SYNC_CONFLICT")]
-        # A dev branch, or a tree without PR mode, keeps its behaviour.
-        assert unapplied(root, 4242) == []
+        # A stale dev branch must not report success or suggest production reconcile.
+        dev_errors = unapplied(root, 4242)
+        assert [e["error_code"] for e in dev_errors] == ["SYNC_CONFLICT"]
+        assert "dev branch 4242" in dev_errors[0]["message"]
+        assert "reconcile" not in dev_errors[0]["message"]
         assert unapplied(_tree(tmp_path / "plain", False), None) == []
         client = FakeClient()
         result = {"status": "no_changes", "errors": errors, "skipped_conflicts": 1}

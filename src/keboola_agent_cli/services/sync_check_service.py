@@ -36,7 +36,12 @@ from . import _sync_validate as checks
 from . import _sync_workspace as sql_workspaces
 from ._component_schema import SchemaLookup, fetch_component_schema
 from ._sync_branch_resolve import UNLINKED_PRODUCTION_CODE, unlinked_production_note
-from ._sync_local_files import LocalFileCheck, check_local_files, load_config_yaml
+from ._sync_local_files import (
+    LocalFileCheck,
+    check_local_files,
+    load_config_yaml,
+    reuse_parsed_configs,
+)
 from ._sync_owners import ownership_files_changed, ownership_warning, plan_ownership
 from ._sync_project_guard import load_project_manifest
 from ._sync_risk import RunConfig, classify, run_impact, run_targets
@@ -98,6 +103,7 @@ class SyncCheckService(BaseService):
     # ------------------------------------------------------------------
 
     @locks_tree(outside=REFUSE)
+    @reuse_parsed_configs()
     def validate(
         self,
         project_root: Path,
@@ -154,7 +160,9 @@ class SyncCheckService(BaseService):
                     pending.append(target)
         if pending and project is not None:
             run.check_remote_targets(pending, choice.branch_id)
-        if project is not None:
+        if project is not None and any(
+            c.entry is None and c.component_id == checks.SCHEDULER_COMPONENT_ID for c in targets
+        ):
             new = _new_schedules(
                 _run_configs(self._sync, tree), {c.path for c in targets if c.entry is None}
             )
@@ -169,7 +177,9 @@ class SyncCheckService(BaseService):
             touched = {
                 f"{c.component_id}/{c.config_id}": c.path
                 for c in targets
-                if c.config_id and c.path not in local.held_paths and is_changed(self._sync, c)
+                if c.config_id
+                and c.path not in local.held_paths
+                and (changed_only or is_changed(self._sync, c))
             }
             # Only what this branch changed (b5 D2): a change held back on the base
             # branch differs from the baseline here too, but is not this change's.
@@ -307,6 +317,7 @@ class SyncCheckService(BaseService):
     # ------------------------------------------------------------------
 
     @locks_tree(outside=REFUSE)
+    @reuse_parsed_configs()
     def plan(
         self, alias: str, project_root: Path, branch_override: int | None = None
     ) -> dict[str, Any]:

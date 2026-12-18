@@ -39,7 +39,9 @@ from ..sync import apply_receipt as receipts
 from ..sync.branch_scope import is_production
 from ..sync.manifest import Manifest, load_manifest
 from . import _sync_apply_record as record_ops
+from ._change_actor import apply_attribution
 from ._drift_github import GitHub
+from ._sync_change_note import collect_link_writes
 from ._sync_project_guard import load_project_manifest
 from ._sync_push_update import RESOLVE_STEPS
 from ._sync_schedules import ActivationLog, pending_activations, restore_pending_activations
@@ -122,7 +124,18 @@ def push_with_receipt(
         if request.change_description is None:
             result = run()
         else:
-            result = _run_recorded(client, run, request, manifest, branch_id, directory, waiting)
+            result = _run_recorded(
+                client,
+                run,
+                request,
+                manifest,
+                branch_id,
+                directory,
+                waiting,
+                checkpoint=(record or {}).get("source_sha")
+                if (record or {}).get("status") == "ok"
+                else None,
+            )
     _annotate_conflicts(result)
     return result
 
@@ -135,16 +148,20 @@ def _run_recorded(
     branch_id: int | None,
     directory: str,
     schedules_pending: Any = None,
+    checkpoint: str | None = None,
 ) -> dict[str, Any]:
     root = request.project_root
     started = receipts.utc_now()
     sha = head_sha(root)
+    last = receipts.last_successful(root) or {}
     receipt: dict[str, Any] = {
         "version": receipts.RECEIPT_FORMAT_VERSION,
         "receipt": receipts.receipt_name(started, sha),
         "project_id": before.project.id,
         "directory": directory,
         "source_sha": sha,
+        "previous_source_sha": checkpoint or last.get("source_sha"),
+        "actor": apply_attribution(request.change_description or ""),
         "included_prs": sorted(set(request.included_prs)),
         "change_description": (request.change_description or "")[:APPLY_DESCRIPTION_MAX_CHARS],
         "started_at": started.isoformat(),
@@ -167,10 +184,11 @@ def _run_recorded(
         # The schedules this push updates join the record before their update: a run
         # killed in between leaves them for the next apply.
         request.activation_log.record = partial(_record_schedules, client, receipt)
-    # Versions before the writes: every version up to the one after them is the apply's (NB-7).
+    # Listings are observations only. A later write may belong to another actor.
     before_versions = _versions(client, branch_id, receipt)
     try:
-        result = run()
+        with collect_link_writes() as links:
+            result = run()
     except BaseException as exc:  # also KeyboardInterrupt: a cancelled CI run
         receipt["status"] = receipts.STATUS_FAILED
         receipt["errors"] = [_exception_item(exc)]
@@ -204,6 +222,7 @@ def _run_recorded(
         result,
         (before_versions, after_versions),
         keep_file=not noop,
+        links=links,
     )
     result["receipt"] = {
         "path": str(path.relative_to(root).as_posix()) if path else None,
@@ -233,6 +252,7 @@ def _close(
     result: dict[str, Any] | None = None,
     versions: tuple[dict[str, int], dict[str, int]] | None = None,
     keep_file: bool = True,
+    links: dict[str, list[int]] | None = None,
 ) -> Path | None:
     """Record the outcome in the file and in Keboola; a failure here never hides the push's.
 
@@ -252,6 +272,16 @@ def _close(
     if result is not None and versions is not None:
         receipt["configs"] = config_items(result, versions, receipt["created"])
         receipt["versions"] = written_versions(receipt["configs"], receipt["created"], versions)
+        if links:
+            _extend_link_writes(receipt, links)
+        if receipt.get("previous_source_sha") and receipt.get("configs"):
+            from ..sync.branch_scope import branch_tree_path
+            from ._sync_report_evidence import record_origins
+
+            try:
+                record_origins(root, receipt, branch_tree_path(before, None))
+            except Exception:
+                logger.warning("Cannot attribute this apply. Retaining the write evidence.")
         lost = unknown_creates(result, receipt["created"])
         if lost:
             receipt["unknown_creates"] = lost
@@ -352,6 +382,8 @@ def _item(
     is_row = bool(change.get("is_row"))
     config_id = str((change.get("parent_config_id") if is_row else change.get("config_id")) or "")
     path = str(change.get("path") or "")
+    if is_row and change.get("parent_path") and path.startswith("rows/"):
+        path = f"{change['parent_path']}/{path}"
     if not is_row and change.get("change_type") == "added" and not error:
         config_id = new_ids.get((component_id, path), config_id)
     key = f"{component_id}/{config_id}"
@@ -365,6 +397,8 @@ def _item(
         "version": versions[1].get(key),
         "error": error,
     }
+    if type(change.get("written_version")) is int:
+        item["written_version"] = change["written_version"]
     if config_id in schedules and component_id == "keboola.scheduler":
         item["schedule"] = schedules[config_id]
     if error and change.get("error_code"):
@@ -374,28 +408,48 @@ def _item(
     return item
 
 
+def _extend_link_writes(receipt: dict[str, Any], links: dict[str, list[int]]) -> None:
+    """Extend across confirmed link PUTs only. Leave row versions on their own items."""
+    intervals = receipt["versions"]
+    for key, writes in links.items():
+        for version in writes:
+            previous = intervals.get(key)
+            if previous is None:
+                intervals[key] = [version - 1, version]
+            elif previous[1] == version - 1:
+                previous[1] = version
+    for item in receipt["configs"]:
+        key = f"{item['component_id']}/{item['config_id']}"
+        if key in links and not item["is_row"] and not item["error"] and not item.get("adopted"):
+            item["written_version"] = links[key][-1]
+
+
 def written_versions(
     items: list[dict[str, Any]],
     created: list[dict[str, Any]],
     versions: tuple[dict[str, int], dict[str, int]],
 ) -> dict[str, list[int]]:
-    """``component/config`` -> ``[low, high]``: the versions this apply wrote (low exclusive).
-
-    ``sync drift`` treats exactly these versions as git's (NB-7). A config
-    created here owns every version up to ``high``.
-    """
-    before, after = versions
-    created_keys = {f"{c['component_id']}/{c['config_id']}" for c in created}
+    """Claim only contiguous confirmed parent writes, including row mutations."""
+    created_keys = {
+        f"{c['component_id']}/{c['config_id']}"
+        for c in created
+        if not c.get("is_row") and c.get("outcome") != "unknown"
+    }
     out: dict[str, list[int]] = {}
     for item in items:
-        if item.get("error") or not item["config_id"]:
+        if item.get("error") or not item["config_id"] or item.get("adopted"):
             continue
         key = f"{item['component_id']}/{item['config_id']}"
-        high = after.get(key)
-        if high is None:
-            continue
-        low = 0 if key in created_keys else before.get(key, high - 1)
-        if low < high:
+        high = item.get("written_version")
+        if (
+            key in created_keys
+            and not item.get("is_row")
+            and (versions[1].get(key) == 1 or item.get("written_version") == 1)
+        ):
+            high = 1
+        if type(high) is int and high > 0:
+            previous = out.get(key)
+            low = previous[0] if previous and previous[1] == high - 1 else high - 1
             out[key] = [low, high]
     return out
 

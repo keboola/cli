@@ -405,6 +405,7 @@
       "params": [
         {"kind": "argument", "name": "title", "opts": ["title"], "type": "text", "required": true, "default": null, "help": "Title of the change (also the commit and PR title)."},
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "A directory inside the PR-mode tree (default: the current one)."},
+        {"kind": "option", "name": "actor", "opts": ["--actor"], "type": "text", "default": null, "help": "Self-declared human, assisted:agent:owner or autonomous:agent:owner. Default unknown."},
         {"kind": "option", "name": "with_dev_branch", "opts": ["--with-dev-branch"], "type": "boolean", "is_flag": true, "default": false, "help": "Also link a Keboola dev branch to the change branch (like 'sync branch-link')."},
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID; used only with --with-dev-branch (default: the registered project of the sync tree, then KBAGENT_PROJECT and the active project)."},
         {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Show the branch it would create; change nothing."}
@@ -1952,7 +1953,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Run a job for a component configuration.\n\nCreates a Queue API job and optionally waits for completion.\nUse --row-id to run specific configuration rows.\n\nWhen a dev branch is active (via 'branch use'), the job automatically\nruns on that branch. Use --branch to override.\n\nWhen the config has linked variables (configuration.variables_id),\nkbagent auto-resolves a variableValuesId so the job binds to the\ndeployed values row. Override with --variable-values-id or skip\nwith --no-variables.\n\nQueue polling uses an exponential curve by default (2s x 30 -> 5s x 48\n-> 15s, total 5min before the 15s tail). If --timeout expires, kbagent\nissues kill_job on the remote and exits 7 (JOB_TIMEOUT_TERMINATED) with\nthe cancelled job + log tail attached. If the kill itself fails, exits\n4 (QUEUE_JOB_TIMEOUT, retryable) so scripts can tell \"we killed it\"\nfrom \"local gave up, remote may still be running\".",
+      "help": "Run a job for a component configuration.\n\nCreates a Queue API job and optionally waits for completion.\nUse --row-id to run specific configuration rows.\n\nWhen a dev branch is active (via 'branch use'), the job automatically\nruns on that branch. Use --branch to override.\n\nWhen the config has linked variables (configuration.variables_id),\nkbagent auto-resolves a variableValuesId so the job binds to the\ndeployed values row. Override with --variable-values-id or skip\nwith --no-variables.\n\nQueue polling uses an exponential curve by default (2s x 30 -> 5s x 48\n-> 15s, total 5min before the 15s tail). With --verify-output a timeout leaves the job running and reports its ID. Otherwise, on timeout kbagent\nissues kill_job on the remote and exits 7 (JOB_TIMEOUT_TERMINATED) with\nthe cancelled job + log tail attached. If the kill itself fails, exits\n4 (QUEUE_JOB_TIMEOUT, retryable) so scripts can tell \"we killed it\"\nfrom \"local gave up, remote may still be running\".",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "component_id", "opts": ["--component-id"], "type": "text", "required": true, "default": null, "help": "Component ID (e.g. keboola.snowflake-transformation)"},
@@ -1967,6 +1968,7 @@
         {"kind": "option", "name": "poll_strategy", "opts": ["--poll-strategy"], "type": "choice", "choices": ["exponential", "fixed"], "default": "exponential", "help": "Polling cadence used with --wait. 'exponential' (default) starts at 2s and relaxes toward 15s as a job runs long (2s x 30 -> 5s x 48 -> 15s). 'fixed' keeps a constant 1s interval (useful for tests or very short jobs)."},
         {"kind": "option", "name": "log_tail_lines", "opts": ["--log-tail-lines"], "type": "integer", "default": 200, "help": "On FAILED/WARNING/TERMINATED jobs, fetch the last N job events (from Storage Events API) and surface them as 'logTail' in JSON output or a panel in human mode. Only used with --wait. 0 disables (recommended for automation pipelines); max 5000."},
         {"kind": "option", "name": "idempotency_key", "opts": ["--idempotency-key"], "type": "text", "default": null, "help": "Client-supplied de-duplication token (issue #427). On replay with the same key, a prior still-running or non-failed job is returned instead of creating a duplicate -- safe for resumed/retried build steps. A prior FAILED run is re-run. Dedup is client-side (the Queue API has no idempotency key) and scoped to this machine's config-dir; reusing a key for a different component/config errors."},
+        {"kind": "option", "name": "verify_output_file", "opts": ["--verify-output"], "type": "path", "default": null, "help": "Check one small output against a trusted JSON contract (table_id, columns, rows)."},
         {"kind": "option", "name": "force_rerun", "opts": ["--force-rerun"], "type": "boolean", "is_flag": true, "default": false, "help": "Ignore any stored --idempotency-key entry and always create a fresh job."}
       ]
     },
@@ -2827,7 +2829,7 @@
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "Show your own RLS subject, for the 'subjects' list of a policy rule.\n\nIt is 'keboola|<user id>', read from the project token: no Manage token is needed.\n\nPut it into the first policy of a table to keep reading that table.\n\nA token without a user has no subject: subject is null, exit code 0.\n\nAnother member's user ID: `kbagent project member-list`.",
+      "help": "Show your own RLS subject, for the 'subjects' list of a policy rule.\n\nIt is 'keboola|<user id>', read from the project token: no Manage token is needed.\nAn administrator's own token has one (a personal token or a `kbagent auth login` session).\n\nPut it into the first policy of a table to keep reading that table.\n\nA token without a user has no subject. Human mode then prints nothing on stdout and a\nwarning on stderr, exit code 0: scripts should use --json and test 'subject' (null).\n\nAnother member's user ID: `kbagent project member-list`.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias (default: the active project)"}
       ]
@@ -4450,6 +4452,7 @@
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (must contain .keboola/); a checkout of the pull request"},
         {"kind": "option", "name": "repo", "opts": ["--repo"], "type": "text", "default": null, "help": "Repository OWNER/NAME stamped on the preview branch (CI: $GITHUB_REPOSITORY); default: the git origin remote of --directory"},
+        {"kind": "option", "name": "verify_output_file", "opts": ["--verify-output"], "type": "path", "default": null, "help": "Check one small output against a trusted JSON contract (table_id, columns, rows)."},
         {"kind": "option", "name": "run_flows", "opts": ["--run-flows"], "type": "boolean", "is_flag": true, "default": false, "help": "Also run changed flows (a flow can start extractors and writers)"},
         {"kind": "option", "name": "timeout", "opts": ["--timeout"], "type": "integer", "default": 1800, "help": "Seconds all jobs together may take; a job still running keeps running"},
         {"kind": "option", "name": "dry_run", "opts": ["--dry-run"], "type": "boolean", "is_flag": true, "default": false, "help": "Name the branch and the configs that would run, write nothing"},

@@ -509,6 +509,7 @@ For detailed response parsing rules and common pitfalls, see [gotchas](reference
 | Sync & Git-branching (GitOps) | [sync-workflow](references/sync-workflow.md) |
 | PR mode: what git does not govern, read-only `snapshots/` files of triggers, notifications, tokens (`syncSnapshots`) | [pr-mode-workflow](references/pr-mode-workflow.md) |
 | **PR-mode PR checks** (`sync validate --changed` + `sync plan --format markdown` in CI; plan is read-class, `push --dry-run` is not) | [pr-mode-workflow](references/pr-mode-workflow.md) |
+| Executive brief on deployed changes and data checks | [Chief of Staff](../chief-of-staff/SKILL.md) |
 | **PR mode** (changes through reviewed PRs; `sync report`: activity, drift, direct writes, failures traced to a PR, unowned flows) | [pr-mode-workflow](references/pr-mode-workflow.md) |
 | **PR-mode changes** (`prMode: true`; `change create` -> PR-mode writes go to files -> `change finish` opens the PR; `NOT_VIA_PR`, `--direct --reason`) | [pr-mode-workflow](references/pr-mode-workflow.md) |
 | **PR mode: Drift PRs** (`sync drift`: UI changes grouped into reviewed PRs; `sync reconcile` rejects them by overwriting production; `sync drift-merge`) | [pr-mode-workflow](references/pr-mode-workflow.md) |
@@ -689,3 +690,16 @@ setup. Per client:
 Copies installed from the older `keboola-agent-cli` marketplace (this CLI's own
 repo) still work and still update, but that entry is deprecated -- moving to
 `keboola/ai-kit` is how a user gets the maintained one.
+
+
+### PR mode evidence
+
+*(since vNEXT, #1065)*
+
+Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
+`assisted:agent:owner` for collaboration. Only use a known owner. Missing attribution
+is unknown. This label is self-declared. Keep the GitHub author separately.
+For an isolated test output pass `--verify-output trusted.json` to `sync preview`
+and `job run --wait`. Require `verification.status=passed` before reporting verified data.
+
+Use `kbagent:change` for reviewed pipeline changes. PR mode refuses unsupported production CLI writes in config, flow and transformation (PR_MODE_PROJECT). Never bypass a refusal.

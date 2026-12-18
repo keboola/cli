@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+import typer
 import yaml
 from typer.testing import CliRunner
 
@@ -256,13 +257,10 @@ class TestNotViaPr:
                 "0",
             )
 
-    def test_other_write_in_pr_mode_tree_warns(self, repo: Path, config_dir: Path) -> None:
+    def test_unsupported_write_in_pr_mode_tree_stops(self, repo: Path, config_dir: Path) -> None:
         result = self._set_metadata(config_dir)
-        warnings = json.loads(result.stdout).get("warnings") or []
-        not_via_pr = [w for w in warnings if w["code"] == "NOT_VIA_PR"]
-        assert len(not_via_pr) == 1
-        assert not_via_pr[0]["operation"] == "config.set-metadata"
-        assert "config 555" in not_via_pr[0]["object"]
+        assert result.exit_code == 1
+        assert json.loads(result.stdout)["error"]["code"] == "PR_MODE_PROJECT"
 
     def test_no_warning_without_pr_mode(
         self, tmp_path: Path, config_dir: Path, monkeypatch: pytest.MonkeyPatch
@@ -323,13 +321,17 @@ class TestNotViaPrRules:
         assert self._warnings("config.delete", {"project": "demo", "dry_run": True}, tmp_path) == []
         assert self._warnings("job.run", {"project": "demo"}, tmp_path) == []
         assert self._warnings("flow.run", {"project": "demo"}, tmp_path) == []
-        assert len(self._warnings("config.delete", {"project": "demo"}, tmp_path)) == 1
+        with pytest.raises(typer.Exit) as error:
+            self._warnings("config.delete", {"project": "demo"}, tmp_path)
+        assert error.value.exit_code == 1
 
     def test_config_new_scaffold_is_local(self, repo: Path, tmp_path: Path) -> None:
         """#1065 E2E O2: `config new` without --push writes only local files."""
         params = {"project": "demo", "component_id": "keboola.flow", "push": False}
         assert self._warnings("config.new", params, tmp_path) == []
-        assert len(self._warnings("config.new", {**params, "push": True}, tmp_path)) == 1
+        with pytest.raises(typer.Exit) as error:
+            self._warnings("config.new", {**params, "push": True}, tmp_path)
+        assert error.value.exit_code == 1
 
     def test_deleted_cwd_does_not_crash(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

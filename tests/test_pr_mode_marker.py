@@ -164,7 +164,8 @@ class TestMarkerValue:
         with patch("keboola_agent_cli.cli.ConfigService", return_value=service):
             result = _run(config_dir, "--json", *SET_METADATA)
         assert "@everyone" not in result.stdout and "script" not in result.stdout
-        assert "NOT_VIA_PR" in result.stdout
+        assert "PR_MODE_PROJECT" in result.stdout
+        service.set_config_metadata.assert_not_called()
 
     def test_lookup_finds_the_key_and_its_id(self) -> None:
         client = MagicMock()
@@ -579,34 +580,43 @@ class TestCli:
         codes = [w["code"] for w in json.loads(result.stdout).get("warnings", [])]
         assert codes.count("PR_MODE_MARKER_UNKNOWN") == 1
 
-    def test_other_write_outside_the_tree_warns_once_per_process(
-        self, config_dir: Path, outside: Path, marked: FakeFetch
+    @pytest.mark.parametrize(
+        "args",
+        [
+            SET_METADATA,
+            tuple(a for a in SET_METADATA if a not in ("--project", "demo")),
+            ("flow", "new", "--project", "demo", "--name", "orders"),
+            (
+                "transformation",
+                "create",
+                "--project",
+                "demo",
+                "--name",
+                "orders",
+                "--sql",
+                "select 1",
+            ),
+            (
+                "config",
+                "delete",
+                "--project",
+                "demo",
+                "--component-id",
+                "keboola.flow",
+                "--config-id",
+                "555",
+            ),
+        ],
+    )
+    def test_unsupported_config_write_refused_before_dispatch(
+        self, config_dir: Path, outside: Path, marked: FakeFetch, args: tuple[str, ...]
     ) -> None:
-        service = MagicMock()
-        service.set_config_metadata.return_value = {"key": "a", "value": "b"}
-        with patch("keboola_agent_cli.cli.ConfigService", return_value=service):
-            results = [_run(config_dir, "--json", *SET_METADATA) for _ in range(3)]
-        for result in results:
-            assert result.exit_code == 0, result.output
-            warnings = json.loads(result.stdout).get("warnings") or []
-            not_via_pr = [w for w in warnings if w["code"] == "NOT_VIA_PR"]
-            assert len(not_via_pr) == 1
-            assert not_via_pr[0]["repo"] == MARKER.repo
+        result = _run(config_dir, "--json", *args)
+        assert result.exit_code == 1, result.output
+        assert json.loads(result.stdout)["error"]["code"] == "PR_MODE_PROJECT"
         assert marked.calls == 1
 
-    def test_write_without_project_uses_the_active_project(
-        self, config_dir: Path, outside: Path, marked: FakeFetch
-    ) -> None:
-        service = MagicMock()
-        service.set_config_metadata.return_value = {"key": "a", "value": "b"}
-        args = [a for a in SET_METADATA if a not in ("--project", "demo")]
-        with patch("keboola_agent_cli.cli.ConfigService", return_value=service):
-            result = _run(config_dir, "--json", *args)
-        warnings = json.loads(result.stdout).get("warnings") or []
-        not_via_pr = [w for w in warnings if w["code"] == "NOT_VIA_PR"]
-        assert [w["project"] for w in not_via_pr] == ["demo"]
-
-    def test_clone_into_a_marked_target_project_warns_for_it(
+    def test_clone_into_a_marked_target_project_is_refused(
         self, config_dir: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         register_project(config_dir, alias="other", project_id=999)
@@ -624,10 +634,9 @@ class TestCli:
                 "--component-id", "keboola.flow", "--config-id", "555", "--name", "Copy",
                 "--target-project", "other",
             )  # fmt: skip
-        warnings = [
-            w for w in json.loads(result.stdout).get("warnings") or [] if w["code"] == "NOT_VIA_PR"
-        ]
-        assert [w["project"] for w in warnings] == ["other"]
+        assert result.exit_code == 1, result.output
+        assert json.loads(result.stdout)["error"]["code"] == "PR_MODE_PROJECT"
+        service.clone_config.assert_not_called()
 
     def test_failed_marker_read_never_blocks_a_write(
         self, config_dir: Path, outside: Path, unknown: FakeFetch

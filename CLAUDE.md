@@ -343,7 +343,7 @@ Full author checklist: see `CONTRIBUTING.md` > "Releasing a beta (pre-release) v
 
 ## Claude Code Plugin
 
-The plugin lives here in `plugins/kbagent/` and is **published through `keboola/ai-kit`**. It exposes: a CLI (`kbagent`), four skills (`kbagent`, `kbagent-cicd-migration`, `kbagent-promotion-pipeline`, `kbagent-bigquery-repartition`), three slash commands (`/kbagent:setup`, `/keboola`, `/kbagent:review`), and two specialist subagents (`keboola-expert`, `kbagent-pr-reviewer`). All are namespaced under `kbagent:`. `/kbagent:setup` is the documented one-command first-run path (install CLI -> connect project -> `doctor`); it runs in the main context and spawns no subagent.
+The plugin lives here in `plugins/kbagent/` and is **published through `keboola/ai-kit`**. It exposes: a CLI (`kbagent`), six skills (`chief-of-staff`, `change`, `kbagent`, `kbagent-cicd-migration`, `kbagent-promotion-pipeline`, `kbagent-bigquery-repartition`), three slash commands (`/kbagent:setup`, `/keboola`, `/kbagent:review`), and two specialist subagents (`keboola-expert`, `kbagent-pr-reviewer`). All are namespaced under `kbagent:`. `/kbagent:setup` is the documented one-command first-run path (install CLI -> connect project -> `doctor`); it runs in the main context and spawns no subagent.
 
 **Source here, publication there.** The source stays in this repo because four CI gates validate it against the live command tree (`make skill-gen` / `make skill-check`, `scripts/sync_version.py`, `scripts/check_command_sync.py`, `make version-check`) -- none of which exist in ai-kit. What ai-kit owns is the *catalogue*: its `keboola-claude-kit` marketplace carries an external `git-subdir` entry pointing at `plugins/kbagent` in this repo, pinned to a release tag. Keboola has ONE Claude Code marketplace, and it is not this one.
 
@@ -382,6 +382,8 @@ plugins/kbagent/
         gotchas.md                                     # Response parsing + (since vX.Y.Z) behavior log
         <topic>-workflow.md                            # One file per workflow (workspace, branch, sync, ...)
     kbagent-cicd-migration/                            # CI/CD migration skill
+    chief-of-staff/                                # Read-only executive brief
+    change/                                        # Reviewed change skill
     kbagent-promotion-pipeline/                        # Promotion-pipeline skill
     kbagent-bigquery-repartition/                          # BigQuery partition/cluster conversion skill (runbook)
 ```
@@ -1155,6 +1157,15 @@ kbagent merge-request resolve --component-id C --config-id I (--take ours|theirs
 #   where the feature was later switched OFF, `list` rows' `allowed_actions` still recommend writes that
 #   will fail FEATURE_NOT_ENABLED (state-derived, feature-blind); `detail` carries `feature_enabled` and
 #   its hint-next respects it.
+#   `detail` of an open MR adds `storage_changes` (DMD-3542): GET /v2/storage/branch/{id}/changes/tables
+#   summarised as counts / tables (20 ids per type) keyed by the backend changeType, tables_tracked_since
+#   and warnings[] (TABLE_REMOVED_IN_PRODUCTION, TABLE_DELETED_IN_BRANCH, BRANCH_NOT_TRACKED; wording shared
+#   with the MCP server). Warning only: mergeable and merge ignore it. A failed read is available: false +
+#   unavailable_reason, never an error; a terminal MR has storage_changes: null. In human mode a Next line
+#   that recommends `merge-request merge` starts with the removed-in-production warnings (at most 3).
+#   The same holds for `conflicts` with none left, `resolve` and the writes that list the merge (DMD-3594,
+#   human mode only; their --json makes no extra call). New merge hints go through _hint_merge.
+#   Version gate lives in gotchas.md.
 
 kbagent workspace create [--project ALIAS] [--name NAME] [--backend TYPE] [--ui] [--read-only/--no-read-only] [--governed]
 # workspace create --no-read-only (#835): sent as readOnlyStorageAccess false. --read-only (the default) sends
@@ -1649,6 +1660,7 @@ kbagent sync plan [--project ALIAS] [--directory DIR] [--branch ID] [--format te
 #   `<!-- kbagent-sync-plan -->` (names escaped: no markup, HTML or @mention); the HO2 headline goes
 #   to stderr there. Exit 1 when errors[] is non-empty. Version gate in gotchas.md.
 kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days N] [--format text|markdown]
+# sync report apply_evidence[].changes[] shows apply-time PR evidence, self-declared actor, history_status and output_verification. Unknown evidence stays unverified.
 # sync report (#1065, PR mode): read-class, filesystem-local (no serve route), takes no
 #   directory lock. "Who changes what, how often, what breaks": git history of the sync directory
 #   in the window (--days, default 7): commits per author / top-level folder / config,
@@ -1699,8 +1711,8 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   .keboola/direct-writes.log (JSON Lines: time, command, reason, user, outcome; written after the
 #   API call) and adds a DIRECT_WRITE warning (`<cmd> --direct` is destructive
 #   in FLAG_ESCALATIONS). A dev-branch target writes to the API with NOT_VIA_PR. Results mask
-#   plaintext # values (`***`); `transformation show` reads the local tree. Every other write/destructive
-#   command there writes to the API and adds a top-level NOT_VIA_PR warning
+#   plaintext # values (`***`); `transformation show` reads the local tree. Unsupported config, flow and transformation writes are refused.
+#   Other non-staged writes go to the API and adds a top-level NOT_VIA_PR warning
 #   (commands/_pr_mode.py, hooked in LeafCommand.invoke; http post/patch/delete included; not
 #   for --dry-run, job run, flow run). A guard rail, not a lock (ADR 0002): outside the tree,
 #   --direct and serve write production. Warning codes: NOT_VIA_PR, DIRECT_WRITE,
@@ -1955,9 +1967,10 @@ kbagent sync preview-delete --pr N [--project ALIAS] [--repo OWNER/NAME] [--dire
 #   detail in the dev branch of result.output.tables, else the output mapping). The markdown comment
 #   never quotes a job/push error message (status, duration, link, generic text). preview-delete
 #   (destructive, asks unless --yes; --dry-run): same stamp + busy rules; none = not_found, exit 0.
-#   Workflows (sync/ci_templates_preview.py): kbagent-preview.yml (pull_request labeled/synchronize/
-#   reopened, label kbagent-preview present, same repo) and kbagent-preview-cleanup.yml (closed with
-#   the label, or workflow_dispatch), both opt-in by variable KBAGENT_PREVIEW=1, both in Environment
+#   Workflows (sync/ci_templates_preview.py): kbagent-preview.yml (same repo, matching paths,
+#   opened/synchronize/reopened without a label when KBAGENT_OUTPUT_CHECK is set, otherwise
+#   label kbagent-preview required). Cleanup on close with label or contract, or workflow_dispatch.
+#   Both opt in via KBAGENT_PREVIEW=1 and run in Environment
 #   kbagent-preview with secret KBC_TOKEN_PREVIEW ONLY (no repo-level fallback; the environment MUST
 #   have required reviewers: a PR can edit the workflow), one never-cancelling concurrency group per
 #   PR. New error codes: PREVIEW_BRANCH_BUSY, PREVIEW_BRANCH_FOREIGN. Version gate lives in gotchas.md.
@@ -2102,8 +2115,10 @@ kbagent rls bindings-sweep --project P [--older-than DAYS] [--dry-run | --yes]
 kbagent rls subject --project P
 # rls subject: your own RLS subject `keboola|<user id>` from the token verification (`admin` block) of the
 #   project token -- no Manage token (project member-list stays the way to another member's id). Read-class.
+#   An administrator's own token has one (a personal token or an `auth login` session).
 #   JSON {alias, project_id, token_id, token_description, user_id, user_name, subject, message}; human mode
-#   prints only the subject on stdout. A token without a user: subject null + message, exit 0.
+#   prints only the subject on stdout. A token without a user: subject null + message, exit 0 (human mode:
+#   nothing on stdout, a warning on stderr, so scripts use --json and test `subject`).
 #   REST: GET /rls/{project}/subject. Version gate lives in gotchas.md.
 # rls bind/unbind/bindings/bindings-sweep: a `policy-binding` metastore object restricts ONE governed
 #   workspace to some of the project's rls/cls policies; named by the workspace KID
@@ -2514,3 +2529,14 @@ kbagent serve [--host HOST] [--port PORT] [--ui] [--ui-dist PATH] [--reload] [--
 #   for deep links, silently re-enabling the popup the operator suppressed. The command palette's
 #   "What's new" action still opens it on request -- the flag governs what appears uninvited.
 ```
+
+
+### PR mode evidence
+
+*(since vNEXT, #1065)*
+
+Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
+`assisted:agent:owner` for collaboration. Only use a known owner. Missing attribution
+is unknown. This label is self-declared. Keep the GitHub author separately.
+For an isolated test output pass `--verify-output trusted.json` to `sync preview`
+and `job run --wait`. Require `verification.status=passed` before reporting verified data.

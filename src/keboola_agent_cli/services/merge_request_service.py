@@ -45,6 +45,7 @@ from ..errors import (
 from ..http_base import _bound_error_params
 from ..json_utils import DiffEntry, compute_diff_entries
 from ..models import ProjectConfig
+from ._merge_request_storage_changes import read_storage_changes, unavailable_after
 from .base import BaseService, find_default_branch_id
 
 logger = logging.getLogger(__name__)
@@ -557,7 +558,9 @@ class MergeRequestService(BaseService):
         the live ``conflicts`` list (skipped for published/canceled/in_merge,
         where the source branch is gone or locked and the readiness question
         is moot). The derivations are informational; the merge 409 stays the
-        authority.
+        authority. ``storage_changes`` (DMD-3542) is read in the same open
+        states and is ``None`` in the others; a failed read is a section with
+        ``available: false``, never an error of the detail.
         """
         project = self._project(alias)
         client = self._client_factory(project.stack_url, project.token)
@@ -566,8 +569,11 @@ class MergeRequestService(BaseService):
                 merge_request_id, include_activity_log=include_activity_log
             )
             conflicts: list[dict[str, Any]] | None = None
+            storage_changes: dict[str, Any] | None = None
             if (mr.get("state") or "") in self._OPEN_STATES:
                 conflicts = client.merge_requests.conflicts(merge_request_id)
+                # Informational, never fails the detail (DMD-3542).
+                storage_changes = read_storage_changes(client, mr)
             # The verify_token call exists only to anchor the viewer
             # polyfill (its admin block is the caller's identity). Note the
             # detail and conflicts endpoints themselves require an admin
@@ -600,11 +606,39 @@ class MergeRequestService(BaseService):
             "allowed_actions": derive_allowed_actions(mr),
             "viewer": derive_viewer(mr, admin_id),
             "feature_enabled": feature_enabled,
+            # null = not read: the MR is not open, its source branch is gone or locked.
+            "storage_changes": storage_changes,
         }
         if conflicts is not None:
             detail["conflicts"] = conflicts
             detail["conflicts_count"] = len(conflicts)
         return detail
+
+    def storage_changes_for_merge_hint(
+        self, alias: str, merge_request_id: int, row: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        """The ``storage_changes`` section for a hint that recommends the merge.
+
+        Same conditions as the detail (DMD-3594): read in the open states only,
+        ``None`` otherwise. ``row`` is the merge request as the command last saw
+        it; without one, or when it names no source branch, it is read here. A
+        failed read is an unavailable section, never an error: the hint comes
+        after the command's own work, often a write that already succeeded.
+        """
+        project = self._project(alias)
+        try:
+            client = self._client_factory(project.stack_url, project.token)
+            try:
+                mr = row or {}
+                if not (mr.get("branches") or {}).get("branchFromId"):
+                    mr = client.merge_requests.get(merge_request_id)
+                if (mr.get("state") or "") not in self._OPEN_STATES:
+                    return None
+                return read_storage_changes(client, mr)
+            finally:
+                client.close()
+        except (KeboolaApiError, httpx.HTTPError, ValueError) as exc:
+            return unavailable_after(exc)
 
     # -- Writes: create / update / review transitions --------------------------
 

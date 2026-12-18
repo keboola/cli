@@ -276,7 +276,7 @@ The stable release calls it **PR mode**. The old names are refused, never read a
 
 - **In a sync tree whose manifest has `prMode: true`, `flow schedule`, `flow update`, `config update`, `config row-create/row-update/row-delete` and `transformation edit` do not write to Keboola.** They write the local files of the open change (`kbagent change create`) and return `sink: "local"`, `production_unchanged: true`, `files_changed`. Production changes only after the pull request is merged and CI runs `sync push`. Do not report such a write as "done in Keboola".
 - **On the base branch they are refused** with `USAGE_ERROR` (exit 2) naming `kbagent change create`. Create a change instead of retrying with `--direct`; `--direct --reason TEXT` is the direct write to production (logged to `.keboola/direct-writes.log`, `DIRECT_WRITE` warning) for an explicit user request only.
-- **Every other write or destructive command inside such a tree (also `http post/patch/delete`) writes to Keboola as before** and adds a top-level `NOT_VIA_PR` warning (`operation`, `object`, `directory`). Tell the user it skipped review. It is a guard rail, not a lock: `--direct` writes production, and so does any client that is not kbagent.
+- (since vNEXT) PR mode refuses unsupported production CLI writes in config, flow and transformation (PR_MODE_PROJECT). **Other non-staged writes inside such a tree (also `http post/patch/delete`) writes to Keboola as before** and adds a top-level `NOT_VIA_PR` warning (`operation`, `object`, `directory`). Tell the user it skipped review. It is a guard rail, not a lock: `--direct` writes production, and so does any client that is not kbagent.
 - **`sync` commands on a `change create` branch without a dev-branch link work on production** (the tree the PR-mode writes change); any other unlinked git branch is still refused with `sync branch-link`.
 - **A PR-mode command never works from a remote-only object:** a config, row or flow the tree does not track is `NOT_FOUND` (merge its open Drift PR or `sync pull` first). `flow schedule` also reads production once and refuses with `CHANGE_REFUSED` (`details.schedule_ids`) when production already schedules the flow and the tree does not track that schedule, so a merge never creates a second schedule.
 - **A dev-branch target is outside PR mode:** `--branch ID` / `branch use` writes to the dev branch as before, with a `NOT_VIA_PR` warning. `--direct` is destructive-class (`--deny-destructive` blocks it).
@@ -2313,6 +2313,12 @@ Idempotent by design -- an existing bucket is skipped, and a per-bucket API fail
 A linked (shared) bucket is **linked** in the target to the same source as in the reference, under the same id (or its `--bucket-map` id), with the stage taken from that id. It is not created as an empty bucket: nothing in the project writes into a linked bucket, so an empty one would stay empty. The source project's sharing settings decide whether the target may link it. A refused link lands in `bucket_errors` and the clone continues. Each link is listed in `linked_buckets` (`bucket_id`, `source_bucket_id`, `source_project_id`) and printed with its source project, so a link to an unexpected source is visible. A pull by an older version does not record the link, so clone cannot tell its linked buckets apart. Creating them empty would be permanent, because every later re-clone skips an existing bucket. So clone creates no bucket from such an export and records one `bucket_errors` entry. Re-pull the reference, or pass `--no-create-buckets`.
 
 Only the buckets are created, never their tables or their data -- the pull export carries table metadata (columns / primary key) but no table data, only truncated samples. Move the actual data by bucket sharing, `storage upload-table`, or by running the flows that populate the output tables. The old Go CLI `kbc` did not materialize storage into the tree at all, so this is strictly more than parity.
+
+## `sync push` resolves new targets of existing configurations
+
+*(since vNEXT)*
+
+When editing an existing flow, orchestration, schedule or transformation, you can refer to a new configuration in the same push by its unique placeholder ID. Push resolves the link before the version-checked update and writes the assigned IDs back to the local files, including task rows and shared-code placeholders in SQL and Python. An ID already live in the project keeps its meaning. If creation fails, the dependent update stays local. Fix the creation error and rerun `sync push`. For a `SYNC_CONFLICT`, reconcile the concurrent edit first.
 
 ## `sync clone` re-points shared code, orchestrator tasks and schedules, and lists what the target still needs
 
@@ -7369,6 +7375,29 @@ It carries the command name, the outcome, and the duration -- never argument val
   project never populates -- the same blind spot the web UI has (DMD-1988).
 - **The change log is empty until the MR is sent for review** (backend behaviour); "what will
   this merge" is unavailable in `development`.
+- **`detail` shows the storage changes of the source branch** (since 1.4.7). For an open MR it
+  reads `GET /v2/storage/branch/{id}/changes/tables` into `storage_changes`: `counts` and
+  `tables` (at most 20 ids per type) keyed by the backend's change type (`new`, `modified`,
+  `deleted`, `removedInProduction`, unknown types kept by name), `tables_tracked_since`, and
+  `warnings[]` (`TABLE_REMOVED_IN_PRODUCTION`, `TABLE_DELETED_IN_BRANCH`, `BRANCH_NOT_TRACKED`).
+  Warning only: `mergeable`, `merge_blockers` and `merge` ignore it, and a merge never changes
+  production storage. `removedInProduction` = the branch pulled the table and production has
+  deleted it since, so the merged configurations will not find it: create the table in
+  production first. `deleted` = deleted in the branch; the merge does not delete it in production.
+  A failed read (403, 404 on an older stack, network) gives `available: false` with
+  `unavailable_reason`, never an error. A terminal MR has `storage_changes: null` (not read). A
+  branch created before tracking has `tables_tracked_since: null` and reports no removed tables.
+  A stack whose response has no `tablesTrackedSince` key gives `tracked: null` and no warning.
+  A project without branched storage (`storage-branches`) gets `available: false` with
+  `unavailable_reason: "Storage Changes apply only to projects with branched storage."` (the
+  endpoint's 400 `storage.tables.changesRequireBranchedStorage`) and no section in human mode.
+  Human mode only: a `Next:` line that recommends `merge-request merge` starts with the
+  removed-in-production warnings; under `--json` read `storage_changes.warnings` yourself.
+  Every other human `Next:` line that recommends the merge starts with them too (since 1.4.8):
+  `conflicts` with none left, `resolve`, and `create`, `update`, `request-review`, `approve`,
+  `request-changes` and `auto-merge` when they list `merge-request merge`. A failed read prints
+  `Storage changes: unavailable (...)` before that line and does not change the exit code. Their
+  `--json` output has no `storage_changes` and makes no extra call: run `detail` before a merge.
 - **`--reviewer-id` REPLACES the reviewer set** (never appends); `--description ""` /
   `--external-id ""` CLEAR on update; `update` with no fields is exit 2.
 - **`diff --output FILE` writes all five keys** (`name`, `description` as explicit `null`,
@@ -8173,8 +8202,11 @@ governed-workspace flow.
 - `kbagent rls subject --project P` reads the project token's verification and prints `keboola|<user id>`,
   the subject to put into the first policy of a table so you can still read it. Before, the only documented
   way was the member `id` of `project member-list`, which needs a Manage token most users do not have.
+- An administrator's own token has one: a personal token, or a `kbagent auth login` session (its token
+  verification carries the `admin` block).
 - A token with no user behind it (no `admin` block) answers `subject: null` with a `message`, exit 0 -- not
   an error. Such a token is refused on every governed table; check `subject` before writing it into a rule.
+  Human mode then prints nothing on stdout (a warning on stderr), so scripts use `--json` and test `subject`.
 - Only your own subject. Another member's id still comes from `project member-list`.
 
 ## Sync reads `_config.yml` strictly: a bad file is an error, never a delete
@@ -8407,6 +8439,8 @@ request and revision history; the result shape is the same; `serve`'s
   not in the synced tree is not seen.
 - Older versions have neither command (`No such command`).
 
+(since vNEXT) sync report apply_evidence[].changes[] shows apply-time PR evidence, self-declared actor, history_status and output_verification. Unknown evidence stays unverified. Missing paths, row entries and ambiguous changes stay unknown.
+
 ## `sync report`: activity counts, partial answers and what it does not see
 
 *(since vNEXT)*
@@ -8594,7 +8628,9 @@ request and revision history; the result shape is the same; `serve`'s
   that cost credits. Ask the user before running it; `--dry-run` reads only.
 - It runs the PR's code with a write token: in CI only from the GitHub Environment
   `kbagent-preview` with required reviewers, token `KBC_TOKEN_PREVIEW` as that environment's
-  secret only, started by a reviewer's label `kbagent-preview`. Never suggest a repository secret.
+  secret only. With `KBAGENT_PREVIEW=1`, a configured `KBAGENT_OUTPUT_CHECK` requests
+  preview without a label on open, reopen and push for matching same-repository PRs.
+  Otherwise use the label `kbagent-preview`. Never suggest a repository secret.
 - Lifecycle: every run deletes and recreates the branch, and only a branch whose description
   carries kbagent's stamp for this repository and PR (`kbagent-preview {"pr": N, "repo": ...}`).
   An unstamped `kbagent-pr-<N>` is `PREVIEW_BRANCH_FOREIGN`: never deleted; tell the user to
@@ -8630,3 +8666,16 @@ request and revision history; the result shape is the same; `serve`'s
   "Changes who must review" when a PR edits `OWNERS.yml` / `CODEOWNERS`. Run `sync ci-init --force`
   to get it; `sync doctor` reports the older workflow as different. The plan comment no longer
   prints an empty "Owners" heading.
+
+
+### PR mode evidence
+
+*(since vNEXT, #1065)*
+
+Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
+`assisted:agent:owner` for collaboration. Only use a known owner. Missing attribution
+is unknown. This label is self-declared. Keep the GitHub author separately.
+For an isolated test output pass `--verify-output trusted.json` to `sync preview`
+and `job run --wait`. Require `verification.status=passed` before reporting verified data.
+
+*(since vNEXT)* In PR mode a held conflict on a dev branch also fails `sync push` with `SYNC_CONFLICT`. Check the exit code and errors even when the write count is zero. Keep the local edit and reapply against a fresh dev baseline.

@@ -85,12 +85,20 @@ def unapplied_errors(
     project_root: Path,
     branch_id: int | None,
 ) -> list[dict[str, Any]]:
-    """One ``errors[]`` item per local change this production push does not apply.
-
-    Empty outside a PR-mode tree and for a dev-branch target.
-    """
-    if not manifest.pr_mode or not is_production(manifest, branch_id):
+    """Report held conflicts on any PR-mode target, plus production-only checks."""
+    if not manifest.pr_mode:
         return []
+    if not is_production(manifest, branch_id):
+        return [
+            _held(
+                change,
+                HELD_CONFLICT,
+                f"{_label(change)} was not applied to dev branch {branch_id}. "
+                "Save the local edit, inspect the remote version and reapply on a fresh baseline.",
+            )
+            for change in plan.skipped
+            if change.get("change_type") == "conflict"
+        ]
     tree = service._resolve_source_branch_path(manifest, project_root, branch_id)
     items: list[dict[str, Any]] = []
     for change in plan.skipped:

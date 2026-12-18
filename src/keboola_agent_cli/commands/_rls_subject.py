@@ -27,10 +27,12 @@ def register(app: typer.Typer) -> None:
         """Show your own RLS subject, for the 'subjects' list of a policy rule.
 
         It is 'keboola|<user id>', read from the project token: no Manage token is needed.
+        An administrator's own token has one (a personal token or a `kbagent auth login` session).
 
         Put it into the first policy of a table to keep reading that table.
 
-        A token without a user has no subject: subject is null, exit code 0.
+        A token without a user has no subject. Human mode then prints nothing on stdout and a
+        warning on stderr, exit code 0: scripts should use --json and test 'subject' (null).
 
         Another member's user ID: `kbagent project member-list`.
         """

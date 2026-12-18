@@ -67,8 +67,10 @@ from ._sync_preview_jobs import (
 )
 from ._sync_project_guard import load_project_manifest
 from ._sync_tree import is_changed, read_local_tree
+from ._verify_output import failure, preview_contracts, verify_output
 from .base import BaseService, ClientFactory
 from .job_service import JobService
+from .storage_service import StorageService
 from .sync_service import SyncService
 
 # Left out of the tree copy: git history and the held directory lock.
@@ -115,6 +117,7 @@ class PreviewOptions:
     run_flows: bool = False
     timeout: float = PREVIEW_DEFAULT_TIMEOUT_SECONDS
     dry_run: bool = False
+    verify_output_file: Path | None = None
 
 
 @dataclass
@@ -165,6 +168,11 @@ class SyncPreviewService(BaseService):
                 identity; an API error of the branch create or the push.
             ConfigError: the tree belongs to another project.
         """
+        path = options.verify_output_file
+        policy = preview_contracts(path) if path else None
+        checks = policy.contracts if policy else []
+        targeted = policy.targeted if policy else False
+        contract = checks[0] if checks and not targeted else None
         project = self.resolve_projects([options.alias])[options.alias]
         repo = repo_identity(options.repo, options.project_root)
         with tempfile.TemporaryDirectory(prefix="kbagent-preview-") as scratch:
@@ -174,9 +182,23 @@ class SyncPreviewService(BaseService):
                     self._sync, options.alias, project, options.project_root
                 )
                 selection = self._select(manifest, options)
+                if targeted:
+                    configured = {f"{c.component_id}/{c.config_id}": c for c in checks}
+                    if any(s["config"] in configured for s in selection.skipped):
+                        raise failure("A configured target was skipped in preview.")
+                    selection.run[:] = [t for t in selection.run if t.label in configured]
+                    checks = [configured[t.label] for t in selection.run]
+                if contract and contract.config_id:
+                    expected = f"{contract.component_id}/{contract.config_id}"
+                    if [t.label for t in selection.run] != [expected] or selection.skipped:
+                        raise failure(
+                            "This preview requires exactly the transformation named by the output contract."
+                        )
                 if selection.run and not options.dry_run:
                     _copy_tree(options.project_root, copy_root)
             base = _base_result(options, repo, selection)
+            if contract and not selection.run:
+                raise failure("No preview job to verify.")
             if not selection.run:
                 # Nothing to run: no branch, no push, no cost.
                 return {**base, "status": "nothing_to_run" if selection.skipped else "no_changes"}
@@ -204,7 +226,32 @@ class SyncPreviewService(BaseService):
             )
             ids = _dev_branch_ids(load_manifest(copy_root), selection.run, branch_id)
         runs = self._run_jobs(options, project, manifest, branch_id, selection.run, ids, push)
-        return _finish(base, push, runs)
+        result = _finish(base, push, runs)
+        verified = []
+        for contract in checks:
+            matches = [r for r in runs if contract.table_id in r.reported_tables]
+            if len(matches) != 1 or (
+                targeted and matches[0].config != f"{contract.component_id}/{contract.config_id}"
+            ):
+                raise failure(
+                    f"Preview branch {branch_id} needs exactly one job producing the requested table."
+                )
+            run = matches[0]
+            result["verification"] = verify_output(
+                StorageService(self._config_store, self._client_factory),
+                contract,
+                alias=options.alias,
+                branch_id=branch_id,
+                job_id=str(run.job_id or ""),
+                status=run.status,
+                tables=run.reported_tables,
+            )
+            verified.append(result["verification"])
+        if targeted:
+            result["verifications"] = verified
+            if len(verified) > 1:
+                result.pop("verification", None)
+        return result
 
     def _select(self, manifest: Manifest, options: PreviewOptions) -> _Selection:
         """The changed configs of the production tree (offline, as ``validate --changed``)."""

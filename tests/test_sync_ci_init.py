@@ -374,6 +374,9 @@ class TestApplyWorkflow:
         pr = _step(wf, "Find the merged pull requests")
         assert "kbagent --json sync receipt prs" in pr["run"]
         assert "${{" not in pr["run"]
+        # Step environments do not carry over from receipt discovery (#93/#94).
+        assert push["env"]["GH_TOKEN"] == "${{ github.token }}"
+        assert wf["permissions"]["pull-requests"] == "read"
         assert push["env"]["INCLUDED_PRS"] == "${{ steps.pr.outputs.included }}"
         assert "$INCLUDED_PRS" in push["run"]
 

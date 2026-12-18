@@ -51,13 +51,33 @@ def pr_mode_project_error(
 
 
 def _targets_production(client: Any, branch_id: int | None) -> bool:
-    """True for production; a listing that fails counts as a dev branch (fail open)."""
+    """Only a confirmed non-default branch is safe for an unreviewed write."""
     if not branch_id:
         return True
     try:
-        return find_default_branch_id(client.list_dev_branches()) == branch_id
+        branches = client.list_dev_branches()
+        default = find_default_branch_id(branches)
+        return (
+            not default
+            or default == branch_id
+            or not any(str(b.get("id")) == str(branch_id) for b in branches)
+        )
     except Exception:
+        return True
+
+
+def unsupported_write_blocked(
+    operation: str, branch_id: int | None, config_store: Any, project: Any
+) -> bool:
+    """Called for non-staged write operations on a known PR-mode project."""
+    from .base import make_client_factory
+
+    if not operation.startswith(("config.", "flow.", "transformation.")):
         return False
+    if not branch_id or project is None or operation == "config.clone":
+        return True
+    with make_client_factory(config_store)(project.stack_url, project.token) as client:
+        return _targets_production(client, branch_id)
 
 
 def outside_tree_choice(

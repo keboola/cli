@@ -165,7 +165,7 @@ from ._sync_push_create import (
 )
 from ._sync_push_ops import detect_name_drift, plan_push, push_create, record_push_error
 from ._sync_push_rows import RowPhase, push_rows
-from ._sync_push_update import ParentWrite, push_modified
+from ._sync_push_update import PUT_RESPONSE, ParentWrite, push_modified
 from ._sync_secret_edits import git_secret_updates
 from ._sync_snapshots import fetch_snapshots, with_not_via_pr
 from ._sync_stale import (
@@ -191,6 +191,7 @@ from ._sync_untracked import (
     collect_untracked_rows,
     raise_on_component_change,
 )
+from ._sync_update_links import RowBatches, UpdateLinks
 from ._sync_writeback import reconcile_promote_links
 from .base import BaseService, ClientFactory, find_default_branch_id
 from .data_app_service import (
@@ -876,6 +877,14 @@ class SyncService(BaseService):
                     if locally_modified
                     else pulled_baseline(file_hash, pull_cfg_hash, pulled)
                 )
+                if manifest.pr_mode:
+                    observed = (
+                        old_metadata.get("observed_version")
+                        if locally_modified
+                        else cfg.get("version")
+                    )
+                    if type(observed) is int:
+                        cfg_metadata["observed_version"] = observed
                 # Keep the UI folder with the config. Pull dropped it before,
                 # so every pulled or cloned config landed in the root (CLI-9).
                 # The manifest stores it under the legacy metadata key name
@@ -1300,6 +1309,16 @@ class SyncService(BaseService):
             ),
             DiffExtras(never_fetched, orphaned, diff_warnings, bad.errors),
         )
+        if manifest.pr_mode:
+            advances = {}
+            for entry in scope.in_tree:
+                key = f"{entry.component_id}/{entry.id}"
+                previous = entry.metadata.get("observed_version")
+                current = remote_raw.get(key, {}).get("version")
+                if type(previous) is int and type(current) is int and current > previous:
+                    advances[key] = {"previous": previous, "current": current, "path": entry.path}
+            if advances:
+                report["version_advances"] = advances
         mark_pending_adoptions(report, manifest, branch_id, remote_raw)
         note_secret_edits(report, self, manifest, tree_dir, scope.in_tree, changeset, sides)
         return with_not_via_pr(moves.report(report), project_root, manifest)
@@ -1563,6 +1582,41 @@ class SyncService(BaseService):
             held: set[tuple[str, str]] = set()
             # Configs Phase A updated: their version for the row precheck (R2).
             parent_writes: dict[tuple[str, str], ParentWrite] = {}
+            phase = RowPhase(
+                self,
+                client,
+                project_root,
+                manifest,
+                branch_id,
+                target,
+                ledger,
+                remap,
+                checkpoint,
+                held,
+                parent_writes,
+                allow_plaintext_fallback,
+                warnings,
+                known_secrets,
+                errors,
+                pushed_details,
+                created_row_id_map,
+                created_rows_by_parent,
+            )
+
+            def write_rows(batch: list[dict[str, Any]]) -> None:
+                nonlocal created, updated, deleted, manifest_dirty
+                rows = push_rows(phase, batch)
+                created += rows.created
+                updated += rows.updated
+                deleted += rows.deleted
+                manifest_dirty |= rows.manifest_dirty
+
+            # Same-tree updates must see the IDs assigned by creates. A modified
+            # parent's own rows still wait for its conditional PUT (R1-R4).
+            links = None
+            remaining_rows = row_changes
+            if not promoting:
+                config_changes.sort(key=lambda c: c["change_type"] != "added")
             # ---- Phase A: config creates / updates / deletes -------------
             for change in config_changes:
                 change_type = change["change_type"]
@@ -1571,6 +1625,12 @@ class SyncService(BaseService):
                 config_path_str = change.get("path", "")
                 if remap is not None:
                     remap.refresh(manifest, branch_id, ledger.created_id_map, created_row_id_map)
+
+                if change_type == "modified" and not promoting and links is None:
+                    batches = RowBatches.split(config_changes, row_changes)
+                    write_rows(batches.before_updates)
+                    remaining_rows = batches.after_updates
+                    links = UpdateLinks.from_phase(phase, row_changes)
 
                 try:
                     if change_type == "added":
@@ -1606,6 +1666,8 @@ class SyncService(BaseService):
                                 errors=errors,
                             )
                             # #1065 E2E O3: a config found by its pending id is adopted.
+                            if manifest.pr_mode and result.result.get("version") == 1:
+                                change["written_version"] = 1
                             created = tally_create(pushed_details, change, result, created)
 
                     elif change_type == "modified":
@@ -1618,6 +1680,7 @@ class SyncService(BaseService):
                             manifest=manifest,
                             branch_id=branch_id,
                             held=held,
+                            links=links,
                             allow_plaintext_fallback=allow_plaintext_fallback,
                             warnings=warnings,
                             known_secrets=known_secrets,
@@ -1625,6 +1688,9 @@ class SyncService(BaseService):
                         )
                         manifest_dirty = True
                         updated += 1
+                        write = parent_writes[(component_id, config_id)]
+                        if write.provenance == PUT_RESPONSE and write.version is not None:
+                            change["written_version"] = write.version
                         pushed_details.append(change)
 
                     elif change_type == "deleted":
@@ -1663,36 +1729,7 @@ class SyncService(BaseService):
                     if change_type == "added":  # its new rows carry this code (round 1, 5)
                         ledger.record_failed_create(component_id, config_path_str, config_id, exc)
 
-            # ---- Phase B: rows, behind the parent version check (R1-R4) --
-            rows = push_rows(
-                RowPhase(
-                    self,
-                    client,
-                    project_root,
-                    manifest,
-                    branch_id,
-                    target,
-                    ledger,
-                    remap,
-                    checkpoint,
-                    held,
-                    parent_writes,
-                    allow_plaintext_fallback,
-                    warnings,
-                    known_secrets,
-                    errors,
-                    pushed_details,
-                    created_row_id_map,
-                    created_rows_by_parent,
-                ),
-                row_changes,
-            )
-            created, updated, deleted = (
-                created + rows.created,
-                updated + rows.updated,
-                deleted + rows.deleted,
-            )
-            manifest_dirty |= rows.manifest_dirty
+            write_rows(remaining_rows)
 
             # ---- Promote path: references to configs created this push (D24)
             # Also after a pull moved promoted entries into their own tree.

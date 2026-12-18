@@ -228,6 +228,8 @@ def stamp_updated_config(
         response=response,
     )
     if target is not None:
+        if manifest.pr_mode and isinstance(response, dict) and type(response.get("version")) is int:
+            target.metadata["observed_version"] = response["version"]
         target.metadata["pull_hash"] = hashes.file_hash
         record_companions(target.metadata, hashes.extra_hashes)
         record_disabled(target.metadata, disabled=hashes.disabled)

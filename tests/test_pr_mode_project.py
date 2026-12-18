@@ -157,12 +157,15 @@ class TestDefaultProject:
         assert "another project than the PR-mode tree" in result.stderr
         assert "another project than the PR-mode tree" not in result.stdout
 
-    def test_write_for_the_tree_project_runs(self, repo: Path, tmp_path: Path) -> None:
+    def test_unsupported_delete_for_tree_project_is_refused(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
         config_dir = _store(tmp_path, ("other", 999, STACK))
         _activate(config_dir, "other")
         result, service = _write(config_dir)
-        assert result.exit_code == 0, result.output
-        assert "demo" in str(service.mock_calls[0])
+        assert result.exit_code == 1, result.output
+        assert "PR_MODE_PROJECT" in result.stdout
+        service.delete_flow.assert_not_called()
 
     def test_explicit_tree_project_is_fine(self, repo: Path, tmp_path: Path) -> None:
         config_dir = _store(tmp_path, ("other", 999, STACK))

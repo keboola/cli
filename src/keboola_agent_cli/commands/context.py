@@ -1163,6 +1163,8 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     "job": """\
 #### Job History
 
+  job run --wait --verify-output FILE checks one isolated CSV output against trusted JSON (table_id, columns, rows of strings).
+
   job list
     List jobs from Queue API. --status: processing, terminated, cancelled, success, error.
     With --all-projects the fan-out over every registered project is merged GLOBALLY by
@@ -1302,7 +1304,10 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
 
   merge-request detail
     Readiness (mergeable / merge_blockers), viewer flags, allowed_actions, feature_enabled, reviewers,
-    approvals, change log (EMPTY until sent for review -- by design), live conflicts.
+    approvals, change log (EMPTY until sent for review -- by design), live conflicts, and
+    storage_changes: the source branch's tables vs production (new, modified, deleted,
+    removedInProduction) with warnings. Warning only, never a blocker. removedInProduction =
+    the merged configurations will not find that table in production: create it there first.
 
   merge-request create
     Open a merge request from --branch (or the active branch) into production. Write.
@@ -1702,8 +1707,9 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
 Author `rls-policy` metastore objects: one object per protected table, a
 declarative condition primitive per rule (never free-text SQL). Policy schema
 1.2.0: a rule selects readers by `subjects` (`<idp>|<sub>`; an administrator behind a Storage token is `keboola|<user id>`) or IdP `groups`, never by email (principal/principals are refused, exit 2; stored legacy policies are still shown);
-`kbagent rls subject --project P` prints YOUR subject from the project token (no Manage token;
-`subject: null` + message, exit 0, for a token without a user); put it into the first policy of a table;
+`kbagent rls subject --project P` prints YOUR subject from an administrator's own token, also an `auth login`
+session (no Manage token; `subject: null` + message, exit 0, for a token without a user -- human mode then prints
+nothing on stdout, so test `subject` under --json); put it into the first policy of a table;
 `project member-list` gives another member's id;
 within a policy every rule matching one identity applies and the conditions
 combine with OR; several policies on one table combine with AND (a policy added
@@ -2472,6 +2478,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
     "change": """\
 #### PR-mode changes (#1065)
 
+  Use --actor human, assisted:agent:owner or autonomous:agent:owner on change create. Self-declared, default unknown.
+
   A sync tree whose manifest has "prMode": true (`sync init --pr-mode`) takes changes through git:
     change create "<title>"   -> git branch from the base branch (gitBranching.defaultBranch)
     flow schedule / flow update / config update / transformation edit
@@ -2486,7 +2494,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
   On the base branch a PR-mode write is USAGE_ERROR naming `kbagent change create`: create a
   change, do not reach for --direct. `--direct --reason TEXT` is a direct write (writes to Keboola,
   logged in .keboola/direct-writes.log, DIRECT_WRITE warning): only on the user's explicit ask.
-  Every other write inside such a tree still writes to Keboola and adds a NOT_VIA_PR warning:
+  PR mode refuses unsupported production CLI writes in config, flow and transformation (PR_MODE_PROJECT).
+  Other non-staged writes add a NOT_VIA_PR warning:
   tell the user it skipped review (not `config new` without --push: local files only). A dev-branch target (--branch, branch use) is outside PR mode.
   The config row-* commands are PR-mode commands too. PR mode is a guard rail, not a lock.
   Project marker (since vNEXT): `sync init --pr-mode` also writes Storage branch metadata
@@ -2494,7 +2503,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
   --adopt-existing --no-pr-mode` removes it. OUTSIDE the marked tree (another folder or machine)
   and over `kbagent serve`, a PR-mode write to production of that project is PR_MODE_PROJECT
   (exit 1, HTTP 409): clone the named repository and make a change there; do not reach for
-  --direct. Other writes get NOT_VIA_PR (REST: Kbagent-Warnings header). A failed marker read
+  --direct. Unsupported configuration CLI writes stop here too. Other writes get NOT_VIA_PR (REST: Kbagent-Warnings header). A failed marker read
   never blocks (PR_MODE_MARKER_UNKNOWN on a PR-mode write).
   (since vNEXT) The 1.5.0 betas called this mode code-first / gitops: `sync init --gitops`,
   `sync gitops-status` and `sync reconcile --from-pr` are refused (use --pr-mode,
@@ -2521,6 +2530,10 @@ remain branch-aware because modifying a dev branch is the expected intent.
 """,
     "sync": """\
 #### Project Sync
+
+  Opt-in CI checks (since vNEXT): KBAGENT_OUTPUT_CHECK and KBAGENT_PREVIEW=1. See the change skill.
+
+  sync preview --verify-output FILE checks one reported output against trusted JSON (table_id, columns, rows of strings).
 
   sync init
     Initialize sync working directory. --git-branching enables git-to-Keboola branch mapping.
@@ -2847,6 +2860,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     to stderr. Exit 1 when errors[] is non-empty.
 
   sync report
+    sync report apply_evidence[].changes[] shows apply-time PR evidence, self-declared actor, history_status and output_verification. Unknown evidence stays unverified.
     (since vNEXT, #1065) Who changes what, how often, and what breaks, from the git history of
     the sync directory plus Keboola jobs. Read-only, no lock. Sections: activity (commits and
     merged PRs per author, top-level folder and config in the last --days days; ACTIVITY, never
@@ -2945,8 +2959,10 @@ remain branch-aware because modifying a dev branch is the expected intent.
     comment (<!-- kbagent-preview -->; it never quotes job errors). `sync preview-delete --pr N`
     (destructive, --yes) deletes the stamped branch; none is status not_found, exit 0.
     CI: kbagent-preview.yml / kbagent-preview-cleanup.yml from `sync ci-init`: variable
-    KBAGENT_PREVIEW=1, a reviewer adds label kbagent-preview; Environment kbagent-preview with
-    REQUIRED reviewers and secret KBC_TOKEN_PREVIEW as its secret only (never a repo secret).
+    KBAGENT_PREVIEW=1 enables preview and cleanup. For matching same-repo PRs, setting
+    KBAGENT_OUTPUT_CHECK accepts one contract or an array. Matching transformations run in preview
+    and after apply. Other changes create no verification jobs. Protect workflows and review the exact SHA. Otherwise use the kbagent-preview label.
+    Use Environment kbagent-preview with REQUIRED reviewers and KBC_TOKEN_PREVIEW only there.
     Without branched storage a dev-branch job reads production tables, so row counts can differ.
 """,
     "token": """\
