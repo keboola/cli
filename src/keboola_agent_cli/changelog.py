@@ -29,7 +29,7 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
     "1.6.0b1": [
-        "Note (#1065): the sixth beta of PR mode, built on stable 1.5.0. Install it with "
+        "Note (#1065): the sixth beta of PR mode, built on the 1.5.0 stable release. Install it with "
         "`kbagent update --beta`, then run `kbagent sync ci-init --force`, commit the workflows "
         "and run `kbagent sync doctor`. Stable installs, auto-update, PyPI, Homebrew, Chocolatey "
         "and WinGet do not get it.",
