@@ -27,7 +27,7 @@ _CODE = {".sql", ".py", ".r", ".js", ".sh", ".ipynb", ".jl", ".scala", ".ts"}
 _SIGNATURE = re.compile(
     r"(?<!\w)\d{1,15}-\d{1,15}-[A-Za-z0-9_-]{16,}"
     r"|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
-    r"|(?i:(?:[;?&]|\b(?:host|port|user|dbname|server)=\S+\s+)\s*(?:password|pwd)\s*=\s*[^;&\s]+)"
+    r"|(?i:(?:[;?&]\s*+|\b(?:host|port|user|dbname|server)=\S++\s++)(?:password|pwd)\s*=\s*[^;&\s]+)"
     r"|(?i:^(?:password|pwd)=[^;\s]+;\w+=)"
     r"|://[^/:\s@]*:[^@\s/]+@"
     r"|\b(?:gh[pousr]_|github_pat_|kbc_(?:pat|at|rt)_|sk-)[A-Za-z0-9_-]{20,}"
@@ -326,7 +326,11 @@ def assess(root: Path, branch: str, baseline: Baseline | None) -> Assessment:
 def existing(root: Path, manifest: Manifest) -> list[str]:
     if not manifest.pr_mode:
         return []
+    # Scheduled and manually dispatched inventories have no PR/push base.
+    # Pull hashes are evidence for reporting only, never permission to write.
     base = baseline_for(root, manifest)
+    if not base.git and not base.hashes:
+        base = _local(root, manifest)
     paths = []
     for b in manifest.branches:
         if not (root / b.path).resolve().is_relative_to(root.resolve()):

@@ -1509,7 +1509,9 @@ drift rejection read Git evidence from their original checkout. Git checkout CRL
 The manual `kbagent-apply-deletions.yml` workflow has no event base. Its guarded
 production push with `--force` uses the last successful Storage record for this
 project and sync directory. Missing or invalid evidence exempts no findings.
-Local validation and push use per-file pull hashes. Restore missing history or
+Local validation and push use per-file pull hashes. Scheduled and manual
+doctor/report inventories use pull hashes when there is no event base. This
+read-only fallback never exempts a write. Restore missing history or
 refresh a clean checkout before retrying.
 
 In a PR-mode tree `sync clone` treats the target as a new project. It checks the
@@ -1533,7 +1535,10 @@ file with CRLF converted to LF. For a cross-platform digest run
 `python -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes().replace(b"\r\n",b"\n")).hexdigest())' FILE`.
 Exact byte digests still work when Git preserves those bytes. No glob or global exemption.
 Any other edit invalidates the approval. Each historical commit needs its own matching
-exception. No exception unlocks plaintext `#` values.
+exception. No exception unlocks plaintext `#` values. If `change finish` encrypts
+a field in the same file, it stops before staging an invalidated approval.
+Review the encrypted file, update the fixture digest and retry. The CLI never
+updates its own approval.
 
 ```json
 [{"file":"main/example/_config.yml","key":"/parameters/password","sha256":"REPLACE_WITH_FILE_DIGEST","reason":"Public example in the vendor manual"}]

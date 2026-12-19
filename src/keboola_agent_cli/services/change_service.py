@@ -370,6 +370,17 @@ class ChangeService(BaseService):
             if blocked:
                 raise git_change.refused(blocked[0]["message"], findings=blocked)
             encrypted = self._encrypt_changed(ctx, files, alias)
+            if encrypted:
+                # A fixture approval binds the final bytes. Never edit the policy
+                # on the user's behalf or commit a now-invalid approval.
+                blocked = credentials.scan(ctx.tree.root, (repo / name for name in encrypted))
+                if blocked:
+                    raise git_change.refused(
+                        f"{blocked[0]['message']} Encryption changed the file before staging. "
+                        "For a verified public fixture, review the encrypted file, update its "
+                        f"SHA-256 in {credentials.ALLOW} and retry change finish. Nothing committed.",
+                        findings=blocked,
+                    )
             git_change.run(repo, "add", "-A", "--", *ctx.live_pathspecs())
             staged = git_change.run(repo, "diff", "--cached", "--quiet", check=False)
             committed = staged.returncode == 1
