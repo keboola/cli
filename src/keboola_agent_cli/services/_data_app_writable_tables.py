@@ -31,6 +31,7 @@ secrets commands share.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -389,6 +390,26 @@ def apply_create_preview(payload: dict[str, Any], table_ids: list[str]) -> dict[
     return payload
 
 
+def _configuration_dict(raw: Any, app_id: str, config_id: str) -> dict[str, Any]:
+    """The Storage ``configuration`` as a dict; raises when it cannot be read (never ``{}``)."""
+    if raw is None or raw == []:
+        return {}
+    if isinstance(raw, str):
+        with contextlib.suppress(ValueError):
+            raw = json.loads(raw)
+    if isinstance(raw, dict):
+        return raw
+    raise KeboolaApiError(
+        message=(
+            f"Could not read the configuration of data app {app_id} "
+            f"(config {config_id}): it is not a JSON object. Nothing was written."
+        ),
+        status_code=500,
+        error_code=ErrorCode.API_ERROR,
+        retryable=False,
+    )
+
+
 @dataclass(frozen=True)
 class AppConfig:
     """The Storage config of a data app: its id, its version, a mutable body copy and its branch.
@@ -422,6 +443,11 @@ class WritableTablesMixin(BaseService):
         deep-copy of ``storage_envelope.configuration`` so callers can
         mutate it freely. Mirrors the pattern of ``deploy_data_app``.
         ``app``: the app record when the caller has read it already.
+
+        ``configuration`` may come back as a JSON string; it is decoded. A
+        missing / null / ``[]`` (PHP empty object) configuration is ``{}``.
+        Anything else raises ``API_ERROR``: callers PUT ``body`` back whole,
+        so treating an unreadable configuration as ``{}`` would wipe it.
         """
         if app is None:
             app = ds_client.get_app(app_id)
@@ -438,9 +464,7 @@ class WritableTablesMixin(BaseService):
         )
         if not isinstance(envelope, dict):
             envelope = {}
-        configuration = envelope.get("configuration")
-        if not isinstance(configuration, dict):
-            configuration = {}
+        configuration = _configuration_dict(envelope.get("configuration"), app_id, config_id)
         # Deep-copy so caller mutations don't reach the cached upstream.
         body = json.loads(json.dumps(configuration))
         return config_id, envelope, body

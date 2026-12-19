@@ -195,6 +195,46 @@ def test_add_keeps_every_other_key_bit_identical(tmp_path: Path) -> None:
     assert "merge" not in kwargs
 
 
+@pytest.mark.parametrize("action", ["add", "remove"])
+def test_json_string_configuration_keeps_every_other_key(tmp_path: Path, action: str) -> None:
+    """Storage may echo ``configuration`` as a JSON string; the PUT must not drop any key."""
+    original = _full_config()
+    if action == "remove":
+        original["storage"]["output"]["tables"].append(_entry(TABLE))
+    service, _ds, storage = _service(tmp_path, json.dumps(original))
+    getattr(service, f"{action}_writable_tables")(alias="prod", app_id="42", table_ids=[TABLE])
+    expected = copy.deepcopy(original)
+    if action == "add":
+        expected["storage"]["output"]["tables"].append(_entry(TABLE))
+    else:
+        expected["storage"]["output"]["tables"].pop()
+    assert _put_body(storage) == expected
+    assert _put_body(storage)["parameters"]["dataApp"]["secrets"] == {
+        "#KEY": "KBC::ProjectSecure::x"
+    }
+
+
+@pytest.mark.parametrize("configuration", ["not json", "[1]", "null", 5, [1]])
+def test_unreadable_configuration_raises_and_writes_nothing(
+    tmp_path: Path, configuration: Any
+) -> None:
+    service, _ds, storage = _service(tmp_path, configuration)
+    with pytest.raises(KeboolaApiError) as exc:
+        service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE])
+    assert exc.value.error_code == ErrorCode.API_ERROR
+    assert exc.value.retryable is False
+    assert "42" in exc.value.message and "cfg-1" in exc.value.message
+    assert "Nothing was written" in exc.value.message
+    storage.update_config.assert_not_called()
+
+
+@pytest.mark.parametrize("configuration", [None, []], ids=["null", "php-empty-object"])
+def test_empty_configuration_is_an_empty_object(tmp_path: Path, configuration: Any) -> None:
+    service, _ds, storage = _service(tmp_path, configuration)
+    service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE])
+    assert _put_body(storage) == {"storage": {"output": {"tables": [_entry(TABLE)]}}}
+
+
 def test_add_existing_entry_is_unchanged_without_put(tmp_path: Path) -> None:
     service, _ds, storage = _service(tmp_path, _full_config())
     result = service.add_writable_tables(alias="prod", app_id="42", table_ids=[OTHER, OTHER])
@@ -999,6 +1039,15 @@ class TestCli:
         kwargs = mock.add_writable_tables.call_args.kwargs
         assert kwargs["table_ids"] == [TABLE, OTHER]
         assert kwargs["branch_id"] is None
+        assert kwargs["dry_run"] is False
+
+    def test_add_dry_run_is_passed_to_the_service(self, tmp_path: Path) -> None:
+        mock = MagicMock()
+        mock.add_writable_tables.return_value = _change_result(dry_run=True, warnings=[])
+        args = [*BASE, "writable-tables-add", *APP, "--table", TABLE, "--dry-run"]
+        result = _invoke(args, _store(tmp_path), mock)
+        assert result.exit_code == 0, result.output
+        assert mock.add_writable_tables.call_args.kwargs["dry_run"] is True
 
     def test_add_refuses_comma_in_table(self, tmp_path: Path) -> None:
         mock = MagicMock()
