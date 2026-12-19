@@ -30,7 +30,7 @@ from keboola_agent_cli.services._sync_risk import RISK_DESTRUCTIVE, RISK_WRITE
 from keboola_agent_cli.services.project_service import ProjectService
 from keboola_agent_cli.services.sync_check_service import SyncCheckService
 from keboola_agent_cli.services.sync_service import SyncService
-from keboola_agent_cli.sync.manifest import load_manifest
+from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
 
 runner = CliRunner()
 VERIFY = TokenVerifyResponse(
@@ -1549,7 +1549,7 @@ def test_parsed_configs_have_no_stale_reads_or_shared_mutations(tmp_path: Path) 
     ],
 )
 def test_credential_guard_validate(tmp_path: Path, key: str, value: Any) -> None:
-    tree = Tree(tmp_path)
+    tree = _pr_tree(tmp_path)
     tree.edit("cfg-1", lambda d: d["parameters"].update({key: value}))
     result = tree.checker().validate(tree.root, offline=True)
     assert result["errors"] and result["errors"][0]["code"] == "SYNC_PLAINTEXT_SECRET"
@@ -1560,7 +1560,7 @@ def test_credential_guard_validate(tmp_path: Path, key: str, value: Any) -> None
 def test_credential_guard_push(tmp_path: Path) -> None:
     from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
 
-    tree = Tree(tmp_path)
+    tree = _pr_tree(tmp_path)
     tree.edit("cfg-1", lambda d: d["parameters"].update({"apiToken": "synthetic-example"}))
     with pytest.raises(KeboolaApiError) as err:
         tree.sync.push("prod", tree.root, force=True, allow_plaintext_fallback=True)
@@ -1572,7 +1572,7 @@ def test_credential_guard_push(tmp_path: Path) -> None:
 def test_credential_guard_allow(tmp_path: Path) -> None:
     import hashlib
 
-    tree = Tree(tmp_path)
+    tree = _pr_tree(tmp_path)
     tree.edit("cfg-1", lambda d: d["parameters"].update({"password": "synthetic-example"}))
     path = tree.config_file("cfg-1")
     allow = tree.root / ".keboola" / "credential-allow.json"
@@ -1594,7 +1594,7 @@ def test_credential_guard_allow(tmp_path: Path) -> None:
 
 
 def test_credential_guard_duplicate_yaml_keys(tmp_path: Path) -> None:
-    tree = Tree(tmp_path)
+    tree = _pr_tree(tmp_path)
     path = tree.config_file("cfg-1")
     path.write_text(path.read_text() + "\nparameters:\n  password: synthetic\n  password: ''\n")
     result = tree.checker().validate(tree.root, offline=True)
@@ -1602,7 +1602,7 @@ def test_credential_guard_duplicate_yaml_keys(tmp_path: Path) -> None:
 
 
 def test_credential_guard_uri_and_inline_key(tmp_path: Path) -> None:
-    tree = Tree(tmp_path)
+    tree = _pr_tree(tmp_path)
     tree.edit(
         "cfg-1", lambda d: d["parameters"].update({"key": "KBC::fake\n-----BEGIN PRIVATE KEY-----"})
     )
@@ -1613,13 +1613,13 @@ def test_credential_guard_uri_and_inline_key(tmp_path: Path) -> None:
     "snippet", ["SELECT * FROM a JOIN b ON a.token = b.token;", "token = os.getenv('API_TOKEN');"]
 )
 def test_credential_guard_nonliteral(tmp_path: Path, snippet: str) -> None:
-    tree = Tree(tmp_path)
+    tree = _pr_tree(tmp_path)
     tree.edit("cfg-1", lambda d: d["parameters"].update({"sql": snippet}))
     assert not tree.checker().validate(tree.root, offline=True)["errors"]
 
 
 def test_credential_guard_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    tree = Tree(tmp_path)
+    tree = _pr_tree(tmp_path)
     target = tree.config_file("cfg-1")
     original = Path.read_bytes
 
@@ -1634,7 +1634,7 @@ def test_credential_guard_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 
 def test_credential_guard_snapshot_race(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    tree = Tree(tmp_path)
+    tree = _pr_tree(tmp_path)
     tree.edit("cfg-1", lambda d: d["parameters"].update({"other": "changed"}))
     original = tree.sync.diff
 
@@ -1658,7 +1658,7 @@ def test_credential_guard_snapshot_race(tmp_path: Path, monkeypatch: pytest.Monk
     ["password = os.getenv('PASSWORD')", "pwd = settings.password", "password = vault.fetch('db')"],
 )
 def test_credential_guard_password_runtime_lookup(tmp_path: Path, snippet: str) -> None:
-    tree = Tree(tmp_path)
+    tree = _pr_tree(tmp_path)
     tree.edit("cfg-1", lambda d: d["parameters"].update({"script": snippet}))
     assert not tree.checker().validate(tree.root, offline=True)["errors"]
 
@@ -1672,7 +1672,55 @@ def test_credential_guard_password_runtime_lookup(tmp_path: Path, snippet: str) 
     ],
 )
 def test_credential_guard_connection_properties(tmp_path: Path, value: str) -> None:
-    tree = Tree(tmp_path)
+    tree = _pr_tree(tmp_path)
     tree.edit("cfg-1", lambda d: d["parameters"].update({"dsn": value}))
     result = tree.checker().validate(tree.root, offline=True)
     assert result["errors"] and "synthetic" not in str(result)
+
+
+def _pr_tree(tmp_path: Path, components: list[dict[str, Any]] | None = None) -> Tree:
+    tree = Tree(tmp_path, components)
+    manifest = load_manifest(tree.root)
+    manifest.pr_mode = True
+    save_manifest(tree.root, manifest)
+    tree.client.list_default_branch_metadata_once.return_value = []
+    return tree
+
+
+@pytest.mark.parametrize("operation", ["validate", "push"])
+@pytest.mark.parametrize("mode", ["ordinary", "unrelated", "edited"])
+def test_credential_guard_scope(tmp_path: Path, operation: str, mode: str) -> None:
+    from keboola_agent_cli.errors import KeboolaApiError
+
+    components = _components()
+    field = {"apiToken": "synthetic-example"}
+    if mode == "ordinary":
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", lambda d: d["parameters"].update(field))
+    else:
+        components[0]["configurations"][0]["configuration"]["parameters"].update(field)
+        tree = _pr_tree(tmp_path, components)
+        tree.edit(
+            "flow-1" if mode == "unrelated" else "cfg-1", lambda d: d.update({"name": "Other"})
+        )
+    tree.client.update_config.return_value = {
+        "id": "flow-1" if mode == "unrelated" else "cfg-1",
+        "version": 2,
+    }
+    if operation == "push":
+        if mode == "edited":
+            with pytest.raises(KeboolaApiError) as exc:
+                tree.sync.push("prod", tree.root, force=True)
+            assert exc.value.error_code == "SYNC_PLAINTEXT_SECRET"
+            tree.client.update_config.assert_not_called()
+            return
+        result = tree.sync.push("prod", tree.root, force=True, guard_apply=False)
+        tree.client.update_config.assert_called_once()
+    else:
+        result = tree.checker().validate(tree.root, offline=True, changed_only=True)
+        if mode == "edited":
+            assert result["errors"][0]["code"] == "SYNC_PLAINTEXT_SECRET"
+            return
+    assert not result.get("errors")
+    assert "/parameters/apiToken" in str(result["warnings"])
+    assert "synthetic-example" not in str(result["warnings"])
