@@ -2108,3 +2108,18 @@ def test_credential_guard_dated(literal: str) -> None:
 
     assert not c.paths_for("example.py", literal.encode(), set())
     assert c.paths_for("example.py", b"901-55555-" + b"example0" * 5, set()) == ["/code"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a: &x {k: 1}\nb: *x",
+        "a: &x {k: 1}\nb: {<<: *x, k: 2}",
+        "description: The API uses Bearer authentication.",
+    ],
+)
+def test_guard_round6_yaml(text: str) -> None:
+    from keboola_agent_cli.services import _sync_credentials as c
+
+    assert not c.paths_for("_config.yml", text.encode(), set(), drift=True)
+    assert c.paths_for("_config.yml", b"defaults: &x {v: public}\npassword: public\nb: *x", set())

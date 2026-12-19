@@ -866,3 +866,18 @@ def test_credential_guard_encrypted_fixture(
     approve()
     assert service.finish(repo, no_pr=True)["pushed"]
     client.encrypt_values.assert_called_once()
+
+
+def test_guard_round6_merge_main(service: ChangeService, repo: Path) -> None:
+    service.create(repo, "Unrelated")
+    _edit_flow(repo)
+    git(repo, "commit", "-qam", "ours")
+    branch = git(repo, "branch", "--show-current").strip()
+    git(repo, "checkout", "-q", "main")
+    (repo / FLOW_DIR / "other.py").write_text("password='public-example'")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "legacy drift")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", branch)
+    git(repo, "merge", "--no-edit", "origin/main")
+    assert service.finish(repo, no_pr=True)["pushed"]

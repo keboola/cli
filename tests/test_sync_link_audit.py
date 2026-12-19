@@ -371,8 +371,13 @@ def test_credential_guard_state(
 
 
 @pytest.mark.parametrize("diverged", [False, True])
-def test_credential_drift_unrelated(
-    tmp_path: Path, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch, diverged: bool
+@pytest.mark.parametrize("forged", [False, True])
+def test_credential_drift_unrelated_round6(
+    forged: bool,
+    tmp_path: Path,
+    tmp_config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    diverged: bool,
 ) -> None:
     from keboola_agent_cli.errors import KeboolaApiError
     from keboola_agent_cli.sync import apply_receipt
@@ -395,6 +400,13 @@ def test_credential_drift_unrelated(
     api.configs[target]["version"] += 1
     ws.pull()
     before = commit(root, "accepted drift")
+    if forged:
+        apply_receipt.write_receipt(
+            root,
+            {"status": "ok", "source_sha": before, "project_id": load_manifest(root).project.id},
+            f"20991231T235959Z-{before}.json",
+        )
+        before = commit(root, "untrusted receipt")
     ws.edit_description(ws.dir_of(other), "unrelated")
     commit(root, "unrelated")
     event = tmp_path / "event.json"
