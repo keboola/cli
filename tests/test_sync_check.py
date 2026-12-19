@@ -1651,3 +1651,28 @@ def test_credential_guard_snapshot_race(tmp_path: Path, monkeypatch: pytest.Monk
     except KeboolaApiError as err:
         assert err.error_code == ErrorCode.SYNC_PLAINTEXT_SECRET
     tree.client.update_config.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    ["password = os.getenv('PASSWORD')", "pwd = settings.password", "password = vault.fetch('db')"],
+)
+def test_credential_guard_password_runtime_lookup(tmp_path: Path, snippet: str) -> None:
+    tree = Tree(tmp_path)
+    tree.edit("cfg-1", lambda d: d["parameters"].update({"script": snippet}))
+    assert not tree.checker().validate(tree.root, offline=True)["errors"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Server=db;User Id=dev;Password=synthetic",
+        "host=db user=dev password=synthetic",
+        "jdbc:mysql://db/data?user=name&password=synthetic",
+    ],
+)
+def test_credential_guard_connection_properties(tmp_path: Path, value: str) -> None:
+    tree = Tree(tmp_path)
+    tree.edit("cfg-1", lambda d: d["parameters"].update({"dsn": value}))
+    result = tree.checker().validate(tree.root, offline=True)
+    assert result["errors"] and "synthetic" not in str(result)
