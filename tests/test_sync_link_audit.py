@@ -424,3 +424,41 @@ def test_credential_drift_unrelated_round6(
         assert "/parameters/password" in str(result["warnings"])
         assert api.configs[other]["version"] == 2
         assert api.configs[target]["version"] == 2
+
+
+@pytest.mark.parametrize("diverged", [False, True])
+def test_verified_link_push(
+    tmp_path: Path, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch, diverged: bool
+) -> None:
+    import os
+
+    from formal_sync_fake import sql_configuration
+    from keboola_agent_cli.errors import KeboolaApiError
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    api = Storage()
+    target = api.add("Legacy", script=["SELECT 1 WHERE password = 'public-example'"])
+    other = api.add("Other")
+    root = tmp_path / "sync"
+    ws = workspace(tmp_config_dir, root, api)
+    link = ws.dir_of(target) / "transform.sql"
+    shared = root / "shared.sql"
+    link.rename(shared)
+    link.symlink_to(os.path.relpath(shared, link.parent))
+    before = commit(root, "legacy linked script")
+    ws.edit_description(ws.dir_of(other), "unrelated")
+    commit(root, "unrelated")
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"before": before}))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    if diverged:
+        api.configs[target]["configuration"] = sql_configuration(["SELECT 2"])
+        api.configs[target]["version"] += 1
+        with pytest.raises(KeboolaApiError, match="suspected credential"):
+            ws.service().push("prod", root, force=True, guard_apply=False)
+        assert api.configs[other]["version"] == 1
+    else:
+        result = ws.service().push("prod", root, force=True, guard_apply=False)
+        assert "transform.sql" in str(result["warnings"])
+        assert api.configs[other]["version"] == 2
