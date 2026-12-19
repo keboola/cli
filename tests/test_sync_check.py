@@ -1724,3 +1724,45 @@ def test_credential_guard_scope(tmp_path: Path, operation: str, mode: str) -> No
     assert not result.get("errors")
     assert "/parameters/apiToken" in str(result["warnings"])
     assert "synthetic-example" not in str(result["warnings"])
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+def test_credential_guard_actions_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    from tests.pr_mode_repo import git
+
+    tree = _pr_tree(tmp_path)
+    git(tmp_path, "init", "-q", "-b", "main")
+    old = tree.config_file("cfg-1").parent / "legacy.py"
+    old.write_text("password='synthetic-hidden'")
+    git(tmp_path, "add", "-A")
+    git(
+        tmp_path,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "base",
+    )
+    sha = git(tmp_path, "rev-parse", "HEAD")
+    source = tmp_path / "event.json"
+    source.write_text(
+        json.dumps(
+            {"pull_request": {"base": {"sha": sha}}} if event == "pull_request" else {"before": sha}
+        )
+    )
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(source))
+    result = tree.checker().validate(tree.root, offline=True)
+    assert not result["errors"]
+    assert "legacy.py" in str(result["warnings"])
+    old.write_text(old.read_text() + "\npass")
+    assert (
+        tree.checker().validate(tree.root, offline=True)["errors"][0]["code"]
+        == "SYNC_PLAINTEXT_SECRET"
+    )
