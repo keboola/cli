@@ -28,9 +28,8 @@ ALLOW = ".keboola/credential-allow.json"
 _CODE = {".sql", ".py", ".r", ".js", ".sh", ".ipynb", ".jl", ".scala", ".ts"}
 _BASIC = re.compile(r"(?i:\bbasic[ \t]+([a-z0-9+/]{2,}={0,2}))")
 _SIGNATURE = re.compile(
-    r"(?i:https://hooks[.]slack(?:-gov)?[.]com/services/[a-z0-9_-]+/[a-z0-9_-]+/[a-z0-9_-]+)"
-    r"|"
-    r"(?<!\w)\d{1,15}-\d{1,15}-[A-Za-z0-9]{32,}"
+    r"(?i:https://hooks[.]slack(?:-gov)?[.]com/(?:services|triggers|workflows)/[a-z0-9_-]+/[a-z0-9_-]+/[a-z0-9_-]+)"
+    r"|(?<!\w)\d{1,15}-\d{1,15}-[A-Za-z0-9]{32,}"
     r"|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
     r"|(?i:(?:[;?&]\s*+|\b(?:host|port|user|dbname|server)=\S++\s++)(?:password|pwd)\s*=\s*[^;&\s]+)"
     r"|(?i:^(?:password|pwd)=[^;\s]+;\w+=)"
@@ -47,16 +46,26 @@ _ASSIGN = re.compile(
 )
 
 
-def _looks_sensitive(text: str) -> bool:
+def _looks_sensitive(text: str, key: str = "") -> bool:
     if _SIGNATURE.search(text) or _ASSIGN.search(text):
         return True
     # RFC 7617 requires a colon. Avoid flagging ordinary "Basic authentication" prose.
     for match in _BASIC.finditer(text):
         encoded = match[1]
         try:
-            if b":" in base64.b64decode(encoded + "=" * (-len(encoded) % 4), validate=True):
+            decoded = base64.b64decode(encoded + "=" * (-len(encoded) % 4), validate=True)
+            if b":" not in decoded:
+                continue
+            # Explicit headers may use legacy encodings. In free prose
+            # require a printable pair to avoid decoding incidental words.
+            if (
+                key.lower().endswith("authorization")
+                or "authorization" in text[max(0, match.start() - 32) : match.start()].lower()
+            ):
                 return True
-        except binascii.Error:
+            if decoded.decode("utf-8").isprintable():
+                return True
+        except (binascii.Error, UnicodeDecodeError):
             continue
     return False
 
@@ -157,7 +166,7 @@ def _paths(
         and data.strip()
         and not is_vault_reference(data)
         and not re.fullmatch(r"KBC::[A-Za-z0-9]+::[A-Za-z0-9+\/=_-]+", data)
-        and (_looks_sensitive(data) or _KEY.search(re.sub("[^a-z0-9]", "", key.lower())))
+        and (_looks_sensitive(data, key) or _KEY.search(re.sub("[^a-z0-9]", "", key.lower())))
     ):
         found.append(path or "/")
     if isinstance(data, (dict, list)):
