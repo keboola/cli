@@ -1083,7 +1083,7 @@ class TestDrift:
         diff = dict(DIFF)
         if not mixed:
             diff["changes"] = DIFF["changes"][:1]
-        result = _drift(repo, tmp_path, FakeGh(), Unsafe(diff), open_pr=True)
+        result = _drift(repo, tmp_path, FakeGh(), Unsafe(diff), open_pr=True, gap_minutes=1440)
         assert "public-test-marker" not in str(result)
         warnings = str(result["warnings"])
         assert "DRIFT_PLAINTEXT_SECRET" in warnings and key in warnings and "Keboola" in warnings
@@ -1093,7 +1093,8 @@ class TestDrift:
             assert not _git(repo, "branch", "-r", "--list", "origin/kbagent-drift/*").strip()
             return
         assert result["prs"]
-        diff_text = _git(repo, "diff", "origin/main", "origin/kbagent-drift/2026-12-03-1")
+        assert len(result["cascades"]) == 1
+        diff_text = _git(repo, "diff", "main", "origin/" + result["prs"][0]["branch"])
         assert "remote" in diff_text
         assert f"/{ORDERS}/_config.yml" not in diff_text
         assert "public-test-marker" not in diff_text

@@ -8486,11 +8486,11 @@ request and revision history; the result shape is the same; `serve`'s
   `kbagent sync reconcile`) and versions older than the config directory's last commit are not
   drift. When the version history cannot be read, the run puts all drift into ONE Drift PR
   (`DRIFT_HISTORY_UNAVAILABLE`).
-- A plaintext value under a `#` key pulled from production is masked in the Drift PR
-  (`DRIFT_PLAINTEXT_SECRET`). `sync diff` lists a config that still holds the mask as invalid and
-  `sync push` refuses it (an `errors[]`
-  `SYNC_LOCAL_FILE_INVALID` item naming the key; nothing is written for that config): set the secret
-  again as an encrypted value and commit it.
+- (since vNEXT) Drift excludes the whole configuration on any plaintext finding,
+  even under a `#` key. Follow the `DRIFT_PLAINTEXT_SECRET` paths in Keboola,
+  encrypt or remove the value, then rerun drift. An unchanged finding from an
+  earlier unconfirmed apply needs a matching fresh production pull to warn only.
+  Older masked files still need repair before push.
 - A Drift PR body ends with a `<!-- kbagent-drift {...} -->` block. Never edit it by hand. A PR with
   a malformed block, from a fork, with another base branch or with a head outside `kbagent-drift/`
   is not used (`DRIFT_PR_SKIPPED`). A reviewed PR is not rewritten: new changes arrive as a comment.

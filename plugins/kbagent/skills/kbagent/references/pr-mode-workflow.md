@@ -1493,10 +1493,14 @@ not change the receipt, identify the original actor or establish independent app
 (since vNEXT) Before validation or push, scan the selected sync branch, including rows and separate
 code files. Even `--changed`, `--force` and plaintext fallback do not waive this check.
 `change finish` checks edited files and the history it is about to publish, including
-earlier commits subsequently reverted. Manual Git pushes and drift publication bypass this pre-publication check.
-Remove any new credentials from drift before merge. A failed apply remains blocked
-until the finding is removed or explicitly approved. Keep
-repository secret scanning enabled. Existing `#` encryption remains separate.
+earlier commits subsequently reverted. Manual Git pushes bypass this pre-publication check.
+Keep repository secret scanning enabled. Before publishing, `sync drift --open-pr`
+excludes configurations with any plaintext finding, including `#` fields and
+allowlisted matches. Follow the paths in `DRIFT_PLAINTEXT_SECRET`, remove the
+literal or use an encrypted field or Vault in Keboola, then rerun drift.
+If a previous drift was merged despite a failed check, an unrelated production
+apply may warn for that unchanged file only after a fresh private pull verifies
+the entire configuration against Keboola. Differences or missing proof block it.
 
 Outside PR mode these findings only warn in `sync validate` and `sync push`.
 In PR mode a suspected password, token, private key or URI with a password blocks
