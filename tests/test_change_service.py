@@ -742,3 +742,13 @@ def test_credential_guard_finish(service: ChangeService, repo: Path, history: bo
     assert value not in str(err.value.details) + err.value.message
     if not history:
         assert git(repo, "rev-parse", "HEAD") == before
+
+
+def test_credential_guard_malformed_yaml_redacted(repo: Path, service: ChangeService) -> None:
+    service.create(repo, "Broken")
+    path = repo / FLOW_DIR / "_config.yml"
+    path.write_text("parameters: [password: synthetic-secret\n")
+    with pytest.raises(KeboolaApiError) as err:
+        service.finish(repo, no_pr=True)
+    assert err.value.error_code == ErrorCode.SYNC_LOCAL_FILE_INVALID
+    assert "synthetic-secret" not in str(err.value)

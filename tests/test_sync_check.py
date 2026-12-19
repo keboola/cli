@@ -1591,3 +1591,19 @@ def test_credential_guard_allow(tmp_path: Path) -> None:
     assert not tree.checker().validate(tree.root, offline=True)["errors"]
     tree.edit("cfg-1", lambda d: d["parameters"].update({"password": "new synthetic"}))
     assert tree.checker().validate(tree.root, offline=True)["errors"]
+
+
+def test_credential_guard_duplicate_yaml_keys(tmp_path: Path) -> None:
+    tree = Tree(tmp_path)
+    path = tree.config_file("cfg-1")
+    path.write_text(path.read_text() + "\nparameters:\n  password: synthetic\n  password: ''\n")
+    result = tree.checker().validate(tree.root, offline=True)
+    assert result["errors"] and "synthetic" not in str(result)
+
+
+def test_credential_guard_uri_and_inline_key(tmp_path: Path) -> None:
+    tree = Tree(tmp_path)
+    tree.edit(
+        "cfg-1", lambda d: d["parameters"].update({"key": "KBC::fake\n-----BEGIN PRIVATE KEY-----"})
+    )
+    assert tree.checker().validate(tree.root, offline=True)["errors"]
