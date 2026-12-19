@@ -109,3 +109,41 @@ def test_plain_close_trace(tmp_path: Path, tmp_config_dir: Path) -> None:
         assert "Undecided drift" in md and "kbagent-reject" in md and row["closed_pr_url"] in md
         ws.pull()
         assert not report.build_report(options)["undecided_drift"]
+
+
+def test_accepted_edit_trace(tmp_path: Path, tmp_config_dir: Path) -> None:
+    """A later reviewed edit may replace the now accepted UI value."""
+    trace = Path(__file__).resolve().parents[1] / "formal/sync/tla/accepted_edit.json"
+    api = Storage()
+    target = api.add("Orders")
+    api.add("Inventory")
+    root = tmp_path / "repo"
+    ws = workspace(tmp_config_dir, root, api)
+    git(root, "init", "-q", "--bare", str(tmp_path / "origin.git"))
+    git(root, "remote", "add", "origin", str(tmp_path / "origin.git"))
+    git(root, "push", "-q", "origin", "main")
+    service = SyncDriftService(ws.store, client_factory=lambda *_: client_for(api), runner=FakeGh())
+    branch = ""
+    for label, _state in steps(json.loads(trace.read_text())):
+        match label.split("(")[0]:
+            case "Edit":
+                api.ui_edit(target, ["SELECT 42"])
+            case "Scan":
+                branch = service.drift(DriftOptions(project_root=root, alias="prod", open_pr=True))[
+                    "prs"
+                ][0]["branch"]
+            case "Accept":
+                git(root, "merge", "--ff-only", f"origin/{branch}")
+            case "Merge":
+                ws.edit_description(ws.dir_of(target), "Reviewed after drift")
+                git(root, "commit", "-qam", "Reviewed follow-up")
+            case "Begin":
+                result = ws.service().push(
+                    alias="prod",
+                    project_root=root,
+                    change_description="PR #1 abc1234 by user: reviewed edit",
+                    included_prs=[1],
+                )
+                assert not result["errors"]
+    assert api.configs[target]["description"] == "Reviewed after drift"
+    assert ws.change_of(target) == "unchanged"
