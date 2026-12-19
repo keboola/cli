@@ -193,3 +193,14 @@ def test_http_literal(literal: str) -> None:
         "/Authorization"
     ]
     assert not c.paths_for(file, b"description: Basic authentication", set())
+
+
+@pytest.mark.parametrize("heading", ["Basic Overview", "Basic Orders", "Basic Operations"])
+def test_http_literal_prose(heading: str) -> None:
+    assert not c.paths_for("main/test/job.sql", f"-- {heading}".encode(), set(), drift=True)
+
+
+@pytest.mark.parametrize("route", ["triggers", "workflows"])
+def test_http_literal_workflows(route: str) -> None:
+    raw = f"endpoint: https://hooks.slack.com/{route}/TESTA/TESTB/public-test-marker".encode()
+    assert c.paths_for(file, raw, set(), drift=True) == ["/endpoint"]
