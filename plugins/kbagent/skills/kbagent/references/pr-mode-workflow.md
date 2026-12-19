@@ -973,9 +973,27 @@ tried with a live token of each kind.
 | Workflow | Secret | What it calls | Least privilege |
 |---|---|---|---|
 | check, drift, digest, reject preview | `KBC_TOKEN_READONLY` | reads every configuration, branch metadata, versions, jobs, schedules | the token of a project member with the **read-only** role |
+| preview (automatic and label), cleanup | `KBC_TOKEN_PREVIEW` in the preview Environment only | writes dev configurations, runs jobs and removes the branch | separate limited credential with `canManageBuckets` and `canManageDevBranches`. Check job rights on protected projects. |
 | apply, deletions: the apply record | `KBC_TOKEN` | writes Storage branch metadata on the default branch before the first change | limited token: `canManageDevBranches`; admin token: any project role but read-only |
 | apply, deletions, reject: configurations and rows | `KBC_TOKEN` | creates, updates, deletes configurations of every component | limited token: `canManageBuckets` (Keboola has no narrower permission that reaches every component); admin token: role admin, share or guest |
 | apply, deletions, reject: **schedules** | `KBC_TOKEN` | Scheduler service: activates, deregisters | **an admin token with the project role admin or share**; a limited token is always refused (`Role "none" is insufficient`) |
+
+(since vNEXT) Run `kbagent sync doctor --workflow apply -p ALIAS -d DIR` with the
+credential intended for that job. Substitute `check`, `drift`, `digest`, `preview`,
+`apply-deletions` or `drift-reject` as appropriate. The ordinary doctor sees only
+GitHub secret names. Regenerate workflows with `sync ci-init --force` to run the check
+where each secret is available. The cleanup job has no checkout and shares the preview
+Environment. A fork gets offline checks only. Verification checks the stack, project
+and declared grants, never writes test data or prints the credential. Runtime policies
+and target-specific permissions can still deny the operation.
+If a network or Storage error prevents rights verification, apply stops before any write. Rerun the workflow.
+
+Provision the read-only member first. A limited credential with `canCreateJobs`
+can read component configurations but can also start jobs. Avoid that grant on PRs.
+For the two writers use distinct credentials, created in a trusted provisioning session.
+Keep the apply secret in the protected deployment Environment. No workflow needs
+`canManageTokens`. Reject uses the read credential to preview and the writer for
+configuration changes. It does not write an apply record.
 
 - No full admin token is needed for pull requests that change no schedule. Mint the limited one with a
   master token: `kbagent token create --project ALIAS --description 'kbagent apply' --can-manage-buckets
@@ -987,8 +1005,11 @@ tried with a live token of each kind.
   share or admin). With a limited token the configuration is written, the activation fails
   (`errors[]` `schedule_activation`, `ACCESS_DENIED`) and every later apply tries it again: replace
   `KBC_TOKEN`, then run the apply workflow again.
-- A project with a protected default branch (SOX) refuses limited tokens in production and
-  `canManageDevBranches`; its schedules need the role production manager. PR mode there is unverified.
+- For a protected Keboola default branch (SOX), check `canManageProtectedDefaultBranch` for
+  limited production writers and `canCreateJobs` for dev preview. The standard minting
+  command does not grant these. A production manager needs branch metadata access for
+  the apply record. Only a production manager can change schedules. Confirm provisioning
+  and effective rights on the target stack. These policies are separate from GitHub rules.
 - Unverified: whether a read-only member can be given a Storage token on every stack.
 
 Set up in the GitHub repository before the first run (the command prints these; `--verify`

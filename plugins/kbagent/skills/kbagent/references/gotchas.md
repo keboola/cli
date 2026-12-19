@@ -8700,3 +8700,6 @@ and `job run --wait`. Require `verification.status=passed` before reporting veri
 - (since vNEXT) Replace generic required contexts after the new jobs run. A foreign
   `check` cannot satisfy doctor's `kbagent-check` requirement. Report names stay
   stable across upgrades. A malformed PR produces a warning and only that PR is skipped.
+- (since vNEXT) GitHub only returns secret names. Use `sync doctor --workflow apply -p ALIAS`
+  with the actual deployment credential. Regenerate workflows to verify each job's own
+  credential on the runner. A filtered component list hides configurations from drift.

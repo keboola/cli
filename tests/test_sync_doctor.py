@@ -1187,6 +1187,140 @@ def test_output_contract_without_preview_warns(
     assert "KBAGENT_PREVIEW" in preview["fix"]
 
 
+@pytest.mark.parametrize(
+    "workflow,missing",
+    [
+        ("check", "canCreateJobs"),
+        ("drift", "canCreateJobs"),
+        ("digest", "canCreateJobs"),
+        ("apply", "canManageDevBranches"),
+        ("apply-deletions", "canManageDevBranches"),
+        ("drift-reject", "canManageBuckets"),
+        ("preview", "canManageDevBranches"),
+    ],
+)
+def test_workflow_rights(repo: Path, store: ConfigStore, workflow: str, missing: str) -> None:
+    client = _client()
+    rights: dict[str, Any] = {
+        "owner": {"id": str(PROJECT_ID)},
+        "canManageBuckets": True,
+        "canManageDevBranches": True,
+        "canCreateJobs": True,
+        "description": "DO-NOT-PRINT",
+    }
+    client.get_project_info.return_value = rights
+    service = _service(store, FakeGh(), client, with_gh=False)
+
+    def run() -> dict[str, Any]:
+        return service.run(repo, alias="demo", workflow=workflow)
+
+    if workflow in {"check", "drift", "digest"}:
+        rights["canManageBuckets"] = False
+        rights["canManageDevBranches"] = False
+    assert run()["ok"]
+    rights[missing] = False
+    failed = run()
+    assert not failed["ok"] and missing in str(failed)
+    assert "DO-NOT-PRINT" not in str(failed)
+    rights[missing] = True
+    rights["componentAccess"] = ["hidden"]
+    assert not run()["ok"]
+    rights.pop("componentAccess")
+    rights["owner"] = {"id": "999999999"}
+    assert not run()["ok"]
+
+
+def test_workflow_rights_roles_and_denied_verification(repo: Path, store: ConfigStore) -> None:
+    client = _client()
+    service = _service(store, FakeGh(), client)
+
+    def run(role: str) -> dict[str, Any]:
+        return service.run(repo, alias="demo", workflow=role)
+
+    info: dict[str, Any] = {"owner": {"id": PROJECT_ID}, "admin": {"role": "readOnly"}}
+    client.get_project_info.return_value = info
+    assert run("check")["ok"]
+    assert not run("apply")["ok"]
+    client.get_project_info.side_effect = KeboolaApiError(
+        message="DO-NOT-PRINT", status_code=403, error_code=ErrorCode.ACCESS_DENIED
+    )
+    result = run("apply")
+    assert not result["ok"] and "DO-NOT-PRINT" not in str(result)
+
+
+def test_workflow_rights_protected_branch(repo: Path, store: ConfigStore) -> None:
+    client = _client()
+    service = _service(store, FakeGh(), client)
+
+    def run(job: str) -> bool:
+        return service.run(repo, alias="demo", workflow=job)["ok"]
+
+    info: dict[str, Any] = {
+        "owner": {"id": PROJECT_ID},
+        "canManageBuckets": True,
+        "canManageDevBranches": True,
+    }
+    client.get_project_info.return_value = info
+    assert run("preview")
+    info["owner"] = {"id": PROJECT_ID, "features": ["protected-default-branch"]}
+    assert not run("preview")
+    assert not run("apply")
+    info["canManageProtectedDefaultBranch"] = True
+    info["canCreateJobs"] = True
+    assert run("preview")
+    assert run("apply")
+    info["admin"] = {"role": "developer"}
+    assert run("preview")
+    assert not run("apply")
+    info["admin"] = {"role": "productionManager"}
+    assert not run("preview")
+    info["admin"] = {"role": "readOnly"}
+    assert not run("apply")
+
+
+@pytest.mark.parametrize("admin", [{}, {"role": "unrecognized"}, {"role": "developer"}])
+def test_workflow_rights_unverifiable_member(
+    repo: Path, store: ConfigStore, admin: dict[str, str]
+) -> None:
+    client = _client()
+    client.get_project_info.return_value = {
+        "admin": admin,
+        "owner": {"id": PROJECT_ID},
+        "canManageBuckets": True,
+    }
+    result = _service(store, FakeGh(), client).run(repo, alias="demo", workflow="check")
+    assert not result["ok"]
+
+
+def test_workflow_rights_cli(repo: Path, store: ConfigStore, tmp_path: Path) -> None:
+    client = _client()
+    client.get_project_info.return_value = {
+        "owner": {"id": PROJECT_ID},
+        "description": "DO-NOT-PRINT",
+    }
+    args = [
+        "--config-dir",
+        str(tmp_path / "cfg"),
+        "--json",
+        "sync",
+        "doctor",
+        "-p",
+        "demo",
+        "-d",
+        str(repo),
+        "--workflow",
+    ]
+    with _cli_service(FakeGh(), client):
+        result = runner.invoke(app, [*args, "apply"])
+        assert result.exit_code == 1
+        assert "DO-NOT-PRINT" not in result.output
+        data = json.loads(result.stdout)["data"]
+        assert data["workflow"] == "apply" and not data["environment"]
+        assert "canManageBuckets" in result.output
+        assert runner.invoke(app, [*args, "typo"]).exit_code == 2
+        assert runner.invoke(app, [*args, "apply", "--environment", "prod"]).exit_code == 2
+
+
 def test_credential_guard_doctor(
     repo: Path, store: ConfigStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
