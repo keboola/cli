@@ -202,7 +202,7 @@ class TestCheckWorkflow:
 
     def test_validate_checks_changed_configs(self) -> None:
         validate = _step(_render("check"), "Validate")
-        args = validate["run"].split()
+        args = validate["run"].splitlines()[-1].split()
         assert args[:3] == ["kbagent", "sync", "validate"]
         assert "--changed" in args
         # A schema violation is a warning without --strict; the PR check must not

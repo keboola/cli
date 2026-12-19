@@ -33,11 +33,14 @@ def run_doctor(
     directory: Path,
     project: str | None,
     environment: str | None = None,
+    workflow: str | None = None,
 ) -> dict[str, Any]:
     """Run the doctor for *directory*; errors are reported and exit (``sync_errors``)."""
     alias = resolve_project_alias_or_none(ctx, formatter, project)
     service = get_service(ctx, "sync_doctor_service")
     with sync_errors(formatter):
+        if workflow is not None:
+            return service.run(directory, alias=alias, workflow=workflow)
         return service.run(directory, alias=alias, environment=environment)
 
 
@@ -90,6 +93,11 @@ def register(app: typer.Typer) -> None:
             "-p",
             help=f"{PROJECT_HELP}. Without a project the token and marker checks are skipped",
         ),
+        workflow: str | None = typer.Option(
+            None,
+            "--workflow",
+            help="Only verify the supplied project credential for check, drift, digest, preview, apply, apply-deletions or drift-reject.",
+        ),
         environment: str | None = typer.Option(
             None,
             "--environment",
@@ -110,7 +118,7 @@ def register(app: typer.Typer) -> None:
         when a check fails.
         """
         formatter = get_formatter(ctx)
-        report = run_doctor(ctx, formatter, directory, project, environment)
+        report = run_doctor(ctx, formatter, directory, project, environment, workflow)
         finish_doctor(formatter, report)
 
 

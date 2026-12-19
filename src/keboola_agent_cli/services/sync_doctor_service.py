@@ -118,7 +118,12 @@ class SyncDoctorService(BaseService):
         self._which = gh_path
 
     def run(
-        self, directory: Path, *, alias: str | None = None, environment: str | None = None
+        self,
+        directory: Path,
+        *,
+        alias: str | None = None,
+        environment: str | None = None,
+        workflow: str | None = None,
     ) -> dict[str, Any]:
         """Run every check for the sync tree at *directory*.
 
@@ -132,6 +137,8 @@ class SyncDoctorService(BaseService):
         except (ValueError, ValidationError) as exc:
             raise ConfigError(f"Cannot read .keboola/manifest.json in {root}: {exc}") from exc
         base = manifest.git_branching.default_branch or "main"
+        if workflow is not None:
+            return self._workflow(root, manifest, alias, workflow)
         git_root = get_git_root(root)
         workflows = _read_workflows(git_root)
         texts = {t.path: text for t in WORKFLOWS if (text := workflows.get(t.name)) is not None}
@@ -161,6 +168,37 @@ class SyncDoctorService(BaseService):
         return report.to_dict()
 
     # ---- git / gh -----------------------------------------------------------
+
+    def _workflow(
+        self, root: Path, manifest: Manifest, alias: str | None, workflow: str
+    ) -> dict[str, Any]:
+        from ._workflow_rights import READ, WRITE, check_rights
+
+        if workflow not in READ | WRITE:
+            raise ConfigError("Choose --workflow from " + ", ".join(sorted(READ | WRITE)))
+        report = DoctorReport(
+            str(root), None, manifest.git_branching.default_branch or "main", workflow
+        )
+        project = self._config_store.get_project(alias) if alias else None
+        if project is None or host(project.stack_url) != host(manifest.project.api_host):
+            report.add("workflow_rights", FAIL, "Supply --project for the manifest stack.")
+        else:
+            client = self._client_factory(project.stack_url, project.token)
+            try:
+                info = client.get_project_info()
+                check_rights(report, workflow, info, manifest.project.id)
+            except (KeboolaApiError, OSError, ValueError):
+                report.add(
+                    "workflow_rights",
+                    FAIL,
+                    "Storage verification failed. Check credential validity and connectivity.",
+                )
+            finally:
+                client.close()
+        result = report.to_dict()
+        result["ok"] = result["summary"]["failed"] == 0
+        result["workflow"] = workflow
+        return result
 
     def _repo(self, git_root: Path | None) -> str | None:
         if git_root is None:

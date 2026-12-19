@@ -81,6 +81,7 @@ def render_digest(params: CiTemplateParams) -> str:
     )
 
     report = (
+        'kbagent sync doctor --workflow digest --project __env__ --directory "$SYNC_DIR"\n'
         "set +e\n"
         f"kbagent --json sync report --days {DIGEST_DAYS} --format markdown --project __env__ "
         '--directory "$SYNC_DIR" > "$RUNNER_TEMP/report.json"\n'

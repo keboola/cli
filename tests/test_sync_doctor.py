@@ -1228,3 +1228,21 @@ def test_workflow_rights(repo: Path, store: ConfigStore, workflow: str, missing:
     rights.pop("componentAccess")
     rights["owner"] = {"id": "999999999"}
     assert not run()["ok"]
+
+
+def test_workflow_rights_roles_and_denied_verification(repo: Path, store: ConfigStore) -> None:
+    client = _client()
+    service = _service(store, FakeGh(), client)
+
+    def run(role: str) -> dict[str, Any]:
+        return service.run(repo, alias="demo", workflow=role)
+
+    info: dict[str, Any] = {"owner": {"id": PROJECT_ID}, "admin": {"role": "readOnly"}}
+    client.get_project_info.return_value = info
+    assert run("check")["ok"]
+    assert not run("apply")["ok"]
+    client.get_project_info.side_effect = KeboolaApiError(
+        message="DO-NOT-PRINT", status_code=403, error_code=ErrorCode.ACCESS_DENIED
+    )
+    result = run("apply")
+    assert not result["ok"] and "DO-NOT-PRINT" not in str(result)
