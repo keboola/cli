@@ -28,6 +28,22 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
+    "1.6.0b2": [
+        "Note (#1065): the seventh beta of PR mode. Install it with `kbagent update --beta`, then "
+        "run `kbagent sync ci-init --force`, commit the workflows and run `kbagent sync doctor`.",
+        "BREAKING (#1141, #1065): the PR-mode workflow checks have unique names, such as "
+        "`kbagent-check` and `kbagent-output-check`. A required check named `check` or "
+        "`output-check` no longer matches; update the required checks of the base branch.",
+        "New (#1141, #1065): `sync doctor` checks that the base branch requires `kbagent-check`, "
+        "and `kbagent-output-check` when `KBAGENT_OUTPUT_CHECK` is set. It warns when admins can "
+        "bypass them and says when the GitHub plan does not allow branch protection.",
+        "New (#1141, #1065): `sync report` lists pull requests stopped before production. These "
+        "are open or closed unmerged PRs of the sync directory with a failed kbagent check, with "
+        "the failed checks and their runs; the `chief-of-staff` skill reports them.",
+        "Change (#1141, #1065): `kbagent-check` runs on every pull request, so a required check "
+        "exists for each of them. With output checks on, a pull request from a fork never passes "
+        "`kbagent-output-check`; `sync doctor` warns when output checks are on but preview is off.",
+    ],
     "1.6.0b1": [
         "Note (#1065): the sixth beta of PR mode, built on the 1.5.0 stable release. Install it with "
         "`kbagent update --beta`, then run `kbagent sync ci-init --force`, commit the workflows "
