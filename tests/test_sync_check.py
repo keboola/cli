@@ -1770,3 +1770,59 @@ def test_credential_guard_actions_base(
         tree.checker().validate(tree.root, offline=True)["errors"][0]["code"]
         == "SYNC_PLAINTEXT_SECRET"
     )
+
+
+def test_credential_guard_production_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.pr_mode_repo import git
+
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    components = _components()
+    components[0]["configurations"][0]["configuration"]["parameters"]["password"] = "synthetic"
+    tree = Tree(tmp_path, components)
+    root = tmp_path / "git"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    tree.root = root
+    tree.sync.init_sync(alias="prod", project_root=root, git_branching=True, pr_mode=True)
+    tree.sync.pull(alias="prod", project_root=root)
+    m = load_manifest(root)
+    assert m.branches[0].id == 12345 and m.configurations[0].branch_id == 0
+    tree.edit("flow-1", lambda d: d.update({"name": "Unrelated"}))
+    result = tree.checker().validate(root, offline=True)
+    assert not result["errors"]
+    assert "/parameters/password" in str(result["warnings"])
+
+
+def test_credential_guard_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pathlib import PureWindowsPath
+
+    from keboola_agent_cli.services import _sync_credentials as c
+
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    tree = _pr_tree(tmp_path)
+    m = load_manifest(tree.root)
+    target = tree.config_file("cfg-1")
+    monkeypatch.setattr(c, "Path", PureWindowsPath)
+    assert c.baseline_for(tree.root, m).matches(
+        target.relative_to(tree.root).as_posix(), target.read_bytes()
+    )
+
+
+@pytest.mark.parametrize("prefix", ["kbc_at_", "kbc_rt_"])
+def test_credential_guard_session(tmp_path: Path, prefix: str) -> None:
+    tree = _pr_tree(tmp_path)
+    (tree.config_file("cfg-1").parent / "script.py").write_text(
+        "data='" + prefix + "synthetic" * 4 + "'"
+    )
+    errors = tree.checker().validate(tree.root, offline=True)["errors"]
+    assert errors and errors[0]["secret_keys"] == ["/code"]
+    assert "synthetic" not in str(errors)
+
+
+def test_credential_guard_named_object(tmp_path: Path) -> None:
+    tree = _pr_tree(tmp_path)
+    tree.edit(
+        "cfg-1", lambda d: d.update({"parameters": {"name": "#password", "value": "synthetic"}})
+    )
+    errors = tree.checker().validate(tree.root, offline=True)["errors"]
+    assert errors and errors[0]["secret_keys"] == ["/parameters/value"]

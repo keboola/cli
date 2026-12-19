@@ -1194,3 +1194,51 @@ def test_required_output_check_has_stable_name() -> None:
     wf = _workflow("preview")
     assert wf["jobs"]["output-check"]["name"] == "kbagent-output-check"
     assert "labeled" not in wf["on"]["pull_request"]["types"]
+
+
+def test_credential_guard_preview_checkout() -> None:
+    from keboola_agent_cli.sync.ci_templates import CiTemplateParams
+    from keboola_agent_cli.sync.ci_templates_preview import render_preview
+
+    workflow = yaml.safe_load(render_preview(CiTemplateParams(".", "main", "1.5.0", "prod", "123")))
+    assert workflow["jobs"]["preview"]["steps"][0]["with"]["fetch-depth"] == 0
+
+
+def test_credential_guard_preview_copy(
+    tree: Tree, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from keboola_agent_cli.services import _sync_credentials as c
+    from tests.pr_mode_repo import git
+
+    m = load_manifest(tree.root)
+    m.pr_mode = True
+    save_manifest(tree.root, m)
+    git(tree.root, "init", "-q", "-b", "main")
+    (tree.config_dir("ex-1") / "legacy.py").write_text("password='synthetic'")
+    git(tree.root, "add", "-A")
+    git(
+        tree.root,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "base",
+    )
+    sha = git(tree.root, "rev-parse", "HEAD")
+    source = tmp_path / "event.json"
+    source.write_text(json.dumps({"pull_request": {"base": {"sha": sha}}}))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(source))
+    tree.edit("tr-1")
+
+    def guarded(alias: str, project_root: Path, **kwargs: Any) -> dict[str, Any]:
+        with c.guard_push(project_root, "main", load_manifest(project_root)) as warnings:
+            assert "legacy.py" in str(warnings)
+            return tree._push(alias, project_root, **kwargs)
+
+    tree.push_mock.side_effect = guarded
+    assert tree.service().preview(tree.options())["status"] == "previewed"

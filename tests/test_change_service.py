@@ -776,17 +776,20 @@ def test_credential_guard_companions(
     assert filename in err.value.message and "synthetic" not in err.value.message
 
 
-def test_credential_guard_crlf(service: ChangeService, repo: Path) -> None:
+@pytest.mark.parametrize("normalize", ["true", "false"])
+def test_credential_guard_crlf(service: ChangeService, repo: Path, normalize: str) -> None:
     import hashlib
 
-    git(repo, "config", "core.autocrlf", "false")
+    git(repo, "config", "core.autocrlf", normalize)
     service.create(repo, "CRLF")
     path = repo / FLOW_DIR / "script.py"
     path.write_bytes(b"password = 'synthetic'\r\n")
     policy = {
         "file": path.relative_to(repo).as_posix(),
         "key": "/code",
-        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "sha256": hashlib.sha256(
+            path.read_bytes().replace(b"\r\n", b"\n") if normalize == "true" else path.read_bytes()
+        ).hexdigest(),
         "reason": "public example",
     }
     (repo / ".keboola" / "credential-allow.json").write_text(json.dumps([policy]))
