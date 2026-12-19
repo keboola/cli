@@ -1349,3 +1349,11 @@ def test_credential_guard_doctor(
     assert item["status"] == "warn"
     assert "/parameters/password" in str(item)
     assert "synthetic-hidden" not in str(report)
+
+
+def test_rejection_trusted_default(repo: Path, store: ConfigStore) -> None:
+    gh = FakeGh()
+    gh.set(f"api repos/{REPO} --jq [ .default_branch ]", _done(0, ["other"]))
+    check = _checks(_service(store, gh).run(repo))["drift_reject_branch"]
+    assert check["status"] == "fail"
+    assert "default branch" in check["fix"] and "main" in check["fix"]
