@@ -1037,3 +1037,12 @@ class TestCiInitCli:
         )
         assert result.exit_code == 1
         assert json.loads(result.output)["error"]["code"] == "NOT_INITIALIZED"
+
+
+def test_namespaced_job_contexts() -> None:
+    for template in WORKFLOWS:
+        for job in _render(template.name)["jobs"].values():
+            assert job["name"].startswith("kbagent-")
+    assert _render("check")["jobs"]["check"]["name"] == "kbagent-check"
+    assert _render("preview")["jobs"]["output-check"]["name"] == "kbagent-output-check"
+    assert _render("preview")["jobs"]["preview"]["name"] == "kbagent-preview"

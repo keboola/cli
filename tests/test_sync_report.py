@@ -815,3 +815,72 @@ def test_stopped_access_denied_is_not_an_error(repo: Path, tmp_path: Path) -> No
     assert report["stopped_before_production"] == []
     assert not report["errors"]
     assert any("Stopped PR" in w["message"] for w in report["warnings"])
+
+
+@pytest.mark.parametrize("bad_field", ["url", "title", "completedAt"])
+def test_malformed_stopped_pr_is_isolated(repo: Path, tmp_path: Path, bad_field: str) -> None:
+    check = {
+        "workflowName": "kbagent check",
+        "name": "check",
+        "conclusion": "FAILURE",
+        "detailsUrl": "https://github.com/acme/demo/actions/runs/43/job/12",
+        "completedAt": "2026-12-02T18:00:00Z",
+    }
+    pr = {
+        "number": 101,
+        "title": "Bad data",
+        "state": "OPEN",
+        "author": {"login": "dev"},
+        "files": [{"path": "kbc/main/sql/b"}],
+        "statusCheckRollup": [check],
+        "headRefOid": "a" * 40,
+    }
+    broken: dict[str, Any] = dict(pr, number=102, statusCheckRollup=[check.copy()])
+    if bad_field == "url":
+        broken["statusCheckRollup"][0]["detailsUrl"] = "https://example.org/other"
+    elif bad_field == "title":
+        del broken["title"]
+    else:
+        del broken["statusCheckRollup"][0]["completedAt"]
+    report = _service(
+        _store(tmp_path), _client(), _gh_answers([pr, broken, dict(pr, number=103)])
+    ).build_report(_options(repo))
+    assert [row["number"] for row in report["stopped_before_production"]] == [101, 103]
+    assert any("#102" in w["message"] for w in report["warnings"])
+    assert all(w["code"] != "GH_UNAVAILABLE" for w in report["warnings"])
+
+
+@pytest.mark.parametrize(
+    "workflow,job",
+    [
+        ("kbagent check", "check"),
+        ("kbagent preview", "preview"),
+        ("kbagent preview", "output-check"),
+        ("kbagent preview cleanup", "preview"),
+    ],
+)
+def test_namespaced_check_keeps_report_output(
+    repo: Path, tmp_path: Path, workflow: str, job: str
+) -> None:
+    url = "https://github.com/acme/demo/actions/runs/123"
+    check = {
+        "workflowName": workflow,
+        "name": job,
+        "conclusion": "FAILURE",
+        "detailsUrl": url,
+        "completedAt": "2026-12-02T18:00:00Z",
+    }
+    pr = {
+        "number": 1,
+        "title": "Demo",
+        "state": "OPEN",
+        "author": {"login": "dev"},
+        "files": [{"path": "kbc/file"}],
+        "statusCheckRollup": [check],
+        "headRefOid": "b" * 40,
+    }
+    prs = [pr, dict(pr, number=2, statusCheckRollup=[dict(check, name="kbagent-" + job)])]
+    result = _service(_store(tmp_path), _client(), _gh_answers(prs)).build_report(_options(repo))
+    assert [row["failed_checks"] for row in result["stopped_before_production"]] == [
+        [{"name": job, "run_url": url}]
+    ] * 2

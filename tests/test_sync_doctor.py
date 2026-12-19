@@ -1154,3 +1154,34 @@ def test_ruleset_without_classic(repo: Path, store: ConfigStore) -> None:
     )
     check = _checks(_service(store, gh).run(repo))["required_checks"]
     assert check["status"] == "warn" and "bypass actors" in check["message"]
+
+
+def test_foreign_check_context_does_not_protect_kbagent(repo: Path, store: ConfigStore) -> None:
+    gh = FakeGh()
+    gh.set(
+        f"api repos/{REPO}/branches/main/protection",
+        _done(
+            0,
+            {
+                "required_status_checks": {"contexts": ["check"]},
+                "enforce_admins": {"enabled": True},
+            },
+        ),
+    )
+    result = _checks(_service(store, gh).run(repo))["required_checks"]
+    assert result["status"] == "fail" and "kbagent-check" in result["fix"]
+
+
+@pytest.mark.parametrize("value", [None, "0"])
+def test_output_contract_without_preview_warns(
+    repo: Path, store: ConfigStore, value: str | None
+) -> None:
+    gh = FakeGh()
+    variables = [{"name": "KBAGENT_OUTPUT_CHECK", "value": "[]"}]
+    if value is not None:
+        variables.append({"name": "KBAGENT_PREVIEW", "value": value})
+    gh.set(f"variable list -R {REPO} --json name,value", _done(0, variables))
+    preview = _checks(_service(store, gh).run(repo))["preview"]
+    assert preview["status"] == "warn"
+    assert "kbagent-output-check" in preview["message"] and "every PR" in preview["message"]
+    assert "KBAGENT_PREVIEW" in preview["fix"]
