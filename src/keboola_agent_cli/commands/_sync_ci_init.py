@@ -173,7 +173,7 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
     formatter.console.print(
         f"  - environment {s['environment']}: required reviewers (gate every apply, deletion "
         f"and rejection) and a deployment branch policy that allows only "
-        f"'{result['base_branch']}'"
+        f"'{result['base_branch']}'. For Drift PR rejection this must also be the repository default branch."
     )
     formatter.console.print(
         f"  - deletions: the apply never deletes; run the '{s['deletions_workflow']}' "

@@ -58,7 +58,7 @@ class FakeGh:
 
     def __init__(self, **overrides: Any) -> None:
         self.answers: dict[str, subprocess.CompletedProcess] = {
-            f"api repos/{REPO} --jq .full_name": _done(0, REPO),
+            f"api repos/{REPO} --jq [ .default_branch ]": _done(0, ["main"]),
             f"api repos/{REPO} --jq .owner.type": _done(0, "Organization"),
             f"secret list -R {REPO} --json name": _done(
                 0, [{"name": "KBC_TOKEN"}, {"name": "KBC_TOKEN_READONLY"}]
@@ -698,7 +698,7 @@ class TestEnvironmentDegrades:
 
     def test_gh_not_signed_in_skips(self, repo: Path, store: ConfigStore) -> None:
         gh = FakeGh()
-        gh.set(f"api repos/{REPO} --jq .full_name", _done(1, "", "gh auth login"))
+        gh.set(f"api repos/{REPO} --jq [ .default_branch ]", _done(1, "", "gh auth login"))
         checks = _checks(_service(store, gh).run(repo))
         assert checks["github"]["status"] == "skip"
         assert checks["github"]["fix"].startswith("gh auth login")

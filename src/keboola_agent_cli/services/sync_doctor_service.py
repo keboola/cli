@@ -279,7 +279,7 @@ class SyncDoctorService(BaseService):
             )
             return None
         gh = GitHubReader(repo, git_root, self._runner)
-        reply = gh.call("api", f"repos/{repo}", "--jq", ".full_name")
+        reply = gh.call("api", f"repos/{repo}", "--jq", "[ .default_branch ]")
         if reply.status != "ok":
             report.add(
                 "github",
@@ -290,6 +290,16 @@ class SyncDoctorService(BaseService):
             )
             return None
         report.add("github", PASS, f"gh can read {repo}.")
+        # pull_request_target runs the trusted workflow from the default
+        # branch. A base-only deployment policy must admit that same ref.
+        if reply.data != [report.base_branch]:
+            report.add(
+                "drift_reject_branch",
+                FAIL,
+                "Cannot verify the sync base as the GitHub default branch for drift rejection.",
+                f"Align the sync base ({report.base_branch}) with the repository default branch, "
+                "regenerate workflows on that branch and keep production restricted to it.",
+            )
         return gh
 
     # ---- Keboola -------------------------------------------------------------
