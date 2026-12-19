@@ -8681,10 +8681,17 @@ and `job run --wait`. Require `verification.status=passed` before reporting veri
 *(since vNEXT)* In PR mode a held conflict on a dev branch also fails `sync push` with `SYNC_CONFLICT`. Check the exit code and errors even when the write count is zero. Keep the local edit and reapply against a fresh dev baseline.
 
 - (since vNEXT) A failed preview can still be merged without branch rules. Require
-  `check` and, with `KBAGENT_OUTPUT_CHECK`, `output-check`. Regenerate workflows
+  `kbagent-check` and, with `KBAGENT_OUTPUT_CHECK`, `kbagent-output-check`. Regenerate workflows
   with `sync ci-init --force` and review the diff. Check both `required_checks`
   and the state writer's `branch_protection` in `sync doctor`. A GitHub Pro
   refusal is a plan limitation. Unknown bypass actors leave enforcement uncertain.
 - (since vNEXT) A successful SQL job can fail output verification before apply.
   Read `sync report` → `stopped_before_production` for current-head failures of open
   and closed unmerged PRs. Missing GitHub access means coverage is unknown.
+- (since vNEXT) With `KBAGENT_OUTPUT_CHECK` set, fork PRs always fail
+  `kbagent-output-check` because preview skips forks. Keep credentials private.
+  If `KBAGENT_PREVIEW` is missing or differs from `1`, every PR fails that check.
+  `sync doctor` warns about this combination. Secure the preview Environment first.
+- (since vNEXT) Replace generic required contexts after the new jobs run. A foreign
+  `check` cannot satisfy doctor's `kbagent-check` requirement. Report names stay
+  stable across upgrades. A malformed PR produces a warning and only that PR is skipped.

@@ -7,7 +7,7 @@ import re
 import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from ._sync_report_sources import GH_PR_LIMIT, Runner, _run
 
@@ -25,7 +25,8 @@ def _failures(
 ) -> list[dict[str, str]]:
     failed = []
     for check in checks:
-        name = str(check.get("name"))
+        # Keep the report vocabulary stable across workflow upgrades.
+        name = str(check.get("name")).removeprefix("kbagent-")
         if check.get("workflowName") not in _WORKFLOWS.get(name, set()):
             continue
         if check.get("conclusion") not in {
@@ -56,6 +57,15 @@ def stopped_prs(
         if prefix.returncode:
             raise ValueError("No git tree")
         directory = prefix.stdout.rstrip("\n")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        warnings.append(
+            {
+                "code": "GIT_PREFIX_UNAVAILABLE",
+                "message": "Cannot locate the sync directory for stopped PRs.",
+            }
+        )
+        return []
+    try:
         args = [
             "gh",
             "pr",
@@ -72,18 +82,37 @@ def stopped_prs(
         result = _run(runner, args, root)
         if result.returncode:
             raise ValueError("gh pr list failed")
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+        warnings.append(
+            {
+                "code": "GH_UNAVAILABLE",
+                "message": "Stopped PR coverage incomplete. Check gh installation, repository and access to pull requests and checks.",
+            }
+        )
+        return []
+    try:
         prs = json.loads(result.stdout)
         if not isinstance(prs, list):
             raise ValueError("No PR list")
-        if len(prs) >= GH_PR_LIMIT:
-            warnings.append(
-                {
-                    "code": "GH_PR_LIMIT_REACHED",
-                    "message": "Stopped PR search reached its limit. Older failures may be missing.",
-                }
-            )
-        for pr in prs:
-            if pr.get("state") not in {"OPEN", "CLOSED"} or pr.get("mergedAt"):
+    except ValueError:
+        warnings.append(
+            {"code": "GH_PR_LIST_INVALID", "message": "Cannot parse the stopped PR list."}
+        )
+        return []
+    if len(prs) >= GH_PR_LIMIT:
+        warnings.append(
+            {
+                "code": "GH_PR_LIMIT_REACHED",
+                "message": "Stopped PR search reached its limit. Older failures may be missing.",
+            }
+        )
+    for index, raw in enumerate(prs, 1):
+        pr = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
+        number = pr.get("number")
+        try:
+            if type(number) is not int or not isinstance(pr["title"], str):
+                raise ValueError("Invalid PR identity")
+            if pr["state"] not in {"OPEN", "CLOSED"} or pr.get("mergedAt"):
                 continue
             failed = _failures(pr["statusCheckRollup"], since, until)
             if not failed:
@@ -98,21 +127,25 @@ def stopped_prs(
                         }
                     )
                 continue
+            author = (pr["author"] or {}).get("login") or "unknown"
+            if not isinstance(author, str) or not isinstance(pr["headRefOid"], str):
+                raise ValueError("Invalid PR metadata")
             rows.append(
                 {
                     "number": pr["number"],
                     "title": pr["title"],
-                    "author": (pr.get("author") or {}).get("login") or "unknown",
+                    "author": author,
                     "state": pr["state"],
-                    "head_sha": pr.get("headRefOid"),
+                    "head_sha": pr["headRefOid"],
                     "failed_checks": failed,
                 }
             )
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
-        warnings.append(
-            {
-                "code": "GH_UNAVAILABLE",
-                "message": "Stopped PR coverage incomplete. Check gh installation, repository and access to pull requests and checks.",
-            }
-        )
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            label = f"PR #{number}" if type(number) is int else f"PR at position {index}"
+            warnings.append(
+                {
+                    "code": "GH_PR_INVALID",
+                    "message": f"Skipped malformed {label} while checking stopped changes.",
+                }
+            )
     return rows

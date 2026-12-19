@@ -161,6 +161,7 @@ def _preview_job(params: base.CiTemplateParams, condition: str, *, manual: bool 
     )
     return (
         "  preview:\n"
+        "    name: kbagent-preview\n"
         f"{permissions}"
         f"{_job_head(params, condition)}"
         "    steps:\n"
@@ -221,6 +222,7 @@ def render_preview_cleanup(params: base.CiTemplateParams) -> str:
         f"{group}"
         "jobs:\n"
         "  cleanup:\n"
+        "    name: kbagent-preview-cleanup\n"
         f"{_job_head(params, condition)}"
         "    steps:\n"
         f"{base._install_steps(params)}"

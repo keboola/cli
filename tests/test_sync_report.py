@@ -785,6 +785,7 @@ def test_stopped_before_production(repo: Path, tmp_path: Path) -> None:
         "number": 104,
         "state": "CLOSED",
         "title": "Wrong total",
+        "headRefOid": "a" * 40,
         "author": {"login": "padak"},
         "files": [{"path": "kbc/main/sql/a.sql"}],
         "statusCheckRollup": [check],

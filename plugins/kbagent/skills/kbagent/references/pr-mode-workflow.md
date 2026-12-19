@@ -1421,7 +1421,7 @@ JSON contract or an array of contracts, one per component and configuration.
 Use synthetic rows only. Approval must cover the exact tested head and workflow
 changes. A PR can edit its workflow. Require environment reviewers, restrict
 production to the deployment branch and protect the workflow files themselves.
-The `output-check` job requires preview to complete on configured same-repository
+The `kbagent-output-check` job requires preview to complete on configured same-repository
 updates. It does not certify every configuration in the PR.
 
 ```json
@@ -1471,17 +1471,26 @@ not change the receipt, identify the original actor or establish independent app
 
 (since vNEXT) Regenerate and review all workflow files with `sync ci-init --force`.
 Run `sync doctor` against the base branch. The `required_checks` check combines classic
-protection with active rulesets. Require `check` on every PR. With a nonempty
-`KBAGENT_OUTPUT_CHECK`, also enable `KBAGENT_PREVIEW=1` and require `output-check`.
+protection with active rulesets. Require `kbagent-check` on every PR. With a nonempty
+`KBAGENT_OUTPUT_CHECK`, also enable `KBAGENT_PREVIEW=1` and require `kbagent-output-check`.
+Commit the regenerated workflows and let CI publish the new names before replacing
+the old required contexts. A different workflow can also publish a generic `check`.
 In Settings → Rules → Rulesets, target the base branch, enable the rule and
 select Require status checks to pass → Add checks. Review administrator bypasses.
 The private repository may require GitHub Pro. A red job alone cannot prevent a merge.
+
+With `KBAGENT_OUTPUT_CHECK` set, fork PRs cannot pass `kbagent-output-check`.
+Preview skips forks to protect credentials. Review the code and use a trusted
+same-repository branch. Never expose the preview token to a fork. If
+`KBAGENT_PREVIEW` is missing or different from `1`, every PR fails that check.
+Secure the preview Environment before enabling preview. `sync doctor` warns
+about the disabled preview.
 
 The separate `branch_protection` check covers writing state after apply. Allow the
 dedicated state writer to push without giving contributors a general bypass.
 The check workflow also runs outside the sync directory so a required check resolves.
 Label events use the preview job in the cleanup workflow and never publish a
-second, skipped `output-check`. Regenerate the digest too for read access to checks.
+second, skipped `kbagent-output-check`. Regenerate the digest too for read access to checks.
 
 ### Stopped before production
 
@@ -1492,3 +1501,6 @@ or follow the run links in the terminal or Markdown digest. Count each PR once.
 A failed preview does not establish a data mismatch. Inspect the failed step.
 Earlier heads and merged PRs are excluded. The search covers up to 500 updated
 PRs. Missing GitHub access or incomplete coverage produces a warning.
+A malformed PR is skipped with its own warning. The other results remain available.
+GitHub jobs `kbagent-check`, `kbagent-preview` and `kbagent-output-check` keep
+the same report names as older workflows (`check`, `preview`, `output-check`).

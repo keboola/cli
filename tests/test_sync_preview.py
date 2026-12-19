@@ -1192,5 +1192,5 @@ class TestReviewRound1:
 
 def test_required_output_check_has_stable_name() -> None:
     wf = _workflow("preview")
-    assert wf["jobs"]["output-check"].get("name", "output-check") == "output-check"
+    assert wf["jobs"]["output-check"]["name"] == "kbagent-output-check"
     assert "labeled" not in wf["on"]["pull_request"]["types"]

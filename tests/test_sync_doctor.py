@@ -1093,13 +1093,13 @@ def test_required_checks_combine_protections(repo: Path, store: ConfigStore) -> 
         _done(
             0,
             {
-                "required_status_checks": {"checks": [{"context": "check"}]},
+                "required_status_checks": {"checks": [{"context": "kbagent-check"}]},
                 "enforce_admins": {"enabled": True},
             },
         ),
     )
     missing = _checks(_service(store, gh).run(repo))["required_checks"]
-    assert missing["status"] == "fail" and "output-check" in missing["fix"]
+    assert missing["status"] == "fail" and "kbagent-output-check" in missing["fix"]
     gh.set(
         f"api repos/{REPO}/rules/branches/main",
         _done(
@@ -1107,7 +1107,7 @@ def test_required_checks_combine_protections(repo: Path, store: ConfigStore) -> 
             [
                 {
                     "type": "required_status_checks",
-                    "parameters": {"required_status_checks": [{"context": "output-check"}]},
+                    "parameters": {"required_status_checks": [{"context": "kbagent-output-check"}]},
                 }
             ],
         ),
@@ -1126,7 +1126,7 @@ def test_admin_enforcement_is_separate_from_state_push(
         _done(
             0,
             {
-                "required_status_checks": {"contexts": ["check"]},
+                "required_status_checks": {"contexts": ["kbagent-check"]},
                 "enforce_admins": {"enabled": enforced},
             },
         ),
@@ -1147,7 +1147,7 @@ def test_ruleset_without_classic(repo: Path, store: ConfigStore) -> None:
             [
                 {
                     "type": "required_status_checks",
-                    "parameters": {"required_status_checks": [{"context": "check"}]},
+                    "parameters": {"required_status_checks": [{"context": "kbagent-check"}]},
                 }
             ],
         ),

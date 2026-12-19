@@ -34,7 +34,7 @@ def check_required(
         isinstance(v, dict) and v.get("name") == "KBAGENT_OUTPUT_CHECK" and v.get("value")
         for v in variables.data
     )
-    expected = {"check", "output-check"} if output else {"check"}
+    expected = {"kbagent-check", "kbagent-output-check"} if output else {"kbagent-check"}
     fix = (
         f"Settings > Rules > Rulesets > New branch ruleset > Active > target '{base}' > "
         "Require status checks to pass > Add checks > "
@@ -76,7 +76,7 @@ def check_required(
     message = f"'{base}' requires {', '.join(sorted(expected))}."
     warnings = []
     if not known:
-        warnings.append("Cannot tell whether KBAGENT_OUTPUT_CHECK requires output-check.")
+        warnings.append("Cannot tell whether KBAGENT_OUTPUT_CHECK requires kbagent-output-check.")
     if not enforced or not expected <= contexts:
         if not enforced and (expected & contexts) - active:
             warnings.append(

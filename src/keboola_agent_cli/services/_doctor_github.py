@@ -673,6 +673,17 @@ def check_preview(report: DoctorReport, gh: GitHubReader) -> None:
         else {}
     )
     if str(values.get(PREVIEW_VARIABLE) or "") != "1":
+        if values.get("KBAGENT_OUTPUT_CHECK"):
+            report.add(
+                "preview",
+                WARN,
+                f"KBAGENT_OUTPUT_CHECK is set but {PREVIEW_VARIABLE} is not 1. "
+                "kbagent-output-check fails on every PR because preview is skipped.",
+                f"Secure the {PREVIEW_ENVIRONMENT} Environment, then run "
+                f"gh variable set {PREVIEW_VARIABLE} -R {gh.repo} --body 1. "
+                "Fork PRs still cannot run preview.",
+            )
+            return
         unknown = repo.names is None or org.names is None
         report.add(
             "preview",

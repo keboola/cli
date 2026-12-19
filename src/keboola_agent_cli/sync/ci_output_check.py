@@ -10,7 +10,7 @@ PREVIEW_SETUP = """      - name: Prepare targeted output checks
 
 PREVIEW_GATE = """  output-check:
     needs: preview
-    name: output-check
+    name: kbagent-output-check
     if: ${{ always() && vars.KBAGENT_OUTPUT_CHECK != '' }}
     runs-on: RUNNER_LABEL
     permissions: {}
