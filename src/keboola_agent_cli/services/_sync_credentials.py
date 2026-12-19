@@ -61,9 +61,14 @@ class _LiteralMergeLoader(_GuardLoader):
     """Preserve inline defaults as their own subtree before YAML overrides."""
 
     def flatten_mapping(self, node: Any) -> None:
+        labels = set()
         for key, _ in node.value:
             if key.tag == "tag:yaml.org,2002:merge":
                 key.tag = "tag:yaml.org,2002:str"
+                key.value = "<<"
+            if key.value in labels:
+                raise ValueError("Duplicate merge source")
+            labels.add(key.value)
 
 
 def _paths(
@@ -108,7 +113,7 @@ def _paths(
                     value,
                     f"{path}/{pointer}",
                     field,
-                    drift=drift,
+                    drift=drift or label == "<<",
                     depth=depth + 1,
                     seen=seen,
                     budget=budget,
@@ -192,7 +197,8 @@ def paths_for(
         paths = [
             key
             for key in paths
-            if (file, key, digest) not in allowed and (file, key, normalized) not in allowed
+            if "/<</" in key
+            or ((file, key, digest) not in allowed and (file, key, normalized) not in allowed)
         ]
     return paths
 
