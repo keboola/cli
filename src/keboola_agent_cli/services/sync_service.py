@@ -1353,9 +1353,6 @@ class SyncService(BaseService):
         """
         manifest = load_manifest(project_root)
         target = self._resolve_branch_id(alias, manifest, project_root, branch_override)
-        credentials.guard_push(
-            project_root, self._resolve_source_branch_path(manifest, project_root, target)
-        )
         log = schedule_ops.ActivationLog()
         run = partial(
             self._push,
@@ -1371,12 +1368,15 @@ class SyncService(BaseService):
             activation_log=log,
         )
         refuse_on_change_branch(self, alias, project_root, branch_override, "sync push")
-        if dry_run:
-            return run()
         request = ReceiptRequest(
             alias, project_root, branch_override, change_description, included_prs, guard_apply, log
         )
-        return push_with_receipt(self, run, request)
+        with credentials.guard_push(
+            project_root, self._resolve_source_branch_path(manifest, project_root, target)
+        ):
+            if dry_run:
+                return run()
+            return push_with_receipt(self, run, request)
 
     @scoped_change_note
     def _push(

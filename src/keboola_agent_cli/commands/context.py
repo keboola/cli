@@ -2819,6 +2819,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     Show current branch mapping status.
 
   sync validate (since vNEXT, #1065)
+    The credential check covers the selected branch even with --changed. Review .keboola/credential-allow.json for public fixtures only.
     Read-only check of the local tree, meant as the CI check of a PR-mode PR.
     Runs the checks the write commands run: strict _config.yml reading
     (SYNC_LOCAL_FILE_INVALID, also a non-mapping _configuration_extra), the

@@ -381,15 +381,30 @@ class ChangeService(BaseService):
                 f"Nothing to finish: no file under {ctx.tree.root} changed since change "
                 f"'{change.title}' started."
             )
-        self._refuse_plaintext_history(ctx, change)
+        head = git_change.output(repo, "rev-parse", "HEAD")
+        self._refuse_plaintext_history(ctx, change, head)
         remote_url = git_change.run(repo, "remote", "get-url", REMOTE, check=False)
         if remote_url.returncode != 0:
             raise git_change.refused(
                 f"The repository has no '{REMOTE}' remote to push to. Add one: "
                 f"'git remote add {REMOTE} <url>'. The change is committed."
             )
+        if git_change.output(repo, "rev-parse", change.branch) != head:
+            raise git_change.refused("The branch changed during inspection. Retry change finish.")
         git_change.run(
-            repo, "push", "-u", REMOTE, change.branch, timeout=git_change.NETWORK_TIMEOUT_SECONDS
+            repo,
+            "push",
+            REMOTE,
+            f"{head}:refs/heads/{change.branch}",
+            timeout=git_change.NETWORK_TIMEOUT_SECONDS,
+        )
+        git_change.run(
+            repo,
+            "branch",
+            "--set-upstream-to",
+            f"{REMOTE}/{change.branch}",
+            change.branch,
+            check=False,
         )
         configs = self._changed_configs(ctx, files)
         result: dict[str, Any] = {
@@ -671,14 +686,18 @@ class ChangeService(BaseService):
             "rules": result["rules"],
         }
 
-    def _refuse_plaintext_history(self, ctx: ChangeContext, change: git_change.OpenChange) -> None:
+    def _refuse_plaintext_history(
+        self, ctx: ChangeContext, change: git_change.OpenChange, head: str
+    ) -> None:
         """Refuse to push a change whose commits hold a plaintext ``#`` value.
 
         `finish` encrypts the working tree, but a commit made by hand during
         the change keeps the plaintext in history, and a push publishes it.
         Names the commit, file and key path, never the value.
         """
-        findings = plaintext_secrets_in_history(ctx.repo, change.base_commit, ctx.pathspecs)
+        findings = plaintext_secrets_in_history(
+            ctx.repo, change.base_commit, ctx.pathspecs, head=head
+        )
         if not findings:
             return
         shown = "; ".join(
@@ -896,7 +915,7 @@ class ChangeService(BaseService):
 
 
 def plaintext_secrets_in_history(
-    repo: Path, base: str, pathspecs: list[str]
+    repo: Path, base: str, pathspecs: list[str], *, head: str = "HEAD"
 ) -> list[dict[str, Any]]:
     """Each ``_config.yml`` a commit in ``base..HEAD`` wrote with plaintext ``#`` values.
 
@@ -905,7 +924,7 @@ def plaintext_secrets_in_history(
     """
     findings: list[dict[str, Any]] = []
     prefix = next((str(Path(p).parent) for p in pathspecs if Path(p).name == KEBOOLA_DIR_NAME), ".")
-    for sha in git_change.output(repo, "rev-list", "--reverse", f"{base}..HEAD").split():
+    for sha in git_change.output(repo, "rev-list", "--reverse", f"{base}..{head}").split():
         names = git_change.run(
             repo,
             "diff-tree",
@@ -928,12 +947,12 @@ def plaintext_secrets_in_history(
         for name in dict.fromkeys(names):
             if not name or not credentials.tracked(Path(name)):
                 continue
-            shown = git_change.run(repo, "show", f"{sha}:{name}")
+            blob = git_change.blob(repo, sha, name)
             file = Path(name).relative_to(prefix).as_posix()
-            keys = credentials.paths_for(file, shown.stdout.encode(), allowed)
-            if Path(name).name == CONFIG_FILENAME:
+            keys = credentials.paths_for(file, blob, allowed)
+            if Path(name).name == CONFIG_FILENAME and not keys:
                 try:
-                    keys.extend(secret_paths(yaml.safe_load(shown.stdout)))
+                    keys.extend(secret_paths(yaml.safe_load(blob)))
                 except (yaml.YAMLError, RecursionError):
                     keys = ["(unreadable YAML)"]
             if keys:

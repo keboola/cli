@@ -1467,9 +1467,9 @@ unique path and GitHub merge SHA agree later, `sync report` adds `confirmed_late
 `pr` and `pr_sha` (up to 20 lookups in the latest 500 first-parent commits). This does
 not change the receipt, identify the original actor or establish independent approval.
 
-### Unmarked credentials (since vNEXT)
+### Unmarked credentials
 
-Before validation or push, scan the selected sync branch, including rows and separate
+(since vNEXT) Before validation or push, scan the selected sync branch, including rows and separate
 code files. Even `--changed`, `--force` and plaintext fallback do not waive this check.
 `change finish` checks edited files and the history it is about to publish, including
 earlier commits subsequently reverted. Manual Git pushes bypass the CLI. Keep
