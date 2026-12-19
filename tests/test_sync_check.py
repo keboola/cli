@@ -2133,3 +2133,18 @@ def test_credential_guard_hidden_merge(tmp_path: Path, drift: bool) -> None:
     paths = c.paths_for("_config.yml", raw, set(), drift=drift)
     assert any("password" in path for path in paths)
     assert "public-fixture" not in str(paths)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<<: {"#password": public-fixture}, "#password": "{{ vault.SECRET }}"',
+        '<<: {password: public-fixture}, <<: {password: "{{ vault.SECRET }}"}',
+    ],
+)
+def test_credential_guard_hidden_merge_sources(body: str) -> None:
+    from keboola_agent_cli.services import _sync_credentials as c
+
+    raw = ("parameters: {" + body + "}").encode()
+    assert c.paths_for("_config.yml", raw, set())
+    assert not c.paths_for("_config.yml", b'parameters: {"#password": public-fixture}', set())
