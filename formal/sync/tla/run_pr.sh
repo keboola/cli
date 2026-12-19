@@ -7,10 +7,9 @@ for scenario in "$@"; do
   cat >"out/$n.cfg" <<CFG
 CONSTANT Scenario = "$scenario"
 SPECIFICATION Spec
-INVARIANTS Settled NoLostUpdate NoDouble Attribution Containment
-PROPERTIES Recoverability Liveness
+INVARIANTS SingleReplacement Resolved NoLostUpdate NoDouble Attribution Containment
+PROPERTIES Recoverability Liveness Convergence Reappears
 CFG
-  if [ "$scenario" = literal ]; then echo "INVARIANT Convergence" >>"out/$n.cfg"; fi
   status=0
   java -Xmx4g -XX:+UseParallelGC -cp "${TLA_JAR:-$HOME/tools/tla/tla2tools.jar}" tlc2.TLC -workers 4 -deadlock \
     -dumpTrace json "out/$n.json" -metadir "out/states_$n" -config "out/$n.cfg" PRLifecycle.tla >"out/$n.log" 2>&1 || status=$?
