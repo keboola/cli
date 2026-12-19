@@ -52,6 +52,9 @@ class TestDigestWorkflow:
             "contents": "read",
             "issues": "write",
             "pull-requests": "read",
+            # gh pr list --json statusCheckRollup reads both kinds of check.
+            "checks": "read",
+            "statuses": "read",
         }
         # Two digest runs at once would both create the issue: one at a time.
         assert wf["concurrency"] == {

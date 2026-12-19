@@ -156,13 +156,16 @@ def _marker(repo: str = f"github.com/{REPO}", directory: str = ".") -> str:
 
 
 class TestHappyPath:
-    def test_ready_repository_passes(self, repo: Path, store: ConfigStore) -> None:
+    def test_unprotected_repository_fails_required_checks(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
         _workflows(repo)
         gh = FakeGh()
         report = _service(store, gh, _client(marker=_marker())).run(repo, alias="demo")
         checks = _checks(report)
         assert report["repository"] == REPO
-        assert report["ok"] is True
+        assert report["ok"] is False
+        assert checks["required_checks"]["status"] == "fail"
         for name in (
             "pr_mode",
             "git_repository",
@@ -180,7 +183,7 @@ class TestHappyPath:
         assert checks["push_token"]["status"] == "warn"
         assert "KBAGENT_PUSH_TOKEN" in checks["push_token"]["fix"]
         assert checks["branch_protection"]["status"] == "warn"
-        assert report["summary"]["failed"] == 0
+        assert report["summary"]["failed"] == 1
 
     def test_secret_values_are_never_requested(self, repo: Path, store: ConfigStore) -> None:
         gh = FakeGh()
@@ -753,14 +756,15 @@ class TestCli:
         assert data["ok"] is False
         assert _checks(data)["workflows"]["status"] == "fail"
 
-    def test_human_exit_0_lists_fixes(
+    def test_human_unprotected_exit_1_lists_fixes(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _workflows(repo)
         monkeypatch.chdir(repo)
         with _cli_service(FakeGh()):
             result = runner.invoke(app, ["--config-dir", str(tmp_path / "none"), "sync", "doctor"])
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 1, result.output
+        assert "FAIL required_checks" in result.output
         assert "WARN push_token" in result.output
         assert "fix: gh secret set KBAGENT_PUSH_TOKEN" in result.output
         assert "auditable by convention" in result.output
@@ -1064,3 +1068,120 @@ class TestLastApply:
     def test_record_of_another_project_is_ignored(self, repo: Path, store: ConfigStore) -> None:
         entries = self._record("started", project_id=999)
         assert self._check(repo, store, entries)["status"] == "pass"
+
+
+def test_required_checks_plan_refusal(repo: Path, store: ConfigStore) -> None:
+    gh = FakeGh()
+    for path in ["branches/main/protection", "rules/branches/main"]:
+        gh.set(
+            f"api repos/{REPO}/{path}",
+            _done(1, "", "gh: Upgrade to GitHub Pro or make this repository public (HTTP 403)"),
+        )
+    result = _checks(_service(store, gh).run(repo))["required_checks"]
+    assert result["status"] == "fail"
+    assert "Upgrade to GitHub Pro" in result["message"]
+
+
+def test_required_checks_combine_protections(repo: Path, store: ConfigStore) -> None:
+    gh = FakeGh()
+    gh.set(
+        f"variable list -R {REPO} --json name,value",
+        _done(0, [{"name": "KBAGENT_OUTPUT_CHECK", "value": "[]"}]),
+    )
+    gh.set(
+        f"api repos/{REPO}/branches/main/protection",
+        _done(
+            0,
+            {
+                "required_status_checks": {"checks": [{"context": "kbagent-check"}]},
+                "enforce_admins": {"enabled": True},
+            },
+        ),
+    )
+    missing = _checks(_service(store, gh).run(repo))["required_checks"]
+    assert missing["status"] == "fail" and "kbagent-output-check" in missing["fix"]
+    gh.set(
+        f"api repos/{REPO}/rules/branches/main",
+        _done(
+            0,
+            [
+                {
+                    "type": "required_status_checks",
+                    "parameters": {"required_status_checks": [{"context": "kbagent-output-check"}]},
+                }
+            ],
+        ),
+    )
+    result = _checks(_service(store, gh).run(repo))["required_checks"]
+    assert result["status"] == "warn" and "admin" in result["message"]
+
+
+@pytest.mark.parametrize("enforced,expected", [(True, "pass"), (False, "warn")])
+def test_admin_enforcement_is_separate_from_state_push(
+    repo: Path, store: ConfigStore, enforced: bool, expected: str
+) -> None:
+    gh = FakeGh()
+    gh.set(
+        f"api repos/{REPO}/branches/main/protection",
+        _done(
+            0,
+            {
+                "required_status_checks": {"contexts": ["kbagent-check"]},
+                "enforce_admins": {"enabled": enforced},
+            },
+        ),
+    )
+    results = _checks(_service(store, gh).run(repo))
+    assert results["branch_protection"]["status"] == "fail"
+    assert results["required_checks"]["status"] == expected
+    if not enforced:
+        assert "admin merge is not blocked" in results["required_checks"]["message"]
+
+
+def test_ruleset_without_classic(repo: Path, store: ConfigStore) -> None:
+    gh = FakeGh()
+    gh.set(
+        f"api repos/{REPO}/rules/branches/main",
+        _done(
+            0,
+            [
+                {
+                    "type": "required_status_checks",
+                    "parameters": {"required_status_checks": [{"context": "kbagent-check"}]},
+                }
+            ],
+        ),
+    )
+    check = _checks(_service(store, gh).run(repo))["required_checks"]
+    assert check["status"] == "warn" and "bypass actors" in check["message"]
+
+
+def test_foreign_check_context_does_not_protect_kbagent(repo: Path, store: ConfigStore) -> None:
+    gh = FakeGh()
+    gh.set(
+        f"api repos/{REPO}/branches/main/protection",
+        _done(
+            0,
+            {
+                "required_status_checks": {"contexts": ["check"]},
+                "enforce_admins": {"enabled": True},
+            },
+        ),
+    )
+    result = _checks(_service(store, gh).run(repo))["required_checks"]
+    assert result["status"] == "fail" and "kbagent-check" in result["fix"]
+
+
+@pytest.mark.parametrize("value", [None, "0"])
+def test_output_contract_without_preview_warns(
+    repo: Path, store: ConfigStore, value: str | None
+) -> None:
+    gh = FakeGh()
+    variables = [{"name": "KBAGENT_OUTPUT_CHECK", "value": "[]"}]
+    if value is not None:
+        variables.append({"name": "KBAGENT_PREVIEW", "value": value})
+    gh.set(f"variable list -R {REPO} --json name,value", _done(0, variables))
+    preview = _checks(_service(store, gh).run(repo))["preview"]
+    assert preview["status"] == "warn"
+    assert "kbagent-output-check" in preview["message"] and "every PR" in preview["message"]
+    assert "KBAGENT_PREVIEW" in preview["fix"]

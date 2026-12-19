@@ -42,6 +42,7 @@ GITHUB_CHECKS = (
     "environment",
     "actions_pull_requests",
     "branch_protection",
+    "required_checks",
     "preview",
 )
 
@@ -184,6 +185,12 @@ class GitHubReader:
         self.cwd = cwd
         self._runner = runner
         self._user_owned: bool | None = None
+        self._variables: GhReply | None = None
+
+    def variables(self) -> GhReply:
+        if self._variables is None:
+            self._variables = self.call("variable", "list", "-R", self.repo, "--json", "name,value")
+        return self._variables
 
     def user_owned(self) -> bool:
         """True when a user (not an organization) owns the repository; read once.
@@ -386,7 +393,7 @@ def check_variable(report: DoctorReport, gh: GitHubReader, manifest: Manifest) -
     expected = manifest.project.api_host
     url = expected if "://" in expected else f"https://{expected}"
     fix = f"gh variable set {STACK_URL_VARIABLE} -R {gh.repo} --body {url}"
-    reply = gh.call("variable", "list", "-R", gh.repo, "--json", "name,value")
+    reply = gh.variables()
     if reply.status != "ok" or not isinstance(reply.data, list):
         old = any(marker in reply.message for marker in _OLD_GH)
         why = "update gh (2.x or newer)" if old else reply.status
@@ -533,6 +540,9 @@ def check_protection(
     branch = quote(base, safe="")
     classic = gh.api(f"branches/{branch}/protection")
     rules = gh.api(f"rules/branches/{branch}")
+    from ._doctor_required import check_required, plan_refusal
+
+    check_required(report, base, classic, rules, gh.variables())
     rule_types = (
         {str(r.get("type")) for r in rules.data if isinstance(r, dict)}
         if rules.status == "ok" and isinstance(rules.data, list)
@@ -585,6 +595,13 @@ def check_protection(
                 "API does not show.",
                 bypass,
             )
+        return
+    if unread and plan_refusal(classic, rules):
+        report.add(
+            "branch_protection",
+            WARN,
+            "GitHub refuses branch protection on this plan (Upgrade to GitHub Pro). No state-commit bypass can be verified.",
+        )
         return
     if unread:
         report.add(
@@ -649,13 +666,24 @@ def check_preview(report: DoctorReport, gh: GitHubReader) -> None:
             f"gh secret delete {PREVIEW_TOKEN_SECRET} -R {gh.repo}; {env_fix}",
         )
         return
-    variables = gh.call("variable", "list", "-R", gh.repo, "--json", "name,value")
+    variables = gh.variables()
     values = (
         {i.get("name"): i.get("value") for i in variables.data if isinstance(i, dict)}
         if variables.status == "ok" and isinstance(variables.data, list)
         else {}
     )
     if str(values.get(PREVIEW_VARIABLE) or "") != "1":
+        if values.get("KBAGENT_OUTPUT_CHECK"):
+            report.add(
+                "preview",
+                WARN,
+                f"KBAGENT_OUTPUT_CHECK is set but {PREVIEW_VARIABLE} is not 1. "
+                "kbagent-output-check fails on every PR because preview is skipped.",
+                f"Secure the {PREVIEW_ENVIRONMENT} Environment, then run "
+                f"gh variable set {PREVIEW_VARIABLE} -R {gh.repo} --body 1. "
+                "Fork PRs still cannot run preview.",
+            )
+            return
         unknown = repo.names is None or org.names is None
         report.add(
             "preview",

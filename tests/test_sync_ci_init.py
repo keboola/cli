@@ -152,11 +152,8 @@ class TestCheckWorkflow:
     def test_triggers_on_pull_requests_touching_the_sync_directory(self) -> None:
         wf = _render("check")
         assert set(wf["on"]) == {"pull_request"}
-        paths = wf["on"]["pull_request"]["paths"]
-        assert "keboola/prod/**" in paths
-        assert ".github/workflows/kbagent-check.yml" in paths
-        # A nested sync dir: a CODEOWNERS-only change still runs the check (#1081 Devin).
-        assert {".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"} <= set(paths)
+        assert wf["on"]["pull_request"] in (None, {})
+        assert "check" in wf["jobs"]
 
     def test_the_check_reads_the_base_branch(self) -> None:
         # The plan's "Changes who must review" needs origin/<base>; a shallow
@@ -1040,3 +1037,12 @@ class TestCiInitCli:
         )
         assert result.exit_code == 1
         assert json.loads(result.output)["error"]["code"] == "NOT_INITIALIZED"
+
+
+def test_namespaced_job_contexts() -> None:
+    for template in WORKFLOWS:
+        for job in _render(template.name)["jobs"].values():
+            assert job["name"].startswith("kbagent-")
+    assert _render("check")["jobs"]["check"]["name"] == "kbagent-check"
+    assert _render("preview")["jobs"]["output-check"]["name"] == "kbagent-output-check"
+    assert _render("preview")["jobs"]["preview"]["name"] == "kbagent-preview"
