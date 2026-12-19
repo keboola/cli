@@ -128,3 +128,58 @@ remote-deleted config its first version used; since the F fix the aborted
 push creates nothing. J reproduces and is `xfail`. K is deliberate, documented behavior, so it is an ordinary
 (unmarked) regression guard instead. B is fixed: its marker was removed
 and the test is now an ordinary regression guard.
+
+## PR mode lifecycle (#1065, work in progress)
+
+Run `cd formal/sync/tla && ./run_all.sh pr` with Java 17 and TLA_JAR set
+(default ~/tools/tla/tla2tools.jar). The pilot checks remain the default.
+`./run_pr.sh literal` separately checks unconditional equality after work
+drains. It currently exits nonzero. Inspect with `python3 trace.py out/PR_literal.json`.
+Replay the saved TLC witness on RTX with `tests/test_pr_lifecycle.py`.
+
+PRLifecycle.tla splits the state space into finite scenarios. Queue has
+three ordered developer PRs (targets 1, 2, 1), a single active apply and a
+replaceable pending run. The other scenarios use two developer PRs and
+two configurations. One PR head may be updated once; check and preview
+must run again. Delete models a separate approval and forced run. UI
+and secret model one external change, one drift cycle and at most one
+refresh. At most one interruption occurs at admission, before or between
+writes, after the last write, after the receipt or before state publication.
+The state graph has no depth cutoff. Weak fairness of Next assumes enabled
+work eventually proceeds, including operator actions. This does not give
+a real-time bound.
+
+| Slice | Distinct states | TLC result |
+|---|---:|---|
+| queue | 3,139 | no violation in the bounded checks |
+| delete | 1,387 | no violation in the bounded checks |
+| secret | 5,723 | no violation in the bounded checks |
+| ui | 56,081 | no violation in the bounded checks |
+| literal | 112 before early exit | Convergence fails |
+
+Settled checks equality only after draining and without recorded exceptions.
+It is weaker than Convergence. NoLostUpdate checks stale writes, NoDouble
+counts repeated effective writes of the same reviewed revision, Attribution
+compares recorded and expected owner or unknown. Recoverability and Liveness
+use leads-to under fairness. These are checks on abstractions, not proofs
+of the Python implementation. In particular _sync_apply_receipt and
+ci_templates are represented by phases. Conditional writes, unique recoverable
+identities, attribution lookup and redaction are assumptions. Containment
+currently covers drift publication only. Checks do not yet explore actual
+report/comment/upload rendering, matching ambiguous creates, arbitrary PR
+ordering, a second crash, identical-value ABA, jobs, rows or runner loss.
+No claim of unconditional recovery or complete credential containment.
+
+### PR1 — plain close does not restore production (decision required)
+
+TLC witness `plain_close.json` from e694123d: Edit → Scan → CloseDrift.
+Production has the UI version, Git still has the old version, no PR is
+open. At d4403090 the replay `test_plain_close_trace` uses real Git, drift,
+reconcile planning and diff with FakeStorage and FakeGh. It fails on
+`remote_modified != unchanged` after the label guard correctly refuses.
+The existing `test_plain_close_without_the_reject_label_changes_nothing`
+protects duplicate/superseded PRs against destructive writes. No change
+to that behavior is authorized. An excluded credential also cannot be
+published to force equality. Resolve the product contract before changing
+either invariant or implementation. The replay is intentionally red in
+this draft, not skipped or marked xfail.
