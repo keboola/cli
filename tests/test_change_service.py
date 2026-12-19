@@ -722,3 +722,23 @@ class TestFinishCodeowners:
         assert exc.value.error_code == ErrorCode.CHANGE_REFUSED
         assert "CODEOWNERS could not be regenerated" in exc.value.message
         assert git(repo, "rev-list", "--count", "main..HEAD") == "0"
+
+
+@pytest.mark.parametrize("history", [False, True])
+def test_credential_guard_finish(service: ChangeService, repo: Path, history: bool) -> None:
+    service.create(repo, "Unmarked value")
+    path = repo / FLOW_DIR / "script.py"
+    value = "901-55555-" + "SyntheticTestOnly" * 2
+    path.write_text(f"data = '{value}'")
+    if history:
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "intermediate")
+        path.write_text("data = None")
+    before = git(repo, "rev-parse", "HEAD")
+    with pytest.raises(KeboolaApiError) as err:
+        service.finish(repo, no_pr=True)
+    assert err.value.error_code == ErrorCode.CHANGE_REFUSED
+    assert "script.py" in str(err.value.message)
+    assert value not in str(err.value.details) + err.value.message
+    if not history:
+        assert git(repo, "rev-parse", "HEAD") == before

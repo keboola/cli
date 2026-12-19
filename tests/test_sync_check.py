@@ -1535,3 +1535,59 @@ def test_parsed_configs_have_no_stale_reads_or_shared_mutations(tmp_path: Path) 
             assert load_config_yaml(config).data == {"params": ["b"]}
         assert load_config_yaml(config).data == {"params": ["b"]}
         assert parse.call_count == 3
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("password", "synthetic-example"),
+        ("text", "901-55555-" + "SyntheticTestOnly" * 2),
+        ("note", "-----BEGIN RSA PRIVATE KEY-----"),
+        ("url", "postgresql://dev:synthetic@db/data"),
+        ("env", [{"name": "CLIENT_SECRET", "value": "synthetic"}]),
+        ("python", "password = 'synthetic-example'"),
+    ],
+)
+def test_credential_guard_validate(tmp_path: Path, key: str, value: Any) -> None:
+    tree = Tree(tmp_path)
+    tree.edit("cfg-1", lambda d: d["parameters"].update({key: value}))
+    result = tree.checker().validate(tree.root, offline=True)
+    assert result["errors"] and result["errors"][0]["code"] == "SYNC_PLAINTEXT_SECRET"
+    assert key in str(result["errors"][0]["secret_keys"])
+    assert str(value) not in json.dumps(result)
+
+
+def test_credential_guard_push(tmp_path: Path) -> None:
+    from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
+
+    tree = Tree(tmp_path)
+    tree.edit("cfg-1", lambda d: d["parameters"].update({"apiToken": "synthetic-example"}))
+    with pytest.raises(KeboolaApiError) as err:
+        tree.sync.push("prod", tree.root, force=True, allow_plaintext_fallback=True)
+    assert err.value.error_code == ErrorCode.SYNC_PLAINTEXT_SECRET
+    assert "synthetic-example" not in str(err.value.details) + err.value.message
+    tree.client.update_config.assert_not_called()
+
+
+def test_credential_guard_allow(tmp_path: Path) -> None:
+    import hashlib
+
+    tree = Tree(tmp_path)
+    tree.edit("cfg-1", lambda d: d["parameters"].update({"password": "synthetic-example"}))
+    path = tree.config_file("cfg-1")
+    allow = tree.root / ".keboola" / "credential-allow.json"
+    allow.write_text(
+        json.dumps(
+            [
+                {
+                    "file": path.relative_to(tree.root).as_posix(),
+                    "key": "/parameters/password",
+                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    "reason": "public demo fixture",
+                }
+            ]
+        )
+    )
+    assert not tree.checker().validate(tree.root, offline=True)["errors"]
+    tree.edit("cfg-1", lambda d: d["parameters"].update({"password": "new synthetic"}))
+    assert tree.checker().validate(tree.root, offline=True)["errors"]
