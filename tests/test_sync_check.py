@@ -1941,3 +1941,102 @@ def test_credential_guard_second_apply(
             tree.sync.push("prod", tree.root, force=True, guard_apply=False)
         assert err.value.error_code == "SYNC_PLAINTEXT_SECRET"
         tree.client.update_config.assert_not_called()
+
+
+@pytest.mark.parametrize("actions", [True, False])
+def test_credential_guard_checkout_crlf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, actions: bool
+) -> None:
+    from tests.pr_mode_repo import git
+
+    components = _components()
+    components[0]["configurations"][0]["configuration"]["parameters"]["password"] = "synthetic"
+    tree = _pr_tree(tmp_path, components)
+    root = tree.root
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "core.autocrlf", "true")
+    path = tree.config_file("cfg-1")
+    git(root, "add", "-f", ".")
+    git(
+        root,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "legacy",
+    )
+    path.unlink()
+    git(root, "checkout", "--", path.relative_to(root).as_posix())
+    assert b"\r\n" in path.read_bytes()
+    source = tmp_path / "event.json"
+    source.write_text(
+        json.dumps({"pull_request": {"base": {"sha": git(root, "rev-parse", "HEAD")}}})
+    )
+    monkeypatch.setenv("GITHUB_ACTIONS", "true" if actions else "false")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(source))
+    result = tree.checker().validate(root, offline=True)
+    assert not result["errors"] and "/parameters/password" in str(result["warnings"])
+    path.write_bytes(path.read_bytes() + b"# edited\r\n")
+    assert tree.checker().validate(root, offline=True)["errors"]
+
+
+@pytest.mark.parametrize("state", ["ok", "failed", "edited"])
+def test_credential_guard_deletion_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    from keboola_agent_cli.errors import KeboolaApiError
+    from keboola_agent_cli.services._sync_apply_record import record_key
+    from tests.pr_mode_repo import git
+
+    tree = _pr_tree(tmp_path)
+    root = tree.root
+    tree.edit("cfg-1", lambda d: d["parameters"].update(password="synthetic-hidden"))
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-f", ".")
+    git(
+        root,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "legacy",
+    )
+    record = {
+        "source_sha": git(root, "rev-parse", "HEAD"),
+        "project_id": load_manifest(root).project.id,
+        "directory": ".",
+        "status": "failed" if state == "failed" else "ok",
+    }
+    tree.client.list_branch_metadata.return_value = [
+        {"key": record_key("."), "value": json.dumps(record)}
+    ]
+    if state == "edited":
+        tree.edit("cfg-1", lambda d: d.update(name="Changed"))
+    source = tmp_path / "event.json"
+    source.write_text(json.dumps({"inputs": {}, "ref": "refs/heads/main"}))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(source))
+    with patch.object(
+        tree.sync, "_push", return_value={"status": "no_changes", "errors": []}
+    ) as push:
+
+        def run() -> dict[str, Any]:
+            return tree.sync.push(
+                "prod", root, force=True, change_description="deletions approved by tester"
+            )
+
+        if state == "ok":
+            assert "/parameters/password" in str(run()["warnings"])
+            push.assert_called_once()
+        else:
+            with pytest.raises(KeboolaApiError):
+                run()
+            push.assert_not_called()
