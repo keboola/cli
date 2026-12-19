@@ -33,7 +33,7 @@ _SIGNATURE = re.compile(
     r"|\b(?:gh[pousr]_|github_pat_|kbc_(?:pat|at|rt)_|sk-)[A-Za-z0-9_-]{20,}"
     r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
     r"|\beyJ[\w-]{12,}\.eyJ[\w-]{10,}\.[\w-]{10,}"
-    r"|(?i:\bbearer\s+[a-z0-9_.~-]{12,})"
+    r"|(?i:\bbearer\s+(?!authentication\b(?![-_~]|\.[a-z0-9]))[a-z0-9_.~-]{12,})"
 )
 _KEY = re.compile(r"(?:password|passwd|pwd|token|secret|apikey|accesskey|privatekey)$")
 _ASSIGN = re.compile(
@@ -46,10 +46,15 @@ class _GuardLoader(yaml.SafeLoader):
     """Reject duplicate keys before a later value hides an earlier literal."""
 
     def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
-        mapping = super().construct_mapping(node, deep=deep)
-        if len(node.value) != len(mapping):
+        # Inspect explicit keys before PyYAML flattens merge defaults.
+        explicit = [
+            self.construct_object(k, deep=deep)
+            for k, _ in node.value
+            if k.tag != "tag:yaml.org,2002:merge"
+        ]
+        if len(explicit) != len(set(explicit)):
             raise ValueError("Duplicate key")
-        return mapping
+        return super().construct_mapping(node, deep=deep)
 
 
 def _paths(
@@ -61,8 +66,12 @@ def _paths(
     list_item: bool = False,
     depth: int = 0,
     seen: set[int] | None = None,
+    budget: list[int] | None = None,
 ) -> list[str]:
-    if depth > 80:
+    if budget is None:
+        budget = [1000000]
+    budget[0] -= 1
+    if depth > 80 or budget[0] < 0:
         raise ValueError("Nested too deeply")
     if seen is None:
         seen = set()
@@ -75,18 +84,26 @@ def _paths(
         for name, value in data.items():
             label = str(name)
             field = str(data.get("name", label)) if label == "value" else label
-            if isinstance(value, str) and (
-                label.startswith("#") or (list_item and field.startswith("#"))
-            ):
-                if drift and value:
+            if label.startswith("#") or (list_item and field.startswith("#")):
+                if drift:
                     from ._encryption import holds_no_plaintext
 
                     if not holds_no_plaintext(value):
                         found.append(path + "/" + label.replace("~", "~0").replace("/", "~1"))
-                continue
+                    continue
+                if isinstance(value, str):
+                    continue
             pointer = label.replace("~", "~0").replace("/", "~1")
             found.extend(
-                _paths(value, f"{path}/{pointer}", field, drift=drift, depth=depth + 1, seen=seen)
+                _paths(
+                    value,
+                    f"{path}/{pointer}",
+                    field,
+                    drift=drift,
+                    depth=depth + 1,
+                    seen=seen,
+                    budget=budget,
+                )
             )
     elif isinstance(data, list):
         for i, value in enumerate(data):
@@ -99,6 +116,7 @@ def _paths(
                     drift=drift,
                     depth=depth + 1,
                     seen=seen,
+                    budget=budget,
                 )
             )
     elif (
@@ -113,6 +131,8 @@ def _paths(
         )
     ):
         found.append(path or "/")
+    if isinstance(data, (dict, list)):
+        seen.remove(id(data))
     return found
 
 
@@ -150,7 +170,7 @@ def paths_for(
     except (yaml.YAMLError, UnicodeDecodeError):
         # The strict reader owns invalid YAML, including deletion safety.
         return [] if not drift and Path(file).name == CONFIG_FILENAME else ["(unreadable)"]
-    except (ValueError, RecursionError):
+    except (ValueError, TypeError, RecursionError):
         return ["(unreadable)"]
     if paths and allowed:
         digest = hashlib.sha256(raw).hexdigest()
@@ -482,6 +502,10 @@ def guard_push(
         if manifest.pr_mode
         else None
     )
+    # Git receipts and manifest hashes can be supplied by an earlier refused PR.
+    # A production apply must corroborate them with an independent read.
+    if verify and base and base.applied and not checkpoint:
+        base.applied = Baseline(root, git=True)
     checked = assess(root, branch, base)
     if checked.errors and base and base.applied and verify:
         from ._sync_verify_drift import verify_unchanged

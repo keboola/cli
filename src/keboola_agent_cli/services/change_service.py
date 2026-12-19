@@ -25,7 +25,7 @@ import re
 import shutil
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -346,6 +346,23 @@ class ChangeService(BaseService):
         ctx = self._context(directory)
         repo = ctx.repo
         change = self._require_change(ctx)
+        # Exclude only the published base already integrated into this branch.
+        common = git_change.run(
+            repo, "merge-base", "HEAD", f"refs/remotes/{REMOTE}/{ctx.base_branch}", check=False
+        )
+        if (
+            common.returncode == 0
+            and git_change.run(
+                repo,
+                "merge-base",
+                "--is-ancestor",
+                change.base_commit,
+                common.stdout.strip(),
+                check=False,
+            ).returncode
+            == 0
+        ):
+            change = replace(change, base_commit=common.stdout.strip())
         self._refuse_dirty_outside(ctx)
         failed = int(((checks or {}).get("validate") or {}).get("failed") or 0)
         if dry_run:
@@ -967,6 +984,15 @@ def plaintext_secrets_in_history(
                 except (yaml.YAMLError, RecursionError):
                     keys = ["(unreadable YAML)"]
             if keys:
+                # diff-tree -m reports an inherited file relative to the other
+                # parent too. Do not waive a different intermediate literal.
+                if (
+                    git_change.run(
+                        repo, "diff", "--quiet", base, sha, "--", ":(literal)" + name, check=False
+                    ).returncode
+                    == 0
+                ):
+                    continue
                 findings.append({"commit": sha[:12], "file": name, "keys": keys})
     return findings
 
