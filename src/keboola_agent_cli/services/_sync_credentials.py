@@ -25,7 +25,7 @@ from ..sync.secrets import is_vault_reference
 ALLOW = ".keboola/credential-allow.json"
 _CODE = {".sql", ".py", ".r", ".js", ".sh", ".ipynb", ".jl", ".scala", ".ts"}
 _SIGNATURE = re.compile(
-    r"(?<!\w)\d{1,15}-\d{1,15}-[A-Za-z0-9_-]{16,}"
+    r"(?<!\w)\d{1,15}-\d{1,15}-[A-Za-z0-9]{32,}"
     r"|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
     r"|(?i:(?:[;?&]\s*+|\b(?:host|port|user|dbname|server)=\S++\s++)(?:password|pwd)\s*=\s*[^;&\s]+)"
     r"|(?i:^(?:password|pwd)=[^;\s]+;\w+=)"
@@ -164,9 +164,11 @@ class Baseline:
         expected = self.hashes.get(file)
         if not expected or (self.applied is not None and not self.applied.matches(file, raw)):
             return False
-        return self._digest(expected, raw) == expected or (
-            b"\r\n" in raw and self._digest(expected, raw.replace(b"\r\n", b"\n")) == expected
-        )
+        if self._digest(expected, raw) == expected:
+            return True
+        if not self.git and b"\r" not in raw and b"\n" in raw:
+            return self._digest(expected, raw.replace(b"\n", b"\r\n")) == expected
+        return b"\r\n" in raw and self._digest(expected, raw.replace(b"\r\n", b"\n")) == expected
 
     def _digest(self, expected: str, raw: bytes) -> str:
         if self.git:
@@ -215,7 +217,48 @@ def _git_tree(root: Path, sha: str) -> Baseline:
     return base
 
 
-def _applied(base: Baseline, project_id: int) -> Baseline:
+def _deployed(root: Path, source: str, tip: str, project_id: int) -> Baseline:
+    """Advance only files proved by replay of the source's immediate state commit."""
+    from ._sync_report_evidence import Revision, _writeback_paths
+
+    base = _git_tree(root, source)
+    if source == tip or ALLOW not in base.hashes:
+        return base
+    children = _git(
+        root, "rev-list", "--first-parent", "--reverse", f"{source}..{tip}"
+    ).splitlines()
+    if not children:
+        return base
+    child = children[0].decode()
+    if _git(root, "show", "-s", "--format=%P", child).strip().decode() != source:
+        return base
+    state = _git_tree(root, child)
+    changed = [p for p, h in state.hashes.items() if h != base.hashes.get(p)]
+    folder = apply_receipt.receipts_dir(Path("."))
+    for path in changed:
+        name = Path(path).name
+        if Path(path).parent != folder or not apply_receipt.is_receipt_name(name):
+            continue
+        receipt = json.loads(_git(root, "cat-file", "blob", state.hashes[path]))
+        if (
+            receipt.get("source_sha") != source
+            or receipt.get("project_id") != project_id
+            or receipt.get("status") != apply_receipt.STATUS_OK
+            or receipt.get("state_persisted") is not True
+            or receipt.get("receipt") != name
+        ):
+            continue
+        revision = Revision(child, [source], None, "", changed)
+        proven = _writeback_paths(_SOURCE_CHECKOUT.get() or root, subprocess.run, revision, receipt)
+        allowed = allowances(_git(root, "cat-file", "blob", base.hashes[ALLOW]))
+        for file in proven:
+            original = _git(root, "cat-file", "blob", base.hashes[file])
+            if not paths_for(file, original, allowed):
+                base.hashes[file] = state.hashes[file]
+    return base
+
+
+def _applied(base: Baseline, project_id: int, before: str) -> Baseline:
     """A rejected push can be the next event's before. Require applied evidence too.
 
     Read only objects committed before this push. Never use a receipt or
@@ -236,7 +279,7 @@ def _applied(base: Baseline, project_id: int) -> Baseline:
             receipt.get("status") == apply_receipt.STATUS_OK
             and receipt.get("project_id") == project_id
         ):
-            return _git_tree(base.root, receipt["source_sha"])
+            return _deployed(base.root, receipt["source_sha"], before, project_id)
     # Bootstrap or a long series of unsuccessful attempts. Only bytes
     # already recorded by the prior pull can qualify as unchanged.
     blob = base.hashes.get(".keboola/manifest.json")
@@ -274,10 +317,15 @@ def baseline_for(
         if "pull_request" in event:
             return _git_tree(root, event["pull_request"]["base"]["sha"])
         if pushing and checkpoint and deletion_dispatch():
-            return _git_tree(root, checkpoint)
+            return _deployed(
+                root,
+                checkpoint,
+                _git(root, "rev-parse", "HEAD").decode().strip(),
+                manifest.project.id,
+            )
         base = _git_tree(root, event["before"])
         if pushing:
-            base.applied = _applied(base, manifest.project.id)
+            base.applied = _applied(base, manifest.project.id, event["before"])
         return base
     except (
         OSError,
@@ -287,6 +335,7 @@ def baseline_for(
         AttributeError,
         RecursionError,
         subprocess.SubprocessError,
+        yaml.YAMLError,
     ):
         # Manual dispatch, bad event or unavailable evidence: fail closed
         # only for files with findings. Never fall back to checkout hashes.

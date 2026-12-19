@@ -1493,7 +1493,9 @@ not change the receipt, identify the original actor or establish independent app
 (since vNEXT) Before validation or push, scan the selected sync branch, including rows and separate
 code files. Even `--changed`, `--force` and plaintext fallback do not waive this check.
 `change finish` checks edited files and the history it is about to publish, including
-earlier commits subsequently reverted. Manual Git pushes bypass the CLI. Keep
+earlier commits subsequently reverted. Manual Git pushes and drift publication bypass this pre-publication check.
+Remove any new credentials from drift before merge. A failed apply remains blocked
+until the finding is removed or explicitly approved. Keep
 repository secret scanning enabled. Existing `#` encryption remains separate.
 
 Outside PR mode these findings only warn in `sync validate` and `sync push`.
@@ -1504,6 +1506,9 @@ An unchanged file warns even if another file in the same configuration changes.
 Actions compares bytes with the PR base or pre-push commit. An apply also
 requires a match against the last successful source in the previous commit's
 receipts (the 20 newest are checked), or the previous pull hashes for bootstrap.
+For reviewed fixtures, apply also recognizes ID and link rewrites reproduced
+from the immediate state commit and its persisted create IDs. Later edits
+still require a fresh approval. Windows pull hashes also match LF checkouts.
 An unrelated merge cannot turn a refused edit into an applied edit. Preview and
 drift rejection read Git evidence from their original checkout. Git checkout CRLF is compared against LF as well as exact bytes.
 The manual `kbagent-apply-deletions.yml` workflow has no event base. Its guarded
