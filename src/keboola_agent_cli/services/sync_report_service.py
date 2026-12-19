@@ -51,6 +51,7 @@ from ._sync_report_sources import (
     read_drift_prs,
     read_git_history,
 )
+from ._sync_stopped import stopped_prs
 from .base import BaseService, ClientFactory
 from .flow_service import _parse_configuration
 from .job_service import JobService
@@ -190,6 +191,7 @@ class SyncReportService(BaseService):
         }
         report["activity"]["git_available"] = history.unavailable_reason is None
 
+        report["stopped_before_production"] = stopped_prs(root, since, now, self._runner, warnings)
         report["apply_evidence"] = _apply_evidence(root, since, manifest, self._runner)
         flows = _production_flows(manifest, root)
         stale_flows = None

@@ -36,3 +36,12 @@ Check status, data.errors, incomplete coverage and shallow history even on succe
 ## Deliver
 
 Use one short table with request, outcome, agent/delegator, reviewer, deployed version and data evidence. Link PR, failed and successful checks, receipt and job ID. Name exceptions, owner and smallest next action. Give denominators and separate unknowns. Do not estimate staffing, hours saved or productivity from activity. Do not publish automatically.
+
+## Stopped before production
+
+Include a separate “Stopped before production” section using
+`data.stopped_before_production`. Report each PR once with number, title, author,
+state and every failed check linked to its run. Verify the head SHA. Distinguish
+a failed check from an enforced merge block. Do not count these PRs as deployed
+changes or production incidents. If GitHub access is missing, a coverage warning
+appears or this field is absent, mark coverage incomplete. Never infer zero.
