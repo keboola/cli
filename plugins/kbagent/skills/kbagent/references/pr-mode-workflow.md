@@ -1501,9 +1501,21 @@ In PR mode a suspected password, token, private key or URI with a password block
 only added or modified files. Editing any part of that file requires cleanup.
 An unchanged file warns even if another file in the same configuration changes.
 `sync doctor` and `sync report` list **Existing plaintext credentials** by path.
-Actions compares file bytes with the PR base or the pre-push commit. Local
-validation and push use per-file pull hashes. A missing baseline cannot prove
-that a finding is old. Restore the base commit or refresh a clean checkout before retrying.
+Actions compares bytes with the PR base or pre-push commit. An apply also
+requires a match against the last successful source in the previous commit's
+receipts (the 20 newest are checked), or the previous pull hashes for bootstrap.
+An unrelated merge cannot turn a refused edit into an applied edit. Preview and
+drift rejection read Git evidence from their original checkout. Missing or invalid
+event evidence, including manual dispatch without a base, exempts no findings.
+Local validation and push use per-file pull hashes. Restore missing history or
+refresh a clean checkout before retrying.
+
+In a PR-mode tree `sync clone` treats the target as a new project. It checks the
+prepared files after overrides, before creating any bucket or configuration.
+`--dry-run` lists the paths and reports failure too. Encrypt the value or add a
+reviewed allowlist entry for a verified public fixture. On retry the already
+prepared target directory is reused, so fix that copy or use a fresh directory.
+Clones outside PR mode retain their previous behavior.
 Only file and JSON Pointer paths are reported. Remove the literal, use a whole Vault
 reference where supported, or move credentials to a supported encrypted field.
 If a real credential ever entered Git, rotate it and remove it from unpublished history.

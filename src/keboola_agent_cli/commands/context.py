@@ -2787,6 +2787,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     the result envelope under `orphaned` instead (see sync diff). --dry-run agrees.
 
   sync clone
+    Since vNEXT, PR-mode clones check credentials before bucket creation. --dry-run lists blocked paths.
     Clone a reference synced tree into a fresh target project + parameterize it
     (bucket_map / variable_values / instance_rename overrides), then push so every
     config CREATEs fresh. keboola.flow task configIds + variable links remap

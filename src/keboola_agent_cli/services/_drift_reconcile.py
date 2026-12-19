@@ -43,6 +43,7 @@ from ._drift_model import (
 )
 from ._drift_publish import commit, fetch_branch
 from ._drift_tree import apply_configs, reconcile_tree, remote_versions
+from ._sync_credentials import source_checkout
 from ._sync_models import SCHEDULER_COMPONENT_ID
 from ._sync_project_guard import load_project_manifest
 from ._sync_schedules import ACTIVATION_CHANGE
@@ -543,6 +544,7 @@ def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str,
         with (
             scratch_dir("kbagent-reconcile-") as scratch,
             base_checkout(plan.repo, plan.source_sha, scratch) as root,
+            source_checkout(root),
         ):
             tree = scratch / "tree"
             copy = reconcile_tree(root, tree, plan.ready, plan.components)

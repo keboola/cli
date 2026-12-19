@@ -48,7 +48,7 @@ from ..models import ProjectConfig
 from ..sync.branch_scope import branch_tree_path, same_branch
 from ..sync.dir_lock import REFUSE, sync_dir_lock
 from ..sync.manifest import Manifest, load_manifest
-from ._sync_credentials import preview_checkout
+from ._sync_credentials import source_checkout
 from ._sync_preview_branch import (
     owned_preview_branches,
     preview_branch_name,
@@ -219,7 +219,7 @@ class SyncPreviewService(BaseService):
                 client.close()
             branch_id = int(created["id"])
             base["branch"]["id"] = branch_id
-            with preview_checkout(options.project_root):
+            with source_checkout(options.project_root):
                 push = self._sync.push(
                     options.alias,
                     copy_root,

@@ -8680,6 +8680,11 @@ and `job run --wait`. Require `verification.status=passed` before reporting veri
 
 *(since vNEXT)* In PR mode a held conflict on a dev branch also fails `sync push` with `SYNC_CONFLICT`. Check the exit code and errors even when the write count is zero. Keep the local edit and reapply against a fresh dev baseline.
 
+- (since vNEXT) PR-mode `sync clone` checks the prepared target before creating
+  buckets or configurations. `--dry-run` shows credential paths. Encrypt or add
+  a reviewed allowlist entry for a public fixture. Fix the prepared copy on retry.
+  Actions cannot exempt existing findings without base evidence, including manual dispatch.
+
 - (since vNEXT) Unmarked credentials only warn outside PR mode. In PR mode, validation,
   change finish and push block added or edited files. Unchanged files warn.
   See existing plaintext credentials in sync doctor and sync report. A reverted literal can still be in Git history. Report paths only.

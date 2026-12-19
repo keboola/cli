@@ -18,6 +18,7 @@ import yaml
 
 from ..constants import CONFIG_FILENAME
 from ..errors import ErrorCode, KeboolaApiError
+from ..sync import apply_receipt
 from ..sync.manifest import Manifest
 from ..sync.secrets import is_vault_reference
 
@@ -157,10 +158,11 @@ class Baseline:
     root: Path
     hashes: dict[str, str] = field(default_factory=dict)
     git: bool = False
+    applied: Baseline | None = None
 
     def matches(self, file: str, raw: bytes) -> bool:
         expected = self.hashes.get(file)
-        if not expected:
+        if not expected or (self.applied is not None and not self.applied.matches(file, raw)):
             return False
         if self.git:
             blob = b"blob " + str(len(raw)).encode() + b"\0" + raw
@@ -173,45 +175,100 @@ class Baseline:
         return hashlib.sha256(raw).hexdigest() == expected
 
 
-_PREVIEW_CHECKOUT: ContextVar[Path | None] = ContextVar("credential_checkout", default=None)
+_SOURCE_CHECKOUT: ContextVar[Path | None] = ContextVar("credential_checkout", default=None)
 
 
 @contextmanager
-def preview_checkout(source: Path) -> Iterator[None]:
-    """The preview copy has no .git. Resolve only the event base in its original checkout."""
-    state = _PREVIEW_CHECKOUT.set(source)
+def source_checkout(source: Path) -> Iterator[None]:
+    """A scratch copy has no .git. Resolve only the event base in its original checkout."""
+    state = _SOURCE_CHECKOUT.set(source)
     try:
         yield
     finally:
-        _PREVIEW_CHECKOUT.reset(state)
+        _SOURCE_CHECKOUT.reset(state)
 
 
-def baseline_for(root: Path, manifest: Manifest) -> Baseline:
+def _git(root: Path, *args: str) -> bytes:
+    return subprocess.run(
+        ["git", *args],
+        cwd=_SOURCE_CHECKOUT.get() or root,
+        capture_output=True,
+        timeout=30,
+        check=True,
+    ).stdout
+
+
+def _git_tree(root: Path, sha: str) -> Baseline:
+    if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", sha):
+        raise ValueError("Invalid commit")
+    base = Baseline(root, git=True)
+    for record in _git(root, "ls-tree", "-rz", sha, "--", ".").split(b"\0"):
+        if record:
+            meta, path = record.split(b"\t", 1)
+            if meta.startswith(b"100"):
+                base.hashes[os.fsdecode(path)] = meta.split()[-1].decode()
+    return base
+
+
+def _applied(base: Baseline, project_id: int) -> Baseline:
+    """A rejected push can be the next event's before. Require applied evidence too.
+
+    Read only objects committed before this push. Never use a receipt or
+    pull hash introduced by the incoming change to exempt its own files.
+    """
+    folder = apply_receipt.receipts_dir(Path("."))
+    candidates = sorted(
+        (
+            name
+            for name in base.hashes
+            if Path(name).parent == folder and apply_receipt.is_receipt_name(Path(name).name)
+        ),
+        reverse=True,
+    )
+    for name in candidates[:20]:
+        receipt = json.loads(_git(base.root, "cat-file", "blob", base.hashes[name]))
+        if (
+            receipt.get("status") == apply_receipt.STATUS_OK
+            and receipt.get("project_id") == project_id
+        ):
+            return _git_tree(base.root, receipt["source_sha"])
+    # Bootstrap or a long series of unsuccessful attempts. Only bytes
+    # already recorded by the prior pull can qualify as unchanged.
+    blob = base.hashes.get(".keboola/manifest.json")
+    if blob:
+        previous = Manifest.model_validate_json(_git(base.root, "cat-file", "blob", blob))
+        if previous.project.id == project_id:
+            return _local(base.root, previous)
+    return Baseline(base.root)
+
+
+def baseline_for(root: Path, manifest: Manifest, *, pushing: bool = False) -> Baseline:
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return _local(root, manifest)
+    try:
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+        if "pull_request" in event:
+            return _git_tree(root, event["pull_request"]["base"]["sha"])
+        base = _git_tree(root, event["before"])
+        if pushing:
+            base.applied = _applied(base, manifest.project.id)
+        return base
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RecursionError,
+        subprocess.SubprocessError,
+    ):
+        # Manual dispatch, bad event or unavailable evidence: fail closed
+        # only for files with findings. Never fall back to checkout hashes.
+        return Baseline(root)
+
+
+def _local(root: Path, manifest: Manifest) -> Baseline:
     base = Baseline(root)
-    # Actions checks out a merge or the latest base. HEAD itself is never
-    # evidence that a file predates this change. Don't trust PR-edited hashes.
-    event_path = os.environ.get("GITHUB_EVENT_PATH")
-    if os.environ.get("GITHUB_ACTIONS") == "true" and event_path and (root / ".keboola").is_dir():
-        try:
-            event = json.loads(Path(event_path).read_bytes())
-            sha = event.get("pull_request", {}).get("base", {}).get("sha") or event.get("before")
-            if sha and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", sha):
-                out = subprocess.run(
-                    ["git", "ls-tree", "-rz", sha, "--", "."],
-                    cwd=_PREVIEW_CHECKOUT.get() or root,
-                    capture_output=True,
-                    timeout=30,
-                    check=True,
-                )
-                base.git = True
-                for record in out.stdout.split(b"\0"):
-                    if record:
-                        meta, path = record.split(b"\t", 1)
-                        if meta.startswith(b"100"):
-                            base.hashes[os.fsdecode(path)] = meta.split()[-1].decode()
-                return base
-        except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
-            return Baseline(root)
     branches = {b.id: b.path for b in manifest.branches}
     if manifest.branches:
         # git-branching pulls spell production as 0. Unknown dev IDs must not alias it.
@@ -318,7 +375,7 @@ _ACTIVE: ContextVar[Baseline | None] = ContextVar("credential_root", default=Non
 
 @contextmanager
 def guard_push(root: Path, branch: str, manifest: Manifest) -> Iterator[list[dict[str, Any]]]:
-    base = baseline_for(root, manifest) if manifest.pr_mode else None
+    base = baseline_for(root, manifest, pushing=True) if manifest.pr_mode else None
     checked = assess(root, branch, base)
     errors = checked.errors
     if errors:

@@ -154,6 +154,14 @@ class SyncCheckService(BaseService):
             sql_workspaces.effective_ignored_components(manifest),
             pending_removal_paths(manifest, branch_path),
         )
+        owners = {c.path for c in tree.configs}
+        for warning in checked.warnings:
+            if warning.get("check") == "plaintext_secrets":
+                relative = Path(warning["file"]).relative_to(branch_path)
+                for parent in relative.parents:
+                    if parent.as_posix() in owners:
+                        warning["path"] = parent.as_posix()
+                        break
         targets = [c for c in tree.configs if not changed_only or is_changed(self._sync, c)]
         _local_file_findings(findings, tree, targets, local, changed_only=changed_only)
         run = _Run(self, project, tree, strict, findings)
