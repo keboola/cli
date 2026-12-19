@@ -167,3 +167,12 @@ def test_regression_corpus(text: str, unsafe: bool) -> None:
     result = c.paths_for(file, text.encode(), set(), drift=True)
     assert bool(result) == unsafe
     assert "public-example" not in str(result)
+
+
+@examples
+@given(markers)
+def test_exact_approval_path(marker: str) -> None:
+    raw = yaml.safe_dump({"password": marker}).encode()
+    approval = {(file, "/password", hashlib.sha256(raw).hexdigest())}
+    assert not c.paths_for(file, raw, approval)
+    assert c.paths_for(file.replace("/", "\\"), raw, approval) == ["/password"]

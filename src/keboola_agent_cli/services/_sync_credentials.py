@@ -150,9 +150,13 @@ def _paths(
     return found
 
 
+def _basename(file: str) -> str:
+    return file.replace("\\", "/").rsplit("/", 1)[-1]
+
+
 def tracked(path: Path) -> bool:
     return (
-        path.name in {CONFIG_FILENAME, "pyproject.toml", "_description.md"}
+        _basename(path.name) in {CONFIG_FILENAME, "pyproject.toml", "_description.md"}
         or path.suffix.lower() in _CODE
     )
 
@@ -177,7 +181,7 @@ def paths_for(
     # A Git path may be supplied by a Windows client on a Linux runner.
     # Preserve the exact path for approvals: a literal backslash on POSIX
     # must not alias another file in the allowlist.
-    is_config = file.replace(chr(92), "/").rsplit("/", 1)[-1] == CONFIG_FILENAME
+    is_config = _basename(file) == CONFIG_FILENAME
     try:
         text = raw.decode("utf-8-sig")
         if is_config:
