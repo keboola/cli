@@ -45,3 +45,13 @@ state and every failed check linked to its run. Verify the head SHA. Distinguish
 a failed check from an enforced merge block. Do not count these PRs as deployed
 changes or production incidents. If GitHub access is missing, a coverage warning
 appears or this field is absent, mark coverage incomplete. Never infer zero.
+
+### Undecided drift
+
+List each data.undecided_drift item as **undecided drift**, even outside the
+period. Include path, since, closed_pr_url, open_pr_url if available and
+next_step. A plain close leaves production unchanged. Review the replacement,
+merge it to keep Keboola's version or label it kbagent-reject and close to
+restore Git. If pending rescan, ask the operator to run sync drift --open-pr.
+Keep it in subsequent briefs until resolved. If coverage is incomplete or
+the field is absent, mark it unknown. Never act on the PR yourself.

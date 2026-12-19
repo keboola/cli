@@ -8708,3 +8708,8 @@ and `job run --wait`. Require `verification.status=passed` before reporting veri
 - (since vNEXT) GitHub only returns secret names. Use `sync doctor --workflow apply -p ALIAS`
   with the actual deployment credential. Regenerate workflows to verify each job's own
   credential on the runner. A filtered component list hides configurations from drift.
+
+- **Plain close leaves drift undecided (since vNEXT).** It never restores Git.
+  Check `sync report --project ALIAS` on current main, including
+  `undecided_drift` and coverage warnings. Review the replacement Drift PR,
+  then merge it to keep production or add `kbagent-reject` and close it.

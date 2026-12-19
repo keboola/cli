@@ -1593,3 +1593,17 @@ PRs. Missing GitHub access or incomplete coverage produces a warning.
 A malformed PR is skipped with its own warning. The other results remain available.
 GitHub jobs `kbagent-check`, `kbagent-preview` and `kbagent-output-check` keep
 the same report names as older workflows (`check`, `preview`, `output-check`).
+
+### Undecided drift (since vNEXT)
+
+Closing a Drift PR without `kbagent-reject` leaves production alone. If the
+difference persists, the next successful `sync drift --open-pr` proposes it
+again. An unchanged scan reuses that open PR. A later UI edit updates it.
+Run `sync report --project ALIAS` on an up-to-date base checkout. For plain
+closures it compares the tree to production even outside the activity window.
+`undecided_drift` gives the configuration path (component/id for remote-only
+configs), closure time, closed link, current PR when available and next step.
+Review the current diff. Merge the replacement to keep Keboola's version or
+label it `kbagent-reject` and close it to request restoration from Git.
+A missing project, incomplete GitHub history (latest 500 labeled PRs) or
+failed diff means coverage is incomplete. Check warnings before declaring zero.
