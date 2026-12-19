@@ -887,12 +887,20 @@ def test_namespaced_check_keeps_report_output(
     ] * 2
 
 
+@pytest.mark.parametrize(
+    "event", [None, {"schedule": "0 6 * * 1"}, {"inputs": {}, "ref": "refs/heads/main"}]
+)
 def test_credential_guard_report(
-    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: dict[str, Any] | None
 ) -> None:
     import hashlib
 
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    if event:
+        source = repo.parent / "event.json"
+        source.write_text(json.dumps(event))
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        monkeypatch.setenv("GITHUB_EVENT_PATH", str(source))
 
     from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
 

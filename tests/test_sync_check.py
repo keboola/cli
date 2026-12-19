@@ -2040,3 +2040,17 @@ def test_credential_guard_deletion_dispatch(
             with pytest.raises(KeboolaApiError):
                 run()
             push.assert_not_called()
+
+
+def test_credential_guard_spacing() -> None:
+    from time import process_time
+
+    from keboola_agent_cli.services import _sync_credentials as c
+
+    # Long whitespace after an ordinary connection property must not backtrack.
+    data = b"user=example" + b" " * 32000
+    started = process_time()
+    assert not c.paths_for("example.py", data + b"x", set())
+    assert process_time() - started < 0.5
+    assert c.paths_for("example.py", data + b"password=synthetic", set()) == ["/code"]
+    assert c.paths_for("example.py", b"db;   pwd=synthetic", set()) == ["/code"]

@@ -825,3 +825,44 @@ def test_credential_guard_finish_unrelated(service: ChangeService, repo: Path) -
     service.create(repo, "Unrelated")
     (path.parent / "other.py").write_text("print(1)")
     service.finish(repo, no_pr=True)
+
+
+def test_credential_guard_encrypted_fixture(
+    service: ChangeService, repo: Path, client: MagicMock
+) -> None:
+    import hashlib
+
+    client.encrypt_values.return_value = {"#parameters.#token": "KBC::ProjectSecure::abc"}
+    service.create(repo, "Fixture with encrypted field")
+    path = repo / FLOW_DIR / "_config.yml"
+    data = yaml.safe_load(path.read_text())
+    data["parameters"] = {"#token": "synthetic-private", "password": "synthetic-public"}
+    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    policy = repo / ".keboola" / "credential-allow.json"
+
+    def approve() -> None:
+        policy.write_text(
+            json.dumps(
+                [
+                    {
+                        "file": path.relative_to(repo).as_posix(),
+                        "key": "/parameters/password",
+                        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                        "reason": "public demo",
+                    }
+                ]
+            )
+        )
+
+    approve()
+    head = git(repo, "rev-parse", "HEAD")
+    approval = policy.read_bytes()
+    with pytest.raises(KeboolaApiError) as err:
+        service.finish(repo, no_pr=True)
+    assert git(repo, "rev-parse", "HEAD") == head
+    assert policy.read_bytes() == approval and "synthetic-private" not in path.read_text()
+    assert "SHA-256" in err.value.message and "/parameters/password" in err.value.message
+    assert "synthetic-" not in err.value.message + str(err.value.details)
+    approve()
+    assert service.finish(repo, no_pr=True)["pushed"]
+    client.encrypt_values.assert_called_once()
