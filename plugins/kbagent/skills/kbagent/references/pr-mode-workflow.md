@@ -1594,9 +1594,9 @@ A malformed PR is skipped with its own warning. The other results remain availab
 GitHub jobs `kbagent-check`, `kbagent-preview` and `kbagent-output-check` keep
 the same report names as older workflows (`check`, `preview`, `output-check`).
 
-### Undecided drift (since vNEXT)
+### Undecided drift
 
-Closing a Drift PR without `kbagent-reject` leaves production alone. If the
+(since vNEXT) Closing a Drift PR without `kbagent-reject` leaves production alone. If the
 difference persists, the next successful `sync drift --open-pr` proposes it
 again. An unchanged scan reuses that open PR. A later UI edit updates it.
 Run `sync report --project ALIAS` on an up-to-date base checkout. For plain
