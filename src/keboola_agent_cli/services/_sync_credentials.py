@@ -57,6 +57,15 @@ class _GuardLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
 
+class _LiteralMergeLoader(_GuardLoader):
+    """Preserve inline defaults as their own subtree before YAML overrides."""
+
+    def flatten_mapping(self, node: Any) -> None:
+        for key, _ in node.value:
+            if key.tag == "tag:yaml.org,2002:merge":
+                key.tag = "tag:yaml.org,2002:str"
+
+
 def _paths(
     data: Any,
     path: str = "",
@@ -165,6 +174,9 @@ def paths_for(
         if Path(file).name == CONFIG_FILENAME:
             data = yaml.load(text, Loader=_GuardLoader)
             paths = _paths(data, drift=drift)
+            if "<<" in text or "!!merge" in text or "tag:yaml.org,2002:merge" in text:
+                literal = yaml.load(text, Loader=_LiteralMergeLoader)
+                paths = list(dict.fromkeys(paths + _paths(literal, drift=drift)))
         else:
             paths = ["/code"] if _SIGNATURE.search(text) or _ASSIGN.search(text) else []
     except (yaml.YAMLError, UnicodeDecodeError):
