@@ -237,11 +237,15 @@ def _print_text(formatter: Any, report: dict[str, Any]) -> None:
     if stopped := report.get("stopped_before_production"):
         console.print("[bold]Stopped before production[/bold]")
         for pr in stopped:
+            links = "\n".join(f"  {item['name']} {item['run_url']}" for item in pr["failed_checks"])
+            title = " ".join(pr["title"].split())
             console.print(
-                f"#{pr['number']} {pr['title']} · {pr['author']} · {pr['state']}", markup=False
+                f"#{pr['number']} {title} · {pr['author']} · {pr['state']}\n{links}",
+                markup=False,
+                highlight=False,
+                emoji=False,
+                soft_wrap=True,
             )
-            for check in pr["failed_checks"]:
-                console.print(f"  {check['name']} {check['run_url']}", markup=False, soft_wrap=True)
     evidence = report.get("apply_evidence", [])
     if evidence:
         console.print(_totals(evidence))
