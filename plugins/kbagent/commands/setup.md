@@ -189,17 +189,20 @@ re-running this after a partial setup only fills the gaps.
    export a password or a TOTP seed to satisfy this step -- a static token is
    the smaller blast radius, which is exactly why it is the next rung.
 
-   **3c. Static token -- the last resort.**
+   **3c. Legacy static token -- the last resort** (browser login is the primary
+   path; a token input is deprecated and needs `--legacy-token` since vNEXT).
    ```bash
-   kbagent --json project add --alias '<ALIAS>' --url <STACK_URL>
+   kbagent --json project add --alias '<ALIAS>' --url <STACK_URL> --legacy-token
    ```
-   `--alias` needs kbagent 0.100.3 or later. If step 1 reported an older
-   version, ask the user to run `kbagent update` first.
+   `--alias` needs kbagent 0.100.3 or later, `--legacy-token` a vNEXT build or
+   later. If step 1 reported an older version, ask the user to run
+   `kbagent update` first.
    Never pass `--token` on the command line. Two safe routes:
    - `KBC_TOKEN` is already exported in the environment -> run it as-is.
    - Otherwise hand the command to the **user** to run in their own
      terminal: `project add` prompts for the token with hidden input, and
      that prompt needs a real TTY, which a tool-run shell does not have.
+   In CI set `KBAGENT_LEGACY_TOKEN=1` once instead of passing the flag per call.
 
    Ask the user for the alias if `$ARGUMENTS` did not supply one.
 

@@ -190,6 +190,16 @@ The stable release calls it **PR mode**. The old names are refused, never read a
 - **Agent procedure** (preview, ask, run, verify, and what not to do): [safe-write-workflow.md](safe-write-workflow.md#after-a-token-rotation-invalid_token-in-a-local-kbagent).
 - **`project refresh` on the global config** that mints a token prints a reminder that local directories keep their own copies (human output only). `org setup --refresh` and `POST /org/refresh` do not look into the global config.
 
+## Legacy Storage token input on `project add` / `project edit` needs `--legacy-token`
+
+*(since vNEXT)*
+
+- **Browser login is the primary way to connect a project**: `kbagent auth login --stack URL --register-projects` (PKCE; `--device-code` on a headless host with a human). The token options of `project add` / `project edit` (`--token`, `--token-stdin`, `--token-file`, `--token-env`, `KBC_TOKEN`, the interactive prompt) are the LEGACY path, grouped in the "Legacy" help panel and marked `[LEGACY]`.
+- **Phase 1 (this release): everything still works, but a token source used without `--legacy-token` (or `KBAGENT_LEGACY_TOKEN=1`) emits a `LEGACY_TOKEN_DEPRECATED` warning** -- on stderr in human mode, in the top-level `warnings[]` envelope under `--json` (stdout stays one clean JSON document). A future release turns the missing flag into an error, so add `--legacy-token` to every script that passes a token now.
+- **`project add` with no token and no TTY** exits 2 and the error names `auth login` first and the legacy flag second -- point the user at browser login, not at the prompt.
+- **`project list` shows `static (legacy)`** in the Auth column for token-connected projects (`session` for browser-login ones); `doctor` has a `legacy_token_projects` check that warns with the aliases when any project still uses a token.
+- **Already-connected projects and `KBAGENT_PROJECT_FROM_ENV` are untouched**: a stored token keeps working with every command; only the `project add` / `project edit` input path is gated.
+
 ## A SQL transformation statement that starts with SELECT never runs: `SQL_SELECT_SKIPPED_BY_RUNTIME`
 
 *(since 1.4.0)*
@@ -1266,7 +1276,7 @@ The stable release calls it **PR mode**. The old names are refused, never read a
   server-side). kbagent reclassifies exactly that 401 to
   `ErrorCode.MISSING_MASTER_TOKEN` with the remedy in the message. Fix:
   check `kbagent project info` -> `is_master_token`, and register a
-  project-admin token (`kbagent project edit --project P --token-stdin`). Do NOT escalate
+  project-admin token (`kbagent project edit --project P --legacy-token --token-stdin` *(since vNEXT)*). Do NOT escalate
   this one to support -- it is by design.
   - **(updated 0.97.0 -- PSGO-282, go-monorepo#596):** the "every call"
     part above is now history. The Metastore no longer requires a master
@@ -1509,7 +1519,7 @@ The stable release calls it **PR mode**. The old names are refused, never read a
   `flow new`/`update`/`validate`), and Storage bucket `sharing` (the Storage API
   enforces the master privilege). If a task needs one of the three static-only
   features, register the same project again with a static Storage token
-  (`project add --alias <alias2> --token-stdin`, 0.100.3 and later) instead of fighting the guard.
+  (`project add --alias <alias2> --legacy-token --token-stdin`, 0.100.3 and later; since vNEXT the token sources need `--legacy-token`) instead of fighting the guard.
 - **`dev-portal` is not on the list either.** It authenticates with its own
   Developer Portal identity (`dev-portal identity add`), never a project token,
   so a session project changes nothing there. And `flow` no longer splits:
@@ -1537,7 +1547,7 @@ The stable release calls it **PR mode**. The old names are refused, never read a
   credential lives in `auth.json` and its access token rotates on its own. The
   project appears under `skipped` with that reason instead of raising or being
   silently converted. A deliberate single-project conversion to a static token
-  is `project edit --token-stdin` (next bullet).
+  is `project edit --legacy-token --token-stdin` (next bullet; `--legacy-token` since vNEXT).
 - **A new token on a session project is allowed, warns, and converts.** The project becomes a static-token project, which means
   `auth logout --remove-projects` will no longer clean that alias up -- use
   `project remove` when done with it. The warning text is identical in
@@ -1551,7 +1561,10 @@ The stable release calls it **PR mode**. The old names are refused, never read a
   person a `--token VALUE` command. If they can run it themselves, give them
   `--token-stdin`. If you must run it, ask them to write the token to a file
   and pass `--token-file`. In CI use `--token-env`. `--token VALUE` warns on a
-  terminal that the token is now in the history.
+  terminal that the token is now in the history. *(since vNEXT)* All token
+  sources are legacy input: pass `--legacy-token` (or set
+  `KBAGENT_LEGACY_TOKEN=1`) alongside, or the command emits a
+  `LEGACY_TOKEN_DEPRECATED` warning; a future release requires the flag.
 - **`--token-file` deletes the file it read** (since 0.99.0). Only after the
   command succeeds -- never on `--dry-run`, never after a failure, so a bad
   token does not cost the user the file. `--keep-token-file` turns the delete
@@ -1831,7 +1844,7 @@ The stable release calls it **PR mode**. The old names are refused, never read a
   #599) — exactly the shape `org setup` / `project refresh` mint. Since v0.89.0
   `token create` pre-flights `isMasterToken` and fails fast with
   `MISSING_MASTER_TOKEN` (exit 3) naming the fix (`kbagent project edit
-  --project ALIAS --token-stdin`).
+  --project ALIAS --legacy-token --token-stdin`; `--legacy-token` since vNEXT).
 - **That defect is CREATE-ONLY — `refresh` / `list` / `delete` are NOT
   master-guarded.** `RefreshTokenVoter` lets any token rotate **itself** and a
   `canManageTokens` token rotate another, so rotating a leaked device token
@@ -1993,7 +2006,8 @@ Before this, only `sync init --adopt-existing` and `config new --push
 
 - A registered project without a stored `project_id` gets the ID from one
   token verification call. If that call fails, the command stops with
-  `CONFIG_ERROR` and names `kbagent project edit --project P --token-stdin`.
+  `CONFIG_ERROR` and names `kbagent project edit --project P --legacy-token --token-stdin`
+  (`--legacy-token` since vNEXT).
 - A directory without a manifest behaves as before: `pull` initializes it,
   `diff` and `push` report `NOT_INITIALIZED`.
 - To copy configs from one project to another, use `sync clone`. The
@@ -3486,7 +3500,7 @@ response. Now:
   `lineage build`.
 - Combined invocations are atomic in the obvious order: `--new-alias` is
   applied first, then `--url` / `--token` mutations target the new alias key.
-  So `kbagent project edit --project foo --new-alias bar --token-stdin` does
+  So `kbagent project edit --project foo --new-alias bar --legacy-token --token-stdin` (`--legacy-token` since vNEXT) does
   the rename, then writes the new token under `bar`. If `--new-alias` is
   identical to the current alias, it's a no-op (matches "rename to same name"
   idempotency).
@@ -4494,7 +4508,7 @@ type inventory and examples.
 ## Token handling
 
 - Tokens are always masked in output (e.g. `901-...pt0k`) -- this is normal
-- Token can be passed via `--token-stdin` (preferred), `--token-file`, `--token-env` (all three since 0.99.0), `--token`, `KBC_TOKEN` env var (`project add` only), or interactive prompt (`project add` only)
+- Token can be passed via `--token-stdin` (preferred), `--token-file`, `--token-env` (all three since 0.99.0), `--token`, `KBC_TOKEN` env var (`project add` only), or interactive prompt (`project add` only) -- all legacy input, add `--legacy-token` (or `KBAGENT_LEGACY_TOKEN=1`) since vNEXT
 - Manage API token (since v0.29.0): default-deny on env -- via interactive hidden prompt; pass top-level `--allow-env-manage-token` to opt in to `KBC_MANAGE_API_TOKEN`. Never as CLI argument. See the `(since v0.29.0)` entry at the top of this file.
 - Master token for sharing: `KBC_MASTER_TOKEN_{ALIAS}` (e.g. `KBC_MASTER_TOKEN_PROD`) or `KBC_MASTER_TOKEN` as global fallback. Alias is uppercased, hyphens become underscores. Required for `sharing share` and `sharing unshare`; `sharing list/link/unlink` use regular project tokens.
 
@@ -5417,7 +5431,7 @@ requires a **master (admin) token** — `canManageTokens` alone is not enough
   guard the Storage API returns a vague 500 "Application error" that misleads
   operators into thinking the OAuth wizard is broken.
 - Fix path: re-add the project with a master token
-  (`kbagent project edit --project <ALIAS> --token-stdin`) or open
+  (`kbagent project edit --project <ALIAS> --legacy-token --token-stdin`; `--legacy-token` since vNEXT) or open
   the OAuth flow via the Keboola UI instead.
 - AI agents creating the project token via `kbagent project add` /
   `kbagent project refresh` get a non-master token by default — they must
@@ -8135,6 +8149,24 @@ governed-workspace flow.
   `{"false": true}` sentinels. A `null` comparison value (or `null` in `values`) is refused: the
   enforcement renders `col = NULL`, which matches nothing -- use `is_null`. A principal with whitespace or
   control characters, or a group with control characters, is refused.
+- **Typed range conditions (since 1.5.0, `rls-policy` schema 1.3.0).** On a policy of schema 1.3.0 or later
+  every `gt`/`gte`/`lt`/`lte` condition must say how the column is compared: `"type": "number" | "date" |
+  "text"`, and for `date` an optional `"format"` (`YYYY-MM-DD` when absent, `MM/DD/YYYY`, `DD.MM.YYYY`,
+  `ISO8601`). An untyped range is refused locally with a hint showing the typed form. The value is written
+  in the cells' own format: `number` a JSON number or a decimal string (`"-12.5"`, no exponent, at most 29
+  integer and 9 fraction digits -- in a decimal string leading and trailing zeros count, so
+  `"0.1000000000"` is refused --, not a boolean); `date` a zero-padded value that is a real date
+  (`"01/05/2024"` for `MM/DD/YYYY`, `"02/30/2024"` is refused), or an ISO 8601 value (no offset = UTC);
+  `text` a string or `{"$identity": "email"}` (the placeholder is allowed with `text` only). The engine
+  casts each cell; a cell it cannot cast is NULL, so the row is hidden (fail-closed). `type`/`format` on
+  `eq`/`ne`/`in`/`not_in`/`is_null`/`is_not_null`, or `format` without `type: "date"`, are refused on every
+  version. The version is the policy's own: a create uses the stack's default schema, an `update` keeps the
+  stored version, so a policy stored at 1.2.0 refuses `type` (recreate it to use typed ranges) and keeps
+  comparing natively, and one stored at 1.3.0 requires it. When the schema cannot be read, both forms pass
+  the local checks (with the "Live schema validation was skipped" warning). `rls setup` asks `Compare as
+  (number/date/text)` and the date format for a range when the default schema is 1.3.0 or later. The
+  `--dry-run` preview shows the cast (`TRY_CAST(CAST("c" AS VARCHAR) AS DECIMAL(38, 9)) >= 2.5`,
+  `` SAFE.PARSE_DATE('%m/%d/%Y', CAST(`c` AS STRING)) >= CAST('2024-01-05' AS DATE) ``, ...).
 - **The `--dry-run` preview follows the enforcement's rendering but is not the enforcement.** Columns
   are quoted per dialect (`"col"` / `` `col` ``, so matching is case-exact), booleans render
   `TRUE`/`FALSE`, `$identity` placeholders `<identity.email>` / `(<identity.groups>)`, a default as

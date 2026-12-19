@@ -548,7 +548,7 @@ wheels = [
 
 [[package]]
 name = "keboola-cli"
-version = "1.4.8"
+version = "1.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "croniter" },

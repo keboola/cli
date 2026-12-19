@@ -585,10 +585,15 @@ kbagent project create --url URL [--alias ALIAS] [--name NAME] [--backend snowfl
 #   delivered and may have succeeded (retryable:false, message says not to repeat -- check
 #   `auth status`, whose stored session + claim link is the evidence). `--sync-backend-init`
 #   raises that call's read timeout to 300s, which can outlast an agent's foreground shell.
-kbagent project add --alias NAME --url URL [--token-stdin | --token-file PATH [--keep-token-file] | --token-env NAME | --token TOKEN]
+# project add/edit: the primary way to connect a project is `auth login --stack URL
+#   --register-projects` (PKCE browser login, no token to paste). The token options of `project add` /
+#   `project edit` are the LEGACY path, grouped in the "Legacy" help panel: they still work without
+#   --legacy-token but print a LEGACY_TOKEN_DEPRECATED warning (stderr / warnings[] in --json); a future
+#   release will require --legacy-token (or KBAGENT_LEGACY_TOKEN=1) for token input. Version gate in gotchas.md.
+kbagent project add --alias NAME --url URL [--legacy-token] [--token-stdin | --token-file PATH [--keep-token-file] | --token-env NAME | --token TOKEN]
 kbagent project list
 kbagent project remove [--project NAME] [--dry-run] [--yes]
-kbagent project edit [--project NAME] [--url URL] [--token-stdin | --token-file PATH [--keep-token-file] | --token-env NAME | --token TOKEN] [--new-alias NEW]
+kbagent project edit [--project NAME] [--url URL] [--legacy-token] [--token-stdin | --token-file PATH [--keep-token-file] | --token-env NAME | --token TOKEN] [--new-alias NEW]
 kbagent project status [--project NAME | --all-projects]
 kbagent project refresh [--project ALIAS] [--dry-run] [--force] [--yes] [--token-description DESC] [--token-expires-in N]
 kbagent project refresh --all-projects [--dry-run] [--force] [--yes] [--token-description DESC] [--token-expires-in N]
@@ -2175,7 +2180,13 @@ kbagent rls subject --project P
 #   (column/op/value comparisons, in/not_in, is_null/is_not_null, and/or nesting, {"true": true}
 #   or {"false": true}) -- never a free-text predicate; a null comparison is refused (use
 #   is_null); `value: {"$identity": "email"}` / `values: {"$identity": "groups"}` are resolved
-#   per reader by the enforcement. `update` reads the policy, validates the MERGED result, then PATCHes
+#   per reader by the enforcement. Typed ranges (policy schema 1.3.0+, services/_rls_typed_range.py):
+#   gt/gte/lt/lte need `type` number|date|text (date: optional `format` YYYY-MM-DD default,
+#   MM/DD/YYYY, DD.MM.YYYY, ISO8601) and a value written like the cells, checked locally exactly as
+#   the engine does; an uncastable cell hides the row. The version is the policy's: create = the
+#   default schema, update = the stored one; below 1.3.0 `type`/`format` are refused, unknown
+#   (schema unreadable) = only the present keys are checked. `rls setup` asks the type for a range
+#   on 1.3.0+. Version gate lives in gotchas.md. `update` reads the policy, validates the MERGED result, then PATCHes
 #   only the changed keys (grants first; when the PATCH then fails the old grants are put back and
 #   the error says whether that worked); the result is re-read. `delete` is destructive-class.
 #   `--dry-run` previews with columns quoted like the enforcement (the Query Service policy

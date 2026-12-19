@@ -194,8 +194,11 @@ with Client(url=os.environ["KBC_URL"], token=os.environ["KBC_TOKEN"]) as kbc:
 ![30-second demo](docs/assets/demo-readme-main.gif)
 
 ```bash
-# Connect a project (Storage API token from Keboola UI, typed at a hidden prompt)
-kbagent project add --alias prod \
+# Connect a project: browser login (PKCE) -- no token to paste
+kbagent auth login --stack https://connection.keboola.com --register-projects
+
+# Legacy alternative for CI/unattended (Storage API token, typed at a hidden prompt):
+kbagent project add --alias prod --legacy-token \
   --url https://connection.keboola.com --token-stdin
 
 # Find anything (table / config / flow / data app) across ALL projects in one call
@@ -242,15 +245,36 @@ kbagent workspace query --project prod --workspace-id WS_ID \
 ## Setup options
 
 Four ways to register projects, depending on what you have. If you are a human
-at a terminal with a browser, start with **browser login** (last one below);
-the token-based options are the ones to use for CI and anything unattended.
+at a terminal with a browser, start with **browser login** (first one below);
+the token-based options are the legacy path for CI and anything unattended.
 
-**Single project** — you have a Storage API token from the UI. `--token-stdin` shows a hidden prompt on a terminal and reads a pipe otherwise, so the token stays out of your shell history:
+**Browser login** — you have no token and a browser on this machine (since 0.80.0, the primary flow):
 ```bash
-kbagent project add --alias prod --url https://connection.keboola.com --token-stdin
+# Opens a browser (PKCE), or prints a code to type in on another device.
+kbagent auth login --stack https://connection.keboola.com
+
+# Then pick which of the accessible projects to register locally.
+kbagent auth register-projects            # interactive picker
+kbagent auth register-projects --all      # non-interactive
+```
+> **Approval needs a human at a browser.** Never run `auth login` from an
+> unattended AI-agent task or a CI step — use `auth login-password` or a
+> legacy static Storage token there instead. In an attended session an agent may
+> drive it from a background shell and relay the code. Session-registered
+> projects also do not work with every command (Kai, data apps, semantic
+> layer, streams, the Python SDK need a static token). Details, capability
+> matrix and error codes: [docs/auth.md](docs/auth.md).
+
+**Single project (legacy token)** — you have a Storage API token from the UI. This input is
+deprecated in favor of browser login; pass `--legacy-token` (or set `KBAGENT_LEGACY_TOKEN=1`
+in CI) to acknowledge — without it kbagent prints a deprecation warning, and a future release
+will require the flag. `--token-stdin` shows a hidden prompt on a terminal and reads a pipe
+otherwise, so the token stays out of your shell history:
+```bash
+kbagent project add --alias prod --url https://connection.keboola.com --legacy-token --token-stdin
 
 # CI / non-interactive: pipe the token in
-printf '%s' "$KBC_TOKEN" | kbagent project add --alias prod --url https://connection.keboola.com --token-stdin
+printf '%s' "$KBC_TOKEN" | kbagent project add --alias prod --url https://connection.keboola.com --legacy-token --token-stdin
 ```
 
 **Many projects by ID** — you have a Manage API or Personal Access Token + the project IDs:
@@ -272,23 +296,6 @@ kbagent org setup --org-id 123 --url https://connection.keboola.com --yes
 KBC_MANAGE_API_TOKEN=your-org-admin-manage-token \
   kbagent --allow-env-manage-token org setup --org-id 123 --url https://connection.keboola.com --yes
 ```
-
-**Browser login** — you have no token and a browser on this machine (since 0.80.0):
-```bash
-# Opens a browser (PKCE), or prints a code to type in on another device.
-kbagent auth login --stack https://connection.keboola.com
-
-# Then pick which of the accessible projects to register locally.
-kbagent auth register-projects            # interactive picker
-kbagent auth register-projects --all      # non-interactive
-```
-> **Approval needs a human at a browser.** Never run `auth login` from an
-> unattended AI-agent task or a CI step — use `auth login-password` or a
-> static Storage token there instead. In an attended session an agent may
-> drive it from a background shell and relay the code. Session-registered
-> projects also do not work with every command (Kai, data apps, semantic
-> layer, streams, the Python SDK need a static token). Details, capability
-> matrix and error codes: [docs/auth.md](docs/auth.md).
 
 Run `kbagent doctor` to verify setup (token validity, CLI version, Claude Code plugin install).
 

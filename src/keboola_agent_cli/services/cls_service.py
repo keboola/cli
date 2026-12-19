@@ -40,8 +40,9 @@ class ClsService(RlsService):
     label = "CLS"
     invalid_error_code = ErrorCode.INVALID_CLS_POLICY
 
-    def _local_rule_errors(self, rules: Any) -> list[str]:
-        """Selector shape + a non-empty identifier allowlist per rule (schema-independent)."""
+    def _local_rule_errors(self, rules: Any, *, typed_ranges: bool | None = None) -> list[str]:
+        """Selector shape + a non-empty identifier allowlist per rule (schema-independent; a CLS rule has
+        no condition, so ``typed_ranges`` does not apply)."""
         if not isinstance(rules, list) or not rules:
             return ["'rules' must be a non-empty array"]
         errors: list[str] = []
@@ -69,6 +70,6 @@ class ClsService(RlsService):
         ]
 
     @staticmethod
-    def _default_errors(default: Any) -> list[str]:
+    def _default_errors(default: Any, *, typed_ranges: bool | None = None) -> list[str]:
         """A ``cls-policy`` has no ``default``: an identity no rule matches is refused."""
         return [] if default is None else ["'default' is not supported by a CLS policy"]

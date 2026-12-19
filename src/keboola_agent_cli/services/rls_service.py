@@ -54,7 +54,7 @@ from ..metastore_client import (
     fetch_resolved_schema,
 )
 from ..models import ProjectConfig
-from . import _rls_condition
+from . import _rls_condition, _rls_typed_range
 from ._rls_condition import RLS_DIALECTS
 from ._semantic_layer_scope import resolve_target_project_ids
 from .base import BaseService, ClientFactory, make_session_aware_client_factory
@@ -98,10 +98,14 @@ class PolicyValidation:
 
 @dataclass(frozen=True)
 class RlsSchemaFetch:
-    """The live policy schema, or ``schema=None`` + ``reason`` when it is unavailable (never blocks)."""
+    """The live policy schema, or ``schema=None`` + ``reason`` when it is unavailable (never blocks).
+
+    ``version`` is the schema version that was read (``None`` when unknown or unavailable).
+    """
 
     schema: dict[str, Any] | None
     reason: str | None
+    version: str | None = None
 
 
 class RlsService(BaseService):
@@ -183,7 +187,14 @@ class RlsService(BaseService):
                 schema=None,
                 reason=f"the {self.item_type} schema from the metastore is malformed: {exc.message}",
             )
-        return RlsSchemaFetch(schema=schema, reason=None)
+        version = resolved.version or schema.get("version")
+        return RlsSchemaFetch(
+            schema=schema, reason=None, version=str(version) if version is not None else None
+        )
+
+    def default_schema_version(self, alias: str) -> str | None:
+        """The version of the stack's default policy schema; ``None`` when it cannot be read."""
+        return self.fetch_schema(alias).version
 
     @staticmethod
     def _row_from_item(item: dict[str, Any]) -> dict[str, Any]:
@@ -245,6 +256,11 @@ class RlsService(BaseService):
         because the metastore's PATCH validates only the keys it receives. ``stored_version`` is the schema
         version an updated policy is stamped with: the metastore validates a PATCH against that version, not
         the default one, and the version checks below name it.
+
+        Typed ranges (``type`` / ``format``, schema 1.3.0) follow the policy's version: ``stored_version`` on
+        an update, else the version of the default schema read on create. From 1.3.0 every range must be
+        typed; below it the keys are refused; an unknown version (the schema could not be read) checks only
+        the shape of the keys that are present.
         """
         errors: list[str] = []
         if given_dialect is not None and given_dialect != backend:
@@ -252,8 +268,23 @@ class RlsService(BaseService):
                 f"dialect {given_dialect!r} does not match the project backend {backend!r} "
                 "(a policy is written for the backend of its project; omit --dialect to leave it out)"
             )
-        errors.extend(self._local_rule_errors(policy["rules"]))
-        errors.extend(self._default_errors(policy.get("default")))
+        target_version = stored_version or fetch.version
+        typed_ranges = _rls_typed_range.typed_ranges_for_version(target_version)
+        errors.extend(self._local_rule_errors(policy["rules"], typed_ranges=typed_ranges))
+        errors.extend(self._default_errors(policy.get("default"), typed_ranges=typed_ranges))
+        if typed_ranges is False and _rls_typed_range.policy_uses_typed_keys(
+            policy["rules"], policy.get("default")
+        ):
+            errors.append(
+                f"typed ranges ('type'/'format' on gt/gte/lt/lte) need {self.item_type} schema 1.3.0 or "
+                "later; "
+                + (
+                    f"this policy is stored at {target_version} and keeps that version (recreate it to "
+                    "use typed ranges)"
+                    if stored_version
+                    else f"this stack's default is {target_version}"
+                )
+            )
         if errors:
             return PolicyValidation(errors, [])
 
@@ -292,16 +323,19 @@ class RlsService(BaseService):
         if errors := _rls_condition.legacy_selector_errors(rules):
             self._raise_usage("; ".join(errors))
 
-    def _local_rule_errors(self, rules: Any) -> list[str]:
+    def _local_rule_errors(self, rules: Any, *, typed_ranges: bool | None = None) -> list[str]:
         """Schema-independent checks on ``rules`` (hook for :class:`ClsService`)."""
-        return _rls_condition.validate_rules_local(rules)
+        return _rls_condition.validate_rules_local(rules, typed_ranges=typed_ranges)
 
     @staticmethod
-    def _default_errors(default: Any) -> list[str]:
+    def _default_errors(default: Any, *, typed_ranges: bool | None = None) -> list[str]:
         """Checks on the policy-level ``default`` condition (hook: :class:`ClsService` has none)."""
         if default is None:
             return []
-        return [f"default.{err}" for err in _rls_condition.validate_condition_ops(default)]
+        return [
+            f"default.{err}"
+            for err in _rls_condition.validate_condition_ops(default, typed_ranges=typed_ranges)
+        ]
 
     def _preview_rules(self, rules: list[dict[str, Any]], dialect: str) -> list[dict[str, Any]]:
         """Per-rule display preview shown by ``--dry-run`` (hook for :class:`ClsService`)."""
