@@ -22,7 +22,8 @@ _CODE = {".sql", ".py", ".r", ".js", ".sh", ".ipynb", ".jl", ".scala", ".ts"}
 _SIGNATURE = re.compile(
     r"(?<!\w)\d{1,15}-\d{1,15}-[A-Za-z0-9_-]{16,}"
     r"|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
-    r"|(?i:(?:^|;)\s*(?:password|pwd)\s*=\s*[^;\s]+)"
+    r"|(?i:(?:[;?&]|\b(?:host|port|user|dbname|server)=\S+\s+)\s*(?:password|pwd)\s*=\s*[^;&\s]+)"
+    r"|(?i:^(?:password|pwd)=[^;\s]+;\w+=)"
     r"|://[^/:\s@]*:[^@\s/]+@"
     r"|\b(?:gh[pousr]_|github_pat_|kbc_pat_|sk-)[A-Za-z0-9_-]{20,}"
     r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
