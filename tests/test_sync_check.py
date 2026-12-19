@@ -2054,3 +2054,57 @@ def test_credential_guard_spacing() -> None:
     assert process_time() - started < 0.5
     assert c.paths_for("example.py", data + b"password=synthetic", set()) == ["/code"]
     assert c.paths_for("example.py", b"db;   pwd=synthetic", set()) == ["/code"]
+
+
+def test_credential_guard_windows_pull(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import hashlib
+
+    from keboola_agent_cli.services import _sync_credentials as c
+    from tests.pr_mode_repo import git
+
+    tree = _pr_tree(tmp_path)
+    root = tree.root
+    m = load_manifest(root)
+    cfg = next(x for x in m.configurations if x.id == "cfg-1")
+    raw = b"password='synthetic'\n"
+    cfg.metadata["pull_extra_hashes"] = {
+        "transform.py": hashlib.sha256(raw.replace(b"\n", b"\r\n")).hexdigest()
+    }
+    save_manifest(root, m)
+    script = tree.config_file("cfg-1").parent / "transform.py"
+    script.write_bytes(raw)
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-f", ".")
+    git(
+        root,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "pull",
+    )
+    source = tmp_path / "event.json"
+    source.write_text(json.dumps({"before": git(root, "rev-parse", "HEAD")}))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(source))
+    with c.guard_push(root, "main", m) as warnings:
+        assert "transform.py" in str(warnings)
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "exports/2024-12-01-customer_orders.csv",
+        "in.c-2024-01-sales_data_export.orders",
+        "reports/2025-01-monthlycustomerorders.csv",
+    ],
+)
+def test_credential_guard_dated(literal: str) -> None:
+    from keboola_agent_cli.services import _sync_credentials as c
+
+    assert not c.paths_for("example.py", literal.encode(), set())
+    assert c.paths_for("example.py", b"901-55555-" + b"example0" * 5, set()) == ["/code"]

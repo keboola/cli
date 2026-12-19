@@ -301,3 +301,70 @@ def check_next_pr(root: Path, folder: Path, base: str, state: str, case: str) ->
     if success:
         assert row["pr"] == 6
         assert row["match"] == "unique_path"
+
+
+@pytest.mark.parametrize("dispatch", [False, True])
+@pytest.mark.parametrize("tampered", [False, True])
+def test_credential_guard_state(
+    tmp_path: Path,
+    tmp_config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dispatch: bool,
+    tampered: bool,
+) -> None:
+    import hashlib
+
+    from keboola_agent_cli.errors import KeboolaApiError
+    from keboola_agent_cli.services import _sync_credentials as c
+    from keboola_agent_cli.sync.manifest import load_manifest
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    api = Storage()
+    sql = api.add("Orders")
+    root = tmp_path / "sync"
+    ws = workspace(tmp_config_dir, root, api)
+    folder = ws.new_local_config(ws.dir_of(sql), "Fresh")
+    body = ws.read_yaml(folder)
+    body.setdefault("parameters", {})["password"] = "synthetic-public"
+    ws.write_yaml(folder, body)
+    path = folder / "_config.yml"
+    policy = root / c.ALLOW
+    policy.write_text(
+        json.dumps(
+            [
+                {
+                    "file": path.relative_to(root).as_posix(),
+                    "key": "/parameters/password",
+                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    "reason": "public example",
+                }
+            ]
+        )
+    )
+    source = commit(root, "fixture (#5)")
+    result = ws.service().push(
+        alias="prod", project_root=root, change_description=DESC, included_prs=[5]
+    )
+    assert not result["errors"]
+    finalize(root, True)
+    assert ws.read_yaml(folder)["_keboola"]["config_id"]
+    if tampered:
+        new = ws.read_yaml(folder)
+        new["parameters"]["password"] = "synthetic-other"
+        ws.write_yaml(folder, new)
+    state = commit(root, f"kbagent: record sync push state for {source[:7]} [skip ci]")
+    (root / "README.md").write_text("unrelated")
+    commit(root, "docs (#6)")
+    event = tmp_path / "event.json"
+    event.write_text(
+        json.dumps({"inputs": {}, "ref": "refs/heads/main"} if dispatch else {"before": state})
+    )
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    guard = c.guard_push(root, "main", load_manifest(root), checkpoint=source if dispatch else None)
+    if tampered:
+        with pytest.raises(KeboolaApiError), guard:
+            pytest.fail("modified payload passed")
+    else:
+        with guard as warnings:
+            assert "/parameters/password" in str(warnings)
