@@ -50,7 +50,7 @@ Push == /\ s.phase="push" /\ s.cursor<=2
         /\ LET i == s.cursor
                v == s.snap[i]
                diff == s.prod[i]#v
-               conflict == diff /\ (s.prod[i] \in {4,5,7} \/ s.main[i]#v)
+               conflict == diff /\ ((s.prod[i] \in {4,5,7} /\ s.drift#"accepted") \/ s.main[i]#v)
                wait == diff /\ v=6 /\ ~s.force
                put == diff /\ ~conflict /\ ~wait
                id == <<i,v>>
