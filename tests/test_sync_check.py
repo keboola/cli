@@ -2148,3 +2148,46 @@ def test_credential_guard_hidden_merge_sources(body: str) -> None:
     raw = ("parameters: {" + body + "}").encode()
     assert c.paths_for("_config.yml", raw, set())
     assert not c.paths_for("_config.yml", b'parameters: {"#password": public-fixture}', set())
+
+
+@pytest.mark.parametrize("kind", ["same", "outside", "edited", "new"])
+def test_reviewed_input_link(tmp_path: Path, kind: str) -> None:
+    from keboola_agent_cli.services import _sync_credentials as c
+    from tests.pr_mode_repo import git
+
+    root = tmp_path / "repo"
+    folder = root / "main" / "cfg"
+    folder.mkdir(parents=True)
+    target = root / "shared.py"
+    target.write_text("print(1)")
+    link = folder / "transform.py"
+    if kind != "new":
+        link.symlink_to("../../shared.py")
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-A")
+    git(
+        root,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "legacy",
+    )
+    base = c._git_tree(root, git(root, "rev-parse", "HEAD").strip())
+    if kind == "outside":
+        link.unlink()
+        link.symlink_to(tmp_path / "outside.py")
+    if kind == "edited":
+        target.write_text("password='public-example'")
+    if kind == "new":
+        link.symlink_to("../../shared.py")
+    result = c.assess(root, "main", base)
+    if kind == "same":
+        assert not result.errors
+    else:
+        assert result.errors[0]["code"] == "SYNC_LOCAL_FILE_INVALID"
+    assert "public-example" not in str(result)

@@ -2177,3 +2177,45 @@ def test_credential_guard_reconcile(
     )
     plan = service.plan_reconcile(ReconcileOptions(project_root=root, alias="prod", pr=42))
     assert service.apply_reconcile(plan)["status"] == "reconciled"
+
+
+@pytest.mark.parametrize("exact", [True, False])
+def test_reviewed_input_drift(repo: Path, tmp_path: Path, exact: bool) -> None:
+    import hashlib
+    import json
+
+    from keboola_agent_cli.services import _sync_credentials as c
+
+    file = f"main/{ORDERS}/_config.yml"
+    path = repo / "kbc" / file
+    data = _read(path)
+    data["parameters"] = {"v": "remote", "password": "public-example"}
+    raw = yaml.safe_dump(data, sort_keys=False).encode()
+    digest = hashlib.sha256(raw if exact else raw + b" ").hexdigest()
+    (repo / "kbc" / c.ALLOW).write_text(
+        json.dumps(
+            [
+                {
+                    "key": "/parameters/password",
+                    "file": file,
+                    "sha256": digest,
+                    "reason": "public example",
+                }
+            ]
+        )
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "approve example")
+    _git(repo, "push", "-q", "origin", "main")
+
+    class Fixture(FakeSync):
+        def pull(self, alias: str, project_root: Path, **kwargs: Any) -> dict[str, Any]:
+            result = super().pull(alias, project_root, **kwargs)
+            (project_root / file).write_bytes(raw)
+            return result
+
+    result = _drift(
+        repo, tmp_path, FakeGh(), Fixture(dict(DIFF, changes=DIFF["changes"][:1])), open_pr=True
+    )
+    assert bool(result["prs"]) == exact
+    assert not result["errors"]
