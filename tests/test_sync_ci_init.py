@@ -1046,3 +1046,21 @@ def test_namespaced_job_contexts() -> None:
     assert _render("check")["jobs"]["check"]["name"] == "kbagent-check"
     assert _render("preview")["jobs"]["output-check"]["name"] == "kbagent-output-check"
     assert _render("preview")["jobs"]["preview"]["name"] == "kbagent-preview"
+
+
+@pytest.mark.parametrize("template", WORKFLOWS, ids=lambda t: t.name)
+def test_workflow_rights_guard(template: Any) -> None:
+    wf = _render(template.name)
+    for job_id, job in wf["jobs"].items():
+        if job_id in {"publish", "output-check", "cleanup"}:
+            continue
+        role = (
+            "preview"
+            if template.name == "preview-cleanup"
+            else "check"
+            if template.name == "drift-reject" and job_id == "preview"
+            else template.name
+        )
+        assert any(
+            "sync doctor --workflow " + role + " " in step.get("run", "") for step in job["steps"]
+        )

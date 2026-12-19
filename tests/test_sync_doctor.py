@@ -1185,3 +1185,46 @@ def test_output_contract_without_preview_warns(
     assert preview["status"] == "warn"
     assert "kbagent-output-check" in preview["message"] and "every PR" in preview["message"]
     assert "KBAGENT_PREVIEW" in preview["fix"]
+
+
+@pytest.mark.parametrize(
+    "workflow,missing",
+    [
+        ("check", "canCreateJobs"),
+        ("drift", "canCreateJobs"),
+        ("digest", "canCreateJobs"),
+        ("apply", "canManageDevBranches"),
+        ("apply-deletions", "canManageDevBranches"),
+        ("drift-reject", "canManageBuckets"),
+        ("preview", "canManageDevBranches"),
+    ],
+)
+def test_workflow_rights(repo: Path, store: ConfigStore, workflow: str, missing: str) -> None:
+    client = _client()
+    rights: dict[str, Any] = {
+        "owner": {"id": str(PROJECT_ID)},
+        "canManageBuckets": True,
+        "canManageDevBranches": True,
+        "canCreateJobs": True,
+        "description": "DO-NOT-PRINT",
+    }
+    client.get_project_info.return_value = rights
+    service = _service(store, FakeGh(), client, with_gh=False)
+
+    def run() -> dict[str, Any]:
+        return service.run(repo, alias="demo", workflow=workflow)
+
+    if workflow in {"check", "drift", "digest"}:
+        rights["canManageBuckets"] = False
+        rights["canManageDevBranches"] = False
+    assert run()["ok"]
+    rights[missing] = False
+    failed = run()
+    assert not failed["ok"] and missing in str(failed)
+    assert "DO-NOT-PRINT" not in str(failed)
+    rights[missing] = True
+    rights["componentAccess"] = ["hidden"]
+    assert not run()["ok"]
+    rights.pop("componentAccess")
+    rights["owner"] = {"id": "999999999"}
+    assert not run()["ok"]
