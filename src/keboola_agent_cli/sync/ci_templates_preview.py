@@ -169,6 +169,8 @@ def _preview_job(params: base.CiTemplateParams, condition: str, *, manual: bool 
         f"{base._install_steps(params)}"
         f"{PREVIEW_SETUP}"
         "      # Exits 1 when a job failed; the comment is posted either way.\n"
+        "      - name: Verify Storage rights\n"
+        '        run: kbagent sync doctor --workflow preview --project __env__ --directory "$SYNC_DIR"\n'
         "      - name: Preview in a Keboola dev branch\n"
         "        env:\n"
         "          PR_NUMBER: ${{ github.event.pull_request.number }}\n"

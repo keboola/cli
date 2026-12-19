@@ -1409,7 +1409,7 @@ kbagent sync ci-init [--directory DIR] [--kbagent-version VERSION] [--environmen
 #   runner and puts --runs-on into its repair commands. --environment and --plan-comment /
 #   --no-plan-comment are kept, refused (details.options) and repeated the same way. A runner other than ubuntu-latest adds the
 #   warning RUNNER_SHARED_WITH_PRODUCTION (also sync init --ci), exit 0. Version gate in gotchas.md.
-kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME]
+kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME | --workflow NAME]
 # sync doctor (#1065 W18, read, filesystem-local + gh, no serve route): PASS/WARN/FAIL/SKIP per check with
 #   the exact fix command: pr_mode, git_repository (origin on GitHub), github (gh can read
 #   the repo), secrets KBC_TOKEN (repo, org or Environment) + KBC_TOKEN_READONLY (names only:

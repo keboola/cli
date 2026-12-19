@@ -429,6 +429,7 @@ def _plan_step() -> str:
         f"{_headless_env(READONLY_TOKEN_SECRET, '          ')}"
         f"{_GH_READ}"
         "        run: |\n"
+        '          kbagent sync doctor --workflow check --project __env__ --directory "$SYNC_DIR"\n'
         "          set +e\n"
         '          kbagent --json sync plan --project __env__ --directory "$SYNC_DIR" '
         '--format markdown > "$RUNNER_TEMP/plan.json"\n'
@@ -483,7 +484,9 @@ def _render_check(params: CiTemplateParams) -> str:
         "        env:\n"
         f"{_headless_env(READONLY_TOKEN_SECRET, '          ')}"
         f"{_GH_READ}"
-        '        run: kbagent sync validate --changed --project __env__ --directory "$SYNC_DIR"\n'
+        "        run: |\n"
+        '          kbagent sync doctor --workflow check --project __env__ --directory "$SYNC_DIR"\n'
+        '          kbagent sync validate --changed --project __env__ --directory "$SYNC_DIR"\n'
         "      # A fork gets no secrets: local checks only, no plan, no comment.\n"
         "      - name: Validate offline (fork)\n"
         f"        if: ${{{{ {_FORK} }}}}\n"
@@ -602,6 +605,8 @@ def _apply_header(
         f"          # Optional {PUSH_TOKEN_SECRET}: a token branch protection lets push.\n"
         f"          token: ${{{{ secrets.{PUSH_TOKEN_SECRET} || github.token }}}}\n"
         f"{_install_steps(params)}"
+        "      - name: Verify Storage rights\n"
+        f'        run: kbagent sync doctor --workflow {name.removeprefix("kbagent ").replace(" ", "-")} --project __env__ --directory "$SYNC_DIR"\n'
         "      - name: Record the tree before the push\n"
         "        run: |\n"
         "          export LC_ALL=C\n"
@@ -898,6 +903,7 @@ def _render_drift(params: CiTemplateParams) -> str:
         f"          GH_TOKEN: ${{{{ secrets.{PUSH_TOKEN_SECRET} || github.token }}}}\n"
         "        run: |\n"
         f"{_GIT_IDENTITY}"
+        '          kbagent sync doctor --workflow drift --project __env__ --directory "$SYNC_DIR"\n'
         '          kbagent sync drift --open-pr --project __env__ --directory "$SYNC_DIR"\n'
         "      # GitHub refuses `gh pr create` with github.token unless the repository\n"
         "      # allows it; the branch is pushed by then, so say what to change.\n"
@@ -1025,6 +1031,7 @@ def _reject_preview_job(params: CiTemplateParams) -> str:
         f"          ENVIRONMENT: '{params.environment}'\n"
         f"          RUN_URL: {_RUN_URL}\n"
         "        run: |\n"
+        '          kbagent sync doctor --workflow check --project __env__ --directory "$SYNC_DIR"\n'
         f"{_indent(script, 10)}"
     )
 
