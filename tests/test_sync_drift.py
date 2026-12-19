@@ -1066,7 +1066,7 @@ class TestDrift:
         assert _git(repo, "status", "--porcelain") == ""
         assert len(_git(repo, "worktree", "list").splitlines()) == 1
 
-    @pytest.mark.parametrize("key", ["#password", "password"])
+    @pytest.mark.parametrize("key", ["#password", "password", "#pin", "variables"])
     @pytest.mark.parametrize("mixed", [False, True])
     def test_credential_drift_excluded(
         self, repo: Path, tmp_path: Path, key: str, mixed: bool
@@ -1076,7 +1076,10 @@ class TestDrift:
                 result = super().pull(alias, project_root, **kwargs)
                 path = project_root / "main" / ORDERS / "_config.yml"
                 data = _read(path)
-                data["parameters"][key] = "public-test-marker"
+                data["parameters"][key] = {
+                    "#pin": 123456789,
+                    "variables": [{"name": "#pin", "value": 123456789}],
+                }.get(key, "public-test-marker")
                 path.write_text(yaml.safe_dump(data), encoding="utf-8")
                 return result
 
@@ -1084,6 +1087,7 @@ class TestDrift:
         if not mixed:
             diff["changes"] = DIFF["changes"][:1]
         result = _drift(repo, tmp_path, FakeGh(), Unsafe(diff), open_pr=True, gap_minutes=1440)
+        assert "123456789" not in str(result)
         assert "public-test-marker" not in str(result)
         warnings = str(result["warnings"])
         assert "DRIFT_PLAINTEXT_SECRET" in warnings and key in warnings and "Keboola" in warnings
@@ -1097,6 +1101,7 @@ class TestDrift:
         diff_text = _git(repo, "diff", "main", "origin/" + result["prs"][0]["branch"])
         assert "remote" in diff_text
         assert f"/{ORDERS}/_config.yml" not in diff_text
+        assert "123456789" not in diff_text
         assert "public-test-marker" not in diff_text
 
     def test_open_pr_updates_an_unreviewed_pr_keeping_its_notes(
