@@ -1854,7 +1854,9 @@ def test_credential_guard_item_warnings(tmp_path: Path) -> None:
     tree.edit("cfg-1", lambda d: d["parameters"].update(password="synthetic"))
     (folder / "_description.md").write_text("password='synthetic'")
     row = folder / cfg.rows[0].path / CONFIG_FILENAME
-    row.write_text(row.read_text() + "\npassword: synthetic\n")
+    data = yaml.safe_load(row.read_text())
+    data["parameters"]["password"] = "synthetic"
+    row.write_text(yaml.safe_dump(data))
     result = tree.checker().validate(tree.root, offline=True)
     item = next(i for i in result["items"] if i["config_id"] == "cfg-1")
     assert item["status"] == "warning" and item["warnings"] >= 3
