@@ -1566,3 +1566,62 @@ class TestCloneCreatesBuckets:
 
         client.create_bucket.assert_called_once()
         assert result["buckets_created"] == 1
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("pr_mode", [True, False])
+def test_credential_guard_clone(
+    tmp_path: Path,
+    tmp_config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dry_run: bool,
+    pr_mode: bool,
+) -> None:
+    from keboola_agent_cli.errors import KeboolaApiError
+    from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
+
+    source = tmp_path / "golden"
+    _golden_source_with_buckets(source)
+    m = load_manifest(source)
+    m.pr_mode = pr_mode
+    save_manifest(source, m)
+    path = source / "main" / m.configurations[0].path / "_config.yml"
+    path.write_text(path.read_text() + "\nparameters: {password: synthetic-hidden}\n")
+    svc, client = TestCloneCreatesBuckets()._svc(tmp_config_dir, monkeypatch)
+    monkeypatch.setattr(
+        svc,
+        "diff",
+        MagicMock(
+            return_value={
+                "changes": [{"change_type": "added", "component_id": "keboola.ex-db"}],
+                "summary": {"added": 1},
+            }
+        ),
+    )
+
+    def run() -> dict[str, Any]:
+        return svc.clone_project(
+            source=source,
+            target_alias="target",
+            target_dir=tmp_path / "clone",
+            overrides={"create_buckets": True},
+            dry_run=dry_run,
+        )
+
+    if pr_mode and not dry_run:
+        with pytest.raises(KeboolaApiError) as err:
+            run()
+        assert (
+            "encrypt" in err.value.message.lower()
+            and "reviewed allowlist" in err.value.message.lower()
+        )
+        output = err.value.message + str(err.value.details)
+    else:
+        output = str(run())
+    if pr_mode:
+        assert "/parameters/password" in output and "synthetic-hidden" not in output
+    if pr_mode or dry_run:
+        client.create_bucket.assert_not_called()
+        assert isinstance(svc.push, MagicMock) and not svc.push.called
+    else:
+        client.create_bucket.assert_called_once()

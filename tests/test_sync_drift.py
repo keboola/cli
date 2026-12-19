@@ -2115,3 +2115,37 @@ def test_cascade_dicts_are_json_ready() -> None:
     data = json.loads(json.dumps(cascade.to_dict()))
     assert data["start"] == "2026-12-03T10:00:00Z"
     assert data["time_range"] == "10:00-10:05 UTC"
+
+
+def test_credential_guard_reconcile(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from keboola_agent_cli.services import _sync_credentials as c
+
+    root = repo / "kbc"
+    manifest = load_manifest(root)
+    manifest.pr_mode = True
+    save_manifest(root, manifest)
+    path = root / "main" / TRANSFORM / "_config.yml"
+    path.write_text(path.read_text() + "\npassword: synthetic\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "legacy")
+    _git(repo, "push", "-q", "origin", "main")
+    source = tmp_path / "event.json"
+    source.write_text(
+        json.dumps({"pull_request": {"base": {"sha": _git(repo, "rev-parse", "HEAD").strip()}}})
+    )
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(source))
+
+    class GuardedSync(FakeSync):
+        def push(self, alias: str, project_root: Path, **kwargs: Any) -> dict[str, Any]:
+            with c.guard_push(project_root, "main", load_manifest(project_root)) as warnings:
+                assert "/password" in str(warnings)
+                return super().push(alias, project_root, **kwargs)
+
+    service = _service(
+        tmp_path, _client(), GuardedSync(), FakeGh(views={42: _pr_view(42, _block({TR: 8}))})
+    )
+    plan = service.plan_reconcile(ReconcileOptions(project_root=root, alias="prod", pr=42))
+    assert service.apply_reconcile(plan)["status"] == "reconciled"
