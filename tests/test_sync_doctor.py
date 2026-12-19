@@ -1114,3 +1114,43 @@ def test_required_checks_combine_protections(repo: Path, store: ConfigStore) -> 
     )
     result = _checks(_service(store, gh).run(repo))["required_checks"]
     assert result["status"] == "warn" and "admin" in result["message"]
+
+
+@pytest.mark.parametrize("enforced,expected", [(True, "pass"), (False, "warn")])
+def test_admin_enforcement_is_separate_from_state_push(
+    repo: Path, store: ConfigStore, enforced: bool, expected: str
+) -> None:
+    gh = FakeGh()
+    gh.set(
+        f"api repos/{REPO}/branches/main/protection",
+        _done(
+            0,
+            {
+                "required_status_checks": {"contexts": ["check"]},
+                "enforce_admins": {"enabled": enforced},
+            },
+        ),
+    )
+    results = _checks(_service(store, gh).run(repo))
+    assert results["branch_protection"]["status"] == "fail"
+    assert results["required_checks"]["status"] == expected
+    if not enforced:
+        assert "admin merge is not blocked" in results["required_checks"]["message"]
+
+
+def test_ruleset_without_classic(repo: Path, store: ConfigStore) -> None:
+    gh = FakeGh()
+    gh.set(
+        f"api repos/{REPO}/rules/branches/main",
+        _done(
+            0,
+            [
+                {
+                    "type": "required_status_checks",
+                    "parameters": {"required_status_checks": [{"context": "check"}]},
+                }
+            ],
+        ),
+    )
+    check = _checks(_service(store, gh).run(repo))["required_checks"]
+    assert check["status"] == "warn" and "bypass actors" in check["message"]

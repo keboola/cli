@@ -803,3 +803,15 @@ def test_stopped_before_production(repo: Path, tmp_path: Path) -> None:
     assert stopped[0]["failed_checks"] == [{"name": "output-check", "run_url": url}]
     assert "Stopped before production" in render_markdown(result)
     assert url in render_markdown(result)
+
+
+def test_stopped_access_denied_is_not_an_error(repo: Path, tmp_path: Path) -> None:
+    def denied(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        if args[0] == "gh":
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="forbidden")
+        return _no_gh(args, **kwargs)
+
+    report = _service(_store(tmp_path), _client(), denied).build_report(_options(repo))
+    assert report["stopped_before_production"] == []
+    assert not report["errors"]
+    assert any("Stopped PR" in w["message"] for w in report["warnings"])
