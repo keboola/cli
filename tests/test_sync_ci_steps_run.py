@@ -58,7 +58,12 @@ def _run(tmp_path: Path, script: str, kbagent_output: str, kbagent_exit: int) ->
     bin_dir.mkdir()
     payload = tmp_path / "kbagent-output.json"
     payload.write_text(kbagent_output, encoding="utf-8")
-    _fake(bin_dir, "kbagent", f'cat "{payload}"\nexit {kbagent_exit}')
+    # The fixture simulates the command after the rights preflight.
+    _fake(
+        bin_dir,
+        "kbagent",
+        f'if [ "$1 $2" = "sync doctor" ]; then exit 0; fi\ncat "{payload}"\nexit {kbagent_exit}',
+    )
     # `gh pr comment N --body-file F` keeps the comment for the test.
     _fake(
         bin_dir,
