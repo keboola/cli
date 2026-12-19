@@ -451,7 +451,7 @@ def test_verified_link_push(
     if not sibling:
         link.rename(shared)
         link.symlink_to(os.path.relpath(shared, link.parent))
-    before = commit(root, "legacy linked script")
+    before = git(root, "rev-parse", "HEAD") if sibling else commit(root, "legacy linked script")
     ws.edit_description(ws.dir_of(other), "unrelated")
     if sibling:
         ws.edit_description(ws.dir_of(target), "mapping change")
