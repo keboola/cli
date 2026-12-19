@@ -1066,7 +1066,9 @@ class TestDrift:
         assert _git(repo, "status", "--porcelain") == ""
         assert len(_git(repo, "worktree", "list").splitlines()) == 1
 
-    @pytest.mark.parametrize("key", ["#password", "password", "#pin", "variables"])
+    @pytest.mark.parametrize(
+        "key", ["#password", "password", "#pin", "variables", "headers", "endpoint"]
+    )
     @pytest.mark.parametrize("mixed", [False, True])
     def test_credential_drift_excluded(
         self, repo: Path, tmp_path: Path, key: str, mixed: bool
@@ -1077,6 +1079,9 @@ class TestDrift:
                 path = project_root / "main" / ORDERS / "_config.yml"
                 data = _read(path)
                 data["parameters"][key] = {
+                    "headers": {"Authorization": "Basic " + "YWJjOjEyMw=="},
+                    "endpoint": "https://hooks.slack.com/services/"
+                    + "TESTA/TESTB/public-test-marker",
                     "#pin": 123456789,
                     "variables": [{"name": "#pin", "value": 123456789}],
                 }.get(key, "public-test-marker")

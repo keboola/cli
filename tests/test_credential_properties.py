@@ -176,3 +176,20 @@ def test_exact_approval_path(marker: str) -> None:
     approval = {(file, "/password", hashlib.sha256(raw).hexdigest())}
     assert not c.paths_for(file, raw, approval)
     assert c.paths_for(file.replace("/", "\\"), raw, approval) == ["/password"]
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "basic YWJjOjEyMw==",
+        "Basic Zjpw",
+        "https://hooks.slack.com/services/TESTA/TESTB/public-test-marker",
+    ],
+)
+def test_http_literal(literal: str) -> None:
+    raw = f'headers = {{"Authorization": "{literal}"}}'.encode()
+    assert c.paths_for("main/test/job.py", raw, set(), drift=True) == ["/code"]
+    assert c.paths_for(file, yaml.safe_dump({"Authorization": literal}).encode(), set()) == [
+        "/Authorization"
+    ]
+    assert not c.paths_for(file, b"description: Basic authentication", set())
