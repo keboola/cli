@@ -68,14 +68,13 @@ from ..sync.manifest import (
     save_manifest,
 )
 from ..sync.naming import config_path
-from . import _sync_credentials as credentials
 from . import _sync_push_ops as push_ops
 from . import _sync_schedules as schedule_ops
 from . import _sync_workspace as sql_workspaces
 from ._encryption import (
     encrypt_secrets_in_config,
 )
-from ._sync_apply_receipt import ReceiptRequest, push_with_receipt
+from ._sync_apply_receipt import ReceiptRequest, checked_push
 from ._sync_baseline import (
     adopted_skip_detail,
     detect_force_pull_conflicts,
@@ -1351,8 +1350,6 @@ class SyncService(BaseService):
         with ``change_description`` it also writes an apply receipt naming
         ``included_prs`` (:mod:`._sync_apply_receipt`, #1065 W14).
         """
-        manifest = load_manifest(project_root)
-        target = self._resolve_branch_id(alias, manifest, project_root, branch_override)
         log = schedule_ops.ActivationLog()
         run = partial(
             self._push,
@@ -1368,34 +1365,10 @@ class SyncService(BaseService):
             activation_log=log,
         )
         refuse_on_change_branch(self, alias, project_root, branch_override, "sync push")
-        branch = self._resolve_source_branch_path(manifest, project_root, target)
-        dispatch = (
-            force
-            and not dry_run
-            and guard_apply
-            and manifest.pr_mode
-            and is_production(manifest, target)
-            and credentials.deletion_dispatch()
-        )
         request = ReceiptRequest(
-            alias,
-            project_root,
-            branch_override,
-            change_description,
-            included_prs,
-            guard_apply,
-            log,
-            deletion_branch=branch if dispatch else None,
+            alias, project_root, branch_override, change_description, included_prs, guard_apply, log
         )
-        if dispatch:
-            # The manual workflow has no event base. Check against the same
-            # remote record used by the recovery guard, before receipt writes.
-            return push_with_receipt(self, run, request)
-        with credentials.guard_push(project_root, branch, manifest) as warnings:
-            result = run() if dry_run else push_with_receipt(self, run, request)
-            if warnings:
-                result.setdefault("warnings", []).extend(warnings)
-            return result
+        return checked_push(self, run, request, force=force, dry_run=dry_run)
 
     @scoped_change_note
     def _push(

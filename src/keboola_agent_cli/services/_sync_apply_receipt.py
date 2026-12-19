@@ -29,7 +29,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -87,6 +87,37 @@ class ReceiptRequest:
     # Where the push reports the schedules it is about to update.
     activation_log: ActivationLog | None = None
     deletion_branch: str | None = None
+
+
+def checked_push(
+    service: SyncService,
+    run: Callable[[], dict[str, Any]],
+    request: ReceiptRequest,
+    *,
+    force: bool,
+    dry_run: bool,
+) -> dict[str, Any]:
+    """Check local inputs before the first write, including the apply receipt."""
+    root = request.project_root
+    manifest = load_manifest(root)
+    target = service._resolve_branch_id(request.alias, manifest, root, request.branch_override)
+    branch = service._resolve_source_branch_path(manifest, root, target)
+    if (
+        force
+        and not dry_run
+        and request.guard
+        and manifest.pr_mode
+        and is_production(manifest, target)
+        and credentials.deletion_dispatch()
+    ):
+        # Dispatch has no push event base. Use the same Storage checkpoint
+        # as the recovery guard, before recording this attempt.
+        return push_with_receipt(service, run, replace(request, deletion_branch=branch))
+    with credentials.guard_push(root, branch, manifest) as warnings:
+        result = run() if dry_run else push_with_receipt(service, run, request)
+        if warnings:
+            result.setdefault("warnings", []).extend(warnings)
+        return result
 
 
 def push_with_receipt(
