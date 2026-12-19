@@ -2638,6 +2638,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     branch (or set secret KBAGENT_PUSH_TOKEN).
 
   sync doctor (since vNEXT, #1065)
+    --workflow NAME checks only the supplied project credential. Regenerate CI to check each secret on its runner.
     Read-only readiness check of a PR-mode repository; each check pass|warn|fail|skip with
     `fix` (the exact command): pr_mode, git_repository, github (gh), secrets KBC_TOKEN +
     KBC_TOKEN_READONLY (names only), push_token KBAGENT_PUSH_TOKEN (recommended default: a GitHub

@@ -1004,8 +1004,11 @@ configuration changes. It does not write an apply record.
   share or admin). With a limited token the configuration is written, the activation fails
   (`errors[]` `schedule_activation`, `ACCESS_DENIED`) and every later apply tries it again: replace
   `KBC_TOKEN`, then run the apply workflow again.
-- A project with a protected default branch (SOX) refuses limited tokens in production and
-  `canManageDevBranches`; its schedules need the role production manager. PR mode there is unverified.
+- For a protected Keboola default branch (SOX), check `canManageProtectedDefaultBranch` for
+  limited production writers and `canCreateJobs` for dev preview. The standard minting
+  command does not grant these. A production manager needs branch metadata access for
+  the apply record. Only a production manager can change schedules. Confirm provisioning
+  and effective rights on the target stack. These policies are separate from GitHub rules.
 - Unverified: whether a read-only member can be given a Storage token on every stack.
 
 Set up in the GitHub repository before the first run (the command prints these; `--verify`

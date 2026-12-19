@@ -34,18 +34,28 @@ def check_rights(
     role = admin.get("role") if isinstance(admin, dict) else None
     missing = []
     writes = workflow in WRITE
+    protected = "protected-default-branch" in (owner.get("features") or [])
+    record = workflow in {"apply", "apply-deletions"}
     if admin:
+        allowed = {"admin", "share", "guest"}
+        if protected:
+            allowed = {"developer", "reviewer"} if workflow == "preview" else {"productionManager"}
         if not isinstance(role, str) or not role:
             missing.append("a verifiable project role")
-        elif writes and role not in {
-            "admin",
-            "share",
-            "guest",
-            "productionManager",
-            "production-manager",
-        }:
-            missing.append("a project role with configuration write access")
+        elif writes and role not in allowed:
+            missing.append("project role " + " or ".join(sorted(allowed)))
+        elif (
+            record and role == "productionManager" and admin.get("isOrganizationMember") is not True
+        ):
+            missing.append("permission to write default branch metadata (organization membership)")
     else:
+        if (
+            protected
+            and writes
+            and workflow != "preview"
+            and info.get("canManageProtectedDefaultBranch") is not True
+        ):
+            missing.append("canManageProtectedDefaultBranch")
         if info.get("canManageBuckets") is not True:
             if writes:
                 missing.append("canManageBuckets")
@@ -58,7 +68,7 @@ def check_rights(
             and info.get("canManageDevBranches") is not True
         ):
             missing.append("canManageDevBranches")
-        if workflow == "preview" and info.get("canCreateJobs") is not True:
+        if protected and workflow == "preview" and info.get("canCreateJobs") is not True:
             missing.append("canCreateJobs")
     if missing:
         report.add(
@@ -71,16 +81,12 @@ def check_rights(
     report.add(
         "workflow_rights", PASS, f"{workflow}: project and declared configuration rights verified."
     )
-    if workflow in READ and (not admin or role not in {"readOnly", "read-only", "read_only"}):
+    if workflow in READ and (not admin or role != "readOnly"):
         report.add(
             "least_privilege",
             WARN,
             "This credential may write or run jobs. Prefer a read-only project member.",
         )
-    if workflow in WRITE - {"preview"} and role not in {
-        "admin",
-        "share",
-        "productionManager",
-        "production-manager",
-    }:
+    schedule_roles = {"productionManager"} if protected else {"admin", "share"}
+    if workflow in WRITE - {"preview"} and role not in schedule_roles:
         report.add("schedules", WARN, "Configuration changes only: " + SCHEDULE_RIGHTS)

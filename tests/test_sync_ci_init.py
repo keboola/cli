@@ -543,7 +543,9 @@ class TestDriftWorkflows:
         assert step["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN_READONLY }}"
         assert step["env"]["KBAGENT_PROJECT_FROM_ENV"] == "1"
         assert "github.token" in step["env"]["GH_TOKEN"]
-        command = next(ln for ln in step["run"].splitlines() if ln.startswith("kbagent "))
+        command = next(
+            ln for ln in step["run"].splitlines() if ln.startswith("kbagent sync drift ")
+        )
         args = command.split()
         assert args[:3] == ["kbagent", "sync", "drift"]
         assert "--open-pr" in args
@@ -649,7 +651,9 @@ class TestDriftWorkflows:
         assert step["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN_READONLY }}"
         assert "KBC_TOKEN" not in preview["env"]
         assert "${{" not in step["run"]
-        command = next(ln for ln in step["run"].splitlines() if ln.startswith("kbagent "))
+        command = next(
+            ln for ln in step["run"].splitlines() if ln.startswith("kbagent --json sync reconcile ")
+        )
         args = command.split()
         assert args[:4] == ["kbagent", "--json", "sync", "reconcile"]
         assert "--dry-run" in args and "--yes" not in args
