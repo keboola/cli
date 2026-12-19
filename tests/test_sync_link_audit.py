@@ -427,8 +427,13 @@ def test_credential_drift_unrelated_round6(
 
 
 @pytest.mark.parametrize("diverged", [False, True])
+@pytest.mark.parametrize("sibling", [True, False])
 def test_verified_link_push(
-    tmp_path: Path, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch, diverged: bool
+    sibling: bool,
+    tmp_path: Path,
+    tmp_config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    diverged: bool,
 ) -> None:
     import os
 
@@ -443,10 +448,13 @@ def test_verified_link_push(
     ws = workspace(tmp_config_dir, root, api)
     link = ws.dir_of(target) / "transform.sql"
     shared = root / "shared.sql"
-    link.rename(shared)
-    link.symlink_to(os.path.relpath(shared, link.parent))
+    if not sibling:
+        link.rename(shared)
+        link.symlink_to(os.path.relpath(shared, link.parent))
     before = commit(root, "legacy linked script")
     ws.edit_description(ws.dir_of(other), "unrelated")
+    if sibling:
+        ws.edit_description(ws.dir_of(target), "mapping change")
     commit(root, "unrelated")
     event = tmp_path / "event.json"
     event.write_text(json.dumps({"before": before}))
