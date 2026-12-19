@@ -215,6 +215,7 @@ class Baseline:
     hashes: dict[str, str] = field(default_factory=dict)
     git: bool = False
     applied: Baseline | None = None
+    links: dict[str, str] = field(default_factory=dict)
 
     def matches(self, file: str, raw: bytes) -> bool:
         expected = self.hashes.get(file)
@@ -268,6 +269,8 @@ def _git_tree(root: Path, sha: str) -> Baseline:
     for record in _git(root, "ls-tree", "-rz", sha, "--", ".").split(b"\0"):
         if record:
             meta, path = record.split(b"\t", 1)
+            if meta.startswith(b"120000"):
+                base.links[os.fsdecode(path)] = meta.split()[-1].decode()
             if meta.startswith(b"100"):
                 base.hashes[os.fsdecode(path)] = meta.split()[-1].decode()
     return base
@@ -464,6 +467,33 @@ def scan(
         ]
 
 
+def _reviewed_link(root: Path, path: Path, base: Baseline | None) -> bytes | None:
+    """Only an unchanged relative link to unchanged tracked bytes can pass."""
+    if base is None:
+        return None
+    try:
+        if not base.git:
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                return None
+            base = _git_tree(root, _git(root, "rev-parse", "HEAD").decode().strip())
+        expected = base.links.get(path.relative_to(root).as_posix())
+        target = os.readlink(path)
+        if (
+            not expected
+            or os.path.isabs(target)
+            or base._digest(expected, os.fsencode(target)) != expected
+        ):
+            return None
+        actual = (path.parent / target).resolve(strict=True)
+        name = actual.relative_to(root.resolve()).as_posix()
+        if name not in base.hashes or not actual.is_file():
+            return None
+        raw = actual.read_bytes()
+        return raw if Baseline(root, base.hashes, git=True).matches(name, raw) else None
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return None
+
+
 def _scan(
     root: Path,
     files: Iterable[Path],
@@ -476,12 +506,25 @@ def _scan(
     )
     errors = []
     for path in files:
-        if not tracked(path) or not path.is_file():
+        if not tracked(path) or (not path.is_symlink() and not path.is_file()):
             continue
         file = path.relative_to(root).as_posix()
         unchanged = False
         if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
-            keys = ["(symlink)"]
+            raw = _reviewed_link(root, path, baseline)
+            if raw is None:
+                errors.append(
+                    {
+                        "check": "local_file",
+                        "path": file,
+                        "file": file,
+                        "code": ErrorCode.SYNC_LOCAL_FILE_INVALID.value,
+                        "message": f"{file}: unverified symbolic link. Replace it with a regular file.",
+                    }
+                )
+                continue
+            keys = paths_for(file, raw, allowed)
+            unchanged = bool(baseline and not baseline.applied)
         else:
             raw = path.read_bytes()
             keys = paths_for(file, raw, allowed)

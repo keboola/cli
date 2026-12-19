@@ -1495,8 +1495,10 @@ code files. Even `--changed`, `--force` and plaintext fallback do not waive this
 `change finish` checks edited files and the history it is about to publish, including
 earlier commits subsequently reverted. Manual Git pushes bypass this pre-publication check.
 Keep repository secret scanning enabled. Before publishing, `sync drift --open-pr`
-excludes configurations with any plaintext finding, including `#` fields and
-allowlisted matches. Follow the paths in `DRIFT_PLAINTEXT_SECRET`, remove the
+excludes configurations with plaintext findings, including `#` fields. Only a
+reviewed unmarked fixture matching the base branch policy by path, key and
+exact SHA-256 of the pulled bytes is exempt. Symbolic links must be unchanged,
+relative and point to unchanged tracked files inside the sync tree. Follow the paths in `DRIFT_PLAINTEXT_SECRET`, remove the
 literal or use an encrypted field or Vault in Keboola, then rerun drift.
 If a previous drift was merged despite a failed check, an unrelated production
 apply may warn for that unchanged file only after a fresh private pull verifies

@@ -9,6 +9,7 @@ into the commit and the block. Configurations with plaintext findings stay out o
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -36,7 +37,7 @@ from ._drift_model import (
     update_body,
 )
 from ._drift_tree import AppliedConfigs, apply_configs
-from ._sync_credentials import paths_for, tracked
+from ._sync_credentials import ALLOW, allowances, paths_for, tracked
 
 BOT_NAME = "kbagent"
 BOT_EMAIL = "kbagent@users.noreply.github.com"
@@ -271,6 +272,12 @@ def _safe_keys(ctx: PublishContext, keys: list[str], outcome: PublishOutcome) ->
     """Filter the private pull before copying files or manifest entries."""
     manifest = load_manifest(ctx.pulled)
     tree = ctx.pulled / branch_tree_path(manifest, None)
+    policy = f"refs/remotes/origin/{ctx.base}:{(ctx.relative / ALLOW).as_posix()}"
+    allowed = (
+        allowances(ctx.gh.run(["git", "show", policy]).encode())
+        if ctx.gh.ok(["git", "cat-file", "-e", policy])
+        else set()
+    )
     safe = []
     for key in keys:
         ref = split_key(key)
@@ -286,7 +293,21 @@ def _safe_keys(ctx: PublishContext, keys: list[str], outcome: PublishOutcome) ->
             if not tracked(path) or not path.is_file() or path.is_symlink():
                 continue
             file = path.relative_to(ctx.pulled).as_posix()
-            for pointer in paths_for(file, path.read_bytes(), set(), drift=True):
+            raw = path.read_bytes()
+            # Drift has no EOL fallback. Only approved unmarked findings qualify.
+            findings = paths_for(file, raw, set(), drift=True)
+            if findings and allowed:
+                digest = hashlib.sha256(raw).hexdigest()
+                unmarked = paths_for(file, raw, set())
+                findings = [
+                    key
+                    for key in findings
+                    if key not in unmarked
+                    or key == "(unreadable)"
+                    or "/<</" in key
+                    or (file, key, digest) not in allowed
+                ]
+            for pointer in findings:
                 blocked = True
                 outcome.warnings.append(
                     {
