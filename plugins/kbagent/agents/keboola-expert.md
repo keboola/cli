@@ -194,7 +194,7 @@ API quirks live in [`gotchas.md`](../skills/kbagent/references/gotchas.md) --
 read it when a trigger fires. A `(X.Y.Z+)` tag marks a floor that still bites;
 its absence is NOT a promise the entry is version-independent (see §1 Rule 6).
 
-Even --changed checks credentials branch-wide. Public fixtures only in .keboola/credential-allow.json. Report paths only.
+Unmarked credentials block edited PR files only. Report paths only. See pr-mode-workflow.md for public fixtures.
 
 **Migrating an `mcp_tool` agent task**
 - Removed in 0.85.0; surviving tasks are inert tombstones (`doctor` FAILs, `agent

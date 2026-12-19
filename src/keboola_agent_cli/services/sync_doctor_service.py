@@ -56,6 +56,7 @@ from ..sync.ci_templates import (
 )
 from ..sync.git_utils import get_git_root
 from ..sync.manifest import Manifest, load_manifest
+from . import _sync_credentials as credentials
 from ._doctor_github import (
     FAIL,
     GH_TIMEOUT_SECONDS,
@@ -145,6 +146,12 @@ class SyncDoctorService(BaseService):
         report = DoctorReport(str(root), repo, base, env)
 
         self._check_manifest(report, manifest, root)
+        if paths := credentials.existing(root, manifest):
+            report.add(
+                "existing_plaintext_credentials",
+                WARN,
+                "Existing plaintext credentials: " + ", ".join(paths),
+            )
         rel = self._check_git(report, git_root, root, repo)
         gh = self._check_gh(report, repo, git_root)
         if gh is not None:

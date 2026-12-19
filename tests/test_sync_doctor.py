@@ -1187,8 +1187,12 @@ def test_output_contract_without_preview_warns(
     assert "KBAGENT_PREVIEW" in preview["fix"]
 
 
-def test_credential_guard_doctor(repo: Path, store: ConfigStore) -> None:
+def test_credential_guard_doctor(
+    repo: Path, store: ConfigStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import hashlib
+
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
 
     from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
 

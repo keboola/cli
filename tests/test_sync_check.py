@@ -1689,8 +1689,12 @@ def _pr_tree(tmp_path: Path, components: list[dict[str, Any]] | None = None) -> 
 
 @pytest.mark.parametrize("operation", ["validate", "push"])
 @pytest.mark.parametrize("mode", ["ordinary", "unrelated", "edited"])
-def test_credential_guard_scope(tmp_path: Path, operation: str, mode: str) -> None:
+def test_credential_guard_scope(
+    tmp_path: Path, operation: str, mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from keboola_agent_cli.errors import KeboolaApiError
+
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
 
     components = _components()
     field = {"apiToken": "synthetic-example"}

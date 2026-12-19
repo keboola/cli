@@ -1475,7 +1475,14 @@ code files. Even `--changed`, `--force` and plaintext fallback do not waive this
 earlier commits subsequently reverted. Manual Git pushes bypass the CLI. Keep
 repository secret scanning enabled. Existing `#` encryption remains separate.
 
-A suspicious password, token, private key or URI with a password stops the operation.
+Outside PR mode these findings only warn in `sync validate` and `sync push`.
+In PR mode a suspected password, token, private key or URI with a password blocks
+only added or modified files. Editing any part of that file requires cleanup.
+An unchanged file warns even if another file in the same configuration changes.
+`sync doctor` and `sync report` list **Existing plaintext credentials** by path.
+Actions compares file bytes with the PR base or the pre-push commit. Local
+validation and push use per-file pull hashes. A missing baseline cannot prove
+that a finding is old. Restore the base commit or refresh a clean checkout before retrying.
 Only file and JSON Pointer paths are reported. Remove the literal, use a whole Vault
 reference where supported, or move credentials to a supported encrypted field.
 If a real credential ever entered Git, rotate it and remove it from unpublished history.

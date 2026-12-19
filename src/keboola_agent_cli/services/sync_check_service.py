@@ -141,11 +141,11 @@ class SyncCheckService(BaseService):
         branch_path = self._sync._resolve_source_branch_path(
             manifest, project_root, choice.branch_id
         )
-        blocked = credentials.scan(project_root, (project_root / branch_path).rglob("*"))
-        if blocked:
-            return _validate_result(
-                [], checks.Findings(errors=blocked), [], branch_path, changed_only, strict
-            )
+        base = credentials.baseline_for(project_root, manifest) if manifest.pr_mode else None
+        checked = credentials.assess(project_root, branch_path, base)
+        findings = checks.Findings(errors=checked.errors, warnings=checked.warnings)
+        if checked.errors:
+            return _validate_result([], findings, [], branch_path, changed_only, strict)
         tree = read_local_tree(self._sync, manifest, project_root, branch_path)
         local = check_local_files(
             project_root,
@@ -155,7 +155,6 @@ class SyncCheckService(BaseService):
             pending_removal_paths(manifest, branch_path),
         )
         targets = [c for c in tree.configs if not changed_only or is_changed(self._sync, c)]
-        findings = checks.Findings()
         _local_file_findings(findings, tree, targets, local, changed_only=changed_only)
         run = _Run(self, project, tree, strict, findings)
         pending: list[checks.ScheduleTarget] = []

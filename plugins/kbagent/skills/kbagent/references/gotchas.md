@@ -8680,8 +8680,9 @@ and `job run --wait`. Require `verification.status=passed` before reporting veri
 
 *(since vNEXT)* In PR mode a held conflict on a dev branch also fails `sync push` with `SYNC_CONFLICT`. Check the exit code and errors even when the write count is zero. Keep the local edit and reapply against a fresh dev baseline.
 
-- (since vNEXT) Unmarked credentials in YAML or code stop sync validation, change
-  finish and push. A reverted literal can still be in Git history. Report paths only.
+- (since vNEXT) Unmarked credentials only warn outside PR mode. In PR mode, validation,
+  change finish and push block added or edited files. Unchanged files warn.
+  See existing plaintext credentials in sync doctor and sync report. A reverted literal can still be in Git history. Report paths only.
   For confirmed public fixtures see the file-bound exception in the [PR mode guide](pr-mode-workflow.md).
 
 - (since vNEXT) A failed preview can still be merged without branch rules. Require

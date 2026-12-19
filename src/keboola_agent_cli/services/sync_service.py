@@ -1372,11 +1372,12 @@ class SyncService(BaseService):
             alias, project_root, branch_override, change_description, included_prs, guard_apply, log
         )
         with credentials.guard_push(
-            project_root, self._resolve_source_branch_path(manifest, project_root, target)
-        ):
-            if dry_run:
-                return run()
-            return push_with_receipt(self, run, request)
+            project_root, self._resolve_source_branch_path(manifest, project_root, target), manifest
+        ) as warnings:
+            result = run() if dry_run else push_with_receipt(self, run, request)
+            if warnings:
+                result.setdefault("warnings", []).extend(warnings)
+            return result
 
     @scoped_change_note
     def _push(

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import subprocess
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +18,7 @@ import yaml
 
 from ..constants import CONFIG_FILENAME
 from ..errors import ErrorCode, KeboolaApiError
+from ..sync.manifest import Manifest
 from ..sync.secrets import is_vault_reference
 
 ALLOW = ".keboola/credential-allow.json"
@@ -125,9 +129,106 @@ def paths_for(file: str, raw: bytes, allowed: set[tuple[str, str, str]]) -> list
     return paths
 
 
-def scan(root: Path, files: Iterable[Path]) -> list[dict[str, Any]]:
+@dataclass
+class Assessment:
+    errors: list[dict[str, Any]] = field(default_factory=list)
+    warnings: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class Baseline:
+    root: Path
+    hashes: dict[str, str] = field(default_factory=dict)
+    git: bool = False
+
+    def matches(self, file: str, raw: bytes) -> bool:
+        expected = self.hashes.get(file)
+        if not expected:
+            return False
+        if self.git:
+            blob = b"blob " + str(len(raw)).encode() + b"\0" + raw
+            digest = (
+                hashlib.sha1(blob, usedforsecurity=False)
+                if len(expected) == 40
+                else hashlib.sha256(blob)
+            )
+            return digest.hexdigest() == expected
+        return hashlib.sha256(raw).hexdigest() == expected
+
+
+def baseline_for(root: Path, manifest: Manifest) -> Baseline:
+    base = Baseline(root)
+    # Actions checks out a merge or the latest base. HEAD itself is never
+    # evidence that a file predates this change. Don't trust PR-edited hashes.
+    event_path = os.environ.get("GITHUB_EVENT_PATH")
+    if os.environ.get("GITHUB_ACTIONS") == "true" and event_path and (root / ".keboola").is_dir():
+        try:
+            event = json.loads(Path(event_path).read_bytes())
+            sha = event.get("pull_request", {}).get("base", {}).get("sha") or event.get("before")
+            if sha and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", sha):
+                out = subprocess.run(
+                    ["git", "ls-tree", "-rz", sha, "--", "."],
+                    cwd=root,
+                    capture_output=True,
+                    timeout=30,
+                    check=True,
+                )
+                base.git = True
+                for record in out.stdout.split(b"\0"):
+                    if record:
+                        meta, path = record.split(b"\t", 1)
+                        if meta.startswith(b"100"):
+                            base.hashes[os.fsdecode(path)] = meta.split()[-1].decode()
+                return base
+        except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+            return Baseline(root)
+    branches = {b.id: b.path for b in manifest.branches}
+    for cfg in manifest.configurations:
+        if cfg.branch_id not in branches:
+            continue
+        folder = Path(branches[cfg.branch_id]) / cfg.path
+        base.hashes[str(folder / CONFIG_FILENAME)] = cfg.metadata.get("pull_hash", "")
+        extras = cfg.metadata.get("pull_extra_hashes")
+        if isinstance(extras, dict):
+            for name, digest in extras.items():
+                base.hashes[str(folder / name)] = digest
+        for row in cfg.rows:
+            base.hashes[str(folder / row.path / CONFIG_FILENAME)] = row.metadata.get(
+                "pull_hash", ""
+            )
+    return base
+
+
+def assess(root: Path, branch: str, baseline: Baseline | None) -> Assessment:
+    warnings: list[dict[str, Any]] = []
+    errors = scan(root, (root / branch).rglob("*"), baseline=baseline, warnings=warnings)
+    if baseline is None:
+        return Assessment(warnings=warnings + errors)
+    return Assessment(errors, warnings)
+
+
+def existing(root: Path, manifest: Manifest) -> list[str]:
+    if not manifest.pr_mode:
+        return []
+    base = baseline_for(root, manifest)
+    paths = []
+    for b in manifest.branches:
+        if not (root / b.path).resolve().is_relative_to(root.resolve()):
+            continue
+        for item in assess(root, b.path, base).warnings:
+            paths.extend(f"{item['file']}: {key}" for key in item["secret_keys"])
+    return sorted(paths)
+
+
+def scan(
+    root: Path,
+    files: Iterable[Path],
+    *,
+    baseline: Baseline | None = None,
+    warnings: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     try:
-        return _scan(root, files)
+        return _scan(root, files, baseline, warnings)
     except OSError:
         return [
             {
@@ -140,7 +241,12 @@ def scan(root: Path, files: Iterable[Path]) -> list[dict[str, Any]]:
         ]
 
 
-def _scan(root: Path, files: Iterable[Path]) -> list[dict[str, Any]]:
+def _scan(
+    root: Path,
+    files: Iterable[Path],
+    baseline: Baseline | None,
+    warnings: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
     policy = root / ALLOW
     allowed = (
         allowances(policy.read_bytes()) if policy.is_file() and not policy.is_symlink() else set()
@@ -150,12 +256,18 @@ def _scan(root: Path, files: Iterable[Path]) -> list[dict[str, Any]]:
         if not tracked(path) or not path.is_file():
             continue
         file = path.relative_to(root).as_posix()
+        unchanged = False
         if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
             keys = ["(symlink)"]
         else:
-            keys = paths_for(file, path.read_bytes(), allowed)
+            raw = path.read_bytes()
+            keys = paths_for(file, raw, allowed)
+            unchanged = bool(keys and baseline and baseline.matches(file, raw))
         if keys:
-            errors.append(
+            bucket = (
+                warnings if warnings is not None and (unchanged or baseline is None) else errors
+            )
+            bucket.append(
                 {
                     "check": "plaintext_secrets",
                     "path": file,
@@ -168,12 +280,14 @@ def _scan(root: Path, files: Iterable[Path]) -> list[dict[str, Any]]:
     return errors
 
 
-_ACTIVE: ContextVar[Path | None] = ContextVar("credential_root", default=None)
+_ACTIVE: ContextVar[Baseline | None] = ContextVar("credential_root", default=None)
 
 
 @contextmanager
-def guard_push(root: Path, branch: str) -> Iterator[None]:
-    errors = scan(root, (root / branch).rglob("*"))
+def guard_push(root: Path, branch: str, manifest: Manifest) -> Iterator[list[dict[str, Any]]]:
+    base = baseline_for(root, manifest) if manifest.pr_mode else None
+    checked = assess(root, branch, base)
+    errors = checked.errors
     if errors:
         raise KeboolaApiError(
             message=errors[0]["message"],
@@ -182,20 +296,23 @@ def guard_push(root: Path, branch: str) -> Iterator[None]:
             details={"errors": errors},
         )
 
-    state = _ACTIVE.set(root)
+    state = _ACTIVE.set(base)
     try:
-        yield
+        yield checked.warnings
     finally:
         _ACTIVE.reset(state)
 
 
 def check_snapshot(directory: Path, contents: dict[str, bytes]) -> None:
     """An editor can change a file between the initial scan and the write."""
-    root = _ACTIVE.get()
-    if root is None:
+    base = _ACTIVE.get()
+    if base is None:
         return
+    root = base.root
     for name, raw in contents.items():
         file = (directory / name).relative_to(root).as_posix()
+        if base.matches(file, raw):
+            continue
         keys = paths_for(file, raw, set())
         if not keys:
             continue

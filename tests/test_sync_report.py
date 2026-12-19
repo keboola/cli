@@ -887,8 +887,12 @@ def test_namespaced_check_keeps_report_output(
     ] * 2
 
 
-def test_credential_guard_report(repo: Path, tmp_path: Path) -> None:
+def test_credential_guard_report(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import hashlib
+
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
 
     from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
 
