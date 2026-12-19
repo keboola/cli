@@ -430,13 +430,20 @@ def _plan_step() -> str:
         f"{_GH_READ}"
         "        run: |\n"
         '          kbagent sync doctor --workflow check --project __env__ --directory "$SYNC_DIR"\n'
+        '          raw=$(mktemp "$RUNNER_TEMP/kbagent-plan.XXXXXXXX")\n'
+        "          trap 'rm -f -- \"$raw\"' EXIT\n"
         "          set +e\n"
         '          kbagent --json sync plan --project __env__ --directory "$SYNC_DIR" '
-        '--format markdown > "$RUNNER_TEMP/plan.json"\n'
+        '--format markdown > "$raw"\n'
         "          status=$?\n"
         "          set -e\n"
-        "          jq -r '.data.markdown // empty' \"$RUNNER_TEMP/plan.json\" "
+        "          jq -r '.data.markdown // empty' \"$raw\" "
         '> "$RUNNER_TEMP/plan.md" || : > "$RUNNER_TEMP/plan.md"\n'
+        # Only label inputs may cross the job boundary, never diff details.
+        "          jq '.data | {branch_path, changes: [.changes[]? | {path,risk}], "
+        "skipped_deletions: [.skipped_deletions[]? | {path}], "
+        "refused_creates: [.refused_creates[]? | {path}]}' "
+        '  "$raw" > "$RUNNER_TEMP/plan.json"\n'
         '          exit "$status"\n'
     )
 
@@ -1038,7 +1045,7 @@ def _reject_preview_job(params: CiTemplateParams) -> str:
 
 def _render_drift_reject(params: CiTemplateParams) -> str:
     trigger = (
-        "  pull_request:\n"
+        "  pull_request_target:\n"
         "    types:\n"
         "      - closed\n"
         "    branches:\n"

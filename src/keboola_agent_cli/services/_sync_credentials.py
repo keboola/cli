@@ -56,16 +56,23 @@ def _looks_sensitive(text: str, key: str = "") -> bool:
             decoded = base64.b64decode(encoded + "=" * (-len(encoded) % 4), validate=True)
             if b":" not in decoded:
                 continue
-            # Explicit headers may use legacy encodings. In free prose
-            # require a printable pair to avoid decoding incidental words.
+            # Accept arbitrary credential bytes, including legacy encodings.
+            # Ordinary title-case words like "Overview" can decode to a
+            # leading colon and binary junk. Narrow that prose exception to
+            # unquoted words outside header contexts.
+            prefix = text[max(0, match.start() - 32) : match.start()].rstrip()
             if (
-                key.lower().endswith("authorization")
-                or "authorization" in text[max(0, match.start() - 32) : match.start()].lower()
+                encoded.isalpha()
+                and encoded.istitle()
+                and decoded.startswith(b":")
+                and not key.lower().endswith("authorization")
+                and "authorization" not in prefix.lower()
+                and not prefix.endswith(("=", ":", chr(34), chr(39)))
+                and not decoded[1:].isascii()
             ):
-                return True
-            if decoded.decode("utf-8").isprintable():
-                return True
-        except (binascii.Error, UnicodeDecodeError):
+                continue
+            return True
+        except binascii.Error:
             continue
     return False
 
