@@ -2123,3 +2123,13 @@ def test_guard_round6_yaml(text: str) -> None:
 
     assert not c.paths_for("_config.yml", text.encode(), set(), drift=True)
     assert c.paths_for("_config.yml", b"defaults: &x {v: public}\npassword: public\nb: *x", set())
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_credential_guard_hidden_merge(tmp_path: Path, drift: bool) -> None:
+    from keboola_agent_cli.services import _sync_credentials as c
+
+    raw = b'parameters: {<<: {password: public-fixture}, password: "{{ vault.SECRET }}"}'
+    paths = c.paths_for("_config.yml", raw, set(), drift=drift)
+    assert any("password" in path for path in paths)
+    assert "public-fixture" not in str(paths)
