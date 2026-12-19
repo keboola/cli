@@ -1505,14 +1505,14 @@ the entire configuration against Keboola. Differences or missing proof block it.
 Outside PR mode these findings only warn in `sync validate` and `sync push`.
 In PR mode a suspected password, token, private key or URI with a password blocks
 only added or modified files. Editing any part of that file requires cleanup.
-An unchanged file warns even if another file in the same configuration changes.
+Validation warns for unchanged files. Production apply also checks the configuration as a whole.
 `sync doctor` and `sync report` list **Existing plaintext credentials** by path.
-Actions compares bytes with the PR base or pre-push commit. An apply also
-requires a match against the last successful source in the previous commit's
-receipts (the 20 newest are checked), or the previous pull hashes for bootstrap.
-For reviewed fixtures, apply also recognizes ID and link rewrites reproduced
-from the immediate state commit and its persisted create IDs. Later edits
-still require a fresh approval. Windows pull hashes also match LF checkouts.
+Actions compares bytes with the PR base or pre-push commit. An ordinary
+production apply independently checks unchanged findings against a fresh pull.
+Git receipts and manifest hashes alone cannot authorize production writes.
+Verification adds a pull only when there are findings to verify. Windows pull
+hashes also match LF checkouts. For manual deletion dispatch, ID and link
+rewrites can be replayed against the successful Storage checkpoint.
 An unrelated merge cannot turn a refused edit into an applied edit. Preview and
 drift rejection read Git evidence from their original checkout. Git checkout CRLF is compared against LF as well as exact bytes.
 The manual `kbagent-apply-deletions.yml` workflow has no event base. Its guarded
