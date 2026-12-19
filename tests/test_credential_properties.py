@@ -204,3 +204,14 @@ def test_http_literal_prose(heading: str) -> None:
 def test_http_literal_workflows(route: str) -> None:
     raw = f"endpoint: https://hooks.slack.com/{route}/TESTA/TESTB/public-test-marker".encode()
     assert c.paths_for(file, raw, set(), drift=True) == ["/endpoint"]
+
+
+@pytest.mark.parametrize("pair", [b"fixture:p\xe4ss", b"fixture:synthetic\n"])
+def test_http_literal_encoding(pair: bytes) -> None:
+    import base64
+
+    literal = "Basic " + base64.b64encode(pair).decode()
+    raw = f'AUTH = "{literal}"'.encode()
+    assert c.paths_for("main/test/job.py", raw, set(), drift=True) == ["/code"]
+    config = yaml.safe_dump({"headers": [{"key": "Authorization", "value": literal}]}).encode()
+    assert c.paths_for(file, config, set(), drift=True) == ["/headers/0/value"]
