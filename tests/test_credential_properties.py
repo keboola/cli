@@ -54,6 +54,7 @@ def test_planted(marker: str, levels: list[bool], key: str, shape: str) -> None:
             text += f"  {key}: null\n"
     results = []
     for separator in ["/", "\\"]:
+        assert c.tracked(Path(file.replace("/", separator)))
         for newline in ["\n", "\r\n"]:
             paths = c.paths_for(
                 file.replace("/", separator), text.replace("\n", newline).encode(), set()
