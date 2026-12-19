@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -24,7 +26,10 @@ from ..sync.secrets import is_vault_reference
 
 ALLOW = ".keboola/credential-allow.json"
 _CODE = {".sql", ".py", ".r", ".js", ".sh", ".ipynb", ".jl", ".scala", ".ts"}
+_BASIC = re.compile(r"(?i:\bbasic[ \t]+([a-z0-9+/]{2,}={0,2}))")
 _SIGNATURE = re.compile(
+    r"(?i:https://hooks[.]slack(?:-gov)?[.]com/services/[a-z0-9_-]+/[a-z0-9_-]+/[a-z0-9_-]+)"
+    r"|"
     r"(?<!\w)\d{1,15}-\d{1,15}-[A-Za-z0-9]{32,}"
     r"|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
     r"|(?i:(?:[;?&]\s*+|\b(?:host|port|user|dbname|server)=\S++\s++)(?:password|pwd)\s*=\s*[^;&\s]+)"
@@ -40,6 +45,20 @@ _ASSIGN = re.compile(
     r"""(?ix)\b(?:\w{0,48}_)?(?:password|passwd|pwd|api_?key|token|access_?token|client_?secret|secret)"""
     r"""['"]?\s*[:=]\s*['"][^'"\r\n]+['"]"""
 )
+
+
+def _looks_sensitive(text: str) -> bool:
+    if _SIGNATURE.search(text) or _ASSIGN.search(text):
+        return True
+    # RFC 7617 requires a colon. Avoid flagging ordinary "Basic authentication" prose.
+    for match in _BASIC.finditer(text):
+        encoded = match[1]
+        try:
+            if b":" in base64.b64decode(encoded + "=" * (-len(encoded) % 4), validate=True):
+                return True
+        except binascii.Error:
+            continue
+    return False
 
 
 class _GuardLoader(yaml.SafeLoader):
@@ -138,11 +157,7 @@ def _paths(
         and data.strip()
         and not is_vault_reference(data)
         and not re.fullmatch(r"KBC::[A-Za-z0-9]+::[A-Za-z0-9+\/=_-]+", data)
-        and (
-            _SIGNATURE.search(data)
-            or _ASSIGN.search(data)
-            or _KEY.search(re.sub("[^a-z0-9]", "", key.lower()))
-        )
+        and (_looks_sensitive(data) or _KEY.search(re.sub("[^a-z0-9]", "", key.lower())))
     ):
         found.append(path or "/")
     if isinstance(data, (dict, list)):
@@ -191,7 +206,7 @@ def paths_for(
                 literal = yaml.load(text, Loader=_LiteralMergeLoader)
                 paths = list(dict.fromkeys(paths + _paths(literal, drift=drift)))
         else:
-            paths = ["/code"] if _SIGNATURE.search(text) or _ASSIGN.search(text) else []
+            paths = ["/code"] if _looks_sensitive(text) else []
     except (yaml.YAMLError, UnicodeDecodeError):
         # The strict reader owns invalid YAML, including deletion safety.
         return [] if not drift and is_config else ["(unreadable)"]
