@@ -812,3 +812,13 @@ def test_credential_guard_head_race(
     with pytest.raises(KeboolaApiError):
         service.finish(repo, no_pr=True)
     assert not git(repo, "ls-remote", "origin", "race")
+
+
+def test_credential_guard_finish_unrelated(service: ChangeService, repo: Path) -> None:
+    path = repo / FLOW_DIR / "script.py"
+    path.write_text("password='synthetic-hidden'")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "legacy")
+    service.create(repo, "Unrelated")
+    (path.parent / "other.py").write_text("print(1)")
+    service.finish(repo, no_pr=True)

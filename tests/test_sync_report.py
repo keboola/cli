@@ -885,3 +885,22 @@ def test_namespaced_check_keeps_report_output(
     assert [row["failed_checks"] for row in result["stopped_before_production"]] == [
         [{"name": job, "run_url": url}]
     ] * 2
+
+
+def test_credential_guard_report(repo: Path, tmp_path: Path) -> None:
+    import hashlib
+
+    from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
+
+    m = load_manifest(repo)
+    m.pr_mode = True
+    path = repo / TREE / EXTRACTOR / "_config.yml"
+    path.write_text("parameters: {password: synthetic-hidden}")
+    next(c for c in m.configurations if c.id == "201").metadata["pull_hash"] = hashlib.sha256(
+        path.read_bytes()
+    ).hexdigest()
+    save_manifest(repo, m)
+    report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+    assert "/parameters/password" in str(report["existing_plaintext_credentials"])
+    assert "existing plaintext credentials" in render_markdown(report).lower()
+    assert "synthetic-hidden" not in str(report) + render_markdown(report)

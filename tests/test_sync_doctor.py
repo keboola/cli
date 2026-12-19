@@ -1185,3 +1185,21 @@ def test_output_contract_without_preview_warns(
     assert preview["status"] == "warn"
     assert "kbagent-output-check" in preview["message"] and "every PR" in preview["message"]
     assert "KBAGENT_PREVIEW" in preview["fix"]
+
+
+def test_credential_guard_doctor(repo: Path, store: ConfigStore) -> None:
+    import hashlib
+
+    from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
+
+    m = load_manifest(repo)
+    cfg = m.configurations[0]
+    path = repo / m.branches[0].path / cfg.path / "_config.yml"
+    path.write_text("parameters: {password: synthetic-hidden}")
+    cfg.metadata["pull_hash"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    save_manifest(repo, m)
+    report = _service(store, FakeGh(), _client(marker=_marker())).run(repo, alias="demo")
+    item = _checks(report)["existing_plaintext_credentials"]
+    assert item["status"] == "warn"
+    assert "/parameters/password" in str(item)
+    assert "synthetic-hidden" not in str(report)
