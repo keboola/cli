@@ -1185,3 +1185,9 @@ class TestReviewRound1:
         assert repo_identity("x/y", repo) == "x/y"
         with pytest.raises(KeboolaApiError):
             repo_identity("has space", repo)
+
+
+def test_required_output_check_has_stable_name() -> None:
+    wf = _workflow("preview")
+    assert wf["jobs"]["output-check"].get("name", "output-check") == "output-check"
+    assert "labeled" not in wf["on"]["pull_request"]["types"]

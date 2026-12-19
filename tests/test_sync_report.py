@@ -770,3 +770,36 @@ class TestOwnership:
         assert "OWNERS_FILE_INVALID" in {w["code"] for w in report["warnings"]}
         assert report["ownership"]["checked"] is False
         assert report["errors"] == []
+
+
+def test_stopped_before_production(repo: Path, tmp_path: Path) -> None:
+    url = "https://github.com/acme/demo/actions/runs/812"
+    check = {
+        "workflowName": "kbagent preview",
+        "name": "output-check",
+        "conclusion": "FAILURE",
+        "detailsUrl": url + "/job/45",
+        "completedAt": "2026-12-02T18:00:00Z",
+    }
+    pr = {
+        "number": 104,
+        "state": "CLOSED",
+        "title": "Wrong total",
+        "author": {"login": "padak"},
+        "files": [{"path": "kbc/main/sql/a.sql"}],
+        "statusCheckRollup": [check],
+    }
+    prs = [
+        pr,
+        dict(pr, number=105, state="OPEN"),
+        dict(pr, number=106, state="MERGED"),
+        dict(pr, number=107, files=[{"path": "kbc2/a"}]),
+        dict(pr, number=108, statusCheckRollup=[dict(check, workflowName="other")]),
+        dict(pr, number=109, statusCheckRollup=[dict(check, completedAt="2025-01-01T00:00:00Z")]),
+    ]
+    result = _service(_store(tmp_path), _client(), _gh_answers(prs)).build_report(_options(repo))
+    stopped = result["stopped_before_production"]
+    assert [p["number"] for p in stopped] == [104, 105]
+    assert stopped[0]["failed_checks"] == [{"name": "output-check", "run_url": url}]
+    assert "Stopped before production" in render_markdown(result)
+    assert url in render_markdown(result)

@@ -1064,3 +1064,49 @@ class TestLastApply:
     def test_record_of_another_project_is_ignored(self, repo: Path, store: ConfigStore) -> None:
         entries = self._record("started", project_id=999)
         assert self._check(repo, store, entries)["status"] == "pass"
+
+
+def test_required_checks_plan_refusal(repo: Path, store: ConfigStore) -> None:
+    gh = FakeGh()
+    for path in ["branches/main/protection", "rules/branches/main"]:
+        gh.set(
+            f"api repos/{REPO}/{path}",
+            _done(1, "", "gh: Upgrade to GitHub Pro or make this repository public (HTTP 403)"),
+        )
+    result = _checks(_service(store, gh).run(repo))["required_checks"]
+    assert result["status"] == "fail"
+    assert "Upgrade to GitHub Pro" in result["message"]
+
+
+def test_required_checks_combine_protections(repo: Path, store: ConfigStore) -> None:
+    gh = FakeGh()
+    gh.set(
+        f"variable list -R {REPO} --json name,value",
+        _done(0, [{"name": "KBAGENT_OUTPUT_CHECK", "value": "[]"}]),
+    )
+    gh.set(
+        f"api repos/{REPO}/branches/main/protection",
+        _done(
+            0,
+            {
+                "required_status_checks": {"checks": [{"context": "check"}]},
+                "enforce_admins": {"enabled": True},
+            },
+        ),
+    )
+    missing = _checks(_service(store, gh).run(repo))["required_checks"]
+    assert missing["status"] == "fail" and "output-check" in missing["fix"]
+    gh.set(
+        f"api repos/{REPO}/rules/branches/main",
+        _done(
+            0,
+            [
+                {
+                    "type": "required_status_checks",
+                    "parameters": {"required_status_checks": [{"context": "output-check"}]},
+                }
+            ],
+        ),
+    )
+    result = _checks(_service(store, gh).run(repo))["required_checks"]
+    assert result["status"] == "warn" and "admin" in result["message"]
