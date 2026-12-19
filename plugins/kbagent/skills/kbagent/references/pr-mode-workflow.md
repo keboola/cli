@@ -986,6 +986,7 @@ where each secret is available. The cleanup job has no checkout and shares the p
 Environment. A fork gets offline checks only. Verification checks the stack, project
 and declared grants, never writes test data or prints the credential. Runtime policies
 and target-specific permissions can still deny the operation.
+If a network or Storage error prevents rights verification, apply stops before any write. Rerun the workflow.
 
 Provision the read-only member first. A limited credential with `canCreateJobs`
 can read component configurations but can also start jobs. Avoid that grant on PRs.
