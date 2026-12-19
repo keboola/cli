@@ -128,7 +128,7 @@ def test_generated_links(outside: bool, modified: bool, depth: int) -> None:
 
         def blob(data: bytes) -> str:
             return hashlib.sha1(
-                b"blob " + str(len(data)).encode() + b"\\0" + data, usedforsecurity=False
+                b"blob " + str(len(data)).encode() + b"\0" + data, usedforsecurity=False
             ).hexdigest()
 
         base.links[link.relative_to(root).as_posix()] = blob(os.fsencode(relative))

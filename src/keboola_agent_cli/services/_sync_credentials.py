@@ -174,9 +174,13 @@ def allowances(raw: bytes) -> set[tuple[str, str, str]]:
 def paths_for(
     file: str, raw: bytes, allowed: set[tuple[str, str, str]], *, drift: bool = False
 ) -> list[str]:
+    # A Git path may be supplied by a Windows client on a Linux runner.
+    # Preserve the exact path for approvals: a literal backslash on POSIX
+    # must not alias another file in the allowlist.
+    is_config = file.replace(chr(92), "/").rsplit("/", 1)[-1] == CONFIG_FILENAME
     try:
         text = raw.decode("utf-8-sig")
-        if Path(file).name == CONFIG_FILENAME:
+        if is_config:
             data = yaml.load(text, Loader=_GuardLoader)
             paths = _paths(data, drift=drift)
             if "<<" in text or "!!merge" in text or "tag:yaml.org,2002:merge" in text:
@@ -186,7 +190,7 @@ def paths_for(
             paths = ["/code"] if _SIGNATURE.search(text) or _ASSIGN.search(text) else []
     except (yaml.YAMLError, UnicodeDecodeError):
         # The strict reader owns invalid YAML, including deletion safety.
-        return [] if not drift and Path(file).name == CONFIG_FILENAME else ["(unreadable)"]
+        return [] if not drift and is_config else ["(unreadable)"]
     except (ValueError, TypeError, RecursionError):
         return ["(unreadable)"]
     if paths and allowed:
