@@ -29,6 +29,7 @@ from ..sync.branch_scope import entry_tree, is_production, pending_removal_paths
 from ..sync.dir_lock import REFUSE, locks_tree
 from ..sync.git_utils import get_current_branch
 from ..sync.manifest import Manifest, load_manifest
+from . import _sync_credentials as credentials
 from . import _sync_overlap as overlap_ops
 from . import _sync_push_ops as push_ops
 from . import _sync_unapplied as unapplied_ops
@@ -140,6 +141,11 @@ class SyncCheckService(BaseService):
         branch_path = self._sync._resolve_source_branch_path(
             manifest, project_root, choice.branch_id
         )
+        blocked = credentials.scan(project_root, (project_root / branch_path).rglob("*"))
+        if blocked:
+            return _validate_result(
+                [], checks.Findings(errors=blocked), [], branch_path, changed_only, strict
+            )
         tree = read_local_tree(self._sync, manifest, project_root, branch_path)
         local = check_local_files(
             project_root,

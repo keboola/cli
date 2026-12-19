@@ -47,6 +47,7 @@ from ..sync.pr_mode import (
     tree_matches_project,
 )
 from . import _change_status as change_status
+from . import _sync_credentials as credentials
 from ._change_actor import attributed_title
 from ._encryption import collect_secrets, encrypt_secrets_in_config, holds_no_plaintext
 from ._gh_labels import CHANGE_LABEL, apply_labels, areas, label_update
@@ -365,6 +366,9 @@ class ChangeService(BaseService):
             # Before the file list: a regenerated CODEOWNERS is committed with the change.
             codeowners = self._sync_codeowners(ctx, dry_run=False)
             files = git_change.changed_since(repo, change.base_commit, ctx.pathspecs)
+            blocked = credentials.scan(ctx.tree.root, (repo / name for name in files))
+            if blocked:
+                raise git_change.refused(blocked[0]["message"], findings=blocked)
             encrypted = self._encrypt_changed(ctx, files, alias)
             git_change.run(repo, "add", "-A", "--", *ctx.live_pathspecs())
             staged = git_change.run(repo, "diff", "--cached", "--quiet", check=False)
@@ -594,7 +598,10 @@ class ChangeService(BaseService):
         if ownership:
             warnings.append(ownership_warning(ownership))
         to_encrypt: list[str] = []
-        refusals: list[str] = []
+        refusals = [
+            item["message"]
+            for item in credentials.scan(ctx.tree.root, (ctx.repo / name for name in files))
+        ]
         for rel in files:
             path = ctx.repo / rel
             if path.name != CONFIG_FILENAME or not path.is_file():
@@ -897,22 +904,38 @@ def plaintext_secrets_in_history(
     A value of any type under a ``#`` key counts (see :func:`secret_paths`).
     """
     findings: list[dict[str, Any]] = []
+    prefix = next((str(Path(p).parent) for p in pathspecs if Path(p).name == KEBOOLA_DIR_NAME), ".")
     for sha in git_change.output(repo, "rev-list", "--reverse", f"{base}..HEAD").split():
         names = git_change.run(
-            repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", sha, "--", *pathspecs
+            repo,
+            "diff-tree",
+            "-m",
+            "--diff-filter=ACMRT",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            "-z",
+            sha,
+            "--",
+            *pathspecs,
         ).stdout.split("\0")
-        for name in names:
-            if not name or Path(name).name != CONFIG_FILENAME:
+        policy = git_change.run(
+            repo, "show", f"{sha}:{Path(prefix) / credentials.ALLOW}", check=False
+        )
+        allowed = (
+            credentials.allowances(policy.stdout.encode()) if policy.returncode == 0 else set()
+        )
+        for name in dict.fromkeys(names):
+            if not name or not credentials.tracked(Path(name)):
                 continue
-            shown = git_change.run(repo, "show", f"{sha}:{name}", check=False)
-            if shown.returncode != 0:
-                continue  # the commit deleted the file
-            try:
-                data = yaml.safe_load(shown.stdout)
-            except yaml.YAMLError:
-                findings.append({"commit": sha[:12], "file": name, "keys": ["(unreadable YAML)"]})
-                continue
-            keys = secret_paths(data)
+            shown = git_change.run(repo, "show", f"{sha}:{name}")
+            file = Path(name).relative_to(prefix).as_posix()
+            keys = credentials.paths_for(file, shown.stdout.encode(), allowed)
+            if Path(name).name == CONFIG_FILENAME:
+                try:
+                    keys.extend(secret_paths(yaml.safe_load(shown.stdout)))
+                except (yaml.YAMLError, RecursionError):
+                    keys = ["(unreadable YAML)"]
             if keys:
                 findings.append({"commit": sha[:12], "file": name, "keys": keys})
     return findings
