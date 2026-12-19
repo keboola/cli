@@ -152,11 +152,8 @@ class TestCheckWorkflow:
     def test_triggers_on_pull_requests_touching_the_sync_directory(self) -> None:
         wf = _render("check")
         assert set(wf["on"]) == {"pull_request"}
-        paths = wf["on"]["pull_request"]["paths"]
-        assert "keboola/prod/**" in paths
-        assert ".github/workflows/kbagent-check.yml" in paths
-        # A nested sync dir: a CODEOWNERS-only change still runs the check (#1081 Devin).
-        assert {".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"} <= set(paths)
+        assert wf["on"]["pull_request"] in (None, {})
+        assert "check" in wf["jobs"]
 
     def test_the_check_reads_the_base_branch(self) -> None:
         # The plan's "Changes who must review" needs origin/<base>; a shallow

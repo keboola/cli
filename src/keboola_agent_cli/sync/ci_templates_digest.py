@@ -116,6 +116,8 @@ def render_digest(params: CiTemplateParams) -> str:
         "  contents: read\n"
         "  issues: write\n"
         "  pull-requests: read\n"
+        "  checks: read\n"
+        "  statuses: read\n"
         "# One digest at a time per project: two runs never create two issues.\n"
         "concurrency:\n"
         f"  group: kbagent-digest-{params.project_id}\n"

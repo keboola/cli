@@ -865,15 +865,17 @@ class TestWorkflows:
     def test_preview_runs_only_for_the_label_and_with_the_environment_token(self) -> None:
         wf = _workflow("preview")
         job = _job(wf)
-        assert wf["on"]["pull_request"]["types"] == ["opened", "labeled", "synchronize", "reopened"]
+        assert wf["on"]["pull_request"]["types"] == ["opened", "synchronize", "reopened"]
         assert "vars.KBAGENT_PREVIEW == '1'" in job["if"]
         assert "head.repo.full_name == github.repository" in job["if"]
-        # Automatic contracts do not start a second job on label events.
-        assert "vars.KBAGENT_OUTPUT_CHECK != '' && github.event.action != 'labeled'" in job["if"]
-        assert "github.event.action != 'labeled'" in wf["jobs"]["output-check"]["if"]
-        assert "vars.KBAGENT_OUTPUT_CHECK == ''" in job["if"]
+        assert "vars.KBAGENT_OUTPUT_CHECK != ''" in job["if"]
         assert "contains(github.event.pull_request.labels.*.name, 'kbagent-preview')" in job["if"]
-        assert "github.event.label.name == 'kbagent-preview'" in job["if"]
+        labels = _workflow("preview-cleanup")
+        manual = labels["jobs"]["preview"]
+        assert "vars.KBAGENT_OUTPUT_CHECK == ''" in manual["if"]
+        assert "github.event.label.name == 'kbagent-preview'" in manual["if"]
+        assert "github.event.action == 'closed'" in labels["jobs"]["cleanup"]["if"]
+        assert "output-check" not in labels["jobs"]
         assert job["environment"] == "kbagent-preview"
         # The environment secret ONLY: no repository-level fallback.
         assert job["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN_PREVIEW }}"
@@ -892,13 +894,14 @@ class TestWorkflows:
 
     def test_preview_and_cleanup_share_a_group_that_never_cancels(self) -> None:
         preview, cleanup = _workflow("preview"), _workflow("preview-cleanup")
-        assert preview["concurrency"] == cleanup["concurrency"]
+        assert "github.run_id" in cleanup["concurrency"]["group"]
+        assert "kbagent-preview-4321-" in cleanup["concurrency"]["group"]
         assert preview["concurrency"]["cancel-in-progress"] is False
         assert "4321" in preview["concurrency"]["group"]
 
     def test_cleanup_runs_in_the_environment_on_close_and_by_hand(self) -> None:
         wf = _workflow("preview-cleanup")
-        assert wf["on"]["pull_request"]["types"] == ["closed"]
+        assert wf["on"]["pull_request"]["types"] == ["closed", "labeled"]
         assert wf["on"]["workflow_dispatch"]["inputs"]["pr"]["required"] is True
         job = _job(wf)
         # Same environment as the preview: its secret is the cleanup's credential too.

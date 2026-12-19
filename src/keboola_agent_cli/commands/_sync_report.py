@@ -89,6 +89,14 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- Configurations touched: {len(activity['configs_touched'])}",
         "",
     ]
+    if stopped := report.get("stopped_before_production"):
+        lines += ["## Stopped before production", ""]
+        for pr in stopped:
+            links = ", ".join(f"[{c['name']}]({c['run_url']})" for c in pr["failed_checks"])
+            lines.append(
+                f"- #{pr['number']} {_md(pr['title'])} · {_md(pr['author'])} · {pr['state']} · {links}"
+            )
+        lines.append("")
     if evidence := report.get("apply_evidence"):
         lines += [
             "## Applied changes",
@@ -226,6 +234,14 @@ def _print_text(formatter: Any, report: dict[str, Any]) -> None:
         console.print(f"  {escape(author['author'])}: {author['commits']}")
     for folder in activity["folders"][:TOP]:
         console.print(f"  [dim]folder[/dim] {escape(folder['folder'])}: {folder['commits']}")
+    if stopped := report.get("stopped_before_production"):
+        console.print("[bold]Stopped before production[/bold]")
+        for pr in stopped:
+            console.print(
+                f"#{pr['number']} {pr['title']} · {pr['author']} · {pr['state']}", markup=False
+            )
+            for check in pr["failed_checks"]:
+                console.print(f"  {check['name']} {check['run_url']}", markup=False, soft_wrap=True)
     evidence = report.get("apply_evidence", [])
     if evidence:
         console.print(_totals(evidence))

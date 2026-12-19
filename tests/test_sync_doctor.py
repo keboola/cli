@@ -156,13 +156,16 @@ def _marker(repo: str = f"github.com/{REPO}", directory: str = ".") -> str:
 
 
 class TestHappyPath:
-    def test_ready_repository_passes(self, repo: Path, store: ConfigStore) -> None:
+    def test_unprotected_repository_fails_required_checks(
+        self, repo: Path, store: ConfigStore
+    ) -> None:
         _workflows(repo)
         gh = FakeGh()
         report = _service(store, gh, _client(marker=_marker())).run(repo, alias="demo")
         checks = _checks(report)
         assert report["repository"] == REPO
-        assert report["ok"] is True
+        assert report["ok"] is False
+        assert checks["required_checks"]["status"] == "fail"
         for name in (
             "pr_mode",
             "git_repository",
@@ -180,7 +183,7 @@ class TestHappyPath:
         assert checks["push_token"]["status"] == "warn"
         assert "KBAGENT_PUSH_TOKEN" in checks["push_token"]["fix"]
         assert checks["branch_protection"]["status"] == "warn"
-        assert report["summary"]["failed"] == 0
+        assert report["summary"]["failed"] == 1
 
     def test_secret_values_are_never_requested(self, repo: Path, store: ConfigStore) -> None:
         gh = FakeGh()
@@ -753,14 +756,15 @@ class TestCli:
         assert data["ok"] is False
         assert _checks(data)["workflows"]["status"] == "fail"
 
-    def test_human_exit_0_lists_fixes(
+    def test_human_unprotected_exit_1_lists_fixes(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _workflows(repo)
         monkeypatch.chdir(repo)
         with _cli_service(FakeGh()):
             result = runner.invoke(app, ["--config-dir", str(tmp_path / "none"), "sync", "doctor"])
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 1, result.output
+        assert "FAIL required_checks" in result.output
         assert "WARN push_token" in result.output
         assert "fix: gh secret set KBAGENT_PUSH_TOKEN" in result.output
         assert "auditable by convention" in result.output
