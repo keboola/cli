@@ -1502,7 +1502,8 @@ relative and point to unchanged tracked files inside the sync tree. Follow the p
 literal or use an encrypted field or Vault in Keboola, then rerun drift.
 If a previous drift was merged despite a failed check, an unrelated production
 apply may warn for that unchanged file only after a fresh private pull verifies
-the entire configuration against Keboola. Differences or missing proof block it.
+the entire configuration against Keboola. A reviewed sibling edit may differ
+when production matches the complete pre-merge version and the finding file is unchanged. Differences or missing proof block it.
 
 Outside PR mode these findings only warn in `sync validate` and `sync push`.
 In PR mode a suspected password, token, private key or URI with a password blocks

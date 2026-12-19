@@ -9,15 +9,34 @@ from typing import Any
 
 from ..sync.branch_scope import find_branch_entry
 from ..sync.manifest import Manifest, load_manifest, save_manifest
-from ._sync_credentials import Assessment, Baseline, tracked
+from ._sync_credentials import Assessment, Baseline, _reviewed_link, tracked
 
 
-def _files(folder: Path) -> dict[str, bytes]:
-    return {
-        p.relative_to(folder).as_posix(): p.read_bytes().replace(b"\r\n", b"\n")
-        for p in folder.rglob("*")
-        if tracked(p) and p.is_file() and not p.is_symlink()
-    }
+def _read(path: Path, base: Baseline | None) -> bytes | None:
+    if path.is_symlink():
+        return _reviewed_link(base.root, path, base) if base else None
+    return path.read_bytes() if path.is_file() else None
+
+
+def _files(folder: Path, base: Baseline | None = None) -> dict[str, bytes] | None:
+    files = {}
+    for path in folder.rglob("*"):
+        if not tracked(path):
+            continue
+        raw = _read(path, base)
+        if raw is None:
+            return None
+        files[path.relative_to(folder).as_posix()] = raw.replace(b"\r\n", b"\n")
+    return files
+
+
+def _matches_before(prior: Baseline, folder: Path, remote: dict[str, bytes]) -> bool:
+    """Compare production to the pre-merge tree, including reviewed sibling edits."""
+    prefix = folder.relative_to(prior.root).as_posix() + "/"
+    names = {f[len(prefix) :] for f in prior.hashes if f.startswith(prefix) and tracked(Path(f))}
+    return names == remote.keys() and all(
+        prior.matches(prefix + name, raw) for name, raw in remote.items()
+    )
 
 
 def verify_unchanged(
@@ -29,7 +48,8 @@ def verify_unchanged(
         item
         for item in checked.errors
         if item.get("secret_keys")
-        and prior.matches(item["file"], (base.root / item["file"]).read_bytes())
+        and (raw := _read(base.root / item["file"], base)) is not None
+        and prior.matches(item["file"], raw)
     ]
     if not candidates or not base.applied:
         return
@@ -55,9 +75,18 @@ def verify_unchanged(
                 base.root.resolve()
             ) or not actual.resolve().is_relative_to(remote.resolve()):
                 continue
-            local = _files(folder)
+            local = _files(folder, base)
             name = (base.root / file).relative_to(folder).as_posix()
-            if name in local and local == _files(actual) and prior.matches(file, local[name]):
+            production = _files(actual)
+            if (
+                local
+                and production
+                and name in local
+                and name in production
+                and local[name] == production[name]
+                and prior.matches(file, local[name])
+                and (local == production or _matches_before(prior, folder, production))
+            ):
                 base.applied.hashes[file] = (
                     base.hashes[file]
                     if base.applied.git

@@ -489,7 +489,12 @@ def _reviewed_link(root: Path, path: Path, base: Baseline | None) -> bytes | Non
         if name not in base.hashes or not actual.is_file():
             return None
         raw = actual.read_bytes()
-        return raw if Baseline(root, base.hashes, git=True).matches(name, raw) else None
+        if not Baseline(root, base.hashes, git=True).matches(name, raw):
+            return None
+        # The comparison snapshot must see the exact blob under its logical
+        # path. Never substitute a digest derived from uncommitted content.
+        base.hashes[path.relative_to(root).as_posix()] = base.hashes[name]
+        return raw
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return None
 
