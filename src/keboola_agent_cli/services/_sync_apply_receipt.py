@@ -113,7 +113,12 @@ def checked_push(
         # Dispatch has no push event base. Use the same Storage checkpoint
         # as the recovery guard, before recording this attempt.
         return push_with_receipt(service, run, replace(request, deletion_branch=branch))
-    with credentials.guard_push(root, branch, manifest) as warnings:
+    verify = (
+        partial(service.pull, request.alias, branch_override=target)
+        if manifest.pr_mode and is_production(manifest, target)
+        else None
+    )
+    with credentials.guard_push(root, branch, manifest, verify=verify) as warnings:
         result = run() if dry_run else push_with_receipt(service, run, request)
         if warnings:
             result.setdefault("warnings", []).extend(warnings)
@@ -157,7 +162,11 @@ def push_with_receipt(
         if request.deletion_branch is not None:
             warnings = stack.enter_context(
                 credentials.guard_push(
-                    root, request.deletion_branch, manifest, checkpoint=checkpoint
+                    root,
+                    request.deletion_branch,
+                    manifest,
+                    checkpoint=checkpoint,
+                    verify=partial(service.pull, request.alias, branch_override=branch_id),
                 )
             )
         need = recovery_need(record, manifest, branch_id)

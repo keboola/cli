@@ -57,6 +57,7 @@ def _paths(
     path: str = "",
     key: str = "",
     *,
+    drift: bool = False,
     list_item: bool = False,
     depth: int = 0,
     seen: set[int] | None = None,
@@ -77,13 +78,28 @@ def _paths(
             if isinstance(value, str) and (
                 label.startswith("#") or (list_item and field.startswith("#"))
             ):
+                if drift and value:
+                    from ._encryption import holds_no_plaintext
+
+                    if not holds_no_plaintext(value):
+                        found.append(path + "/" + label.replace("~", "~0").replace("/", "~1"))
                 continue
             pointer = label.replace("~", "~0").replace("/", "~1")
-            found.extend(_paths(value, f"{path}/{pointer}", field, depth=depth + 1, seen=seen))
+            found.extend(
+                _paths(value, f"{path}/{pointer}", field, drift=drift, depth=depth + 1, seen=seen)
+            )
     elif isinstance(data, list):
         for i, value in enumerate(data):
             found.extend(
-                _paths(value, f"{path}/{i}", key, list_item=True, depth=depth + 1, seen=seen)
+                _paths(
+                    value,
+                    f"{path}/{i}",
+                    key,
+                    list_item=True,
+                    drift=drift,
+                    depth=depth + 1,
+                    seen=seen,
+                )
             )
     elif (
         isinstance(data, str)
@@ -121,17 +137,19 @@ def allowances(raw: bytes) -> set[tuple[str, str, str]]:
     return set()
 
 
-def paths_for(file: str, raw: bytes, allowed: set[tuple[str, str, str]]) -> list[str]:
+def paths_for(
+    file: str, raw: bytes, allowed: set[tuple[str, str, str]], *, drift: bool = False
+) -> list[str]:
     try:
         text = raw.decode("utf-8-sig")
         if Path(file).name == CONFIG_FILENAME:
             data = yaml.load(text, Loader=_GuardLoader)
-            paths = _paths(data)
+            paths = _paths(data, drift=drift)
         else:
             paths = ["/code"] if _SIGNATURE.search(text) or _ASSIGN.search(text) else []
     except (yaml.YAMLError, UnicodeDecodeError):
         # The strict reader owns invalid YAML, including deletion safety.
-        return [] if Path(file).name == CONFIG_FILENAME else ["(unreadable)"]
+        return [] if not drift and Path(file).name == CONFIG_FILENAME else ["(unreadable)"]
     except (ValueError, RecursionError):
         return ["(unreadable)"]
     if paths and allowed:
@@ -317,12 +335,10 @@ def baseline_for(
         if "pull_request" in event:
             return _git_tree(root, event["pull_request"]["base"]["sha"])
         if pushing and checkpoint and deletion_dispatch():
-            return _deployed(
-                root,
-                checkpoint,
-                _git(root, "rev-parse", "HEAD").decode().strip(),
-                manifest.project.id,
-            )
+            tip = _git(root, "rev-parse", "HEAD").decode().strip()
+            base = _git_tree(root, tip)
+            base.applied = _deployed(root, checkpoint, tip, manifest.project.id)
+            return base
         base = _git_tree(root, event["before"])
         if pushing:
             base.applied = _applied(base, manifest.project.id, event["before"])
@@ -454,7 +470,12 @@ _ACTIVE: ContextVar[Baseline | None] = ContextVar("credential_root", default=Non
 
 @contextmanager
 def guard_push(
-    root: Path, branch: str, manifest: Manifest, *, checkpoint: str | None = None
+    root: Path,
+    branch: str,
+    manifest: Manifest,
+    *,
+    checkpoint: str | None = None,
+    verify: Any = None,
 ) -> Iterator[list[dict[str, Any]]]:
     base = (
         baseline_for(root, manifest, pushing=True, checkpoint=checkpoint)
@@ -462,6 +483,10 @@ def guard_push(
         else None
     )
     checked = assess(root, branch, base)
+    if checked.errors and base and base.applied and verify:
+        from ._sync_verify_drift import verify_unchanged
+
+        verify_unchanged(base, branch, manifest, checked, verify)
     errors = checked.errors
     if errors:
         raise KeboolaApiError(
