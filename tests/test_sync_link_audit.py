@@ -368,3 +368,47 @@ def test_credential_guard_state(
     else:
         with guard as warnings:
             assert "/parameters/password" in str(warnings)
+
+
+@pytest.mark.parametrize("diverged", [False, True])
+def test_credential_drift_unrelated(
+    tmp_path: Path, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch, diverged: bool
+) -> None:
+    from keboola_agent_cli.errors import KeboolaApiError
+    from keboola_agent_cli.sync import apply_receipt
+    from keboola_agent_cli.sync.manifest import load_manifest
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    api = Storage()
+    target = api.add("Orders", component_id="keboola.ex-db", configuration={"parameters": {"v": 1}})
+    other = api.add("Other")
+    root = tmp_path / "sync"
+    ws = workspace(tmp_config_dir, root, api)
+    initial = git(root, "rev-parse", "HEAD")
+    apply_receipt.write_receipt(
+        root,
+        {"status": "ok", "source_sha": initial, "project_id": load_manifest(root).project.id},
+        apply_receipt.receipt_name(apply_receipt.utc_now(), initial),
+    )
+    commit(root, "state")
+    api.configs[target]["configuration"]["parameters"]["password"] = "public-test-marker"
+    api.configs[target]["version"] += 1
+    ws.pull()
+    before = commit(root, "accepted drift")
+    ws.edit_description(ws.dir_of(other), "unrelated")
+    commit(root, "unrelated")
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"before": before}))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    if diverged:
+        api.configs[target]["configuration"]["parameters"]["v"] = 2
+        api.configs[target]["version"] += 1
+        with pytest.raises(KeboolaApiError, match="suspected credential"):
+            ws.service().push("prod", root, force=True, guard_apply=False)
+        assert api.configs[other]["version"] == 1
+    else:
+        result = ws.service().push("prod", root, force=True, guard_apply=False)
+        assert "/parameters/password" in str(result["warnings"])
+        assert api.configs[other]["version"] == 2
+        assert api.configs[target]["version"] == 2

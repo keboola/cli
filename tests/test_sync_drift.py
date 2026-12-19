@@ -1066,15 +1066,37 @@ class TestDrift:
         assert _git(repo, "status", "--porcelain") == ""
         assert len(_git(repo, "worktree", "list").splitlines()) == 1
 
-    def test_plaintext_secret_is_masked_in_the_drift_pr(self, repo: Path, tmp_path: Path) -> None:
-        result = _drift(repo, tmp_path, FakeGh(), FakeSync(secret=True), open_pr=True)
-        assert "DRIFT_PLAINTEXT_SECRET" in {w["code"] for w in result["warnings"]}
+    @pytest.mark.parametrize("key", ["#password", "password"])
+    @pytest.mark.parametrize("mixed", [False, True])
+    def test_credential_drift_excluded(
+        self, repo: Path, tmp_path: Path, key: str, mixed: bool
+    ) -> None:
+        class Unsafe(FakeSync):
+            def pull(self, alias: str, project_root: Path, **kwargs: Any) -> dict[str, Any]:
+                result = super().pull(alias, project_root, **kwargs)
+                path = project_root / "main" / ORDERS / "_config.yml"
+                data = _read(path)
+                data["parameters"][key] = "public-test-marker"
+                path.write_text(yaml.safe_dump(data), encoding="utf-8")
+                return result
+
+        diff = dict(DIFF)
+        if not mixed:
+            diff["changes"] = DIFF["changes"][:1]
+        result = _drift(repo, tmp_path, FakeGh(), Unsafe(diff), open_pr=True)
+        assert "public-test-marker" not in str(result)
+        warnings = str(result["warnings"])
+        assert "DRIFT_PLAINTEXT_SECRET" in warnings and key in warnings and "Keboola" in warnings
         _git(repo, "fetch", "-q", "origin")
-        text = _git(
-            repo, "show", f"origin/kbagent-drift/2026-12-03-1:kbc/main/{ORDERS}/_config.yml"
-        )
-        assert "hunter2" not in text
-        assert yaml.safe_load(text)["parameters"]["#password"] == MASK_PLACEHOLDER
+        if not mixed:
+            assert not result["prs"]
+            assert not _git(repo, "branch", "-r", "--list", "origin/kbagent-drift/*").strip()
+            return
+        assert result["prs"]
+        diff_text = _git(repo, "diff", "origin/main", "origin/kbagent-drift/2026-12-03-1")
+        assert "remote" in diff_text
+        assert f"/{ORDERS}/_config.yml" not in diff_text
+        assert "public-test-marker" not in diff_text
 
     def test_open_pr_updates_an_unreviewed_pr_keeping_its_notes(
         self, repo: Path, tmp_path: Path
