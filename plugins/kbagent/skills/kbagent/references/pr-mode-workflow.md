@@ -1505,8 +1505,10 @@ Actions compares bytes with the PR base or pre-push commit. An apply also
 requires a match against the last successful source in the previous commit's
 receipts (the 20 newest are checked), or the previous pull hashes for bootstrap.
 An unrelated merge cannot turn a refused edit into an applied edit. Preview and
-drift rejection read Git evidence from their original checkout. Missing or invalid
-event evidence, including manual dispatch without a base, exempts no findings.
+drift rejection read Git evidence from their original checkout. Git checkout CRLF is compared against LF as well as exact bytes.
+The manual `kbagent-apply-deletions.yml` workflow has no event base. Its guarded
+production push with `--force` uses the last successful Storage record for this
+project and sync directory. Missing or invalid evidence exempts no findings.
 Local validation and push use per-file pull hashes. Restore missing history or
 refresh a clean checkout before retrying.
 
@@ -1515,6 +1517,7 @@ prepared files after overrides, before creating any bucket or configuration.
 `--dry-run` lists the paths and reports failure too. Encrypt the value or add a
 reviewed allowlist entry for a verified public fixture. On retry the already
 prepared target directory is reused, so fix that copy or use a fresh directory.
+A refused clone or dry run still requires a fresh project on retry.
 Clones outside PR mode retain their previous behavior.
 Only file and JSON Pointer paths are reported. Remove the literal, use a whole Vault
 reference where supported, or move credentials to a supported encrypted field.

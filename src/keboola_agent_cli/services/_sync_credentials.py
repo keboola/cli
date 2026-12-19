@@ -164,6 +164,11 @@ class Baseline:
         expected = self.hashes.get(file)
         if not expected or (self.applied is not None and not self.applied.matches(file, raw)):
             return False
+        return self._digest(expected, raw) == expected or (
+            b"\r\n" in raw and self._digest(expected, raw.replace(b"\r\n", b"\n")) == expected
+        )
+
+    def _digest(self, expected: str, raw: bytes) -> str:
         if self.git:
             blob = b"blob " + str(len(raw)).encode() + b"\0" + raw
             digest = (
@@ -171,8 +176,8 @@ class Baseline:
                 if len(expected) == 40
                 else hashlib.sha256(blob)
             )
-            return digest.hexdigest() == expected
-        return hashlib.sha256(raw).hexdigest() == expected
+            return digest.hexdigest()
+        return hashlib.sha256(raw).hexdigest()
 
 
 _SOURCE_CHECKOUT: ContextVar[Path | None] = ContextVar("credential_checkout", default=None)
@@ -242,13 +247,34 @@ def _applied(base: Baseline, project_id: int) -> Baseline:
     return Baseline(base.root)
 
 
-def baseline_for(root: Path, manifest: Manifest, *, pushing: bool = False) -> Baseline:
+def deletion_dispatch() -> bool:
+    """Manual deletion events carry a branch ref but no push or PR base."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return False
+    try:
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+        return (
+            isinstance(event, dict)
+            and "inputs" in event
+            and str(event.get("ref", "")).startswith("refs/heads/")
+            and "before" not in event
+            and "pull_request" not in event
+        )
+    except (OSError, ValueError, KeyError, RecursionError):
+        return False
+
+
+def baseline_for(
+    root: Path, manifest: Manifest, *, pushing: bool = False, checkpoint: str | None = None
+) -> Baseline:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return _local(root, manifest)
     try:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
         if "pull_request" in event:
             return _git_tree(root, event["pull_request"]["base"]["sha"])
+        if pushing and checkpoint and deletion_dispatch():
+            return _git_tree(root, checkpoint)
         base = _git_tree(root, event["before"])
         if pushing:
             base.applied = _applied(base, manifest.project.id)
@@ -374,8 +400,14 @@ _ACTIVE: ContextVar[Baseline | None] = ContextVar("credential_root", default=Non
 
 
 @contextmanager
-def guard_push(root: Path, branch: str, manifest: Manifest) -> Iterator[list[dict[str, Any]]]:
-    base = baseline_for(root, manifest, pushing=True) if manifest.pr_mode else None
+def guard_push(
+    root: Path, branch: str, manifest: Manifest, *, checkpoint: str | None = None
+) -> Iterator[list[dict[str, Any]]]:
+    base = (
+        baseline_for(root, manifest, pushing=True, checkpoint=checkpoint)
+        if manifest.pr_mode
+        else None
+    )
     checked = assess(root, branch, base)
     errors = checked.errors
     if errors:

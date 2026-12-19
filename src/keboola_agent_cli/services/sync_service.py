@@ -1368,12 +1368,30 @@ class SyncService(BaseService):
             activation_log=log,
         )
         refuse_on_change_branch(self, alias, project_root, branch_override, "sync push")
-        request = ReceiptRequest(
-            alias, project_root, branch_override, change_description, included_prs, guard_apply, log
+        branch = self._resolve_source_branch_path(manifest, project_root, target)
+        dispatch = (
+            force
+            and not dry_run
+            and guard_apply
+            and manifest.pr_mode
+            and is_production(manifest, target)
+            and credentials.deletion_dispatch()
         )
-        with credentials.guard_push(
-            project_root, self._resolve_source_branch_path(manifest, project_root, target), manifest
-        ) as warnings:
+        request = ReceiptRequest(
+            alias,
+            project_root,
+            branch_override,
+            change_description,
+            included_prs,
+            guard_apply,
+            log,
+            deletion_branch=branch if dispatch else None,
+        )
+        if dispatch:
+            # The manual workflow has no event base. Check against the same
+            # remote record used by the recovery guard, before receipt writes.
+            return push_with_receipt(self, run, request)
+        with credentials.guard_push(project_root, branch, manifest) as warnings:
             result = run() if dry_run else push_with_receipt(self, run, request)
             if warnings:
                 result.setdefault("warnings", []).extend(warnings)

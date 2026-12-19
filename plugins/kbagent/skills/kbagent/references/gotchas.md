@@ -8683,7 +8683,7 @@ and `job run --wait`. Require `verification.status=passed` before reporting veri
 - (since vNEXT) PR-mode `sync clone` checks the prepared target before creating
   buckets or configurations. `--dry-run` shows credential paths. Encrypt or add
   a reviewed allowlist entry for a public fixture. Fix the prepared copy on retry.
-  Actions cannot exempt existing findings without base evidence, including manual dispatch.
+  Manual apply-deletions uses the successful Storage checkpoint. Without evidence, findings block.
 
 - (since vNEXT) Unmarked credentials only warn outside PR mode. In PR mode, validation,
   change finish and push block added or edited files. Unchanged files warn.

@@ -306,6 +306,12 @@ def _clone_prepared(
     # project's pull hashes cannot exempt a transfer to a different project.
     manifest = load_manifest(target_path)
     if manifest.pr_mode:
+        # A refused clone or dry run leaves a prepared directory but has
+        # never established ownership of any target configuration. Source
+        # pull marks were stripped, so only a real target write can stamp one.
+        already_cloned = already_cloned and any(
+            cfg.metadata.get("pull_hash") for cfg in manifest.configurations
+        )
         target = service._resolve_branch_id(target_alias, manifest, target_path, branch_override)
         branch = service._resolve_source_branch_path(manifest, target_path, target)
         blocked = credentials.scan(target_path, (target_path / branch).rglob("*"))

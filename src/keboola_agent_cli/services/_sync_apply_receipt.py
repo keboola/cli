@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -39,6 +40,7 @@ from ..sync import apply_receipt as receipts
 from ..sync.branch_scope import is_production
 from ..sync.manifest import Manifest, load_manifest
 from . import _sync_apply_record as record_ops
+from . import _sync_credentials as credentials
 from ._change_actor import apply_attribution
 from ._drift_github import GitHub
 from ._sync_change_note import collect_link_writes
@@ -84,6 +86,7 @@ class ReceiptRequest:
     guard: bool = True
     # Where the push reports the schedules it is about to update.
     activation_log: ActivationLog | None = None
+    deletion_branch: str | None = None
 
 
 def push_with_receipt(
@@ -96,22 +99,36 @@ def push_with_receipt(
     """
     root = request.project_root
     manifest = load_manifest(root)
+    if request.deletion_branch is not None and (not manifest.pr_mode or not request.guard):
+        raise ConfigError("The PR-mode target changed. Recheck the deletion plan.")
     if not manifest.pr_mode or not request.guard:
         return run()
     branch_id = service._resolve_branch_id(
         request.alias, manifest, root, branch_override=request.branch_override
     )
     if not is_production(manifest, branch_id):
+        if request.deletion_branch is not None:
+            raise ConfigError("The deletion target changed. Recheck the plan.")
         return run()
     project = service.resolve_projects([request.alias])[request.alias]
     # A tree of another project is refused before any record is read or
     # written: it must never overwrite that project's record.
     manifest = load_project_manifest(service, request.alias, project, root)
     directory = record_ops.sync_directory(root)
-    with service._client_factory(project.stack_url, project.token) as client:
+    warnings: list[dict[str, Any]] = []
+    with service._client_factory(project.stack_url, project.token) as client, ExitStack() as stack:
         # Only this sync directory's record (NB-8): another directory of the
         # same project keeps its own.
         record = read_record(client, directory, manifest.project.id)
+        checkpoint = (
+            (record or {}).get("source_sha") if (record or {}).get("status") == "ok" else None
+        )
+        if request.deletion_branch is not None:
+            warnings = stack.enter_context(
+                credentials.guard_push(
+                    root, request.deletion_branch, manifest, checkpoint=checkpoint
+                )
+            )
         need = recovery_need(record, manifest, branch_id)
         if need is not None and not need.by_name:
             # A created object that is gone from Keboola (deleted since, e.g.
@@ -132,10 +149,10 @@ def push_with_receipt(
                 branch_id,
                 directory,
                 waiting,
-                checkpoint=(record or {}).get("source_sha")
-                if (record or {}).get("status") == "ok"
-                else None,
+                checkpoint=checkpoint,
             )
+    if warnings:
+        result.setdefault("warnings", []).extend(warnings)
     _annotate_conflicts(result)
     return result
 

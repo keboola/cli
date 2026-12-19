@@ -1680,3 +1680,50 @@ def test_credential_guard_clone_retry(
             run(False)
     client.create_bucket.assert_not_called()
     assert isinstance(svc.push, MagicMock) and not svc.push.called
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_credential_guard_clone_cli(
+    tmp_path: Path, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch, as_json: bool
+) -> None:
+    from unittest.mock import patch
+
+    from typer.testing import CliRunner
+
+    from keboola_agent_cli.cli import app
+    from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
+
+    source = tmp_path / "golden"
+    _golden_source_with_buckets(source)
+    m = load_manifest(source)
+    m.pr_mode = True
+    save_manifest(source, m)
+    path = source / "main" / m.configurations[0].path / "_config.yml"
+    path.write_text(path.read_text() + "\nparameters: {password: synthetic-hidden}\n")
+    svc, client = TestCloneCreatesBuckets()._svc(tmp_config_dir, monkeypatch)
+    with (
+        patch("keboola_agent_cli.cli.SyncService", return_value=svc),
+        patch("keboola_agent_cli.cli.ConfigStore", return_value=svc._config_store),
+    ):
+        result = CliRunner().invoke(
+            app,
+            (["--json"] if as_json else [])
+            + [
+                "sync",
+                "clone",
+                "--source",
+                str(source),
+                "--target",
+                "target",
+                "--target-dir",
+                str(tmp_path / "clone"),
+                "--dry-run",
+            ],
+        )
+    out = "".join(result.output.split())
+    if as_json:
+        json.loads(result.stdout)
+    assert result.exit_code == 1 and "/parameters/password" in out
+    assert "synthetic-hidden" not in out and "-1would" not in out
+    client.create_bucket.assert_not_called()
+    assert isinstance(svc.push, MagicMock) and not svc.push.called
