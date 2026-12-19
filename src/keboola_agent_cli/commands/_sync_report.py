@@ -89,6 +89,13 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- Configurations touched: {len(activity['configs_touched'])}",
         "",
     ]
+    if paths := report.get("existing_plaintext_credentials"):
+        lines += [
+            "## Existing plaintext credentials",
+            "",
+            *(f"- {_md(path)}" for path in paths),
+            "",
+        ]
     if stopped := report.get("stopped_before_production"):
         lines += ["## Stopped before production", ""]
         for pr in stopped:
@@ -234,6 +241,10 @@ def _print_text(formatter: Any, report: dict[str, Any]) -> None:
         console.print(f"  {escape(author['author'])}: {author['commits']}")
     for folder in activity["folders"][:TOP]:
         console.print(f"  [dim]folder[/dim] {escape(folder['folder'])}: {folder['commits']}")
+    if paths := report.get("existing_plaintext_credentials"):
+        console.print("[yellow]Existing plaintext credentials[/yellow]")
+        for path in paths:
+            console.print(escape(path))
     if stopped := report.get("stopped_before_production"):
         console.print("[bold]Stopped before production[/bold]")
         for pr in stopped:

@@ -113,7 +113,7 @@ def load_config_yaml(config_file: Path) -> ConfigYaml:
         if cache is not None and isinstance(data, dict) and len(raw) <= 4096 and len(cache) < 2048:
             cache[raw] = deepcopy(data)
     except (yaml.YAMLError, UnicodeDecodeError) as exc:
-        first = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+        first = type(exc).__name__
         return ConfigYaml(None, f"is not valid YAML ({first})")
     if not isinstance(data, dict):
         found = "an empty file" if data is None else f"a {type(data).__name__}"

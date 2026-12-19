@@ -247,3 +247,18 @@ def user_name(repo: Path) -> str:
     if name and email:
         return f"{name} <{email}>"
     return name or email or "unknown"
+
+
+def blob(repo: Path, sha: str, name: str) -> bytes:
+    """Keep exact Git bytes for file-bound credential exceptions."""
+    try:
+        return subprocess.run(
+            ["git", "cat-file", "blob", f"{sha}:{name}"],
+            cwd=repo,
+            env=git_env(),
+            capture_output=True,
+            check=True,
+            timeout=LOCAL_TIMEOUT_SECONDS,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise refused(f"Cannot inspect {name} in commit {sha[:12]}. Nothing was pushed.") from exc

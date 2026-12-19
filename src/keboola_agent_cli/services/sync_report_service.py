@@ -36,6 +36,7 @@ from ..sync.branch_scope import branch_tree_path, entry_tree, promoted_from
 from ..sync.code_extraction import DESCRIPTION_FILENAME
 from ..sync.coverage import COVERAGE_LINE
 from ..sync.manifest import Manifest, ManifestNaming, load_manifest
+from . import _sync_credentials as credentials
 from . import _sync_report_evidence as evidence
 from ._change_actor import apply_attribution
 from ._sync_owners import report_ownership
@@ -191,6 +192,7 @@ class SyncReportService(BaseService):
         }
         report["activity"]["git_available"] = history.unavailable_reason is None
 
+        report["existing_plaintext_credentials"] = credentials.existing(root, manifest)
         report["stopped_before_production"] = stopped_prs(root, since, now, self._runner, warnings)
         report["apply_evidence"] = _apply_evidence(root, since, manifest, self._runner)
         flows = _production_flows(manifest, root)

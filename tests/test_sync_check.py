@@ -30,7 +30,7 @@ from keboola_agent_cli.services._sync_risk import RISK_DESTRUCTIVE, RISK_WRITE
 from keboola_agent_cli.services.project_service import ProjectService
 from keboola_agent_cli.services.sync_check_service import SyncCheckService
 from keboola_agent_cli.services.sync_service import SyncService
-from keboola_agent_cli.sync.manifest import load_manifest
+from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
 
 runner = CliRunner()
 VERIFY = TokenVerifyResponse(
@@ -1535,3 +1535,659 @@ def test_parsed_configs_have_no_stale_reads_or_shared_mutations(tmp_path: Path) 
             assert load_config_yaml(config).data == {"params": ["b"]}
         assert load_config_yaml(config).data == {"params": ["b"]}
         assert parse.call_count == 3
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("password", "synthetic-example"),
+        ("text", "901-55555-" + "SyntheticTestOnly" * 2),
+        ("note", "-----BEGIN RSA PRIVATE KEY-----"),
+        ("url", "postgresql://dev:synthetic@db/data"),
+        ("env", [{"name": "CLIENT_SECRET", "value": "synthetic"}]),
+        ("python", "password = 'synthetic-example'"),
+    ],
+)
+def test_credential_guard_validate(tmp_path: Path, key: str, value: Any) -> None:
+    tree = _pr_tree(tmp_path)
+    tree.edit("cfg-1", lambda d: d["parameters"].update({key: value}))
+    result = tree.checker().validate(tree.root, offline=True)
+    assert result["errors"] and result["errors"][0]["code"] == "SYNC_PLAINTEXT_SECRET"
+    assert key in str(result["errors"][0]["secret_keys"])
+    assert str(value) not in json.dumps(result)
+
+
+def test_credential_guard_push(tmp_path: Path) -> None:
+    from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
+
+    tree = _pr_tree(tmp_path)
+    tree.edit("cfg-1", lambda d: d["parameters"].update({"apiToken": "synthetic-example"}))
+    with pytest.raises(KeboolaApiError) as err:
+        tree.sync.push("prod", tree.root, force=True, allow_plaintext_fallback=True)
+    assert err.value.error_code == ErrorCode.SYNC_PLAINTEXT_SECRET
+    assert "synthetic-example" not in str(err.value.details) + err.value.message
+    tree.client.update_config.assert_not_called()
+
+
+def test_credential_guard_allow(tmp_path: Path) -> None:
+    import hashlib
+
+    tree = _pr_tree(tmp_path)
+    tree.edit("cfg-1", lambda d: d["parameters"].update({"password": "synthetic-example"}))
+    path = tree.config_file("cfg-1")
+    allow = tree.root / ".keboola" / "credential-allow.json"
+    allow.write_text(
+        json.dumps(
+            [
+                {
+                    "file": path.relative_to(tree.root).as_posix(),
+                    "key": "/parameters/password",
+                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    "reason": "public demo fixture",
+                }
+            ]
+        )
+    )
+    assert not tree.checker().validate(tree.root, offline=True)["errors"]
+    tree.edit("cfg-1", lambda d: d["parameters"].update({"password": "new synthetic"}))
+    assert tree.checker().validate(tree.root, offline=True)["errors"]
+
+
+def test_credential_guard_duplicate_yaml_keys(tmp_path: Path) -> None:
+    tree = _pr_tree(tmp_path)
+    path = tree.config_file("cfg-1")
+    path.write_text(path.read_text() + "\nparameters:\n  password: synthetic\n  password: ''\n")
+    result = tree.checker().validate(tree.root, offline=True)
+    assert result["errors"] and "synthetic" not in str(result)
+
+
+def test_credential_guard_uri_and_inline_key(tmp_path: Path) -> None:
+    tree = _pr_tree(tmp_path)
+    tree.edit(
+        "cfg-1", lambda d: d["parameters"].update({"key": "KBC::fake\n-----BEGIN PRIVATE KEY-----"})
+    )
+    assert tree.checker().validate(tree.root, offline=True)["errors"]
+
+
+@pytest.mark.parametrize(
+    "snippet", ["SELECT * FROM a JOIN b ON a.token = b.token;", "token = os.getenv('API_TOKEN');"]
+)
+def test_credential_guard_nonliteral(tmp_path: Path, snippet: str) -> None:
+    tree = _pr_tree(tmp_path)
+    tree.edit("cfg-1", lambda d: d["parameters"].update({"sql": snippet}))
+    assert not tree.checker().validate(tree.root, offline=True)["errors"]
+
+
+def test_credential_guard_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tree = _pr_tree(tmp_path)
+    target = tree.config_file("cfg-1")
+    original = Path.read_bytes
+
+    def unavailable(path: Path) -> bytes:
+        if path == target:
+            raise OSError("private-error-detail")
+        return original(path)
+
+    monkeypatch.setattr(Path, "read_bytes", unavailable)
+    result = tree.checker().validate(tree.root, offline=True)
+    assert result["errors"] and "private-error-detail" not in str(result)
+
+
+def test_credential_guard_snapshot_race(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tree = _pr_tree(tmp_path)
+    tree.edit("cfg-1", lambda d: d["parameters"].update({"other": "changed"}))
+    original = tree.sync.diff
+
+    def after_scan(*args: Any, **kwargs: Any) -> Any:
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"password": "synthetic"}))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(tree.sync, "diff", after_scan)
+    from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
+
+    try:
+        result = tree.sync.push("prod", tree.root, force=True)
+        assert any(e.get("code") == "SYNC_PLAINTEXT_SECRET" for e in result["errors"])
+    except KeboolaApiError as err:
+        assert err.error_code == ErrorCode.SYNC_PLAINTEXT_SECRET
+    tree.client.update_config.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    ["password = os.getenv('PASSWORD')", "pwd = settings.password", "password = vault.fetch('db')"],
+)
+def test_credential_guard_password_runtime_lookup(tmp_path: Path, snippet: str) -> None:
+    tree = _pr_tree(tmp_path)
+    tree.edit("cfg-1", lambda d: d["parameters"].update({"script": snippet}))
+    assert not tree.checker().validate(tree.root, offline=True)["errors"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Server=db;User Id=dev;Password=synthetic",
+        "host=db user=dev password=synthetic",
+        "jdbc:mysql://db/data?user=name&password=synthetic",
+    ],
+)
+def test_credential_guard_connection_properties(tmp_path: Path, value: str) -> None:
+    tree = _pr_tree(tmp_path)
+    tree.edit("cfg-1", lambda d: d["parameters"].update({"dsn": value}))
+    result = tree.checker().validate(tree.root, offline=True)
+    assert result["errors"] and "synthetic" not in str(result)
+
+
+def _pr_tree(tmp_path: Path, components: list[dict[str, Any]] | None = None) -> Tree:
+    tree = Tree(tmp_path, components)
+    manifest = load_manifest(tree.root)
+    manifest.pr_mode = True
+    save_manifest(tree.root, manifest)
+    tree.client.list_default_branch_metadata_once.return_value = []
+    return tree
+
+
+@pytest.mark.parametrize("operation", ["validate", "push"])
+@pytest.mark.parametrize("mode", ["ordinary", "unrelated", "edited"])
+def test_credential_guard_scope(
+    tmp_path: Path, operation: str, mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from keboola_agent_cli.errors import KeboolaApiError
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+    components = _components()
+    field = {"apiToken": "synthetic-example"}
+    if mode == "ordinary":
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", lambda d: d["parameters"].update(field))
+    else:
+        components[0]["configurations"][0]["configuration"]["parameters"].update(field)
+        tree = _pr_tree(tmp_path, components)
+        tree.edit(
+            "flow-1" if mode == "unrelated" else "cfg-1", lambda d: d.update({"name": "Other"})
+        )
+    tree.client.update_config.return_value = {
+        "id": "flow-1" if mode == "unrelated" else "cfg-1",
+        "version": 2,
+    }
+    if operation == "push":
+        if mode == "edited":
+            with pytest.raises(KeboolaApiError) as exc:
+                tree.sync.push("prod", tree.root, force=True)
+            assert exc.value.error_code == "SYNC_PLAINTEXT_SECRET"
+            tree.client.update_config.assert_not_called()
+            return
+        result = tree.sync.push("prod", tree.root, force=True, guard_apply=False)
+        tree.client.update_config.assert_called_once()
+    else:
+        result = tree.checker().validate(tree.root, offline=True, changed_only=True)
+        if mode == "edited":
+            assert result["errors"][0]["code"] == "SYNC_PLAINTEXT_SECRET"
+            return
+    assert not result.get("errors")
+    assert "/parameters/apiToken" in str(result["warnings"])
+    assert "synthetic-example" not in str(result["warnings"])
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+def test_credential_guard_actions_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    from tests.pr_mode_repo import git
+
+    tree = _pr_tree(tmp_path)
+    git(tmp_path, "init", "-q", "-b", "main")
+    old = tree.config_file("cfg-1").parent / "legacy.py"
+    old.write_text("password='synthetic-hidden'")
+    git(tmp_path, "add", "-A")
+    git(
+        tmp_path,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "base",
+    )
+    sha = git(tmp_path, "rev-parse", "HEAD")
+    source = tmp_path / "event.json"
+    source.write_text(
+        json.dumps(
+            {"pull_request": {"base": {"sha": sha}}} if event == "pull_request" else {"before": sha}
+        )
+    )
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(source))
+    result = tree.checker().validate(tree.root, offline=True)
+    assert not result["errors"]
+    assert "legacy.py" in str(result["warnings"])
+    old.write_text(old.read_text() + "\npass")
+    assert (
+        tree.checker().validate(tree.root, offline=True)["errors"][0]["code"]
+        == "SYNC_PLAINTEXT_SECRET"
+    )
+
+
+def test_credential_guard_production_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.pr_mode_repo import git
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    components = _components()
+    components[0]["configurations"][0]["configuration"]["parameters"]["password"] = "synthetic"
+    tree = Tree(tmp_path, components)
+    root = tmp_path / "git"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    tree.root = root
+    tree.sync.init_sync(alias="prod", project_root=root, git_branching=True, pr_mode=True)
+    tree.sync.pull(alias="prod", project_root=root)
+    m = load_manifest(root)
+    assert m.branches[0].id == 12345 and m.configurations[0].branch_id == 0
+    tree.edit("flow-1", lambda d: d.update({"name": "Unrelated"}))
+    result = tree.checker().validate(root, offline=True)
+    assert not result["errors"]
+    assert "/parameters/password" in str(result["warnings"])
+
+
+def test_credential_guard_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pathlib import PureWindowsPath
+
+    from keboola_agent_cli.services import _sync_credentials as c
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    tree = _pr_tree(tmp_path)
+    m = load_manifest(tree.root)
+    target = tree.config_file("cfg-1")
+    monkeypatch.setattr(c, "Path", PureWindowsPath)
+    assert c.baseline_for(tree.root, m).matches(
+        target.relative_to(tree.root).as_posix(), target.read_bytes()
+    )
+
+
+@pytest.mark.parametrize("prefix", ["kbc_at_", "kbc_rt_"])
+def test_credential_guard_session(tmp_path: Path, prefix: str) -> None:
+    tree = _pr_tree(tmp_path)
+    (tree.config_file("cfg-1").parent / "script.py").write_text(
+        "data='" + prefix + "synthetic" * 4 + "'"
+    )
+    errors = tree.checker().validate(tree.root, offline=True)["errors"]
+    assert errors and errors[0]["secret_keys"] == ["/code"]
+    assert "synthetic" not in str(errors)
+
+
+def test_credential_guard_named_object(tmp_path: Path) -> None:
+    tree = _pr_tree(tmp_path)
+    tree.edit(
+        "cfg-1", lambda d: d.update({"parameters": {"name": "#password", "value": "synthetic"}})
+    )
+    errors = tree.checker().validate(tree.root, offline=True)["errors"]
+    assert errors and errors[0]["secret_keys"] == ["/parameters/value"]
+
+
+@pytest.mark.parametrize(
+    "event", [None, {}, {"pull_request": {"base": {"sha": "bad"}}}, {"before": "bad"}]
+)
+def test_credential_guard_actions_missing_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: dict[str, Any] | None
+) -> None:
+    components = _components()
+    components[0]["configurations"][0]["configuration"]["parameters"]["password"] = "synthetic"
+    tree = _pr_tree(tmp_path, components)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    if event is not None:
+        source = tmp_path / "event.json"
+        source.write_text(json.dumps(event))
+        monkeypatch.setenv("GITHUB_EVENT_PATH", str(source))
+    errors = tree.checker().validate(tree.root, offline=True)["errors"]
+    assert errors and errors[0]["code"] == "SYNC_PLAINTEXT_SECRET"
+
+
+def test_credential_guard_item_warnings(tmp_path: Path) -> None:
+    tree = Tree(tmp_path, TestRowSchema._with_row())
+    cfg = next(c for c in load_manifest(tree.root).configurations if c.id == "cfg-1")
+    folder = tree.config_file("cfg-1").parent
+    tree.edit("cfg-1", lambda d: d["parameters"].update(password="synthetic"))
+    (folder / "_description.md").write_text("password='synthetic'")
+    row = folder / cfg.rows[0].path / CONFIG_FILENAME
+    data = yaml.safe_load(row.read_text())
+    data["parameters"]["password"] = "synthetic"
+    row.write_text(yaml.safe_dump(data))
+    result = tree.checker().validate(tree.root, offline=True)
+    item = next(i for i in result["items"] if i["config_id"] == "cfg-1")
+    assert item["status"] == "warning" and item["warnings"] >= 3
+    assert (
+        len(
+            {
+                w["file"]
+                for w in result["warnings"]
+                if w.get("check") == "plaintext_secrets" and w["path"] == cfg.path
+            }
+        )
+        == 3
+    )
+
+
+@pytest.mark.parametrize("operation", ["validate", "push"])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_credential_guard_cli(tmp_path: Path, operation: str, as_json: bool) -> None:
+    tree = Tree(tmp_path)
+    tree.edit("cfg-1", lambda d: d["parameters"].update(apiToken="synthetic-hidden"))
+    tree.client.update_config.return_value = {"id": "cfg-1", "version": 2}
+    args = ["sync", operation, "-d", str(tree.root), "-p", "prod"]
+    if as_json:
+        args.insert(0, "--json")
+    with patch("keboola_agent_cli.cli.SyncService", return_value=tree.sync):
+        cli = tree.invoke(args)
+    assert cli.exit_code == 0, cli.output
+    output = str(json.loads(cli.stdout)) if as_json else "".join(cli.output.split())
+    assert "/parameters/apiToken" in output and "synthetic-hidden" not in output
+
+
+@pytest.mark.parametrize("receipt", [True, False])
+def test_credential_guard_second_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, receipt: bool
+) -> None:
+    from keboola_agent_cli.errors import KeboolaApiError
+    from keboola_agent_cli.sync import apply_receipt
+    from tests.pr_mode_repo import git
+
+    tree = _pr_tree(tmp_path)
+    git(tree.root, "init", "-q", "-b", "main")
+
+    def commit() -> str:
+        git(tree.root, "add", "-f", ".")
+        git(
+            tree.root,
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "snapshot",
+        )
+        return git(tree.root, "rev-parse", "HEAD")
+
+    initial = commit()
+    if receipt:
+        apply_receipt.write_receipt(
+            tree.root,
+            {
+                "status": "ok",
+                "source_sha": initial,
+                "project_id": load_manifest(tree.root).project.id,
+            },
+            apply_receipt.receipt_name(apply_receipt.utc_now(), initial),
+        )
+        initial = commit()
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    event = tmp_path / "event.json"
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    for edit in ["cfg-1", "flow-1"]:
+        event.write_text(json.dumps({"before": initial}))
+        if edit == "cfg-1":
+            tree.edit(edit, lambda d: d["parameters"].update(password="synthetic-hidden"))
+        else:
+            tree.edit(edit, lambda d: d.update(name="Unrelated"))
+        initial = commit()
+        with pytest.raises(KeboolaApiError) as err:
+            tree.sync.push("prod", tree.root, force=True, guard_apply=False)
+        assert err.value.error_code == "SYNC_PLAINTEXT_SECRET"
+        tree.client.update_config.assert_not_called()
+
+
+@pytest.mark.parametrize("actions", [True, False])
+def test_credential_guard_checkout_crlf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, actions: bool
+) -> None:
+    from tests.pr_mode_repo import git
+
+    components = _components()
+    components[0]["configurations"][0]["configuration"]["parameters"]["password"] = "synthetic"
+    tree = _pr_tree(tmp_path, components)
+    root = tree.root
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "core.autocrlf", "true")
+    path = tree.config_file("cfg-1")
+    git(root, "add", "-f", ".")
+    git(
+        root,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "legacy",
+    )
+    path.unlink()
+    git(root, "checkout", "--", path.relative_to(root).as_posix())
+    assert b"\r\n" in path.read_bytes()
+    source = tmp_path / "event.json"
+    source.write_text(
+        json.dumps({"pull_request": {"base": {"sha": git(root, "rev-parse", "HEAD")}}})
+    )
+    monkeypatch.setenv("GITHUB_ACTIONS", "true" if actions else "false")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(source))
+    result = tree.checker().validate(root, offline=True)
+    assert not result["errors"] and "/parameters/password" in str(result["warnings"])
+    path.write_bytes(path.read_bytes() + b"# edited\r\n")
+    assert tree.checker().validate(root, offline=True)["errors"]
+
+
+@pytest.mark.parametrize("state", ["ok", "failed", "edited"])
+def test_credential_guard_deletion_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    from keboola_agent_cli.errors import KeboolaApiError
+    from keboola_agent_cli.services._sync_apply_record import record_key
+    from tests.pr_mode_repo import git
+
+    tree = _pr_tree(tmp_path)
+    root = tree.root
+    tree.edit("cfg-1", lambda d: d["parameters"].update(password="synthetic-hidden"))
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-f", ".")
+    git(
+        root,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "legacy",
+    )
+    record = {
+        "source_sha": git(root, "rev-parse", "HEAD"),
+        "project_id": load_manifest(root).project.id,
+        "directory": ".",
+        "status": "failed" if state == "failed" else "ok",
+    }
+    tree.client.list_branch_metadata.return_value = [
+        {"key": record_key("."), "value": json.dumps(record)}
+    ]
+    if state == "edited":
+        tree.edit("cfg-1", lambda d: d.update(name="Changed"))
+    source = tmp_path / "event.json"
+    source.write_text(json.dumps({"inputs": {}, "ref": "refs/heads/main"}))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(source))
+    with patch.object(
+        tree.sync, "_push", return_value={"status": "no_changes", "errors": []}
+    ) as push:
+
+        def run() -> dict[str, Any]:
+            return tree.sync.push(
+                "prod", root, force=True, change_description="deletions approved by tester"
+            )
+
+        if state == "ok":
+            assert "/parameters/password" in str(run()["warnings"])
+            push.assert_called_once()
+        else:
+            with pytest.raises(KeboolaApiError):
+                run()
+            push.assert_not_called()
+
+
+def test_credential_guard_spacing() -> None:
+    from time import process_time
+
+    from keboola_agent_cli.services import _sync_credentials as c
+
+    # Long whitespace after an ordinary connection property must not backtrack.
+    data = b"user=example" + b" " * 32000
+    started = process_time()
+    assert not c.paths_for("example.py", data + b"x", set())
+    assert process_time() - started < 0.5
+    assert c.paths_for("example.py", data + b"password=synthetic", set()) == ["/code"]
+    assert c.paths_for("example.py", b"db;   pwd=synthetic", set()) == ["/code"]
+
+
+def test_credential_guard_windows_pull(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import hashlib
+
+    from keboola_agent_cli.services import _sync_credentials as c
+    from tests.pr_mode_repo import git
+
+    tree = _pr_tree(tmp_path)
+    root = tree.root
+    m = load_manifest(root)
+    cfg = next(x for x in m.configurations if x.id == "cfg-1")
+    raw = b"password='synthetic'\n"
+    cfg.metadata["pull_extra_hashes"] = {
+        "transform.py": hashlib.sha256(raw.replace(b"\n", b"\r\n")).hexdigest()
+    }
+    save_manifest(root, m)
+    script = tree.config_file("cfg-1").parent / "transform.py"
+    script.write_bytes(raw)
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-f", ".")
+    git(
+        root,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "pull",
+    )
+    source = tmp_path / "event.json"
+    source.write_text(json.dumps({"before": git(root, "rev-parse", "HEAD")}))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(source))
+    with c.guard_push(root, "main", m) as warnings:
+        assert "transform.py" in str(warnings)
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "exports/2024-12-01-customer_orders.csv",
+        "in.c-2024-01-sales_data_export.orders",
+        "reports/2025-01-monthlycustomerorders.csv",
+    ],
+)
+def test_credential_guard_dated(literal: str) -> None:
+    from keboola_agent_cli.services import _sync_credentials as c
+
+    assert not c.paths_for("example.py", literal.encode(), set())
+    assert c.paths_for("example.py", b"901-55555-" + b"example0" * 5, set()) == ["/code"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a: &x {k: 1}\nb: *x",
+        "a: &x {k: 1}\nb: {<<: *x, k: 2}",
+        "description: The API uses Bearer authentication.",
+    ],
+)
+def test_guard_round6_yaml(text: str) -> None:
+    from keboola_agent_cli.services import _sync_credentials as c
+
+    assert not c.paths_for("_config.yml", text.encode(), set(), drift=True)
+    assert c.paths_for("_config.yml", b"defaults: &x {v: public}\npassword: public\nb: *x", set())
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_credential_guard_hidden_merge(tmp_path: Path, drift: bool) -> None:
+    from keboola_agent_cli.services import _sync_credentials as c
+
+    raw = b'parameters: {<<: {password: public-fixture}, password: "{{ vault.SECRET }}"}'
+    paths = c.paths_for("_config.yml", raw, set(), drift=drift)
+    assert any("password" in path for path in paths)
+    assert "public-fixture" not in str(paths)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<<: {"#password": public-fixture}, "#password": "{{ vault.SECRET }}"',
+        '<<: {password: public-fixture}, <<: {password: "{{ vault.SECRET }}"}',
+    ],
+)
+def test_credential_guard_hidden_merge_sources(body: str) -> None:
+    from keboola_agent_cli.services import _sync_credentials as c
+
+    raw = ("parameters: {" + body + "}").encode()
+    assert c.paths_for("_config.yml", raw, set())
+    assert not c.paths_for("_config.yml", b'parameters: {"#password": public-fixture}', set())
+
+
+@pytest.mark.parametrize("kind", ["same", "outside", "edited", "new"])
+def test_reviewed_input_link(tmp_path: Path, kind: str) -> None:
+    from keboola_agent_cli.services import _sync_credentials as c
+    from tests.pr_mode_repo import git
+
+    root = tmp_path / "repo"
+    folder = root / "main" / "cfg"
+    folder.mkdir(parents=True)
+    target = root / "shared.py"
+    target.write_text("print(1)")
+    link = folder / "transform.py"
+    if kind != "new":
+        link.symlink_to("../../shared.py")
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-A")
+    git(
+        root,
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "legacy",
+    )
+    base = c._git_tree(root, git(root, "rev-parse", "HEAD").strip())
+    if kind == "outside":
+        link.unlink()
+        link.symlink_to(tmp_path / "outside.py")
+    if kind == "edited":
+        target.write_text("password='public-example'")
+    if kind == "new":
+        link.symlink_to("../../shared.py")
+    result = c.assess(root, "main", base)
+    if kind == "same":
+        assert not result.errors
+    else:
+        assert result.errors[0]["code"] == "SYNC_LOCAL_FILE_INVALID"
+    assert "public-example" not in str(result)

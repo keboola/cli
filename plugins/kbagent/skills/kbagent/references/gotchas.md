@@ -8486,11 +8486,11 @@ request and revision history; the result shape is the same; `serve`'s
   `kbagent sync reconcile`) and versions older than the config directory's last commit are not
   drift. When the version history cannot be read, the run puts all drift into ONE Drift PR
   (`DRIFT_HISTORY_UNAVAILABLE`).
-- A plaintext value under a `#` key pulled from production is masked in the Drift PR
-  (`DRIFT_PLAINTEXT_SECRET`). `sync diff` lists a config that still holds the mask as invalid and
-  `sync push` refuses it (an `errors[]`
-  `SYNC_LOCAL_FILE_INVALID` item naming the key; nothing is written for that config): set the secret
-  again as an encrypted value and commit it.
+- (since vNEXT) Drift excludes the whole configuration on any plaintext finding,
+  even under a `#` key. Follow the `DRIFT_PLAINTEXT_SECRET` paths in Keboola,
+  encrypt or remove the value, then rerun drift. An unchanged finding from an
+  earlier unconfirmed apply needs a matching fresh production pull to warn only.
+  Older masked files still need repair before push.
 - A Drift PR body ends with a `<!-- kbagent-drift {...} -->` block. Never edit it by hand. A PR with
   a malformed block, from a fork, with another base branch or with a head outside `kbagent-drift/`
   is not used (`DRIFT_PR_SKIPPED`). A reviewed PR is not rewritten: new changes arrive as a comment.
@@ -8679,6 +8679,16 @@ For an isolated test output pass `--verify-output trusted.json` to `sync preview
 and `job run --wait`. Require `verification.status=passed` before reporting verified data.
 
 *(since vNEXT)* In PR mode a held conflict on a dev branch also fails `sync push` with `SYNC_CONFLICT`. Check the exit code and errors even when the write count is zero. Keep the local edit and reapply against a fresh dev baseline.
+
+- (since vNEXT) PR-mode `sync clone` checks the prepared target before creating
+  buckets or configurations. `--dry-run` shows credential paths. Encrypt or add
+  a reviewed allowlist entry for a public fixture. Fix the prepared copy on retry.
+  Manual apply-deletions uses the successful Storage checkpoint. Without evidence, findings block.
+
+- (since vNEXT) Unmarked credentials only warn outside PR mode. In PR mode, validation,
+  change finish and push block added or edited files. Unchanged files warn.
+  See existing plaintext credentials in sync doctor and sync report. A reverted literal can still be in Git history. Report paths only.
+  For confirmed public fixtures see the file-bound exception in the [PR mode guide](pr-mode-workflow.md).
 
 - (since vNEXT) A failed preview can still be merged without branch rules. Require
   `kbagent-check` and, with `KBAGENT_OUTPUT_CHECK`, `kbagent-output-check`. Regenerate workflows

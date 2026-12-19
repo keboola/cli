@@ -25,7 +25,7 @@ import re
 import shutil
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +47,7 @@ from ..sync.pr_mode import (
     tree_matches_project,
 )
 from . import _change_status as change_status
+from . import _sync_credentials as credentials
 from ._change_actor import attributed_title
 from ._encryption import collect_secrets, encrypt_secrets_in_config, holds_no_plaintext
 from ._gh_labels import CHANGE_LABEL, apply_labels, areas, label_update
@@ -345,6 +346,23 @@ class ChangeService(BaseService):
         ctx = self._context(directory)
         repo = ctx.repo
         change = self._require_change(ctx)
+        # Exclude only the published base already integrated into this branch.
+        common = git_change.run(
+            repo, "merge-base", "HEAD", f"refs/remotes/{REMOTE}/{ctx.base_branch}", check=False
+        )
+        if (
+            common.returncode == 0
+            and git_change.run(
+                repo,
+                "merge-base",
+                "--is-ancestor",
+                change.base_commit,
+                common.stdout.strip(),
+                check=False,
+            ).returncode
+            == 0
+        ):
+            change = replace(change, base_commit=common.stdout.strip())
         self._refuse_dirty_outside(ctx)
         failed = int(((checks or {}).get("validate") or {}).get("failed") or 0)
         if dry_run:
@@ -365,7 +383,21 @@ class ChangeService(BaseService):
             # Before the file list: a regenerated CODEOWNERS is committed with the change.
             codeowners = self._sync_codeowners(ctx, dry_run=False)
             files = git_change.changed_since(repo, change.base_commit, ctx.pathspecs)
+            blocked = credentials.scan(ctx.tree.root, (repo / name for name in files))
+            if blocked:
+                raise git_change.refused(blocked[0]["message"], findings=blocked)
             encrypted = self._encrypt_changed(ctx, files, alias)
+            if encrypted:
+                # A fixture approval binds the final bytes. Never edit the policy
+                # on the user's behalf or commit a now-invalid approval.
+                blocked = credentials.scan(ctx.tree.root, (repo / name for name in encrypted))
+                if blocked:
+                    raise git_change.refused(
+                        f"{blocked[0]['message']} Encryption changed the file before staging. "
+                        "For a verified public fixture, review the encrypted file, update its "
+                        f"SHA-256 in {credentials.ALLOW} and retry change finish. Nothing committed.",
+                        findings=blocked,
+                    )
             git_change.run(repo, "add", "-A", "--", *ctx.live_pathspecs())
             staged = git_change.run(repo, "diff", "--cached", "--quiet", check=False)
             committed = staged.returncode == 1
@@ -377,15 +409,30 @@ class ChangeService(BaseService):
                 f"Nothing to finish: no file under {ctx.tree.root} changed since change "
                 f"'{change.title}' started."
             )
-        self._refuse_plaintext_history(ctx, change)
+        head = git_change.output(repo, "rev-parse", "HEAD")
+        self._refuse_plaintext_history(ctx, change, head)
         remote_url = git_change.run(repo, "remote", "get-url", REMOTE, check=False)
         if remote_url.returncode != 0:
             raise git_change.refused(
                 f"The repository has no '{REMOTE}' remote to push to. Add one: "
                 f"'git remote add {REMOTE} <url>'. The change is committed."
             )
+        if git_change.output(repo, "rev-parse", change.branch) != head:
+            raise git_change.refused("The branch changed during inspection. Retry change finish.")
         git_change.run(
-            repo, "push", "-u", REMOTE, change.branch, timeout=git_change.NETWORK_TIMEOUT_SECONDS
+            repo,
+            "push",
+            REMOTE,
+            f"{head}:refs/heads/{change.branch}",
+            timeout=git_change.NETWORK_TIMEOUT_SECONDS,
+        )
+        git_change.run(
+            repo,
+            "branch",
+            "--set-upstream-to",
+            f"{REMOTE}/{change.branch}",
+            change.branch,
+            check=False,
         )
         configs = self._changed_configs(ctx, files)
         result: dict[str, Any] = {
@@ -594,7 +641,10 @@ class ChangeService(BaseService):
         if ownership:
             warnings.append(ownership_warning(ownership))
         to_encrypt: list[str] = []
-        refusals: list[str] = []
+        refusals = [
+            item["message"]
+            for item in credentials.scan(ctx.tree.root, (ctx.repo / name for name in files))
+        ]
         for rel in files:
             path = ctx.repo / rel
             if path.name != CONFIG_FILENAME or not path.is_file():
@@ -664,14 +714,18 @@ class ChangeService(BaseService):
             "rules": result["rules"],
         }
 
-    def _refuse_plaintext_history(self, ctx: ChangeContext, change: git_change.OpenChange) -> None:
+    def _refuse_plaintext_history(
+        self, ctx: ChangeContext, change: git_change.OpenChange, head: str
+    ) -> None:
         """Refuse to push a change whose commits hold a plaintext ``#`` value.
 
         `finish` encrypts the working tree, but a commit made by hand during
         the change keeps the plaintext in history, and a push publishes it.
         Names the commit, file and key path, never the value.
         """
-        findings = plaintext_secrets_in_history(ctx.repo, change.base_commit, ctx.pathspecs)
+        findings = plaintext_secrets_in_history(
+            ctx.repo, change.base_commit, ctx.pathspecs, head=head
+        )
         if not findings:
             return
         shown = "; ".join(
@@ -889,7 +943,7 @@ class ChangeService(BaseService):
 
 
 def plaintext_secrets_in_history(
-    repo: Path, base: str, pathspecs: list[str]
+    repo: Path, base: str, pathspecs: list[str], *, head: str = "HEAD"
 ) -> list[dict[str, Any]]:
     """Each ``_config.yml`` a commit in ``base..HEAD`` wrote with plaintext ``#`` values.
 
@@ -897,23 +951,48 @@ def plaintext_secrets_in_history(
     A value of any type under a ``#`` key counts (see :func:`secret_paths`).
     """
     findings: list[dict[str, Any]] = []
-    for sha in git_change.output(repo, "rev-list", "--reverse", f"{base}..HEAD").split():
+    prefix = next((str(Path(p).parent) for p in pathspecs if Path(p).name == KEBOOLA_DIR_NAME), ".")
+    for sha in git_change.output(repo, "rev-list", "--reverse", f"{base}..{head}").split():
         names = git_change.run(
-            repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", sha, "--", *pathspecs
+            repo,
+            "diff-tree",
+            "-m",
+            "--diff-filter=ACMRT",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            "-z",
+            sha,
+            "--",
+            *pathspecs,
         ).stdout.split("\0")
-        for name in names:
-            if not name or Path(name).name != CONFIG_FILENAME:
+        policy = git_change.run(
+            repo, "show", f"{sha}:{(Path(prefix) / credentials.ALLOW).as_posix()}", check=False
+        )
+        allowed = (
+            credentials.allowances(policy.stdout.encode()) if policy.returncode == 0 else set()
+        )
+        for name in dict.fromkeys(names):
+            if not name or not credentials.tracked(Path(name)):
                 continue
-            shown = git_change.run(repo, "show", f"{sha}:{name}", check=False)
-            if shown.returncode != 0:
-                continue  # the commit deleted the file
-            try:
-                data = yaml.safe_load(shown.stdout)
-            except yaml.YAMLError:
-                findings.append({"commit": sha[:12], "file": name, "keys": ["(unreadable YAML)"]})
-                continue
-            keys = secret_paths(data)
+            blob = git_change.blob(repo, sha, name)
+            file = Path(name).relative_to(prefix).as_posix()
+            keys = credentials.paths_for(file, blob, allowed)
+            if Path(name).name == CONFIG_FILENAME and not keys:
+                try:
+                    keys.extend(secret_paths(yaml.safe_load(blob)))
+                except (yaml.YAMLError, RecursionError):
+                    keys = ["(unreadable YAML)"]
             if keys:
+                # diff-tree -m reports an inherited file relative to the other
+                # parent too. Do not waive a different intermediate literal.
+                if (
+                    git_change.run(
+                        repo, "diff", "--quiet", base, sha, "--", ":(literal)" + name, check=False
+                    ).returncode
+                    == 0
+                ):
+                    continue
                 findings.append({"commit": sha[:12], "file": name, "keys": keys})
     return findings
 
@@ -922,9 +1001,9 @@ def _load_yaml(path: Path) -> Any:
     """A ``_config.yml`` of the change; an unreadable one is ``SYNC_LOCAL_FILE_INVALID``."""
     try:
         return yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, yaml.YAMLError, UnicodeDecodeError) as exc:
         raise KeboolaApiError(
-            message=f"Cannot read {path}: {exc}. Fix the file, then run 'kbagent change finish'.",
+            message=f"Cannot read {path}: {type(exc).__name__}. Fix the file, then run 'kbagent change finish'.",
             status_code=0,
             error_code=ErrorCode.SYNC_LOCAL_FILE_INVALID,
             details={"path": str(path)},

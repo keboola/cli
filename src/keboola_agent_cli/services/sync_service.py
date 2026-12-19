@@ -74,7 +74,7 @@ from . import _sync_workspace as sql_workspaces
 from ._encryption import (
     encrypt_secrets_in_config,
 )
-from ._sync_apply_receipt import ReceiptRequest, push_with_receipt
+from ._sync_apply_receipt import ReceiptRequest, checked_push
 from ._sync_baseline import (
     adopted_skip_detail,
     detect_force_pull_conflicts,
@@ -1365,12 +1365,10 @@ class SyncService(BaseService):
             activation_log=log,
         )
         refuse_on_change_branch(self, alias, project_root, branch_override, "sync push")
-        if dry_run:
-            return run()
         request = ReceiptRequest(
             alias, project_root, branch_override, change_description, included_prs, guard_apply, log
         )
-        return push_with_receipt(self, run, request)
+        return checked_push(self, run, request, force=force, dry_run=dry_run)
 
     @scoped_change_note
     def _push(

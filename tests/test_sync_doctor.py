@@ -1319,3 +1319,33 @@ def test_workflow_rights_cli(repo: Path, store: ConfigStore, tmp_path: Path) -> 
         assert "canManageBuckets" in result.output
         assert runner.invoke(app, [*args, "typo"]).exit_code == 2
         assert runner.invoke(app, [*args, "apply", "--environment", "prod"]).exit_code == 2
+
+
+@pytest.mark.parametrize(
+    "event", [None, {"schedule": "0 6 * * 1"}, {"inputs": {}, "ref": "refs/heads/main"}]
+)
+def test_credential_guard_doctor(
+    repo: Path, store: ConfigStore, monkeypatch: pytest.MonkeyPatch, event: dict[str, Any] | None
+) -> None:
+    import hashlib
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    if event:
+        source = repo.parent / "event.json"
+        source.write_text(json.dumps(event))
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        monkeypatch.setenv("GITHUB_EVENT_PATH", str(source))
+
+    from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
+
+    m = load_manifest(repo)
+    cfg = m.configurations[0]
+    path = repo / m.branches[0].path / cfg.path / "_config.yml"
+    path.write_text("parameters: {password: synthetic-hidden}")
+    cfg.metadata["pull_hash"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    save_manifest(repo, m)
+    report = _service(store, FakeGh(), _client(marker=_marker())).run(repo, alias="demo")
+    item = _checks(report)["existing_plaintext_credentials"]
+    assert item["status"] == "warn"
+    assert "/parameters/password" in str(item)
+    assert "synthetic-hidden" not in str(report)

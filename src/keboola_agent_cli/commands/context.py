@@ -2787,6 +2787,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     the result envelope under `orphaned` instead (see sync diff). --dry-run agrees.
 
   sync clone
+    Since vNEXT, PR-mode clones check credentials before bucket creation. --dry-run lists blocked paths.
     Clone a reference synced tree into a fresh target project + parameterize it
     (bucket_map / variable_values / instance_rename overrides), then push so every
     config CREATEs fresh. keboola.flow task configIds + variable links remap
@@ -2820,6 +2821,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     Show current branch mapping status.
 
   sync validate (since vNEXT, #1065)
+    Unmarked credentials only block new or edited PR-mode files. See sync doctor/report for old findings. Review .keboola/credential-allow.json for public fixtures only.
     Read-only check of the local tree, meant as the CI check of a PR-mode PR.
     Runs the checks the write commands run: strict _config.yml reading
     (SYNC_LOCAL_FILE_INVALID, also a non-mapping _configuration_extra), the

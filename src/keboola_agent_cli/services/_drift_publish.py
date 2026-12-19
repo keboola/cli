@@ -4,12 +4,12 @@ Every branch is built in a temporary ``git worktree`` started from a fresh
 ``origin/<base>`` (a new PR), the PR's own head (a joined PR) or a drift
 branch whose PR was never opened (reused); the user's checkout is never
 touched. Only the configs :func:`._drift_tree.apply_configs` actually wrote go
-into the commit and the block. Plaintext ``#`` values pulled from production
-are masked before the commit.
+into the commit and the block. Configurations with plaintext findings stay out of Git.
 """
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -36,7 +36,8 @@ from ._drift_model import (
     split_key,
     update_body,
 )
-from ._drift_tree import AppliedConfigs, apply_configs, mask_plaintext_secrets
+from ._drift_tree import AppliedConfigs, apply_configs
+from ._sync_credentials import ALLOW, allowances, paths_for, tracked
 
 BOT_NAME = "kbagent"
 BOT_EMAIL = "kbagent@users.noreply.github.com"
@@ -267,25 +268,56 @@ def commit(gh: GitHub, worktree: Path, relative: Path, message: str) -> bool:
     return True
 
 
-def _mask(ctx: PublishContext, tree_root: Path, keys: list[str]) -> list[dict[str, str]]:
-    manifest = load_manifest(tree_root)
-    tree = tree_root / branch_tree_path(manifest, None)
-    warnings = []
+def _safe_keys(ctx: PublishContext, keys: list[str], outcome: PublishOutcome) -> list[str]:
+    """Filter the private pull before copying files or manifest entries."""
+    manifest = load_manifest(ctx.pulled)
+    tree = ctx.pulled / branch_tree_path(manifest, None)
+    policy = f"refs/remotes/origin/{ctx.base}:{(ctx.relative / ALLOW).as_posix()}"
+    allowed = (
+        allowances(ctx.gh.run(["git", "show", policy]).encode())
+        if ctx.gh.ok(["git", "cat-file", "-e", policy])
+        else set()
+    )
+    safe = []
     for key in keys:
         ref = split_key(key)
         entry = find_branch_entry(manifest, ref.component_id, ref.config_id, None)
         if entry is None:
+            safe.append(key)
             continue
-        for found in mask_plaintext_secrets(tree / entry.path, tree_root):
-            warnings.append(
-                {
-                    "code": "DRIFT_PLAINTEXT_SECRET",
-                    "message": f"{key}: {found.file} held a plaintext value under {found.key}; "
-                    "it is masked in the Drift PR. Set it again as an encrypted value in "
-                    "Keboola before merging the PR, or the masked text is applied.",
-                }
-            )
-    return warnings
+        folder = tree / entry.path
+        if not folder.resolve().is_relative_to(tree.resolve()):
+            continue
+        blocked = False
+        for path in folder.rglob("*"):
+            if not tracked(path) or not path.is_file() or path.is_symlink():
+                continue
+            file = path.relative_to(ctx.pulled).as_posix()
+            raw = path.read_bytes()
+            # Drift has no EOL fallback. Only approved unmarked findings qualify.
+            findings = paths_for(file, raw, set(), drift=True)
+            if findings and allowed:
+                digest = hashlib.sha256(raw).hexdigest()
+                unmarked = paths_for(file, raw, set())
+                findings = [
+                    key
+                    for key in findings
+                    if key not in unmarked
+                    or key == "(unreadable)"
+                    or "/<</" in key
+                    or (file, key, digest) not in allowed
+                ]
+            for pointer in findings:
+                blocked = True
+                outcome.warnings.append(
+                    {
+                        "code": "DRIFT_PLAINTEXT_SECRET",
+                        "message": f"{file}: {pointer}. Configuration excluded. In Keboola, remove the plaintext value or use an encrypted field or Vault reference, then rerun sync drift.",
+                    }
+                )
+        if not blocked:
+            safe.append(key)
+    return safe
 
 
 def _skipped(applied: AppliedConfigs) -> list[dict[str, str]]:
@@ -301,6 +333,9 @@ def _skipped(applied: AppliedConfigs) -> list[dict[str, str]]:
 def publish_one(ctx: PublishContext, plan: PublishPlan, outcome: PublishOutcome) -> None:
     """Write, commit and push one cascade, then open or update its PR."""
     gh, cascade = ctx.gh, plan.cascade
+    keys = _safe_keys(ctx, plan.keys, outcome)
+    if not keys or (plan.rebuild and len(keys) != len(plan.keys)):
+        return
     worktree = ctx.scratch / f"wt-{plan.branch.replace('/', '-')}"
     lease = ""
     if plan.rebuild == REBUILD_FORCE:
@@ -314,9 +349,9 @@ def publish_one(ctx: PublishContext, plan: PublishPlan, outcome: PublishOutcome)
     gh.run(["git", "worktree", "add", "--detach", str(worktree), start])
     try:
         tree_root = worktree / ctx.relative
-        applied = apply_configs(ctx.pulled, tree_root, plan.keys)
+        applied = apply_configs(ctx.pulled, tree_root, keys)
         written = [*applied.written, *applied.removed]
-        outcome.warnings += _skipped(applied) + _mask(ctx, tree_root, applied.written)
+        outcome.warnings += _skipped(applied)
         block = block_for(cascade, ctx.versions, ctx.scope, plan.previous, written)
         if plan.rebuild:
             # Re-applied from production: the versions the branch now holds.

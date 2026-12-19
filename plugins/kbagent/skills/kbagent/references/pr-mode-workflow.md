@@ -1488,6 +1488,74 @@ unique path and GitHub merge SHA agree later, `sync report` adds `confirmed_late
 `pr` and `pr_sha` (up to 20 lookups in the latest 500 first-parent commits). This does
 not change the receipt, identify the original actor or establish independent approval.
 
+### Unmarked credentials
+
+(since vNEXT) Before validation or push, scan the selected sync branch, including rows and separate
+code files. Even `--changed`, `--force` and plaintext fallback do not waive this check.
+`change finish` checks edited files and the history it is about to publish, including
+earlier commits subsequently reverted. Manual Git pushes bypass this pre-publication check.
+Keep repository secret scanning enabled. Before publishing, `sync drift --open-pr`
+excludes configurations with plaintext findings, including `#` fields. Only a
+reviewed unmarked fixture matching the base branch policy by path, key and
+exact SHA-256 of the pulled bytes is exempt. Symbolic links must be unchanged,
+relative and point to unchanged tracked files inside the sync tree. Follow the paths in `DRIFT_PLAINTEXT_SECRET`, remove the
+literal or use an encrypted field or Vault in Keboola, then rerun drift.
+If a previous drift was merged despite a failed check, an unrelated production
+apply may warn for that unchanged file only after a fresh private pull verifies
+the entire configuration against Keboola. A reviewed sibling edit may differ
+when production matches the complete pre-merge version and the finding file is unchanged. Differences or missing proof block it.
+
+Outside PR mode these findings only warn in `sync validate` and `sync push`.
+In PR mode a suspected password, token, private key or URI with a password blocks
+only added or modified files. Editing any part of that file requires cleanup.
+Validation warns for unchanged files. Production apply also checks the configuration as a whole.
+`sync doctor` and `sync report` list **Existing plaintext credentials** by path.
+Actions compares bytes with the PR base or pre-push commit. An ordinary
+production apply independently checks unchanged findings against a fresh pull.
+Git receipts and manifest hashes alone cannot authorize production writes.
+Verification adds a pull only when there are findings to verify. Windows pull
+hashes also match LF checkouts. For manual deletion dispatch, ID and link
+rewrites can be replayed against the successful Storage checkpoint.
+An unrelated merge cannot turn a refused edit into an applied edit. Preview and
+drift rejection read Git evidence from their original checkout. Git checkout CRLF is compared against LF as well as exact bytes.
+The manual `kbagent-apply-deletions.yml` workflow has no event base. Its guarded
+production push with `--force` uses the last successful Storage record for this
+project and sync directory. Missing or invalid evidence exempts no findings.
+Local validation and push use per-file pull hashes. Scheduled and manual
+doctor/report inventories use pull hashes when there is no event base. This
+read-only fallback never exempts a write. Restore missing history or
+refresh a clean checkout before retrying.
+
+In a PR-mode tree `sync clone` treats the target as a new project. It checks the
+prepared files after overrides, before creating any bucket or configuration.
+`--dry-run` lists the paths and reports failure too. Encrypt the value or add a
+reviewed allowlist entry for a verified public fixture. On retry the already
+prepared target directory is reused, so fix that copy or use a fresh directory.
+A refused clone or dry run still requires a fresh project on retry.
+Clones outside PR mode retain their previous behavior.
+Only file and JSON Pointer paths are reported. Remove the literal, use a whole Vault
+reference where supported, or move credentials to a supported encrypted field.
+If a real credential ever entered Git, rotate it and remove it from unpublished history.
+Do not paste suspected values into chat or a PR. These heuristics cannot identify
+arbitrary opaque strings under unrelated names or credentials assembled at runtime.
+
+For a verified public fixture only, review a record in
+`.keboola/credential-allow.json` in the same commit as the fixture. Protect this
+file with required owner review. Use a sync-root-relative file path, the exact
+reported key (`/code` for source files), a nonempty reason and the lowercase SHA-256 of the entire
+file with CRLF converted to LF. For a cross-platform digest run
+`python -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes().replace(b"\r\n",b"\n")).hexdigest())' FILE`.
+Exact byte digests still work when Git preserves those bytes. No glob or global exemption.
+Any other edit invalidates the approval. Each historical commit needs its own matching
+exception. No exception unlocks plaintext `#` values. If `change finish` encrypts
+a field in the same file, it stops before staging an invalidated approval.
+Review the encrypted file, update the fixture digest and retry. The CLI never
+updates its own approval.
+
+```json
+[{"file":"main/example/_config.yml","key":"/parameters/password","sha256":"REPLACE_WITH_FILE_DIGEST","reason":"Public example in the vendor manual"}]
+```
+
 ### Require checks before merging
 
 (since vNEXT) Regenerate and review all workflow files with `sync ci-init --force`.

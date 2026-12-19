@@ -166,6 +166,8 @@ def _preview_job(params: base.CiTemplateParams, condition: str, *, manual: bool 
         f"{_job_head(params, condition)}"
         "    steps:\n"
         f"      - uses: {base._CHECKOUT}\n"
+        "        with:\n"
+        "          fetch-depth: 0\n"
         f"{base._install_steps(params)}"
         f"{PREVIEW_SETUP}"
         "      # Exits 1 when a job failed; the comment is posted either way.\n"

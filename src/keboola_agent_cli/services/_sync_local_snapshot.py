@@ -75,6 +75,8 @@ def capture_local_input(
     does to *config_dir* meanwhile. ``None`` when there is no usable
     ``_config.yml``.
     """
+    from ._sync_credentials import check_snapshot
+
     contents: dict[str, bytes] = {}
     for name in (CONFIG_FILENAME, *owned_companions(component_id)):
         path = config_dir / name
@@ -82,6 +84,7 @@ def capture_local_input(
             contents[name] = path.read_bytes()
     if CONFIG_FILENAME not in contents:
         return None
+    check_snapshot(config_dir, contents)
     with tempfile.TemporaryDirectory(prefix="kbagent-push-") as tmp:
         snapshot = Path(tmp)
         for name, raw in contents.items():
