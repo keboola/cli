@@ -1276,3 +1276,46 @@ def test_workflow_rights_protected_branch(repo: Path, store: ConfigStore) -> Non
     assert not run("preview")
     info["admin"] = {"role": "readOnly"}
     assert not run("apply")
+
+
+@pytest.mark.parametrize("admin", [{}, {"role": "unrecognized"}, {"role": "developer"}])
+def test_workflow_rights_unverifiable_member(
+    repo: Path, store: ConfigStore, admin: dict[str, str]
+) -> None:
+    client = _client()
+    client.get_project_info.return_value = {
+        "admin": admin,
+        "owner": {"id": PROJECT_ID},
+        "canManageBuckets": True,
+    }
+    result = _service(store, FakeGh(), client).run(repo, alias="demo", workflow="check")
+    assert not result["ok"]
+
+
+def test_workflow_rights_cli(repo: Path, store: ConfigStore, tmp_path: Path) -> None:
+    client = _client()
+    client.get_project_info.return_value = {
+        "owner": {"id": PROJECT_ID},
+        "description": "DO-NOT-PRINT",
+    }
+    args = [
+        "--config-dir",
+        str(tmp_path / "cfg"),
+        "--json",
+        "sync",
+        "doctor",
+        "-p",
+        "demo",
+        "-d",
+        str(repo),
+        "--workflow",
+    ]
+    with _cli_service(FakeGh(), client):
+        result = runner.invoke(app, [*args, "apply"])
+        assert result.exit_code == 1
+        assert "DO-NOT-PRINT" not in result.output
+        data = json.loads(result.stdout)["data"]
+        assert data["workflow"] == "apply" and not data["environment"]
+        assert "canManageBuckets" in result.output
+        assert runner.invoke(app, [*args, "typo"]).exit_code == 2
+        assert runner.invoke(app, [*args, "apply", "--environment", "prod"]).exit_code == 2
