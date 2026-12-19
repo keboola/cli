@@ -569,7 +569,14 @@ class TestDriftWorkflows:
         wf = _render("drift-reject")
         # Only `closed` (v5 E2E N2): with `labeled` too, "add the label, then close"
         # started two reject runs and the second failed with SYNC_CONFLICT.
-        assert wf["on"] == {"pull_request": {"types": ["closed"], "branches": ["develop"]}}
+        assert wf["on"] == {"pull_request_target": {"types": ["closed"], "branches": ["develop"]}}
+        for job in wf["jobs"].values():
+            checkout = next(
+                step
+                for step in job["steps"]
+                if step.get("uses", "").startswith("actions/checkout@")
+            )
+            assert checkout["with"]["ref"] == "develop"
         condition = wf["jobs"]["preview"]["if"]
         assert "github.event.pull_request.state == 'closed'" in condition
         assert "github.event.pull_request.merged == false" in condition

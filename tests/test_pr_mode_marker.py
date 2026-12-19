@@ -616,6 +616,27 @@ class TestCli:
         assert json.loads(result.stdout)["error"]["code"] == "PR_MODE_PROJECT"
         assert marked.calls == 1
 
+    def test_clone_from_marked_source_into_unmarked_target(
+        self, config_dir: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        register_project(config_dir, alias="other", project_id=999)
+
+        def by_project(project: Any, factory: Any) -> MarkerLookup:
+            marked = project.project_id != 999
+            return MarkerLookup(marker=MARKER if marked else None)
+
+        monkeypatch.setattr(cfm, "_fetch", by_project)
+        service = MagicMock()
+        service.clone_config.return_value = {"status": "created"}
+        with patch("keboola_agent_cli.cli.ConfigService", return_value=service):
+            result = _run(
+                config_dir, "--json", "config", "clone", "--project", "demo",
+                "--component-id", "keboola.flow", "--config-id", "555", "--name", "Copy",
+                "--target-project", "other",
+            )  # fmt: skip
+        service.clone_config.assert_called_once()
+        assert result.exit_code == 0, result.output
+
     def test_clone_into_a_marked_target_project_is_refused(
         self, config_dir: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

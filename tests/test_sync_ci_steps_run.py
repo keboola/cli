@@ -381,3 +381,29 @@ def test_required_preview_result(tmp_path: Path, conclusion: str) -> None:
     script = _step("preview", "Require a completed preview")["run"]
     run = _run(tmp_path, f"PREVIEW_RESULT={conclusion}\n" + script, "", 0)
     assert (run.returncode == 0) == (conclusion == "success")
+
+
+@needs_jq
+def test_plan_artifact_projection(tmp_path: Path) -> None:
+    row = {"path": "example", "risk": "write", "details": ["synthetic-private-diff"]}
+    payload = json.dumps(
+        {
+            "data": {
+                "markdown": "summary",
+                "branch_path": "main",
+                "changes": [row],
+                "remote_changes": [row],
+                "conflicts": [row],
+                "skipped_deletions": [row],
+                "refused_creates": [row],
+            }
+        }
+    )
+    result = _run(tmp_path, _step("check", "Plan")["run"], payload, 0)
+    assert result.returncode == 0
+    data = json.loads((tmp_path / "runner/plan.json").read_text())
+    assert "synthetic-private-diff" not in str(data)
+    assert data["changes"] == [{"path": "example", "risk": "write"}]
+    assert data["branch_path"] == "main"
+    assert data["refused_creates"] == data["skipped_deletions"] == [{"path": "example"}]
+    assert (tmp_path / "runner/plan.md").read_text().strip() == "summary"
