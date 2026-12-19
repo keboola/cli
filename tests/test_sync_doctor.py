@@ -1246,3 +1246,33 @@ def test_workflow_rights_roles_and_denied_verification(repo: Path, store: Config
     )
     result = run("apply")
     assert not result["ok"] and "DO-NOT-PRINT" not in str(result)
+
+
+def test_workflow_rights_protected_branch(repo: Path, store: ConfigStore) -> None:
+    client = _client()
+    service = _service(store, FakeGh(), client)
+
+    def run(job: str) -> bool:
+        return service.run(repo, alias="demo", workflow=job)["ok"]
+
+    info: dict[str, Any] = {
+        "owner": {"id": PROJECT_ID},
+        "canManageBuckets": True,
+        "canManageDevBranches": True,
+    }
+    client.get_project_info.return_value = info
+    assert run("preview")
+    info["owner"] = {"id": PROJECT_ID, "features": ["protected-default-branch"]}
+    assert not run("preview")
+    assert not run("apply")
+    info["canManageProtectedDefaultBranch"] = True
+    info["canCreateJobs"] = True
+    assert run("preview")
+    assert run("apply")
+    info["admin"] = {"role": "developer"}
+    assert run("preview")
+    assert not run("apply")
+    info["admin"] = {"role": "productionManager"}
+    assert not run("preview")
+    info["admin"] = {"role": "readOnly"}
+    assert not run("apply")
