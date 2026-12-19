@@ -1326,7 +1326,7 @@ def test_credential_guard_doctor(
 ) -> None:
     import hashlib
 
-    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
 
     from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
 

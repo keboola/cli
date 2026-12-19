@@ -1694,7 +1694,7 @@ def test_credential_guard_scope(
 ) -> None:
     from keboola_agent_cli.errors import KeboolaApiError
 
-    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
 
     components = _components()
     field = {"apiToken": "synthetic-example"}
@@ -1775,7 +1775,7 @@ def test_credential_guard_actions_base(
 def test_credential_guard_production_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from tests.pr_mode_repo import git
 
-    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     components = _components()
     components[0]["configurations"][0]["configuration"]["parameters"]["password"] = "synthetic"
     tree = Tree(tmp_path, components)
@@ -1798,7 +1798,7 @@ def test_credential_guard_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
     from keboola_agent_cli.services import _sync_credentials as c
 
-    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     tree = _pr_tree(tmp_path)
     m = load_manifest(tree.root)
     target = tree.config_file("cfg-1")
@@ -1852,7 +1852,7 @@ def test_credential_guard_item_warnings(tmp_path: Path) -> None:
     cfg = next(c for c in load_manifest(tree.root).configurations if c.id == "cfg-1")
     folder = tree.config_file("cfg-1").parent
     tree.edit("cfg-1", lambda d: d["parameters"].update(password="synthetic"))
-    (folder / "script.py").write_text("password='synthetic'")
+    (folder / "_description.md").write_text("password='synthetic'")
     row = folder / cfg.rows[0].path / CONFIG_FILENAME
     row.write_text(row.read_text() + "\npassword: synthetic\n")
     result = tree.checker().validate(tree.root, offline=True)
