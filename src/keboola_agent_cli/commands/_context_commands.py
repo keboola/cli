@@ -1459,7 +1459,8 @@ Sync project configurations with local filesystem
     Create or update the pinned 'kbagent weekly digest' issue from a report.
 
   kbagent sync doctor [--directory PATH] [--project PROJECT]
-      [--workflow WORKFLOW] [--environment ENVIRONMENT]
+      [--workflow check|drift|digest|preview|apply|apply-deletions|drift-reject]
+      [--environment ENVIRONMENT]
     Check that a PR-mode repository is ready: GitHub settings, workflows,
     project.
 

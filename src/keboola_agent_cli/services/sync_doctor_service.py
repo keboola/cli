@@ -176,9 +176,7 @@ class SyncDoctorService(BaseService):
 
         if workflow not in READ | WRITE:
             raise ConfigError("Choose --workflow from " + ", ".join(sorted(READ | WRITE)))
-        report = DoctorReport(
-            str(root), None, manifest.git_branching.default_branch or "main", workflow
-        )
+        report = DoctorReport(str(root), None, manifest.git_branching.default_branch or "main", "")
         project = self._config_store.get_project(alias) if alias else None
         if project is None or host(project.stack_url) != host(manifest.project.api_host):
             report.add("workflow_rights", FAIL, "Supply --project for the manifest stack.")
@@ -197,6 +195,7 @@ class SyncDoctorService(BaseService):
                 client.close()
         result = report.to_dict()
         result["ok"] = result["summary"]["failed"] == 0
+        result["environment"] = None
         result["workflow"] = workflow
         return result
 

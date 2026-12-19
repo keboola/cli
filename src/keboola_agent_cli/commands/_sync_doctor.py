@@ -8,6 +8,7 @@ through ``gh``): no ``kbagent serve`` route.
 
 from __future__ import annotations
 
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,17 @@ from ..sync.coverage import COVERAGE_LINE
 from ._helpers import finish_items, get_formatter, get_service, resolve_project_alias_or_none
 from ._project_ref import PROJECT_HELP
 from ._sync_errors import sync_errors
+
+
+class Workflow(StrEnum):
+    CHECK = "check"
+    DRIFT = "drift"
+    DIGEST = "digest"
+    PREVIEW = "preview"
+    APPLY = "apply"
+    DELETIONS = "apply-deletions"
+    REJECT = "drift-reject"
+
 
 _LABEL = {
     "pass": "[green]PASS[/green]",
@@ -47,11 +59,14 @@ def run_doctor(
 def print_doctor(formatter: Any, report: dict[str, Any]) -> None:
     """Human view: one line per check, the fix under each WARN / FAIL / SKIP."""
     console = formatter.console
-    repo = report.get("repository") or "no GitHub repository"
-    console.print(
-        f"PR-mode doctor: {escape(report['directory'])} ({escape(repo)}, base branch "
-        f"'{escape(report['base_branch'])}', environment '{escape(report['environment'])}')"
-    )
+    if report.get("workflow"):
+        console.print(f"Storage credential for {escape(report['workflow'])}")
+    else:
+        repo = report.get("repository") or "no GitHub repository"
+        console.print(
+            f"PR-mode doctor: {escape(report['directory'])} ({escape(repo)}, base branch "
+            f"'{escape(report['base_branch'])}', environment '{escape(report['environment'])}')"
+        )
     for check in report["checks"]:
         console.print(
             f"  {_LABEL.get(check['status'], check['status'])} {escape(check['check'])}: "
@@ -93,7 +108,7 @@ def register(app: typer.Typer) -> None:
             "-p",
             help=f"{PROJECT_HELP}. Without a project the token and marker checks are skipped",
         ),
-        workflow: str | None = typer.Option(
+        workflow: Workflow | None = typer.Option(
             None,
             "--workflow",
             help="Only verify the supplied project credential for check, drift, digest, preview, apply, apply-deletions or drift-reject.",
@@ -117,6 +132,8 @@ def register(app: typer.Typer) -> None:
         against the manifest, and the project marker. Writes nothing. Exits 1
         when a check fails.
         """
+        if workflow is not None and environment is not None:
+            raise typer.BadParameter("--workflow and --environment cannot be combined.")
         formatter = get_formatter(ctx)
         report = run_doctor(ctx, formatter, directory, project, environment, workflow)
         finish_doctor(formatter, report)

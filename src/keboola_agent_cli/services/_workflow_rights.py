@@ -36,11 +36,16 @@ def check_rights(
     writes = workflow in WRITE
     protected = "protected-default-branch" in (owner.get("features") or [])
     record = workflow in {"apply", "apply-deletions"}
-    if admin:
+    if "admin" in info:
+        readable = (
+            {"developer", "reviewer", "productionManager", "readOnly"}
+            if protected
+            else {"admin", "share", "guest", "readOnly"}
+        )
         allowed = {"admin", "share", "guest"}
         if protected:
             allowed = {"developer", "reviewer"} if workflow == "preview" else {"productionManager"}
-        if not isinstance(role, str) or not role:
+        if not isinstance(admin, dict) or not isinstance(role, str) or role not in readable:
             missing.append("a verifiable project role")
         elif writes and role not in allowed:
             missing.append("project role " + " or ".join(sorted(allowed)))
