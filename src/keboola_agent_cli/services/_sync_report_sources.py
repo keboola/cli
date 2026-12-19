@@ -274,13 +274,14 @@ class DriftPrCounts:
     closed_unmerged_in_window: int = 0
     unavailable_reason: str | None = None
     limit_reached: bool = False
+    records: list[dict[str, Any]] = field(default_factory=list, repr=False)
 
 
 def read_drift_prs(root: Path, since: datetime, runner: Runner = subprocess.run) -> DriftPrCounts:
     """Count the ``kbagent-drift`` PRs of the repository ``root`` is in, through ``gh``."""
     args = [
         "gh", "pr", "list", "--label", DRIFT_LABEL, "--state", "all",
-        "--limit", str(GH_PR_LIMIT), "--json", "number,state,createdAt,closedAt,mergedAt",
+        "--limit", str(GH_PR_LIMIT), "--json", "number,state,createdAt,closedAt,mergedAt,url,labels,headRefName,baseRefName,isCrossRepository,body",
     ]  # fmt: skip
     try:
         result = _run(runner, args, root)
@@ -304,6 +305,7 @@ def read_drift_prs(root: Path, since: datetime, runner: Runner = subprocess.run)
         created, merged, closed = (
             parse_time(pr.get(k)) for k in ("createdAt", "mergedAt", "closedAt")
         )
+        counts.records.append(pr)
         counts.open += pr.get("state") == "OPEN"
         counts.opened_in_window += bool(created and created >= since)
         counts.merged_in_window += bool(merged and merged >= since)

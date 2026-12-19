@@ -4,6 +4,7 @@
 # out/<NAME>.json (render with ./trace.py out/<NAME>.json).
 # Args of run_one.sh: INV MaxSteps InitNeverFetched EnableAbort EnableRemote EnableIgnore EnableDev
 cd "$(dirname "$0")"
+if [ "${1:-}" = pr ]; then exec ./run_pr.sh queue delete secret ui; fi
 for inv in I1_NoDoubleCreate I2_DeleteOnlyUserRemoved I2b_DeleteNeedsForce \
            I3_IgnoredUntouched I4_BranchIsolation I5_PullKeepsLocalWork \
            I6_PushThenDiffClean I8_ManifestMatchesDisk I9_AbortLeavesNoUnrecordedWrites \
