@@ -1607,3 +1607,47 @@ def test_credential_guard_uri_and_inline_key(tmp_path: Path) -> None:
         "cfg-1", lambda d: d["parameters"].update({"key": "KBC::fake\n-----BEGIN PRIVATE KEY-----"})
     )
     assert tree.checker().validate(tree.root, offline=True)["errors"]
+
+
+@pytest.mark.parametrize(
+    "snippet", ["SELECT * FROM a JOIN b ON a.token = b.token;", "token = os.getenv('API_TOKEN');"]
+)
+def test_credential_guard_nonliteral(tmp_path: Path, snippet: str) -> None:
+    tree = Tree(tmp_path)
+    tree.edit("cfg-1", lambda d: d["parameters"].update({"sql": snippet}))
+    assert not tree.checker().validate(tree.root, offline=True)["errors"]
+
+
+def test_credential_guard_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tree = Tree(tmp_path)
+    target = tree.config_file("cfg-1")
+    original = Path.read_bytes
+
+    def unavailable(path: Path) -> bytes:
+        if path == target:
+            raise OSError("private-error-detail")
+        return original(path)
+
+    monkeypatch.setattr(Path, "read_bytes", unavailable)
+    result = tree.checker().validate(tree.root, offline=True)
+    assert result["errors"] and "private-error-detail" not in str(result)
+
+
+def test_credential_guard_snapshot_race(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tree = Tree(tmp_path)
+    tree.edit("cfg-1", lambda d: d["parameters"].update({"other": "changed"}))
+    original = tree.sync.diff
+
+    def after_scan(*args: Any, **kwargs: Any) -> Any:
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"password": "synthetic"}))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(tree.sync, "diff", after_scan)
+    from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
+
+    try:
+        result = tree.sync.push("prod", tree.root, force=True)
+        assert any(e.get("code") == "SYNC_PLAINTEXT_SECRET" for e in result["errors"])
+    except KeboolaApiError as err:
+        assert err.error_code == ErrorCode.SYNC_PLAINTEXT_SECRET
+    tree.client.update_config.assert_not_called()

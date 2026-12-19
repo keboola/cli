@@ -752,3 +752,63 @@ def test_credential_guard_malformed_yaml_redacted(repo: Path, service: ChangeSer
         service.finish(repo, no_pr=True)
     assert err.value.error_code == ErrorCode.SYNC_LOCAL_FILE_INVALID
     assert "synthetic-secret" not in str(err.value)
+
+
+@pytest.mark.parametrize("filename", ["_config.yml", "pyproject.toml", "_description.md"])
+@pytest.mark.parametrize("history", [False, True])
+def test_credential_guard_companions(
+    service: ChangeService, repo: Path, history: bool, filename: str
+) -> None:
+    service.create(repo, "Companion")
+    path = repo / FLOW_DIR / filename
+    raw = 'dependencies = ["demo @ https://user:synthetic@vendor.test/p"]'
+    if filename == "_config.yml":
+        data = yaml.safe_load(path.read_text())
+        data["parameters"] = {"#container": {"password": "synthetic"}}
+        raw = yaml.safe_dump(data)
+    path.write_text(raw)
+    if history:
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "intermediate")
+        path.unlink()
+    with pytest.raises(KeboolaApiError) as err:
+        service.finish(repo, no_pr=True)
+    assert filename in err.value.message and "synthetic" not in err.value.message
+
+
+def test_credential_guard_crlf(service: ChangeService, repo: Path) -> None:
+    import hashlib
+
+    git(repo, "config", "core.autocrlf", "false")
+    service.create(repo, "CRLF")
+    path = repo / FLOW_DIR / "script.py"
+    path.write_bytes(b"password = 'synthetic'\r\n")
+    policy = {
+        "file": path.relative_to(repo).as_posix(),
+        "key": "/code",
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "reason": "public example",
+    }
+    (repo / ".keboola" / "credential-allow.json").write_text(json.dumps([policy]))
+    assert service.finish(repo, no_pr=True)["pushed"]
+    assert service.finish(repo, no_pr=True)["pushed"]
+
+
+def test_credential_guard_head_race(
+    service: ChangeService, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service.create(repo, "Race")
+    _edit_flow(repo)
+    original = git_change.run
+
+    def race(cwd: Path, *args: str, **kwargs: Any) -> Any:
+        if args[:2] == ("remote", "get-url"):
+            (repo / FLOW_DIR / "script.py").write_text("password='synthetic'")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", "concurrent")
+        return original(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(git_change, "run", race)
+    with pytest.raises(KeboolaApiError):
+        service.finish(repo, no_pr=True)
+    assert not git(repo, "ls-remote", "origin", "race")
