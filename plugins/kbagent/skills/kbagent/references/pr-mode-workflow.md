@@ -1513,9 +1513,11 @@ arbitrary opaque strings under unrelated names or credentials assembled at runti
 For a verified public fixture only, review a record in
 `.keboola/credential-allow.json` in the same commit as the fixture. Protect this
 file with required owner review. Use a sync-root-relative file path, the exact
-reported key (`/code` for source files), the full file's lowercase SHA-256
-(`shasum -a 256 -- FILE`) and a nonempty reason. No glob or global exemption.
-A file edit invalidates the approval. Each historical commit needs its own matching
+reported key (`/code` for source files), a nonempty reason and the lowercase SHA-256 of the entire
+file with CRLF converted to LF. For a cross-platform digest run
+`python -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes().replace(b"\r\n",b"\n")).hexdigest())' FILE`.
+Exact byte digests still work when Git preserves those bytes. No glob or global exemption.
+Any other edit invalidates the approval. Each historical commit needs its own matching
 exception. No exception unlocks plaintext `#` values.
 
 ```json

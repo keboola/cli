@@ -48,6 +48,7 @@ from ..models import ProjectConfig
 from ..sync.branch_scope import branch_tree_path, same_branch
 from ..sync.dir_lock import REFUSE, sync_dir_lock
 from ..sync.manifest import Manifest, load_manifest
+from ._sync_credentials import preview_checkout
 from ._sync_preview_branch import (
     owned_preview_branches,
     preview_branch_name,
@@ -218,12 +219,13 @@ class SyncPreviewService(BaseService):
                 client.close()
             branch_id = int(created["id"])
             base["branch"]["id"] = branch_id
-            push = self._sync.push(
-                options.alias,
-                copy_root,
-                branch_override=branch_id,
-                change_description=f"kbagent preview of pull request #{options.pr}",
-            )
+            with preview_checkout(options.project_root):
+                push = self._sync.push(
+                    options.alias,
+                    copy_root,
+                    branch_override=branch_id,
+                    change_description=f"kbagent preview of pull request #{options.pr}",
+                )
             ids = _dev_branch_ids(load_manifest(copy_root), selection.run, branch_id)
         runs = self._run_jobs(options, project, manifest, branch_id, selection.run, ids, push)
         result = _finish(base, push, runs)

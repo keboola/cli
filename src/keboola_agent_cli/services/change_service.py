@@ -939,7 +939,7 @@ def plaintext_secrets_in_history(
             *pathspecs,
         ).stdout.split("\0")
         policy = git_change.run(
-            repo, "show", f"{sha}:{Path(prefix) / credentials.ALLOW}", check=False
+            repo, "show", f"{sha}:{(Path(prefix) / credentials.ALLOW).as_posix()}", check=False
         )
         allowed = (
             credentials.allowances(policy.stdout.encode()) if policy.returncode == 0 else set()

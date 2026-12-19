@@ -29,7 +29,7 @@ _SIGNATURE = re.compile(
     r"|(?i:(?:[;?&]|\b(?:host|port|user|dbname|server)=\S+\s+)\s*(?:password|pwd)\s*=\s*[^;&\s]+)"
     r"|(?i:^(?:password|pwd)=[^;\s]+;\w+=)"
     r"|://[^/:\s@]*:[^@\s/]+@"
-    r"|\b(?:gh[pousr]_|github_pat_|kbc_pat_|sk-)[A-Za-z0-9_-]{20,}"
+    r"|\b(?:gh[pousr]_|github_pat_|kbc_(?:pat|at|rt)_|sk-)[A-Za-z0-9_-]{20,}"
     r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
     r"|\beyJ[\w-]{12,}\.eyJ[\w-]{10,}\.[\w-]{10,}"
     r"|(?i:\bbearer\s+[a-z0-9_.~-]{12,})"
@@ -52,7 +52,13 @@ class _GuardLoader(yaml.SafeLoader):
 
 
 def _paths(
-    data: Any, path: str = "", key: str = "", *, depth: int = 0, seen: set[int] | None = None
+    data: Any,
+    path: str = "",
+    key: str = "",
+    *,
+    list_item: bool = False,
+    depth: int = 0,
+    seen: set[int] | None = None,
 ) -> list[str]:
     if depth > 80:
         raise ValueError("Nested too deeply")
@@ -67,13 +73,17 @@ def _paths(
         for name, value in data.items():
             label = str(name)
             field = str(data.get("name", label)) if label == "value" else label
-            if isinstance(value, str) and (field.startswith("#") or label.startswith("#")):
+            if isinstance(value, str) and (
+                label.startswith("#") or (list_item and field.startswith("#"))
+            ):
                 continue
             pointer = label.replace("~", "~0").replace("/", "~1")
             found.extend(_paths(value, f"{path}/{pointer}", field, depth=depth + 1, seen=seen))
     elif isinstance(data, list):
         for i, value in enumerate(data):
-            found.extend(_paths(value, f"{path}/{i}", key, depth=depth + 1, seen=seen))
+            found.extend(
+                _paths(value, f"{path}/{i}", key, list_item=True, depth=depth + 1, seen=seen)
+            )
     elif (
         isinstance(data, str)
         and data.strip()
@@ -125,7 +135,14 @@ def paths_for(file: str, raw: bytes, allowed: set[tuple[str, str, str]]) -> list
         return ["(unreadable)"]
     if paths and allowed:
         digest = hashlib.sha256(raw).hexdigest()
-        paths = [key for key in paths if (file, key, digest) not in allowed]
+        # Also accept the canonical LF digest for CRLF checkouts. Never
+        # normalize bare CR, whitespace, encodings or any other content.
+        normalized = hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+        paths = [
+            key
+            for key in paths
+            if (file, key, digest) not in allowed and (file, key, normalized) not in allowed
+        ]
     return paths
 
 
@@ -156,6 +173,19 @@ class Baseline:
         return hashlib.sha256(raw).hexdigest() == expected
 
 
+_PREVIEW_CHECKOUT: ContextVar[Path | None] = ContextVar("credential_checkout", default=None)
+
+
+@contextmanager
+def preview_checkout(source: Path) -> Iterator[None]:
+    """The preview copy has no .git. Resolve only the event base in its original checkout."""
+    state = _PREVIEW_CHECKOUT.set(source)
+    try:
+        yield
+    finally:
+        _PREVIEW_CHECKOUT.reset(state)
+
+
 def baseline_for(root: Path, manifest: Manifest) -> Baseline:
     base = Baseline(root)
     # Actions checks out a merge or the latest base. HEAD itself is never
@@ -168,7 +198,7 @@ def baseline_for(root: Path, manifest: Manifest) -> Baseline:
             if sha and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", sha):
                 out = subprocess.run(
                     ["git", "ls-tree", "-rz", sha, "--", "."],
-                    cwd=root,
+                    cwd=_PREVIEW_CHECKOUT.get() or root,
                     capture_output=True,
                     timeout=30,
                     check=True,
@@ -183,17 +213,20 @@ def baseline_for(root: Path, manifest: Manifest) -> Baseline:
         except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
             return Baseline(root)
     branches = {b.id: b.path for b in manifest.branches}
+    if manifest.branches:
+        # git-branching pulls spell production as 0. Unknown dev IDs must not alias it.
+        branches[0] = manifest.branches[0].path
     for cfg in manifest.configurations:
         if cfg.branch_id not in branches:
             continue
         folder = Path(branches[cfg.branch_id]) / cfg.path
-        base.hashes[str(folder / CONFIG_FILENAME)] = cfg.metadata.get("pull_hash", "")
+        base.hashes[(folder / CONFIG_FILENAME).as_posix()] = cfg.metadata.get("pull_hash", "")
         extras = cfg.metadata.get("pull_extra_hashes")
         if isinstance(extras, dict):
             for name, digest in extras.items():
-                base.hashes[str(folder / name)] = digest
+                base.hashes[(folder / name).as_posix()] = digest
         for row in cfg.rows:
-            base.hashes[str(folder / row.path / CONFIG_FILENAME)] = row.metadata.get(
+            base.hashes[(folder / row.path / CONFIG_FILENAME).as_posix()] = row.metadata.get(
                 "pull_hash", ""
             )
     return base
