@@ -8680,6 +8680,10 @@ and `job run --wait`. Require `verification.status=passed` before reporting veri
 
 *(since vNEXT)* In PR mode a held conflict on a dev branch also fails `sync push` with `SYNC_CONFLICT`. Check the exit code and errors even when the write count is zero. Keep the local edit and reapply against a fresh dev baseline.
 
+- (since vNEXT) Unmarked credentials in YAML or code stop sync validation, change
+  finish and push. A reverted literal can still be in Git history. Report paths only.
+  For confirmed public fixtures see the file-bound exception in the [PR mode guide](pr-mode-workflow.md).
+
 - (since vNEXT) A failed preview can still be merged without branch rules. Require
   `kbagent-check` and, with `KBAGENT_OUTPUT_CHECK`, `kbagent-output-check`. Regenerate workflows
   with `sync ci-init --force` and review the diff. Check both `required_checks`

@@ -1467,6 +1467,33 @@ unique path and GitHub merge SHA agree later, `sync report` adds `confirmed_late
 `pr` and `pr_sha` (up to 20 lookups in the latest 500 first-parent commits). This does
 not change the receipt, identify the original actor or establish independent approval.
 
+### Unmarked credentials (since vNEXT)
+
+Before validation or push, scan the selected sync branch, including rows and separate
+code files. Even `--changed`, `--force` and plaintext fallback do not waive this check.
+`change finish` checks edited files and the history it is about to publish, including
+earlier commits subsequently reverted. Manual Git pushes bypass the CLI. Keep
+repository secret scanning enabled. Existing `#` encryption remains separate.
+
+A suspicious password, token, private key or URI with a password stops the operation.
+Only file and JSON Pointer paths are reported. Remove the literal, use a whole Vault
+reference where supported, or move credentials to a supported encrypted field.
+If a real credential ever entered Git, rotate it and remove it from unpublished history.
+Do not paste suspected values into chat or a PR. These heuristics cannot identify
+arbitrary opaque strings under unrelated names or credentials assembled at runtime.
+
+For a verified public fixture only, review a record in
+`.keboola/credential-allow.json` in the same commit as the fixture. Protect this
+file with required owner review. Use a sync-root-relative file path, the exact
+reported key (`/code` for source files), the full file's lowercase SHA-256
+(`shasum -a 256 -- FILE`) and a nonempty reason. No glob or global exemption.
+A file edit invalidates the approval. Each historical commit needs its own matching
+exception. No exception unlocks plaintext `#` values.
+
+```json
+[{"file":"main/example/_config.yml","key":"/parameters/password","sha256":"REPLACE_WITH_FILE_DIGEST","reason":"Public example in the vendor manual"}]
+```
+
 ### Require checks before merging
 
 (since vNEXT) Regenerate and review all workflow files with `sync ci-init --force`.

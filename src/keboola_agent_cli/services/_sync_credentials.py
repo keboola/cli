@@ -13,7 +13,7 @@ import yaml
 
 from ..constants import CONFIG_FILENAME
 from ..errors import ErrorCode, KeboolaApiError
-from ._encryption import holds_no_plaintext
+from ..sync.secrets import is_vault_reference
 
 ALLOW = ".keboola/credential-allow.json"
 _CODE = {".sql", ".py", ".r", ".js", ".sh", ".ipynb", ".jl", ".scala", ".ts"}
@@ -33,9 +33,27 @@ _ASSIGN = re.compile(
 )
 
 
-def _paths(data: Any, path: str = "", key: str = "", *, depth: int = 0) -> list[str]:
+class _GuardLoader(yaml.SafeLoader):
+    """Reject duplicate keys before a later value hides an earlier literal."""
+
+    def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
+        mapping = super().construct_mapping(node, deep=deep)
+        if len(node.value) != len(mapping):
+            raise ValueError("Duplicate key")
+        return mapping
+
+
+def _paths(
+    data: Any, path: str = "", key: str = "", *, depth: int = 0, seen: set[int] | None = None
+) -> list[str]:
     if depth > 80:
         raise ValueError("Nested too deeply")
+    if seen is None:
+        seen = set()
+    if isinstance(data, (dict, list)):
+        if id(data) in seen:
+            raise ValueError("Repeated YAML container")
+        seen.add(id(data))
     found = []
     if isinstance(data, dict):
         for name, value in data.items():
@@ -44,14 +62,15 @@ def _paths(data: Any, path: str = "", key: str = "", *, depth: int = 0) -> list[
             if field.startswith("#") or label.startswith("#"):
                 continue
             pointer = label.replace("~", "~0").replace("/", "~1")
-            found.extend(_paths(value, f"{path}/{pointer}", field, depth=depth + 1))
+            found.extend(_paths(value, f"{path}/{pointer}", field, depth=depth + 1, seen=seen))
     elif isinstance(data, list):
         for i, value in enumerate(data):
-            found.extend(_paths(value, f"{path}/{i}", key, depth=depth + 1))
+            found.extend(_paths(value, f"{path}/{i}", key, depth=depth + 1, seen=seen))
     elif (
         isinstance(data, str)
         and data.strip()
-        and not holds_no_plaintext(data)
+        and not is_vault_reference(data)
+        and not re.fullmatch(r"KBC::[A-Za-z0-9]+::[A-Za-z0-9+\/=_-]+", data)
         and (
             _SIGNATURE.search(data)
             or _ASSIGN.search(data)
@@ -84,11 +103,14 @@ def paths_for(file: str, raw: bytes, allowed: set[tuple[str, str, str]]) -> list
     try:
         text = raw.decode("utf-8-sig")
         if Path(file).name == CONFIG_FILENAME:
-            data = yaml.safe_load(text)
+            data = yaml.load(text, Loader=_GuardLoader)
             paths = _paths(data)
         else:
             paths = ["/code"] if _SIGNATURE.search(text) or _ASSIGN.search(text) else []
-    except (ValueError, yaml.YAMLError, RecursionError):
+    except (yaml.YAMLError, UnicodeDecodeError):
+        # The strict reader owns invalid YAML, including deletion safety.
+        return [] if Path(file).name == CONFIG_FILENAME else ["(unreadable)"]
+    except (ValueError, RecursionError):
         return ["(unreadable)"]
     if paths and allowed:
         digest = hashlib.sha256(raw).hexdigest()

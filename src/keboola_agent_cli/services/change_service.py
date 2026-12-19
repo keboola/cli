@@ -945,9 +945,9 @@ def _load_yaml(path: Path) -> Any:
     """A ``_config.yml`` of the change; an unreadable one is ``SYNC_LOCAL_FILE_INVALID``."""
     try:
         return yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, yaml.YAMLError, UnicodeDecodeError) as exc:
         raise KeboolaApiError(
-            message=f"Cannot read {path}: {exc}. Fix the file, then run 'kbagent change finish'.",
+            message=f"Cannot read {path}: {type(exc).__name__}. Fix the file, then run 'kbagent change finish'.",
             status_code=0,
             error_code=ErrorCode.SYNC_LOCAL_FILE_INVALID,
             details={"path": str(path)},
