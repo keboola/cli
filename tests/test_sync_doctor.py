@@ -1357,3 +1357,32 @@ def test_rejection_trusted_default(repo: Path, store: ConfigStore) -> None:
     check = _checks(_service(store, gh).run(repo))["drift_reject_branch"]
     assert check["status"] == "fail"
     assert "default branch" in check["fix"] and "main" in check["fix"]
+
+
+@pytest.mark.parametrize("scope", ["repo", "org", "both", "missing", "env"])
+def test_deployment_secrets(repo: Path, store: ConfigStore, scope: str) -> None:
+    gh = FakeGh()
+    restricted = ["KBC_TOKEN", "KBAGENT_PUSH_TOKEN"]
+    public = ["KBC_TOKEN_READONLY", "KBAGENT_DRIFT_TOKEN"]
+    if scope in ("repo", "both"):
+        public.extend(restricted)
+    if scope == "org":
+        gh.set(ORG_SECRETS, _done(0, "\n".join(restricted)))
+    gh.set(f"secret list -R {REPO} --json name", _done(0, [{"name": n} for n in public]))
+    gh.set(
+        f"secret list --env keboola-production -R {REPO} --json name",
+        _done(0, [{"name": n} for n in restricted] if scope in ("env", "both") else []),
+    )
+    gh.set(
+        f"api repos/{REPO}/actions/permissions/workflow",
+        _done(0, {"can_approve_pull_request_reviews": False}),
+    )
+    checks = _checks(_service(store, gh).run(repo))
+    assert checks["secrets"]["status"] == ("pass" if scope == "env" else "fail")
+    assert checks["push_token"]["status"] == {"env": "pass", "missing": "warn"}.get(scope, "fail")
+    assert checks["actions_pull_requests"]["status"] == "pass"
+    if scope != "env":
+        for name, check in zip(restricted, ["secrets", "push_token"], strict=True):
+            assert f"gh secret set {name} --env keboola-production" in checks[check]["fix"]
+    assert "every repository writer" in checks["secrets"]["message"]
+    assert "production data" in checks["secrets"]["message"]

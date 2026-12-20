@@ -551,7 +551,9 @@ class TestDriftWorkflows:
         assert "--open-pr" in args
         assert args[args.index("--project") + 1] == "__env__"
         secrets = set(re.findall(r"secrets\.(\w+)", yaml.safe_dump(wf)))
-        assert secrets == {"KBC_TOKEN_READONLY", "KBAGENT_PUSH_TOKEN"}
+        assert secrets == {"KBC_TOKEN_READONLY", "KBAGENT_DRIFT_TOKEN"}
+        assert "KBAGENT_PUSH_TOKEN" not in yaml.safe_dump(wf)
+        assert "KBAGENT_DRIFT_TOKEN" not in str(job["steps"][0])
 
     def test_refused_drift_pr_names_the_setting_and_the_secret(self) -> None:
         wf = _render("drift")
@@ -561,7 +563,7 @@ class TestDriftWorkflows:
         assert explain["if"] == "${{ failure() }}"
         assert "::error::" in explain["run"]
         assert "Allow GitHub Actions to create and approve pull requests" in explain["run"]
-        assert "KBAGENT_PUSH_TOKEN" in explain["run"]
+        assert "KBAGENT_DRIFT_TOKEN" in explain["run"]
         assert "secrets." not in explain["run"]
 
     def test_reject_runs_only_for_an_explicit_rejection(self) -> None:

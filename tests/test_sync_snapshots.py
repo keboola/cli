@@ -640,6 +640,18 @@ class TestCli:
         )
         assert result.exit_code == 0, result.output
         assert svc.init_sync.call_args.kwargs["sync_snapshots"] is True
+        text = self._invoke(
+            store,
+            svc,
+            "sync",
+            "init",
+            "--project",
+            "prod",
+            "--directory",
+            str(tmp_path),
+            "--with-snapshots",
+        )
+        assert "Snapshots: enabled (snapshots/, read-only)" in text.output
 
     @pytest.mark.parametrize(
         ("flags", "expected"),
