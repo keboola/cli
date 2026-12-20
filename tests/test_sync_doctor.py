@@ -349,7 +349,8 @@ class TestSecrets:
         gh.set(f"secret list --env keboola-production -R {REPO} --json name", _forbidden())
         checks = _checks(_service(store, gh).run(repo))
         secrets = checks["secrets"]
-        assert secrets["status"] == "warn"
+        assert secrets["status"] == "fail"
+        assert "gh secret set KBC_TOKEN --env keboola-production" in secrets["fix"]
         assert "KBC_TOKEN" in secrets["message"] and "keboola-production" in secrets["message"]
         assert "admin access" in secrets["message"]
         # The apply side is unknown too, not "not set".
@@ -1379,6 +1380,7 @@ def test_deployment_secrets(repo: Path, store: ConfigStore, scope: str) -> None:
     assert checks["secrets"]["status"] == ("pass" if scope == "env" else "fail")
     assert checks["push_token"]["status"] == {"env": "pass", "missing": "warn"}.get(scope, "fail")
     assert checks["actions_pull_requests"]["status"] == "pass"
+    assert "dedicated bot" in checks["actions_pull_requests"]["message"]
     if scope != "env":
         for name, check in zip(restricted, ["secrets", "push_token"], strict=True):
             assert f"gh secret set {name} --env keboola-production" in checks[check]["fix"]
