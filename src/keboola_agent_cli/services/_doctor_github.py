@@ -302,6 +302,8 @@ def check_secrets(report: DoctorReport, gh: GitHubReader, env: str) -> PushToken
     )
     errors = []
     fixes = []
+    if deployment.names is None:
+        errors.append(f"Cannot verify {TOKEN_SECRET} in the deployment Environment {env}.")
     if TOKEN_SECRET in public or (deployment.names is not None and TOKEN_SECRET not in private):
         errors.append(
             f"{TOKEN_SECRET} must exist only in the {env} Environment. It needs {APPLY_TOKEN_RIGHTS}."
@@ -437,17 +439,19 @@ def check_actions_pr(report: DoctorReport, gh: GitHubReader, push_token: bool | 
     reply = gh.api("actions/permissions/workflow")
     fix = (
         f"gh api -X PUT repos/{gh.repo}/actions/permissions/workflow "
-        f"-F can_approve_pull_request_reviews=true  (or set {DRIFT_TOKEN_SECRET}, Pull requests: write only, no bypass)"
+        f"-F can_approve_pull_request_reviews=true  (or set {DRIFT_TOKEN_SECRET} for a dedicated bot outside required reviewers, Pull requests: write only, no bypass)"
     )
     allowed = isinstance(reply.data, dict) and reply.data.get("can_approve_pull_request_reviews")
-    if allowed:
-        report.add("actions_pull_requests", PASS, f"'{ACTIONS_PR_SETTING}' is on.")
-    elif push_token:
+    if push_token:
         report.add(
             "actions_pull_requests",
             PASS,
-            f"{DRIFT_TOKEN_SECRET} is set, so the drift run opens its PRs with it.",
+            f"{DRIFT_TOKEN_SECRET} is set. Use a dedicated bot whose reviews do not count "
+            "towards required approvals. Grant Pull requests: write only, no bypass. "
+            "Updates via github.token may require manual workflow approval.",
         )
+    elif allowed:
+        report.add("actions_pull_requests", PASS, f"'{ACTIONS_PR_SETTING}' is on.")
     elif reply.status != "ok" or push_token is None:
         what = f"read '{ACTIONS_PR_SETTING}'" if reply.status != "ok" else "tell"
         report.add(

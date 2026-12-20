@@ -187,7 +187,9 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
     )
     formatter.console.print(
         f"  - Drift PRs: turn on '{s['actions_pr_setting']}' or use {s['optional_drift_secret']} "
-        "with Pull requests: write only, no branch bypass. With github.token, checks may need manual approval (action_required)."
+        "for a dedicated bot whose reviews do not count towards required approvals. "
+        "Pull requests: write only, no branch bypass. Updates (synchronize) via github.token "
+        "may need manual approval (action_required)."
     )
     formatter.console.print(
         f"  - weekly digest (optional Slack): set the secret {s['optional_slack_secret']} "

@@ -69,7 +69,7 @@ Adding a workflow: write a ``_render_<name>`` function and add a
 entry of that tuple.
 
 Authentication is kbagent's headless mode: ``KBAGENT_PROJECT_FROM_ENV=1``,
-``KBC_TOKEN`` from a repository secret, ``KBC_STORAGE_API_URL`` from the
+``KBC_TOKEN`` from the workflow-specific secret, ``KBC_STORAGE_API_URL`` from the
 repository variable of that name, and ``--project __env__``. The token
 reaches kbagent only as an environment variable; GitHub masks secrets.
 
@@ -135,8 +135,8 @@ DRIFT_PR_FAILURE_HINT = (
     "the log prints for it, or keep Keboola's by reverting the merged change in a pull "
     "request. If the drift run failed creating or updating a Drift PR: GitHub refuses pull requests "
     f"from github.token unless '{ACTIONS_PR_SETTING}' is on. Turn it on, or set the "
-    f"{DRIFT_TOKEN_SECRET} secret to a GitHub App or fine-grained token that may open pull "
-    "requests (then kbagent-check.yml runs on the Drift PRs without a manual approval). "
+    f"{DRIFT_TOKEN_SECRET} secret to a dedicated bot limited to opening pull "
+    "requests (no bypass or qualifying reviews). Updates may need workflow approval. "
     "The kbagent-drift/... "
     "branch may already be pushed; the next run opens its PR."
 )

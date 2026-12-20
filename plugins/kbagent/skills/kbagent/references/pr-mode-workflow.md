@@ -834,8 +834,11 @@ Run `gh secret set KBC_TOKEN --env keboola-production -R OWNER/REPO` and, if nee
 `gh secret set KBAGENT_PUSH_TOKEN --env keboola-production -R OWNER/REPO`.
 Remove repository and organization copies and rotate exposed credentials. Regenerate
 workflows with `sync ci-init --force`. Drift pushes its own branches with `github.token`.
-For automatic PR checks use a separate repository secret `KBAGENT_DRIFT_TOKEN`
-limited to Pull requests: write on this repository, without branch bypass.
+For automatic checks on PR creation use a separate repository secret `KBAGENT_DRIFT_TOKEN`
+limited to Pull requests: write on this repository, without branch bypass. Use a dedicated
+bot whose approvals do not count toward required reviews. Never use a reviewer's personal
+token. Branch updates still use `github.token`, so [synchronize may need manual approval](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+Choose **Approve workflows to run** for the latest head before merging.
 
 Success: `sync status --directory DIR` prints "No local changes detected.", and
 `sync doctor --directory DIR` *(since vNEXT)* has no `FAIL` line.
@@ -916,7 +919,7 @@ kbagent sync doctor --directory DIR [--project ALIAS] [--environment keboola-pro
 | `push_token` | Repository or organization `KBAGENT_PUSH_TOKEN` fails; missing optional token or unreadable scope warns | Keep only in deployment Environment |
 | `variable` | `KBC_STORAGE_API_URL` missing or another stack than the manifest | `gh variable set ...` |
 | `environment` | the Environment is missing or has no required reviewers | `gh api -X PUT .../environments/NAME` + reviewers |
-| `actions_pull_requests` | "Allow GitHub Actions to create and approve pull requests" off and no push token | `gh api -X PUT .../actions/permissions/workflow ...` |
+| `actions_pull_requests` | "Allow GitHub Actions to create and approve pull requests" off and no `KBAGENT_DRIFT_TOKEN` | `gh api -X PUT .../actions/permissions/workflow ...` |
 | `branch_protection` | `warn`: base branch unprotected, or protection / rulesets unreadable, or the push token unknown; `fail`: classic protection or a ruleset (pull request, status checks, signatures, merge queue, deployments, code scanning, workflows) stops `github-actions[bot]` pushing the state commit and no push token is set -- a ruleset bypass actor also fixes it (the API does not show bypass actors) | protect the branch / set the push token |
 | `workflows` | a file missing, or the workflows belong to another sync directory (`fail`); not equal to what `sync ci-init` writes for its pinned version and runner, or no single runner in all of them (`warn`) | `sync ci-init ... --force` |
 | `kbagent_version` | (`warn`) pinned below the first release with PR mode (vNEXT; the doctor uses 1.5.0 until the release PR confirms it, and a pre-release of it counts) or older than the running kbagent | `sync ci-init --kbagent-version X --force` |
@@ -1033,7 +1036,7 @@ Set up in the GitHub repository before the first run (the command prints these; 
   or fine-grained token that may push (the checkout then uses it). On a Drift PR opened with `github.token`, GitHub creates the
   `kbagent-check.yml` run with the conclusion `action_required`: it waits (pending /
   blocked on the PR) until someone approves it in the Actions tab. Approve it by hand, or
-  set `KBAGENT_DRIFT_TOKEN` for automatic checks. A Drift PR merged or closed before anyone
+  set `KBAGENT_DRIFT_TOKEN` for automatic checks at PR creation only. A Drift PR merged or closed before anyone
   approved the run leaves it as `failure` with **no jobs** and the annotation "This workflow
   run required approval but was not approved before it expired". That is the unapproved run,
   not a broken workflow file (GitHub's "likely failed because of a workflow file issue" note
@@ -1041,7 +1044,7 @@ Set up in the GitHub repository before the first run (the command prints these; 
 - Drift PRs: GitHub refuses a pull request opened with `github.token` unless **Settings >
   Actions > General > Workflow permissions > "Allow GitHub Actions to create and approve pull
   requests"** is on, and it is OFF by default. Turn it on, or set `KBAGENT_DRIFT_TOKEN` (with it the
-  check on the Drift PRs also runs without a manual approval). Without either, the drift run pushes the
+  initial check runs without manual approval). Without either, the drift run pushes the
   `kbagent-drift/...` branch and then fails; its last step prints an error naming the setting
   and the secret.
 
