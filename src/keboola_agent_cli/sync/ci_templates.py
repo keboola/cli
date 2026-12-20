@@ -610,7 +610,7 @@ def _apply_header(
         f"          ref: '{params.base_branch}'\n"
         "          # Full history: the receipt names every PR since the last apply.\n"
         "          fetch-depth: 0\n"
-        f"          # Optional {PUSH_TOKEN_SECRET}: a token branch protection lets push.\n"
+        f"          # Optional {PUSH_TOKEN_SECRET}: deployment Environment only.\n"
         f"          token: ${{{{ secrets.{PUSH_TOKEN_SECRET} || github.token }}}}\n"
         f"{_install_steps(params)}"
         "      - name: Verify Storage rights\n"
@@ -683,8 +683,8 @@ def _commit_back_steps() -> str:
         'git format-patch -1 HEAD -o "$RUNNER_TEMP/kbagent-state"\n'
         "finalize --not-persisted\n"
         'echo "::error::Could not push the sync state (new IDs, ciphertext, manifest) back to '
-        "${BASE_BRANCH}. Most likely branch protection blocks this workflow: allow "
-        f"github-actions[bot] to push to ${{BASE_BRANCH}}, or set the {PUSH_TOKEN_SECRET} "
+        "${BASE_BRANCH}. Check branch protection. Set "
+        f"the {PUSH_TOKEN_SECRET} deployment Environment "
         "secret to a GitHub App or fine-grained token that may push. Until then, apply the "
         "patch in the kbagent-state artifact by hand BEFORE the next merge, or the next "
         'apply creates the same configurations again."\n'

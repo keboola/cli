@@ -528,7 +528,7 @@ def check_protection(
     ]
     bypass = (
         f"gh secret set {PUSH_TOKEN_SECRET} --env {shlex.quote(report.environment)} -R {gh.repo}  (a GitHub App or fine-grained token "
-        "allowed to push the state commit)"
+        "registered as a bypass actor for state commits)"
     )
     if blocking:
         if push_token:

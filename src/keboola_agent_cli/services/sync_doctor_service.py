@@ -6,11 +6,11 @@ that fixes it:
 - the manifest is in PR mode (``prMode: true``) and the tree is in a git
   repository whose ``origin`` is on GitHub;
 - through ``gh`` (names only, never a value): the secrets ``KBC_TOKEN`` and
-  ``KBC_TOKEN_READONLY`` (repository, organization or, for ``KBC_TOKEN``, the
-  Environment), the recommended ``KBAGENT_PUSH_TOKEN``, the variable
+  ``KBC_TOKEN_READONLY``, optional ``KBAGENT_PUSH_TOKEN`` (like ``KBC_TOKEN``,
+  deployment Environment only), the variable
   ``KBC_STORAGE_API_URL`` (and that it names the manifest's stack), the
   Environment with required reviewers, the setting "Allow GitHub Actions to
-  create and approve pull requests" (or the push token), branch protection of
+  create and approve pull requests" (or KBAGENT_DRIFT_TOKEN), branch protection of
   the base branch and whether ``github-actions[bot]`` can push the state commit;
 - the workflow files: present, and equal to what ``sync ci-init`` writes for
   the version they pin; that version supports PR mode;

@@ -183,11 +183,11 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
     formatter.console.print(
         # "\\[" keeps Rich from reading "[bot]" as a style tag.
         f"  - branch protection: optional {s['optional_push_secret']} only in the "
-        f"{s['environment']} Environment for state commits. Remove any repository or organization copy."
+        f"{s['environment']} Environment if github-actions\\[bot] cannot push state commits. Remove any repository or organization copy."
     )
     formatter.console.print(
         f"  - Drift PRs: turn on '{s['actions_pr_setting']}' or use {s['optional_drift_secret']} "
-        "with Pull requests: write only, no branch bypass. With github.token, checks may need manual approval."
+        "with Pull requests: write only, no branch bypass. With github.token, checks may need manual approval (action_required)."
     )
     formatter.console.print(
         f"  - weekly digest (optional Slack): set the secret {s['optional_slack_secret']} "

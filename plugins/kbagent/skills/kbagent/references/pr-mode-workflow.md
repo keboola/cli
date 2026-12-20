@@ -825,18 +825,20 @@ each with the command that fixes it. Own runners: add `--runs-on LABEL` (see "Ru
    ENVIRONMENT secret of `keboola-production`, see "CI" below) and `KBC_TOKEN_READONLY`
    (read-only Storage token), variable `KBC_STORAGE_API_URL` (the stack URL), the GitHub
    Environment `keboola-production` with **required reviewers**, and either the setting
-   "Allow GitHub Actions to create and approve pull requests" or the secret `KBAGENT_PUSH_TOKEN`
-   (without one of them the Drift PRs are refused). Let `github-actions[bot]` push to the base
-   branch, or use `KBAGENT_PUSH_TOKEN`.
+   "Allow GitHub Actions to create and approve pull requests" or `KBAGENT_DRIFT_TOKEN`.
+   Every repository writer can read `KBC_TOKEN_READONLY` and use it to read production data.
+
+**Separate identities (since vNEXT).** Put `KBC_TOKEN` and optional `KBAGENT_PUSH_TOKEN`
+(state commits with branch bypass) only in the protected deployment Environment.
+Run `gh secret set KBC_TOKEN --env keboola-production -R OWNER/REPO` and, if needed,
+`gh secret set KBAGENT_PUSH_TOKEN --env keboola-production -R OWNER/REPO`.
+Remove repository and organization copies and rotate exposed credentials. Regenerate
+workflows with `sync ci-init --force`. Drift pushes its own branches with `github.token`.
+For automatic PR checks use a separate repository secret `KBAGENT_DRIFT_TOKEN`
+limited to Pull requests: write on this repository, without branch bypass.
 
 Success: `sync status --directory DIR` prints "No local changes detected.", and
 `sync doctor --directory DIR` *(since vNEXT)* has no `FAIL` line.
-
-**Recommended default for the push identity: `KBAGENT_PUSH_TOKEN`** (a GitHub App installation
-token or a fine-grained personal access token with contents and pull-request write on the
-repository, allowed to bypass the base branch rules). With it the state commit passes branch
-protection, the Drift PRs open without the Actions setting, and their checks run without a manual
-approval. `github.token` plus the Actions setting works but needs both workarounds.
 
 ### 2. Change something (the loop)
 
@@ -910,8 +912,8 @@ kbagent sync doctor --directory DIR [--project ALIAS] [--environment keboola-pro
 | `pr_mode` | the manifest has no `prMode: true` | `sync init --adopt-existing --pr-mode` |
 | `git_repository` | no git repository, or `origin` is not on GitHub | add a GitHub `origin` remote |
 | `github` | (`skip`) `gh` missing or cannot read the repository | `gh auth login` |
-| `secrets` | `KBC_TOKEN` or `KBC_TOKEN_READONLY` missing (repository, organization or, for `KBC_TOKEN`, the Environment); `warn` when the organization secrets could not be read | `gh secret set NAME -R OWNER/REPO` |
-| `push_token` | (`warn`) `KBAGENT_PUSH_TOKEN` not set -- the recommended default; or set only in the Environment (the apply workflows see it, the drift workflow does not). For a repository a user (not an organization) owns, it says organization secrets do not apply *(since vNEXT)*; when the organization secrets cannot be read, it names gh's reason once. A secret list gh cannot read (organization, or the Environment's for `KBC_TOKEN` and the apply side of the push token) makes the result `warn` (unknown) with the reason, never `fail` (missing) *(since vNEXT)* | `gh secret set KBAGENT_PUSH_TOKEN ...` |
+| `secrets` | Missing deployment Environment `KBC_TOKEN`, any repository or organization copy, or missing read-only credential | `gh secret set KBC_TOKEN --env keboola-production -R OWNER/REPO`; remove exposed copies |
+| `push_token` | Repository or organization `KBAGENT_PUSH_TOKEN` fails; missing optional token or unreadable scope warns | Keep only in deployment Environment |
 | `variable` | `KBC_STORAGE_API_URL` missing or another stack than the manifest | `gh variable set ...` |
 | `environment` | the Environment is missing or has no required reviewers | `gh api -X PUT .../environments/NAME` + reviewers |
 | `actions_pull_requests` | "Allow GitHub Actions to create and approve pull requests" off and no push token | `gh api -X PUT .../actions/permissions/workflow ...` |
@@ -1026,20 +1028,19 @@ Set up in the GitHub repository before the first run (the command prints these; 
   apply, deletion run and rejection waits for an approval, and a **deployment branch policy** that
   allows only the base branch (`main`), so no other branch's run can use the environment or its
   secret;
-- branch protection: the apply jobs push their state commit to the base branch. Allow
-  `github-actions[bot]` to push, or set the optional secret `KBAGENT_PUSH_TOKEN` to a GitHub App
-  or fine-grained token that may push (the checkout then uses it). The drift run also opens
-  its PRs with it. On a Drift PR opened with `github.token`, GitHub creates the
+- branch protection: the apply jobs push their state commit to the base branch. If needed,
+  set the optional deployment Environment secret `KBAGENT_PUSH_TOKEN` to a GitHub App
+  or fine-grained token that may push (the checkout then uses it). On a Drift PR opened with `github.token`, GitHub creates the
   `kbagent-check.yml` run with the conclusion `action_required`: it waits (pending /
   blocked on the PR) until someone approves it in the Actions tab. Approve it by hand, or
-  set `KBAGENT_PUSH_TOKEN` for automatic checks. A Drift PR merged or closed before anyone
+  set `KBAGENT_DRIFT_TOKEN` for automatic checks. A Drift PR merged or closed before anyone
   approved the run leaves it as `failure` with **no jobs** and the annotation "This workflow
   run required approval but was not approved before it expired". That is the unapproved run,
   not a broken workflow file (GitHub's "likely failed because of a workflow file issue" note
   is misleading there); nothing ran, so nothing was checked.
 - Drift PRs: GitHub refuses a pull request opened with `github.token` unless **Settings >
   Actions > General > Workflow permissions > "Allow GitHub Actions to create and approve pull
-  requests"** is on, and it is OFF by default. Turn it on, or set `KBAGENT_PUSH_TOKEN` (with it the
+  requests"** is on, and it is OFF by default. Turn it on, or set `KBAGENT_DRIFT_TOKEN` (with it the
   check on the Drift PRs also runs without a manual approval). Without either, the drift run pushes the
   `kbagent-drift/...` branch and then fails; its last step prints an error naming the setting
   and the secret.

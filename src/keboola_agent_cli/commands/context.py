@@ -2637,17 +2637,17 @@ remain branch-aware because modifying a dev branch is the expected intent.
     Workflows of another sync directory of the repository are
     refused, also with --force. Local files only. Existing files with other content: ALREADY_EXISTS (exit
     1) unless --force; no git repo or a symlinked .github: CONFIG_ERROR (exit 5). Tell the
-    user to set secrets KBC_TOKEN + KBC_TOKEN_READONLY, variable KBC_STORAGE_API_URL, the
-    environment's required reviewers, and to let github-actions[bot] push to the base
-    branch (or set secret KBAGENT_PUSH_TOKEN).
+    user to put KBC_TOKEN and optional KBAGENT_PUSH_TOKEN only in the deployment Environment
+    with required reviewers. Set KBC_STORAGE_API_URL. Every repository writer can access
+    KBC_TOKEN_READONLY and read production data. Optional KBAGENT_DRIFT_TOKEN needs
+    Pull requests: write only, without bypass rights.
 
   sync doctor (since vNEXT, #1065)
     --workflow NAME checks only the supplied project credential. Regenerate CI to check each secret on its runner.
     Read-only readiness check of a PR-mode repository; each check pass|warn|fail|skip with
     `fix` (the exact command): pr_mode, git_repository, github (gh), secrets KBC_TOKEN +
-    KBC_TOKEN_READONLY (names only), push_token KBAGENT_PUSH_TOKEN (recommended default: a GitHub
-    App or fine-grained token; an Environment-only one serves the apply jobs, not the drift job
-    -- set it as a repository secret), variable KBC_STORAGE_API_URL, environment (required
+    KBC_TOKEN_READONLY (names only), push_token KBAGENT_PUSH_TOKEN (deployment
+    Environment only), variable KBC_STORAGE_API_URL, environment (required
     reviewers), actions_pull_requests, branch_protection (can github-actions[bot] push),
     workflows (every file sync ci-init writes, equal to its output), kbagent_version, preview
     (KBC_TOKEN_PREVIEW only in the kbagent-preview Environment with required reviewers; a
