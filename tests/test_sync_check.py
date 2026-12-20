@@ -1782,6 +1782,7 @@ def test_credential_guard_production_alias(tmp_path: Path, monkeypatch: pytest.M
     root = tmp_path / "git"
     root.mkdir()
     git(root, "init", "-q", "-b", "main")
+    git(root, "config", "init.defaultBranch", "main")
     tree.root = root
     tree.sync.init_sync(alias="prod", project_root=root, git_branching=True, pr_mode=True)
     tree.sync.pull(alias="prod", project_root=root)

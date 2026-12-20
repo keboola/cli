@@ -328,6 +328,8 @@ def test_credential_guard_state(
     body.setdefault("parameters", {})["password"] = "synthetic-public"
     ws.write_yaml(folder, body)
     path = folder / "_config.yml"
+    # Authorize the canonical bytes reviewed in Git, including on CRLF checkouts.
+    git(root, "config", "core.autocrlf", "true")
     policy = root / c.ALLOW
     policy.write_text(
         json.dumps(
@@ -335,7 +337,7 @@ def test_credential_guard_state(
                 {
                     "file": path.relative_to(root).as_posix(),
                     "key": "/parameters/password",
-                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    "sha256": hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest(),
                     "reason": "public example",
                 }
             ]
@@ -449,6 +451,7 @@ def test_verified_link_push(
     link = ws.dir_of(target) / "transform.sql"
     shared = root / "shared.sql"
     if not sibling:
+        git(root, "config", "core.symlinks", "true")
         link.rename(shared)
         link.symlink_to(os.path.relpath(shared, link.parent))
     before = git(root, "rev-parse", "HEAD") if sibling else commit(root, "legacy linked script")

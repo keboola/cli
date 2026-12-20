@@ -141,7 +141,7 @@ def make_repo(tmp_path: Path, *, pr_mode: bool = True, project_id: int = PROJECT
     ):
         (repo / rel).mkdir(parents=True)
         (repo / rel / "_config.yml").write_text(body, encoding="utf-8", newline="")
-    (repo / "README.md").write_text("project\n", encoding="utf-8")
+    (repo / "README.md").write_text("project\n", encoding="utf-8", newline="")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "init")
     return repo

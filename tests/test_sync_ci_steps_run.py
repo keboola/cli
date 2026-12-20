@@ -384,7 +384,18 @@ ln -s "{sys.prefix}" tools/keboola-cli
 @pytest.mark.parametrize("conclusion", ["skipped", "failure", "cancelled", "success"])
 def test_required_preview_result(tmp_path: Path, conclusion: str) -> None:
     script = _step("preview", "Require a completed preview")["run"]
-    run = _run(tmp_path, f"PREVIEW_RESULT={conclusion}\n" + script, "", 0)
+    # Exercise the generated shell in Git Bash instead of the Windows WSL stub.
+    bash = "bash"
+    if os.name == "nt":
+        git = shutil.which("git")
+        assert git
+        bash = str(Path(git).parents[1] / "bin" / "bash.exe")
+    run = subprocess.run(
+        [bash, "-e", "-c", script],
+        env={**os.environ, "PREVIEW_RESULT": conclusion},
+        cwd=tmp_path,
+        check=False,
+    )
     assert (run.returncode == 0) == (conclusion == "success")
 
 

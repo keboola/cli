@@ -517,10 +517,17 @@ def _reviewed_link(root: Path, path: Path, base: Baseline | None) -> bytes | Non
             base = _git_tree(root, _git(root, "rev-parse", "HEAD").decode().strip())
         expected = base.links.get(path.relative_to(root).as_posix())
         target = os.readlink(path)
+        # Git for Windows stores slashes while readlink can return backslashes.
+        # Only Windows treats them as equivalent. Verify the target blob below.
+        spellings = {target}
+        if os.name == "nt":
+            spellings.add(target.replace("\\", "/"))
         if (
             not expected
             or os.path.isabs(target)
-            or base._digest(expected, os.fsencode(target)) != expected
+            or not any(
+                base._digest(expected, os.fsencode(value)) == expected for value in spellings
+            )
         ):
             return None
         actual = (path.parent / target).resolve(strict=True)

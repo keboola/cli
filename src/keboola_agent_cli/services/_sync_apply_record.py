@@ -168,7 +168,7 @@ def sync_directory(root: Path) -> str:
     try:
         top = GitHub(root).toplevel()
         return root.resolve().relative_to(top.resolve()).as_posix() or "."
-    except (KeboolaApiError, ValueError):
+    except (KeboolaApiError, ValueError, NotADirectoryError):
         return "."
 
 
