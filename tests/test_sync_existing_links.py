@@ -215,7 +215,7 @@ def test_mixed_non_pr_push(tmp_path: Path, tmp_config_dir: Path) -> None:
     shutil.rmtree(ws.dir_of(removed))
     result = ws.push()
     assert not result["errors"]
-    assert removed not in api.configs
+    assert api.configs[removed]["state"] == "trashed" and not api.purged
     target = ws.read_yaml(new)["_keboola"]["config_id"]
     row = api.configs[target]["rows"][0]["id"]
     assert target != "tmp-target" and row != "tmp-row"

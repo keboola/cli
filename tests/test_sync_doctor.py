@@ -60,10 +60,10 @@ class FakeGh:
         self.answers: dict[str, subprocess.CompletedProcess] = {
             f"api repos/{REPO} --jq [ .default_branch ]": _done(0, ["main"]),
             f"api repos/{REPO} --jq .owner.type": _done(0, "Organization"),
-            f"secret list -R {REPO} --json name": _done(
-                0, [{"name": "KBC_TOKEN"}, {"name": "KBC_TOKEN_READONLY"}]
+            f"secret list -R {REPO} --json name": _done(0, [{"name": "KBC_TOKEN_READONLY"}]),
+            f"secret list --env keboola-production -R {REPO} --json name": _done(
+                0, [{"name": "KBC_TOKEN"}]
             ),
-            f"secret list --env keboola-production -R {REPO} --json name": _done(0, []),
             ORG_SECRETS: _done(0, ""),
             ORG_VARIABLE: _done(0, ""),
             f"api repos/{REPO}/branches/main/protection/required_signatures": _not_found(),
@@ -200,7 +200,7 @@ class TestSecrets:
         checks = _checks(_service(store, gh).run(repo))
         assert checks["secrets"]["status"] == "fail"
         assert f"gh secret set KBC_TOKEN_READONLY -R {REPO}" in checks["secrets"]["fix"]
-        assert f"gh secret set KBC_TOKEN -R {REPO}" in checks["secrets"]["fix"]
+        assert "gh secret set KBC_TOKEN -R" not in checks["secrets"]["fix"]
 
     def test_org_and_environment_secrets_count(self, repo: Path, store: ConfigStore) -> None:
         gh = FakeGh()
@@ -212,7 +212,7 @@ class TestSecrets:
         )
         checks = _checks(_service(store, gh).run(repo))
         assert checks["secrets"]["status"] == "pass"
-        assert checks["push_token"]["status"] == "pass"
+        assert checks["push_token"]["status"] == "fail"
 
     def test_org_listing_is_paginated(self, repo: Path, store: ConfigStore) -> None:
         gh = FakeGh()
@@ -287,15 +287,15 @@ class TestSecrets:
         self, repo: Path, store: ConfigStore
     ) -> None:
         gh = FakeGh()
-        gh.set(f"secret list -R {REPO} --json name", _done(0, [{"name": "KBC_TOKEN"}]))
+        gh.set(f"secret list -R {REPO} --json name", _done(0, []))
         gh.set(ORG_SECRETS, _forbidden())
         checks = _checks(_service(store, gh).run(repo))
         assert checks["secrets"]["status"] == "warn"
         assert "could not be read" in checks["secrets"]["message"]
         assert checks["push_token"]["status"] == "warn"
-        # Push token unknown: the protection and Actions checks cannot fail on it.
+        # The deployment Environment is known. Only the drift token is unknown.
         gh2 = FakeGh()
-        gh2.set(f"secret list -R {REPO} --json name", _done(0, [{"name": "KBC_TOKEN"}]))
+        gh2.set(f"secret list -R {REPO} --json name", _done(0, []))
         gh2.set(ORG_SECRETS, _forbidden())
         gh2.set(f"api repos/{REPO}/rules/branches/main", _done(0, [{"type": "pull_request"}]))
         gh2.set(
@@ -303,7 +303,7 @@ class TestSecrets:
             _done(0, {"can_approve_pull_request_reviews": False}),
         )
         checks = _checks(_service(store, gh2).run(repo))
-        assert checks["branch_protection"]["status"] == "warn"
+        assert checks["branch_protection"]["status"] == "fail"
         assert checks["actions_pull_requests"]["status"] == "warn"
 
     def test_environment_only_push_token_does_not_reach_drift(
@@ -320,7 +320,7 @@ class TestSecrets:
         )
         gh.set(f"api repos/{REPO}/rules/branches/main", _done(0, [{"type": "pull_request"}]))
         checks = _checks(_service(store, gh).run(repo))
-        assert checks["push_token"]["status"] == "warn"
+        assert checks["push_token"]["status"] == "pass"
         assert "only in the Environment" in checks["push_token"]["message"]
         # The drift job cannot use it ...
         assert checks["actions_pull_requests"]["status"] == "fail"
@@ -465,15 +465,13 @@ class TestSettings:
         assert check["status"] == "fail"
         assert "can_approve_pull_request_reviews=true" in check["fix"]
 
-    def test_actions_setting_off_passes_with_push_token(
+    def test_actions_setting_off_passes_with_drift_token(
         self, repo: Path, store: ConfigStore
     ) -> None:
         gh = FakeGh()
         gh.set(
             f"secret list -R {REPO} --json name",
-            _done(
-                0, [{"name": n} for n in ("KBC_TOKEN", "KBC_TOKEN_READONLY", "KBAGENT_PUSH_TOKEN")]
-            ),
+            _done(0, [{"name": n} for n in ("KBC_TOKEN_READONLY", "KBAGENT_DRIFT_TOKEN")]),
         )
         gh.set(
             f"api repos/{REPO}/actions/permissions/workflow",
