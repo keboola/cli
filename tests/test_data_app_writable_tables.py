@@ -965,6 +965,20 @@ def test_create_refuses_before_post_apps(
     storage.update_config.assert_not_called()
 
 
+def test_create_dry_run_refuses_no_workspace_before_any_read(tmp_path: Path) -> None:
+    service, ds, storage = _service(tmp_path, {})
+    with pytest.raises(KeboolaApiError) as excinfo:
+        service.create_data_app(
+            **_create_kwargs(writable_tables=[TABLE], workspace=False, dry_run=True)
+        )
+    assert excinfo.value.error_code == ErrorCode.VALIDATION_ERROR
+    assert "Drop --no-workspace" in excinfo.value.message
+    ds.create_app.assert_not_called()
+    storage.update_config.assert_not_called()
+    storage.get_bucket_detail.assert_not_called()
+    storage.get_table_detail.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "buckets",
     [{}, {"out.c-app": {"sourceBucket": {"id": "x"}}}, {"out.c-app": {"isReadOnly": True}}],
@@ -1329,6 +1343,19 @@ class TestCli:
         result = _invoke(self._create_args("--dry-run"), store, mock)
         assert result.exit_code == 0, result.output
         mock.create_data_app.assert_called_once()
+
+    def test_create_dry_run_refuses_no_workspace(self, tmp_path: Path) -> None:
+        store = _store(tmp_path)
+        service, ds, storage = _service(tmp_path, {}, store=store)
+        args = self._create_args("--writable-table", TABLE, "--no-workspace", "--dry-run")
+        result = _invoke(args, store, service)
+        assert result.exit_code == 2, result.output
+        error = json.loads(result.stdout)["error"]
+        assert error["code"] == "VALIDATION_ERROR"
+        assert "Drop --no-workspace" in error["message"]
+        ds.create_app.assert_not_called()
+        storage.get_bucket_detail.assert_not_called()
+        storage.get_table_detail.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

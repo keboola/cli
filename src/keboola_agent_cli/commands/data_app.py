@@ -408,7 +408,8 @@ def data_app_create(
     dry_run: bool = typer.Option(
         False,
         "--dry-run",
-        help="Print the three request bodies without making any API call.",
+        help="Print the three request bodies without creating or changing anything. "
+        "With --writable-table it reads each table and its bucket to check them.",
     ),
     copy: CopyOption = False,
     reveal: RevealOption = False,
