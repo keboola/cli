@@ -44,7 +44,7 @@ generated, authoritative list).
 | `create_python_js_data_app_git_credential` | `kbagent data-app git-credentials-create` | |
 | `delete_python_js_data_app_draft` | `kbagent data-app delete` | |
 | `deploy_data_app` | `kbagent data-app deploy` | or `data-app stop` |
-| `get_data_apps` | `kbagent data-app list` | or `data-app detail` |
+| `get_data_apps` | `kbagent data-app list` or `data-app detail` | CLI and REST detail include a nullable `deprecation_notice` for legacy injected Storage API workspace queries (since vNEXT). kbagent creates Git-backed apps and does not inject or migrate snippets. |
 | `modify_python_js_data_app` | `kbagent data-app create` | update via `config update` + `data-app secrets-set` |
 | `modify_streamlit_data_app` | `kbagent data-app create` | update via `config update` + `data-app secrets-set` |
 | `get_project_info` | `kbagent project info` | |

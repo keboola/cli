@@ -1251,6 +1251,8 @@ kbagent workspace from-transformation [--project ALIAS] --component-id ID --conf
 
 kbagent data-app list [--project NAME ... | --all-projects] [--branch ID]
 kbagent data-app detail [--project NAME] --app-id ID [--branch ID]
+# detail: warns about deprecated injected workspace queries; CLI JSON and REST include
+#   a nullable deprecation_notice (since vNEXT). No script is modified.
 kbagent data-app create [--project ALIAS] --name NAME --slug SLUG (--git-repo URL | --use-managed-git-repo) [--description STR | --description-file PATH] [--git-branch main] [--git-public/--no-git-public] [--git-username USER] [--git-pat-env VAR | --git-pat-file PATH | --git-pat-encrypted KBC::Project...] [--git-auth organization] [--auth password|public] [--size tiny|small|medium|large] [--auto-suspend SECONDS] [--type python-js|streamlit] [--workspace/--no-workspace] [--branch ID] [--no-deploy] [--wait] [--timeout SECONDS] [--keep-on-failure] [--dry-run] [--copy] [--reveal]
 # --git-auth organization: a private GitHub repo cloned through the Keboola organization's GitHub
 #   App connection; the git block is {repository, branch, authType: organization, private: true}

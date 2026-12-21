@@ -1331,6 +1331,20 @@ def test_data_app_create_workspace_can_be_disabled_over_rest(tmp_path: Path) -> 
     assert data_app_svc.create_data_app.call_args.kwargs.get("workspace") is False
 
 
+@pytest.mark.parametrize("notice", ["Update the legacy script.", None])
+def test_data_app_detail_returns_deprecation_notice(tmp_path: Path, notice: str | None) -> None:
+    data_app_svc = MagicMock()
+    data_app_svc.get_data_app.return_value = {"app_id": APP_ID, "deprecation_notice": notice}
+    app = _make_app_with_registry(tmp_path, _mock_registry(data_app=data_app_svc))
+
+    with TestClient(app) as client:
+        res = client.get(f"/data-apps/{PROJECT}/{APP_ID}", params={"branch_id": 55}, headers=AUTH)
+
+    assert res.status_code == 200, res.text
+    assert res.json()["deprecation_notice"] == notice
+    data_app_svc.get_data_app.assert_called_once_with(alias=PROJECT, app_id=APP_ID, branch_id=55)
+
+
 def test_data_app_runs_endpoint_calls_service(tmp_path: Path) -> None:
     """GET /data-apps/{p}/{app}/runs must call DataAppService.list_app_runs."""
     data_app_svc = MagicMock()

@@ -64,6 +64,7 @@ from ._data_app_password import (
     data_app_auth_kind,
     require_password_auth,
 )
+from ._data_app_script import deprecated_query_endpoint_notice
 from .base import BaseService, ClientFactory, make_session_aware_client_factory, project_error_entry
 from .encrypt_service import EncryptService
 
@@ -294,6 +295,7 @@ class DataAppService(BaseService):
             "auto_suspend_after_seconds": _configured_auto_suspend(configuration),
             "slug": data_app_block.get("slug", ""),
             "git": _redact_git_block(git_block) if git_block else {},
+            "deprecation_notice": deprecated_query_endpoint_notice(configuration),
             "raw": {
                 "deployment": app,
                 "storage_config": _redact_storage_config(storage_config),
