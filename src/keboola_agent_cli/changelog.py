@@ -28,6 +28,28 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
+    "1.6.0b3": [
+        "Note (#1065): the eighth beta of PR mode, the release candidate content of #1147. Install it "
+        "with `kbagent update --beta`, then run `kbagent sync ci-init --force`, commit the workflows "
+        "and run `kbagent sync doctor`.",
+        "BREAKING (#1147, #1065): PR-mode secrets move to the deployment Environment. `sync doctor` "
+        "fails when `KBC_TOKEN` or `KBAGENT_PUSH_TOKEN` is a repository or organization secret; the "
+        "drift workflow uses its own optional `KBAGENT_DRIFT_TOKEN`.",
+        "New (#1142, #1065): every PR-mode workflow checks its Storage token before use, and "
+        "`sync doctor --workflow NAME` checks one. Apply needs no admin token unless it changes "
+        "schedules; the docs list the least rights per workflow.",
+        "New (#1143, #1065): values that look like credentials outside `#` keys are found in "
+        "configurations and code. In PR mode they block only files a change adds or edits; older "
+        "findings and every finding outside PR mode are warnings.",
+        "New (#1146, #1065): a Drift PR closed without a decision stays visible. The next drift run "
+        "offers it again, at most once, and `sync report` lists it as undecided drift.",
+        "Change (#1147, #1065): `sync drift` never publishes a configuration with an unencrypted "
+        "credential, and `sync clone` of a PR-mode tree checks credentials before its first write.",
+        "Change (#1147): every `sync push` checks the whole tree for credentials and reports "
+        "warnings, and writes new configurations before updates and deletions.",
+        "Change (#1147): each CLI write reads the project's PR-mode marker once, and a `#` value "
+        "that is exactly `{{ vault.KEY }}` is kept as a Vault reference.",
+    ],
     "1.6.0b2": [
         "Note (#1065): the seventh beta of PR mode. Install it with `kbagent update --beta`, then "
         "run `kbagent sync ci-init --force`, commit the workflows and run `kbagent sync doctor`.",
