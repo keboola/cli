@@ -1646,7 +1646,7 @@
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "List conditional flows (keboola.flow) across projects.\n\nLegacy keboola.orchestrator flows are NOT listed (orchestrator support was\ndropped in 0.57.0); a count of any that exist is shown as a warning.\n\nWith ``--with-schedules`` each row includes a ``schedules`` list of\n``{schedule_id, cron, timezone, enabled}`` entries. Flows without\nany schedule get ``schedules=[]``.",
+      "help": "List conditional flows (keboola.flow) across projects.\n\nLegacy keboola.orchestrator flows are NOT listed (orchestrator support was\ndropped in 0.57.0); a count of any that exist is shown as a warning.\n\nWith ``--with-schedules`` each row includes a ``schedules`` list of\n``{schedule_id, cron, timezone, enabled, scheduler_state}`` entries.\n``enabled`` is the Storage config setting. Flows without schedules get ``schedules=[]``.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "multiple": true, "default": null, "help": "Project alias or ID, repeatable (default: KBAGENT_PROJECT, then the active project, then the sole project; --all-projects for all projects)"},
         {"kind": "option", "name": "all_projects", "opts": ["--all-projects"], "type": "boolean", "is_flag": true, "default": false, "help": "Read all registered projects. Cannot be used with --project."},
@@ -1693,7 +1693,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Bind a cron schedule to a flow (upsert: creates or updates).\n\nIf no schedule exists for this flow a new keboola.scheduler config is\ncreated. If one already exists it is updated in-place — calling this\ncommand a second time will not create duplicates.\n\nThe schedule is also activated on the Scheduler Service so the cron\ntrigger actually fires. If activation fails (e.g. the token cannot\nmanage schedules), the config stays written and a warning is shown.\n\n\b\nExamples:\n  # Run daily at 6am UTC\n  kbagent flow schedule --project prod --flow-id 123 --cron \"0 6 * * *\"\n\n  # Run hourly, disabled by default\n  kbagent flow schedule --project prod --flow-id 123 --cron \"0 * * * *\" --disabled",
+      "help": "Bind a cron schedule to a flow (upsert: creates or updates).\n\nIf no schedule exists for this flow a new keboola.scheduler config is\ncreated. If one already exists it is updated in-place — calling this\ncommand a second time will not create duplicates.\n\nThe schedule is also activated on the Scheduler Service so the cron\ntrigger actually fires. Activation needs the project admin or share role;\na hand-made Storage token cannot activate. Browser-login projects use\nthe signed-in identity's project role. On activation failure the config\nstays written, even with --require-activation.\n\n\b\nExamples:\n  # Run daily at 6am UTC\n  kbagent flow schedule --project prod --flow-id 123 --cron \"0 6 * * *\"\n\n  # Run hourly, disabled by default\n  kbagent flow schedule --project prod --flow-id 123 --cron \"0 * * * *\" --disabled",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "flow_id", "opts": ["--flow-id"], "type": "text", "required": true, "default": null, "help": "Flow configuration ID"},
@@ -1701,7 +1701,8 @@
         {"kind": "option", "name": "timezone", "opts": ["--timezone"], "type": "text", "default": "UTC", "help": "IANA timezone (default: UTC)"},
         {"kind": "option", "name": "enabled", "opts": ["--enabled"], "secondary_opts": ["--disabled"], "type": "boolean", "is_flag": true, "default": true, "help": "Enable the schedule"},
         {"kind": "option", "name": "schedule_name", "opts": ["--name", "-n"], "type": "text", "default": null, "help": "Name for the scheduler config (auto-generated if omitted)"},
-        {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Dev branch ID"}
+        {"kind": "option", "name": "branch", "opts": ["--branch"], "type": "integer", "default": null, "help": "Dev branch ID"},
+        {"kind": "option", "name": "require_activation", "opts": ["--require-activation"], "type": "boolean", "is_flag": true, "default": false, "help": "Fail if Scheduler Service activation fails (default: off)"}
       ]
     },
     {

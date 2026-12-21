@@ -14,7 +14,6 @@ from typing import Any
 import typer
 from rich.markup import escape
 from rich.syntax import Syntax
-from rich.table import Table
 
 from ..effective_branch import resolve_branch
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
@@ -32,6 +31,7 @@ from ._all_projects import (
     finish_fanout,
 )
 from ._flow_definition import load_definition_or_exit
+from ._flow_list_output import format_flows_table
 from ._helpers import (
     BRANCH_ONE_PROJECT_MESSAGE,
     _confirm_or_abort,
@@ -181,8 +181,8 @@ def flow_list(
     dropped in 0.57.0); a count of any that exist is shown as a warning.
 
     With ``--with-schedules`` each row includes a ``schedules`` list of
-    ``{schedule_id, cron, timezone, enabled}`` entries. Flows without
-    any schedule get ``schedules=[]``.
+    ``{schedule_id, cron, timezone, enabled, scheduler_state}`` entries.
+    ``enabled`` is the Storage config setting. Flows without schedules get ``schedules=[]``.
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "flow_service")
@@ -204,56 +204,9 @@ def flow_list(
         raise typer.Exit(code=5) from None
 
     def render() -> None:
-        _format_flows_table(formatter, result, with_schedules=with_schedules)
+        format_flows_table(formatter, result, with_schedules=with_schedules)
 
     finish_fanout(formatter, result, result.get("errors", []), render)
-
-
-def _format_flows_table(
-    formatter: Any, result: dict[str, Any], *, with_schedules: bool = False
-) -> None:
-    flows = result.get("flows", [])
-
-    if not flows:
-        formatter.console.print("[dim]No flows found.[/dim]")
-    else:
-        columns = ["Project", "Config ID", "Name", "Disabled"]
-        if with_schedules:
-            columns.append("Schedules")
-        tbl = Table(
-            *columns,
-            show_header=True,
-            header_style="bold cyan",
-        )
-        for f in flows:
-            disabled = "[red]yes[/red]" if f.get("is_disabled") else "[dim]no[/dim]"
-            row = [
-                escape(f.get("project_alias", "")),
-                escape(f.get("config_id", "")),
-                escape(f.get("name", "")),
-                disabled,
-            ]
-            if with_schedules:
-                schedules = f.get("schedules") or []
-                if not schedules:
-                    row.append("[dim]-[/dim]")
-                else:
-                    lines = []
-                    for s in schedules:
-                        tag = "[green]on[/green]" if s.get("enabled") else "[yellow]off[/yellow]"
-                        lines.append(
-                            f"{escape(s.get('cron', ''))} ({escape(s.get('timezone', ''))}) {tag}"
-                        )
-                    row.append("\n".join(lines))
-            tbl.add_row(*row)
-        formatter.console.print(tbl)
-
-    legacy = result.get("legacy_orchestrator_count", 0)
-    if legacy:
-        formatter.warning(
-            f"{legacy} legacy flow(s) are not shown "
-            f"(Legacy Flows were dropped in 0.57.0; migrate them to Conditional Flows)."
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -865,6 +818,11 @@ def flow_schedule(
         None, "--name", "-n", help="Name for the scheduler config (auto-generated if omitted)"
     ),
     branch: int | None = typer.Option(None, "--branch", help="Dev branch ID"),
+    require_activation: bool = typer.Option(
+        False,
+        "--require-activation",
+        help="Fail if Scheduler Service activation fails (default: off)",
+    ),
 ) -> None:
     """Bind a cron schedule to a flow (upsert: creates or updates).
 
@@ -873,8 +831,10 @@ def flow_schedule(
     command a second time will not create duplicates.
 
     The schedule is also activated on the Scheduler Service so the cron
-    trigger actually fires. If activation fails (e.g. the token cannot
-    manage schedules), the config stays written and a warning is shown.
+    trigger actually fires. Activation needs the project admin or share role;
+    a hand-made Storage token cannot activate. Browser-login projects use
+    the signed-in identity's project role. On activation failure the config
+    stays written, even with --require-activation.
 
     \b
     Examples:
@@ -904,14 +864,27 @@ def flow_schedule(
         emit_api_error(formatter, exc)
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
+    if require_activation and not result["activated"]:
+        message = result["warnings"][0]
+        exc = KeboolaApiError(
+            message=message if formatter.json_mode else escape(message),
+            status_code=502,
+            error_code=ErrorCode.API_ERROR,
+            details=result,
+        )
+        emit_api_error(formatter, exc)
+        raise typer.Exit(code=map_error_to_exit_code(exc))
+
     if formatter.json_mode:
         formatter.output(result)
     else:
-        state_label = "[green]enabled[/green]" if enabled else "[yellow]disabled[/yellow]"
+        state_label = "config enabled" if enabled else "config disabled"
         action = result.get("status", "created")
         activation = ""
         if result.get("activated"):
             activation = " and activated" if enabled else " and deactivated"
+        else:
+            activation = " but not confirmed by Scheduler Service"
         formatter.success(
             f"Schedule {action}{activation}: {escape(cron)} ({escape(timezone)}) — {state_label}"
         )

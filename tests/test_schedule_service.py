@@ -701,7 +701,8 @@ class TestFlowListWithSchedulesEnrichment:
                         "name": "Daily ETL",
                         "description": "",
                         "isDisabled": False,
-                    }
+                    },
+                    {"id": "flow-2", "name": "No schedule"},
                 ]
             if component_id == "keboola.orchestrator":
                 return []
@@ -720,7 +721,14 @@ class TestFlowListWithSchedulesEnrichment:
         client.list_component_configs.side_effect = side_effect
 
         cs = _mock_config_store({"prod": {"url": "https://k.com", "token": "t"}})
-        service = FlowService(config_store=cs, client_factory=lambda u, t: client)
+        scheduler = MagicMock()
+        scheduler.__enter__.return_value = scheduler
+        scheduler.list_schedule_states.return_value = {}
+        service = FlowService(
+            config_store=cs,
+            client_factory=lambda u, t: client,
+            scheduler_client_factory=lambda u, t: scheduler,
+        )
         result = service.list_flows(aliases=["prod"], with_schedules=True)
 
         flow_row = result["flows"][0]
@@ -728,6 +736,9 @@ class TestFlowListWithSchedulesEnrichment:
         assert len(flow_row["schedules"]) == 1
         assert flow_row["schedules"][0]["cron"] == "0 6 * * *"
         assert flow_row["schedules"][0]["enabled"] is True
+        assert flow_row["schedules"][0]["scheduler_state"] == "not_registered"
+        assert result["flows"][1]["schedules"] == []
+        scheduler.list_schedule_states.assert_called_once_with()
 
     def test_without_flag_schedules_key_absent(self) -> None:
         from keboola_agent_cli.services.flow_service import FlowService
