@@ -513,7 +513,7 @@ class TestGetOauthUrl:
             )
 
         assert excinfo.value.error_code == "MISSING_MASTER_TOKEN"
-        assert "your own API token" in excinfo.value.message
+        assert "Legacy Storage token" in excinfo.value.message
         # Most importantly: the actual mint endpoint MUST NOT have been called.
         client.get_oauth_url.assert_not_called()
 

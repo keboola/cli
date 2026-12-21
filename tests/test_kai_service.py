@@ -291,7 +291,7 @@ class TestKaiServicePreflight:
         assert result["ok"] is False
         assert result["is_master_token"] is False
         assert result["has_agent_chat_feature"] is True
-        assert "not your own API token" in result["error"]
+        assert "not the Legacy Storage token" in result["error"]
 
     def test_preflight_missing_feature(self, tmp_config_dir: Path) -> None:
         """preflight returns ok=False when the agent-chat feature flag is missing."""

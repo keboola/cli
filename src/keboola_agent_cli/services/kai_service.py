@@ -70,7 +70,7 @@ class KaiService(BaseService):
                 message=(
                     f"Kai is not enabled for project '{alias}'. "
                     "Enable the 'AI Agent Chat' feature in project settings and use "
-                    "your own API token (the admin's token from Settings -> API "
+                    "the Legacy Storage token (from Settings -> API "
                     "tokens in the project, not a custom scoped one) — custom "
                     "scoped tokens and browser-login sessions cannot access Kai."
                 ),
@@ -256,7 +256,7 @@ class KaiService(BaseService):
         if not result["ok"]:
             reasons: list[str] = []
             if not result["is_master_token"]:
-                reasons.append("the configured token is not your own API token (the admin's token)")
+                reasons.append("the configured token is not the Legacy Storage token")
             if not result["has_agent_chat_feature"]:
                 reasons.append("the project lacks the 'AI Agent Chat' feature flag")
             result["error"] = "; ".join(reasons)

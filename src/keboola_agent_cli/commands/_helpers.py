@@ -398,7 +398,7 @@ LEGACY_PANEL = "Legacy"
 LEGACY_TOKEN_OPTION = typer.Option(
     False,
     "--legacy-token",
-    help="[LEGACY] Acknowledge that this command takes a legacy API token "
+    help="[LEGACY] Acknowledge that this command takes a legacy Storage token "
     "(--token / --token-stdin / --token-file / --token-env / KBC_TOKEN). Prefer "
     "'kbagent auth login --stack URL --register-projects' (PKCE browser login, "
     "--device-code on a headless host) instead; set KBAGENT_LEGACY_TOKEN=1 to opt in "
@@ -460,10 +460,10 @@ def legacy_token_deprecation_warning(
     turns the missing flag into an error.
     """
     formatter.warning(
-        f"Legacy API token via {source} on '{command}' is deprecated. "
+        f"Legacy Storage token via {source} on '{command}' is deprecated. "
         "Prefer 'kbagent auth login --stack URL --register-projects' (PKCE browser "
         "login; --device-code on a headless host). For CI and unattended runs, use "
-        "an API token from Settings -> API tokens in the project (a dedicated token "
+        "a legacy Storage token from Settings -> API tokens in the project (a dedicated token "
         "per tool, e.g. 'kbagent - <name>', is recommended) and pass --legacy-token "
         "(or set KBAGENT_LEGACY_TOKEN=1); a future release will require it.",
         code=LEGACY_TOKEN_DEPRECATION_CODE,
@@ -587,7 +587,7 @@ def resolve_storage_token_input(
         return _report(
             "--token-stdin",
             _require_single_line(
-                read_password_stdin(label="API token (legacy, CI and unattended runs): "),
+                read_password_stdin(label="Legacy Storage token (CI and unattended runs): "),
                 "--token-stdin",
             ),
         )
@@ -623,13 +623,13 @@ def resolve_storage_token_input(
     if hasattr(sys.stdin, "isatty") and sys.stdin.isatty():
         return _report(
             "interactive prompt",
-            typer.prompt("API token (legacy, CI and unattended runs)", hide_input=True),
+            typer.prompt("Legacy Storage token (CI and unattended runs)", hide_input=True),
         )
 
     typer.echo(
         "Error: No token available. Prefer 'kbagent auth login --stack URL "
         "--register-projects' (browser login). For CI and unattended runs, connect "
-        "with a legacy API token from Settings -> API tokens in the project (a "
+        "with a legacy Storage token from Settings -> API tokens in the project (a "
         "dedicated token per tool, e.g. 'kbagent - <name>', is recommended): pass "
         "--token-stdin, --token-file, "
         f"--token-env, or --token together with --legacy-token (or set "

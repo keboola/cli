@@ -3,7 +3,7 @@
 > Audience: a human user of kbagent (or an agent relaying instructions to
 > one, or -- in an attended session with a background shell -- an agent
 > driving the login itself) who wants to authenticate via a browser instead
-> of pasting a static API token -- or, since v0.84.0, an agent
+> of pasting a legacy Storage token -- or, since v0.84.0, an agent
 > running unattended with real account credentials for CI. Goal: sign in
 > once, understand what got stored where, and know how to check on / tear
 > down the session later.
@@ -75,7 +75,7 @@ Then let me know once it's done and I'll continue with `kbagent auth status`.
 For CI, containers, or any other unattended context there are two options
 (since v0.84.0): if the task has account email + password (+ a TOTP seed for
 MFA), use `kbagent auth login-password` -- see "Unattended login" below, an
-agent MAY run it directly. Otherwise keep using a legacy static API token
+agent MAY run it directly. Otherwise keep using a legacy Storage token
 (get it from Settings -> API tokens in the project; a dedicated token per
 tool, e.g. "kbagent - <name>", is recommended)
 (`kbagent project add --legacy-token --token-stdin` (`--legacy-token` since vNEXT) or
@@ -375,7 +375,7 @@ rather than on the message text. These readers now work on a session project,
 so a session no longer fails them with `AUTH_NOT_SUPPORTED_ON_STACK`.
 
 If your workflow needs one of those, register the same project again under
-a different alias with a static API token:
+a different alias with a legacy Storage token:
 
 ```
 kbagent project add --alias my-project-static --url <stack> --legacy-token --token-stdin
@@ -402,8 +402,8 @@ browser login only completes on the host, so someone has to run
 
 - **"Browser login is not enabled on this Keboola stack yet"**
   (`AUTH_NOT_SUPPORTED_ON_STACK`, a 404 from the server): the feature is
-  behind a per-stack flag and is not turned on for that stack. Use a static
-  API token instead (from Settings -> API tokens in the project); this is not
+  behind a per-stack flag and is not turned on for that stack. Use a legacy
+  Storage token instead (from Settings -> API tokens in the project); this is not
   a kbagent bug.
 - **Callback timeout**: you didn't complete the browser login within the
   window. Re-run `auth login`; if this keeps happening (slow network, a
@@ -422,7 +422,7 @@ browser login only completes on the host, so someone has to run
 - **You want to see the actual token value**: you can't, by design. It lives
   only in `auth.json` (0600) for the CLI's own use. Do not `cat` it or paste
   its contents anywhere -- if you need a credential for a script or another
-  tool, use a static API token instead.
+  tool, use a legacy Storage token instead.
 - **A refresh timed out**: `TIMEOUT` / `CONNECTION_ERROR` (exit 4, network)
   means the auth service was slow or unreachable -- your login is not dead, so
   do not re-run `auth login`. The refresh is one attempt under a short budget
@@ -465,7 +465,7 @@ differently on purpose:
 
 ## Boundaries (what this surface does NOT own)
 
-- It does not replace static API tokens -- both coexist indefinitely.
+- It does not replace legacy Storage tokens -- both coexist indefinitely.
   Static tokens remain a supported path for CI/CD, containers, and any other
   unattended context; `auth login-password` (since v0.84.0) is the other one
   when the task has account credentials rather than a token.

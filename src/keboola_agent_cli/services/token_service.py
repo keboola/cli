@@ -308,7 +308,7 @@ class TokenService(BaseService):
                 status_code=403,
                 error_code=ErrorCode.MISSING_MASTER_TOKEN,
                 message=(
-                    f"`token create` requires your own API token on "
+                    f"`token create` requires the Legacy Storage token on "
                     f"project '{alias}' (the token of your own user account, "
                     f"`isMasterToken: true` in `kbagent token list`). The current token "
                     f"(id={info.get('id', '?')}, "
@@ -316,12 +316,12 @@ class TokenService(BaseService):
                     f"`canManageTokens` alone is not enough: "
                     f"the Storage API rejects the request with a generic 500 "
                     f"'Application error.' (CreateTokenVoter LogicException, "
-                    f"issue #599). Get your token in the Keboola UI (Settings -> API "
-                    f"tokens, your own row) or use a user-created personal access "
+                    f"issue #599). Get the Legacy Storage token in the Keboola UI (Settings -> API "
+                    f"tokens, the row with your email) or use a user-created personal access "
                     f"token (kbc_pat_) of a project admin; a personal access token "
                     f"derived from a kbagent login session cannot create tokens "
                     f"(storage.tokens.sessionDerivedPatNotAllowed). For CI and "
-                    f"unattended runs, point the alias at a legacy API token "
+                    f"unattended runs, point the alias at a legacy Storage token "
                     f"(`kbagent project edit --project {alias} --legacy-token "
                     f"--token-stdin`)."
                 ),

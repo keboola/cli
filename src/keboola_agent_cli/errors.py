@@ -389,7 +389,7 @@ class SessionAuthUnsupportedError(ConfigError):
             message = f"{message} {remedy}"
         else:
             message = (
-                f"{message} Point the project at a static API token instead (for "
+                f"{message} Point the project at a legacy Storage token instead (for "
                 "CI and unattended runs; get it from Settings -> API tokens in the "
                 "project): "
                 "`kbagent project edit --project <alias> --legacy-token --token-stdin` "

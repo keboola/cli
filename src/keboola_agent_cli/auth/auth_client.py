@@ -968,8 +968,8 @@ class AuthClient(BaseHttpClient):
             raise KeboolaApiError(
                 message=(
                     f"Browser login is not enabled on this Keboola stack yet "
-                    f"({self._base_url}). For CI and unattended runs, use a static "
-                    "API token from Settings -> API tokens in the project instead: "
+                    f"({self._base_url}). For CI and unattended runs, use a legacy "
+                    "Storage token from Settings -> API tokens in the project instead: "
                     "kbagent project add --alias <alias> --url <stack> --legacy-token "
                     "--token-stdin."
                 ),
@@ -1043,8 +1043,8 @@ class AuthClient(BaseHttpClient):
             raise KeboolaApiError(
                 message=(
                     f"Programmatic auth is not enabled on this Keboola stack yet "
-                    f"({self._base_url}). For CI and unattended runs, use a static "
-                    "API token from Settings -> API tokens in the project instead: "
+                    f"({self._base_url}). For CI and unattended runs, use a legacy "
+                    "Storage token from Settings -> API tokens in the project instead: "
                     "kbagent project add --alias <alias> --url <stack> --legacy-token "
                     "--token-stdin."
                 ),

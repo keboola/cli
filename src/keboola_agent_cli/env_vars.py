@@ -72,7 +72,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     EnvVar(
         "KBC_TOKEN",
-        "Legacy API token for 'project add' and for KBAGENT_PROJECT_FROM_ENV "
+        "Legacy Storage token for 'project add' and for KBAGENT_PROJECT_FROM_ENV "
         "(CI and unattended runs; get it from Settings -> API tokens in the "
         "project -- prefer 'kbagent auth login').",
         secret=True,
@@ -81,7 +81,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     EnvVar(
         "KBAGENT_LEGACY_TOKEN",
-        "1 opts in to the legacy API token input of 'project add' / 'project edit' "
+        "1 opts in to the legacy Storage token input of 'project add' / 'project edit' "
         "without passing --legacy-token on every call; prefer 'auth login' instead.",
         secret=False,
         added_in="vNEXT",
@@ -105,14 +105,14 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     EnvVar(
         "KBC_MASTER_TOKEN",
-        "API token for the sharing commands when the project token lacks the "
+        "Legacy Storage token for the sharing commands when the project token lacks the "
         "permission (get it from Settings -> API tokens in the project).",
         secret=True,
         added_in="0.16.0",
     ),
     EnvVar(
         "KBC_MASTER_TOKEN_<ALIAS>",
-        "API token for the sharing commands of one project; wins over KBC_MASTER_TOKEN.",
+        "Legacy Storage token for the sharing commands of one project; wins over KBC_MASTER_TOKEN.",
         secret=True,
         added_in="0.16.0",
     ),
