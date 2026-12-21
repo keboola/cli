@@ -427,7 +427,7 @@ class TestProjectErrorEntry:
         entry = project_error_entry("session", exc)
 
         assert entry["error_code"] == ErrorCode.AUTH_NOT_SUPPORTED_ON_STACK
-        assert "static Storage token" in entry["message"]
+        assert "static API token" in entry["message"]
 
     def test_uncoded_exception_uses_fallback(self) -> None:
         entry = project_error_entry("prod", RuntimeError("pool exhausted"))

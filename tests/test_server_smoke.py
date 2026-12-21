@@ -496,7 +496,7 @@ def test_sentinel_unsupported_path_keeps_its_error_code(tmp_path: Path) -> None:
 
     assert res.status_code == 400, res.text
     assert res.json()["error"]["code"] == "AUTH_NOT_SUPPORTED_ON_STACK"
-    assert "static Storage token" in res.json()["error"]["message"]
+    assert "static API token" in res.json()["error"]["message"]
 
 
 def test_post_agents_rejects_mcp_tool(client: TestClient) -> None:

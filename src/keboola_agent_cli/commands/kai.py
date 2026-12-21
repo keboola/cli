@@ -19,9 +19,10 @@ from ._project_ref import PROJECT_HELP
 kai_app = typer.Typer(
     help=(
         "(BETA) Keboola AI Assistant (Kai) — ask questions about your project.\n\n"
-        "Requires a master Storage API token (the auto-generated 'owner' token, "
-        "not a custom one) with the 'AI Agent Chat' feature flag enabled on the "
-        "project. Custom Storage API tokens cannot be used with Kai."
+        "Requires your own API token (the admin's token from Settings -> API "
+        "tokens in the project, not a custom scoped one) with the 'AI Agent Chat' "
+        "feature flag enabled on the project. Browser-login (session) projects and "
+        "custom scoped API tokens cannot be used with Kai."
     )
 )
 
@@ -177,7 +178,7 @@ def kai_preflight(
         else:
             console.print(f"[bold red]Kai is NOT ready[/bold red] ({data['project_alias']})")
         console.print(f"  Token:           {data['token_description'] or '—'}")
-        console.print(f"  Master token:    {'yes' if data['is_master_token'] else 'no'}")
+        console.print(f"  Your token:      {'yes' if data['is_master_token'] else 'no'}")
         console.print(
             f"  AI Agent Chat:   {'enabled' if data['has_agent_chat_feature'] else 'disabled'}"
         )
