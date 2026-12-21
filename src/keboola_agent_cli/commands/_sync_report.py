@@ -58,6 +58,11 @@ def _version_suffix(job: dict[str, Any], prefix: str) -> str:
     return "" if version is None else f"{prefix}{_md(version)}"
 
 
+def _decision(row: dict[str, Any]) -> str:
+    current = row.get("open_pr_url") or "pending rescan"
+    return f"{row['path']} since {row['since']} · closed {row['closed_pr_url']} · current {current} · {row['next_step']}"
+
+
 def render_markdown(report: dict[str, Any]) -> str:
     """The weekly digest: plain markdown, fit to commit to the repo or to post."""
     window = report["window"]
@@ -89,6 +94,15 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- Configurations touched: {len(activity['configs_touched'])}",
         "",
     ]
+    if pending := report.get("undecided_drift"):
+        lines += ["## Undecided drift", "", *(f"- {_md(_decision(row))}" for row in pending), ""]
+    if paths := report.get("existing_plaintext_credentials"):
+        lines += [
+            "## Existing plaintext credentials",
+            "",
+            *(f"- {_md(path)}" for path in paths),
+            "",
+        ]
     if stopped := report.get("stopped_before_production"):
         lines += ["## Stopped before production", ""]
         for pr in stopped:
@@ -234,6 +248,14 @@ def _print_text(formatter: Any, report: dict[str, Any]) -> None:
         console.print(f"  {escape(author['author'])}: {author['commits']}")
     for folder in activity["folders"][:TOP]:
         console.print(f"  [dim]folder[/dim] {escape(folder['folder'])}: {folder['commits']}")
+    if pending := report.get("undecided_drift"):
+        console.print("[yellow]Undecided drift[/yellow]")
+        for row in pending:
+            console.print(escape(_decision(row)))
+    if paths := report.get("existing_plaintext_credentials"):
+        console.print("[yellow]Existing plaintext credentials[/yellow]")
+        for path in paths:
+            console.print(escape(path))
     if stopped := report.get("stopped_before_production"):
         console.print("[bold]Stopped before production[/bold]")
         for pr in stopped:

@@ -192,3 +192,38 @@ def test_ambiguous_link_stays_held_until_real_id(tmp_path: Path, tmp_config_dir:
     assert api.configs[flow]["configuration"]["tasks"][0]["task"]["configId"] == chosen
     assert ws.push()["status"] == "no_changes"
     assert not ws.diff()["changes"]
+
+
+def test_mixed_non_pr_push(tmp_path: Path, tmp_config_dir: Path) -> None:
+    import shutil
+
+    api = FakeStorage()
+    source = api.add("Source", component_id=VAR, configuration={"variables": []})
+    api.create_config_row(VAR, source, name="row", configuration={"values": []})
+    consumer = api.add("Consumer")
+    removed = api.add("Obsolete")
+    ws = Workspace(tmp_config_dir, tmp_path / "tree", api, push_force=True)
+    ws.init_and_pull()
+    assert not ws.manifest().pr_mode
+    new = fresh(ws, source, "tmp-target")
+    folder = ws.dir_of(consumer)
+    data = ws.read_yaml(folder)
+    data.setdefault("_configuration_extra", {}).update(
+        variables_id="tmp-target", variables_values_id="tmp-row"
+    )
+    ws.write_yaml(folder, data)
+    shutil.rmtree(ws.dir_of(removed))
+    result = ws.push()
+    assert not result["errors"]
+    assert api.configs[removed]["state"] == "trashed" and not api.purged
+    target = ws.read_yaml(new)["_keboola"]["config_id"]
+    row = api.configs[target]["rows"][0]["id"]
+    assert target != "tmp-target" and row != "tmp-row"
+    for cfg in [
+        api.configs[consumer]["configuration"],
+        ws.read_yaml(folder)["_configuration_extra"],
+    ]:
+        assert cfg["variables_id"] == target and cfg["variables_values_id"] == row
+    assert api.updates_of(consumer) == 1
+    assert ws.push()["status"] == "no_changes"
+    assert not ws.diff()["changes"]

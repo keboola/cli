@@ -58,12 +58,12 @@ class FakeGh:
 
     def __init__(self, **overrides: Any) -> None:
         self.answers: dict[str, subprocess.CompletedProcess] = {
-            f"api repos/{REPO} --jq .full_name": _done(0, REPO),
+            f"api repos/{REPO} --jq [ .default_branch ]": _done(0, ["main"]),
             f"api repos/{REPO} --jq .owner.type": _done(0, "Organization"),
-            f"secret list -R {REPO} --json name": _done(
-                0, [{"name": "KBC_TOKEN"}, {"name": "KBC_TOKEN_READONLY"}]
+            f"secret list -R {REPO} --json name": _done(0, [{"name": "KBC_TOKEN_READONLY"}]),
+            f"secret list --env keboola-production -R {REPO} --json name": _done(
+                0, [{"name": "KBC_TOKEN"}]
             ),
-            f"secret list --env keboola-production -R {REPO} --json name": _done(0, []),
             ORG_SECRETS: _done(0, ""),
             ORG_VARIABLE: _done(0, ""),
             f"api repos/{REPO}/branches/main/protection/required_signatures": _not_found(),
@@ -200,7 +200,7 @@ class TestSecrets:
         checks = _checks(_service(store, gh).run(repo))
         assert checks["secrets"]["status"] == "fail"
         assert f"gh secret set KBC_TOKEN_READONLY -R {REPO}" in checks["secrets"]["fix"]
-        assert f"gh secret set KBC_TOKEN -R {REPO}" in checks["secrets"]["fix"]
+        assert "gh secret set KBC_TOKEN -R" not in checks["secrets"]["fix"]
 
     def test_org_and_environment_secrets_count(self, repo: Path, store: ConfigStore) -> None:
         gh = FakeGh()
@@ -212,7 +212,7 @@ class TestSecrets:
         )
         checks = _checks(_service(store, gh).run(repo))
         assert checks["secrets"]["status"] == "pass"
-        assert checks["push_token"]["status"] == "pass"
+        assert checks["push_token"]["status"] == "fail"
 
     def test_org_listing_is_paginated(self, repo: Path, store: ConfigStore) -> None:
         gh = FakeGh()
@@ -287,15 +287,15 @@ class TestSecrets:
         self, repo: Path, store: ConfigStore
     ) -> None:
         gh = FakeGh()
-        gh.set(f"secret list -R {REPO} --json name", _done(0, [{"name": "KBC_TOKEN"}]))
+        gh.set(f"secret list -R {REPO} --json name", _done(0, []))
         gh.set(ORG_SECRETS, _forbidden())
         checks = _checks(_service(store, gh).run(repo))
         assert checks["secrets"]["status"] == "warn"
         assert "could not be read" in checks["secrets"]["message"]
         assert checks["push_token"]["status"] == "warn"
-        # Push token unknown: the protection and Actions checks cannot fail on it.
+        # The deployment Environment is known. Only the drift token is unknown.
         gh2 = FakeGh()
-        gh2.set(f"secret list -R {REPO} --json name", _done(0, [{"name": "KBC_TOKEN"}]))
+        gh2.set(f"secret list -R {REPO} --json name", _done(0, []))
         gh2.set(ORG_SECRETS, _forbidden())
         gh2.set(f"api repos/{REPO}/rules/branches/main", _done(0, [{"type": "pull_request"}]))
         gh2.set(
@@ -303,7 +303,7 @@ class TestSecrets:
             _done(0, {"can_approve_pull_request_reviews": False}),
         )
         checks = _checks(_service(store, gh2).run(repo))
-        assert checks["branch_protection"]["status"] == "warn"
+        assert checks["branch_protection"]["status"] == "fail"
         assert checks["actions_pull_requests"]["status"] == "warn"
 
     def test_environment_only_push_token_does_not_reach_drift(
@@ -320,7 +320,7 @@ class TestSecrets:
         )
         gh.set(f"api repos/{REPO}/rules/branches/main", _done(0, [{"type": "pull_request"}]))
         checks = _checks(_service(store, gh).run(repo))
-        assert checks["push_token"]["status"] == "warn"
+        assert checks["push_token"]["status"] == "pass"
         assert "only in the Environment" in checks["push_token"]["message"]
         # The drift job cannot use it ...
         assert checks["actions_pull_requests"]["status"] == "fail"
@@ -349,7 +349,8 @@ class TestSecrets:
         gh.set(f"secret list --env keboola-production -R {REPO} --json name", _forbidden())
         checks = _checks(_service(store, gh).run(repo))
         secrets = checks["secrets"]
-        assert secrets["status"] == "warn"
+        assert secrets["status"] == "fail"
+        assert "gh secret set KBC_TOKEN --env keboola-production" in secrets["fix"]
         assert "KBC_TOKEN" in secrets["message"] and "keboola-production" in secrets["message"]
         assert "admin access" in secrets["message"]
         # The apply side is unknown too, not "not set".
@@ -465,15 +466,13 @@ class TestSettings:
         assert check["status"] == "fail"
         assert "can_approve_pull_request_reviews=true" in check["fix"]
 
-    def test_actions_setting_off_passes_with_push_token(
+    def test_actions_setting_off_passes_with_drift_token(
         self, repo: Path, store: ConfigStore
     ) -> None:
         gh = FakeGh()
         gh.set(
             f"secret list -R {REPO} --json name",
-            _done(
-                0, [{"name": n} for n in ("KBC_TOKEN", "KBC_TOKEN_READONLY", "KBAGENT_PUSH_TOKEN")]
-            ),
+            _done(0, [{"name": n} for n in ("KBC_TOKEN_READONLY", "KBAGENT_DRIFT_TOKEN")]),
         )
         gh.set(
             f"api repos/{REPO}/actions/permissions/workflow",
@@ -698,7 +697,7 @@ class TestEnvironmentDegrades:
 
     def test_gh_not_signed_in_skips(self, repo: Path, store: ConfigStore) -> None:
         gh = FakeGh()
-        gh.set(f"api repos/{REPO} --jq .full_name", _done(1, "", "gh auth login"))
+        gh.set(f"api repos/{REPO} --jq [ .default_branch ]", _done(1, "", "gh auth login"))
         checks = _checks(_service(store, gh).run(repo))
         assert checks["github"]["status"] == "skip"
         assert checks["github"]["fix"].startswith("gh auth login")
@@ -1185,3 +1184,205 @@ def test_output_contract_without_preview_warns(
     assert preview["status"] == "warn"
     assert "kbagent-output-check" in preview["message"] and "every PR" in preview["message"]
     assert "KBAGENT_PREVIEW" in preview["fix"]
+
+
+@pytest.mark.parametrize(
+    "workflow,missing",
+    [
+        ("check", "canCreateJobs"),
+        ("drift", "canCreateJobs"),
+        ("digest", "canCreateJobs"),
+        ("apply", "canManageDevBranches"),
+        ("apply-deletions", "canManageDevBranches"),
+        ("drift-reject", "canManageBuckets"),
+        ("preview", "canManageDevBranches"),
+    ],
+)
+def test_workflow_rights(repo: Path, store: ConfigStore, workflow: str, missing: str) -> None:
+    client = _client()
+    rights: dict[str, Any] = {
+        "owner": {"id": str(PROJECT_ID)},
+        "canManageBuckets": True,
+        "canManageDevBranches": True,
+        "canCreateJobs": True,
+        "description": "DO-NOT-PRINT",
+    }
+    client.get_project_info.return_value = rights
+    service = _service(store, FakeGh(), client, with_gh=False)
+
+    def run() -> dict[str, Any]:
+        return service.run(repo, alias="demo", workflow=workflow)
+
+    if workflow in {"check", "drift", "digest"}:
+        rights["canManageBuckets"] = False
+        rights["canManageDevBranches"] = False
+    assert run()["ok"]
+    rights[missing] = False
+    failed = run()
+    assert not failed["ok"] and missing in str(failed)
+    assert "DO-NOT-PRINT" not in str(failed)
+    rights[missing] = True
+    rights["componentAccess"] = ["hidden"]
+    assert not run()["ok"]
+    rights.pop("componentAccess")
+    rights["owner"] = {"id": "999999999"}
+    assert not run()["ok"]
+
+
+def test_workflow_rights_roles_and_denied_verification(repo: Path, store: ConfigStore) -> None:
+    client = _client()
+    service = _service(store, FakeGh(), client)
+
+    def run(role: str) -> dict[str, Any]:
+        return service.run(repo, alias="demo", workflow=role)
+
+    info: dict[str, Any] = {"owner": {"id": PROJECT_ID}, "admin": {"role": "readOnly"}}
+    client.get_project_info.return_value = info
+    assert run("check")["ok"]
+    assert not run("apply")["ok"]
+    client.get_project_info.side_effect = KeboolaApiError(
+        message="DO-NOT-PRINT", status_code=403, error_code=ErrorCode.ACCESS_DENIED
+    )
+    result = run("apply")
+    assert not result["ok"] and "DO-NOT-PRINT" not in str(result)
+
+
+def test_workflow_rights_protected_branch(repo: Path, store: ConfigStore) -> None:
+    client = _client()
+    service = _service(store, FakeGh(), client)
+
+    def run(job: str) -> bool:
+        return service.run(repo, alias="demo", workflow=job)["ok"]
+
+    info: dict[str, Any] = {
+        "owner": {"id": PROJECT_ID},
+        "canManageBuckets": True,
+        "canManageDevBranches": True,
+    }
+    client.get_project_info.return_value = info
+    assert run("preview")
+    info["owner"] = {"id": PROJECT_ID, "features": ["protected-default-branch"]}
+    assert not run("preview")
+    assert not run("apply")
+    info["canManageProtectedDefaultBranch"] = True
+    info["canCreateJobs"] = True
+    assert run("preview")
+    assert run("apply")
+    info["admin"] = {"role": "developer"}
+    assert run("preview")
+    assert not run("apply")
+    info["admin"] = {"role": "productionManager"}
+    assert not run("preview")
+    info["admin"] = {"role": "readOnly"}
+    assert not run("apply")
+
+
+@pytest.mark.parametrize("admin", [{}, {"role": "unrecognized"}, {"role": "developer"}])
+def test_workflow_rights_unverifiable_member(
+    repo: Path, store: ConfigStore, admin: dict[str, str]
+) -> None:
+    client = _client()
+    client.get_project_info.return_value = {
+        "admin": admin,
+        "owner": {"id": PROJECT_ID},
+        "canManageBuckets": True,
+    }
+    result = _service(store, FakeGh(), client).run(repo, alias="demo", workflow="check")
+    assert not result["ok"]
+
+
+def test_workflow_rights_cli(repo: Path, store: ConfigStore, tmp_path: Path) -> None:
+    client = _client()
+    client.get_project_info.return_value = {
+        "owner": {"id": PROJECT_ID},
+        "description": "DO-NOT-PRINT",
+    }
+    args = [
+        "--config-dir",
+        str(tmp_path / "cfg"),
+        "--json",
+        "sync",
+        "doctor",
+        "-p",
+        "demo",
+        "-d",
+        str(repo),
+        "--workflow",
+    ]
+    with _cli_service(FakeGh(), client):
+        result = runner.invoke(app, [*args, "apply"])
+        assert result.exit_code == 1
+        assert "DO-NOT-PRINT" not in result.output
+        data = json.loads(result.stdout)["data"]
+        assert data["workflow"] == "apply" and not data["environment"]
+        assert "canManageBuckets" in result.output
+        assert runner.invoke(app, [*args, "typo"]).exit_code == 2
+        assert runner.invoke(app, [*args, "apply", "--environment", "prod"]).exit_code == 2
+
+
+@pytest.mark.parametrize(
+    "event", [None, {"schedule": "0 6 * * 1"}, {"inputs": {}, "ref": "refs/heads/main"}]
+)
+def test_credential_guard_doctor(
+    repo: Path, store: ConfigStore, monkeypatch: pytest.MonkeyPatch, event: dict[str, Any] | None
+) -> None:
+    import hashlib
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    if event:
+        source = repo.parent / "event.json"
+        source.write_text(json.dumps(event))
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        monkeypatch.setenv("GITHUB_EVENT_PATH", str(source))
+
+    from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
+
+    m = load_manifest(repo)
+    cfg = m.configurations[0]
+    path = repo / m.branches[0].path / cfg.path / "_config.yml"
+    path.write_text("parameters: {password: synthetic-hidden}")
+    cfg.metadata["pull_hash"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    save_manifest(repo, m)
+    report = _service(store, FakeGh(), _client(marker=_marker())).run(repo, alias="demo")
+    item = _checks(report)["existing_plaintext_credentials"]
+    assert item["status"] == "warn"
+    assert "/parameters/password" in str(item)
+    assert "synthetic-hidden" not in str(report)
+
+
+def test_rejection_trusted_default(repo: Path, store: ConfigStore) -> None:
+    gh = FakeGh()
+    gh.set(f"api repos/{REPO} --jq [ .default_branch ]", _done(0, ["other"]))
+    check = _checks(_service(store, gh).run(repo))["drift_reject_branch"]
+    assert check["status"] == "fail"
+    assert "default branch" in check["fix"] and "main" in check["fix"]
+
+
+@pytest.mark.parametrize("scope", ["repo", "org", "both", "missing", "env"])
+def test_deployment_secrets(repo: Path, store: ConfigStore, scope: str) -> None:
+    gh = FakeGh()
+    restricted = ["KBC_TOKEN", "KBAGENT_PUSH_TOKEN"]
+    public = ["KBC_TOKEN_READONLY", "KBAGENT_DRIFT_TOKEN"]
+    if scope in ("repo", "both"):
+        public.extend(restricted)
+    if scope == "org":
+        gh.set(ORG_SECRETS, _done(0, "\n".join(restricted)))
+    gh.set(f"secret list -R {REPO} --json name", _done(0, [{"name": n} for n in public]))
+    gh.set(
+        f"secret list --env keboola-production -R {REPO} --json name",
+        _done(0, [{"name": n} for n in restricted] if scope in ("env", "both") else []),
+    )
+    gh.set(
+        f"api repos/{REPO}/actions/permissions/workflow",
+        _done(0, {"can_approve_pull_request_reviews": False}),
+    )
+    checks = _checks(_service(store, gh).run(repo))
+    assert checks["secrets"]["status"] == ("pass" if scope == "env" else "fail")
+    assert checks["push_token"]["status"] == {"env": "pass", "missing": "warn"}.get(scope, "fail")
+    assert checks["actions_pull_requests"]["status"] == "pass"
+    assert "dedicated bot" in checks["actions_pull_requests"]["message"]
+    if scope != "env":
+        for name, check in zip(restricted, ["secrets", "push_token"], strict=True):
+            assert f"gh secret set {name} --env keboola-production" in checks[check]["fix"]
+    assert "every repository writer" in checks["secrets"]["message"]
+    assert "production data" in checks["secrets"]["message"]

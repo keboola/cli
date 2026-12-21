@@ -630,8 +630,10 @@ class TestCodeownersReview:
         target = repo / ".github" / "CODEOWNERS"
         target.write_text("* @all\n", encoding="utf-8")
         target.chmod(0o640)
+        # Windows exposes only the read-only bit via chmod.
+        original_mode = target.stat().st_mode & 0o777
         generate_codeowners(tree, load_manifest(tree))
-        assert target.stat().st_mode & 0o777 == 0o640
+        assert target.stat().st_mode & 0o777 == original_mode
 
     def test_check_reports_out_of_date_and_writes_nothing(self, tmp_path: Path) -> None:
         repo = _git_repo(tmp_path / "repo")

@@ -825,18 +825,23 @@ each with the command that fixes it. Own runners: add `--runs-on LABEL` (see "Ru
    ENVIRONMENT secret of `keboola-production`, see "CI" below) and `KBC_TOKEN_READONLY`
    (read-only Storage token), variable `KBC_STORAGE_API_URL` (the stack URL), the GitHub
    Environment `keboola-production` with **required reviewers**, and either the setting
-   "Allow GitHub Actions to create and approve pull requests" or the secret `KBAGENT_PUSH_TOKEN`
-   (without one of them the Drift PRs are refused). Let `github-actions[bot]` push to the base
-   branch, or use `KBAGENT_PUSH_TOKEN`.
+   "Allow GitHub Actions to create and approve pull requests" or `KBAGENT_DRIFT_TOKEN`.
+   Every repository writer can read `KBC_TOKEN_READONLY` and use it to read production data.
+
+**Separate identities (since vNEXT).** Put `KBC_TOKEN` and optional `KBAGENT_PUSH_TOKEN`
+(state commits with branch bypass) only in the protected deployment Environment.
+Run `gh secret set KBC_TOKEN --env keboola-production -R OWNER/REPO` and, if needed,
+`gh secret set KBAGENT_PUSH_TOKEN --env keboola-production -R OWNER/REPO`.
+Remove repository and organization copies and rotate exposed credentials. Regenerate
+workflows with `sync ci-init --force`. Drift pushes its own branches with `github.token`.
+For automatic checks on PR creation use a separate repository secret `KBAGENT_DRIFT_TOKEN`
+limited to Pull requests: write on this repository, without branch bypass. Use a dedicated
+bot whose approvals do not count toward required reviews. Never use a reviewer's personal
+token. Branch updates still use `github.token`, so [synchronize may need manual approval](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+Choose **Approve workflows to run** for the latest head before merging.
 
 Success: `sync status --directory DIR` prints "No local changes detected.", and
 `sync doctor --directory DIR` *(since vNEXT)* has no `FAIL` line.
-
-**Recommended default for the push identity: `KBAGENT_PUSH_TOKEN`** (a GitHub App installation
-token or a fine-grained personal access token with contents and pull-request write on the
-repository, allowed to bypass the base branch rules). With it the state commit passes branch
-protection, the Drift PRs open without the Actions setting, and their checks run without a manual
-approval. `github.token` plus the Actions setting works but needs both workarounds.
 
 ### 2. Change something (the loop)
 
@@ -910,11 +915,11 @@ kbagent sync doctor --directory DIR [--project ALIAS] [--environment keboola-pro
 | `pr_mode` | the manifest has no `prMode: true` | `sync init --adopt-existing --pr-mode` |
 | `git_repository` | no git repository, or `origin` is not on GitHub | add a GitHub `origin` remote |
 | `github` | (`skip`) `gh` missing or cannot read the repository | `gh auth login` |
-| `secrets` | `KBC_TOKEN` or `KBC_TOKEN_READONLY` missing (repository, organization or, for `KBC_TOKEN`, the Environment); `warn` when the organization secrets could not be read | `gh secret set NAME -R OWNER/REPO` |
-| `push_token` | (`warn`) `KBAGENT_PUSH_TOKEN` not set -- the recommended default; or set only in the Environment (the apply workflows see it, the drift workflow does not). For a repository a user (not an organization) owns, it says organization secrets do not apply *(since vNEXT)*; when the organization secrets cannot be read, it names gh's reason once. A secret list gh cannot read (organization, or the Environment's for `KBC_TOKEN` and the apply side of the push token) makes the result `warn` (unknown) with the reason, never `fail` (missing) *(since vNEXT)* | `gh secret set KBAGENT_PUSH_TOKEN ...` |
+| `secrets` | Missing deployment Environment `KBC_TOKEN`, any repository or organization copy, or missing read-only credential | `gh secret set KBC_TOKEN --env keboola-production -R OWNER/REPO`; remove exposed copies |
+| `push_token` | Repository or organization `KBAGENT_PUSH_TOKEN` fails; missing optional token or unreadable scope warns | Keep only in deployment Environment |
 | `variable` | `KBC_STORAGE_API_URL` missing or another stack than the manifest | `gh variable set ...` |
 | `environment` | the Environment is missing or has no required reviewers | `gh api -X PUT .../environments/NAME` + reviewers |
-| `actions_pull_requests` | "Allow GitHub Actions to create and approve pull requests" off and no push token | `gh api -X PUT .../actions/permissions/workflow ...` |
+| `actions_pull_requests` | "Allow GitHub Actions to create and approve pull requests" off and no `KBAGENT_DRIFT_TOKEN` | `gh api -X PUT .../actions/permissions/workflow ...` |
 | `branch_protection` | `warn`: base branch unprotected, or protection / rulesets unreadable, or the push token unknown; `fail`: classic protection or a ruleset (pull request, status checks, signatures, merge queue, deployments, code scanning, workflows) stops `github-actions[bot]` pushing the state commit and no push token is set -- a ruleset bypass actor also fixes it (the API does not show bypass actors) | protect the branch / set the push token |
 | `workflows` | a file missing, or the workflows belong to another sync directory (`fail`); not equal to what `sync ci-init` writes for its pinned version and runner, or no single runner in all of them (`warn`) | `sync ci-init ... --force` |
 | `kbagent_version` | (`warn`) pinned below the first release with PR mode (vNEXT; the doctor uses 1.5.0 until the release PR confirms it, and a pre-release of it counts) or older than the running kbagent | `sync ci-init --kbagent-version X --force` |
@@ -954,7 +959,7 @@ What it writes (into `<git root>/.github/workflows/`):
 | `kbagent-check.yml` | every `pull_request` update | `sync validate --changed` (without `--strict`: a schema violation is a warning; a plaintext secret, a broken flow, a schedule rule or an invalid file fails the check), then `sync plan --format markdown`. Both steps get the READ-ONLY token `KBC_TOKEN_READONLY`; no other step and no job-level setting has a token. The plan becomes ONE PR comment whose first line is `<!-- kbagent-sync-plan -->`, updated on every push to the PR (via `gh api`, no third-party action), or with `--no-plan-comment` the job summary. A plan over 60 kB is cut on a UTF-8 character boundary and the full plan is uploaded as the `kbagent-plan` artifact, linked from the cut. A PR from a fork gets no token: `sync validate --changed --offline` only, no plan, no comment. |
 | `kbagent-apply.yml` | `push` to the base branch (`gitBranching.defaultBranch` from the manifest, default `main`) touching the sync directory | Runs in the GitHub Environment `--environment` (default `keboola-production`), one at a time per project (`concurrency: kbagent-apply-<project id>`, never cancelled in progress). Finds the merged PR of the commit and runs `sync push --activate-schedules --change-description "PR #N <sha> by <login>: <title>"` (it activates only schedules this push created or updated, and those whose activation failed before *(since vNEXT)*). It fails when a merged change was not applied, also for a conflict with Keboola *(since vNEXT)*. It NEVER passes `--force`: the deletions push holds back are listed in the job summary. |
 | `kbagent-drift.yml` | `schedule` (hourly) + `workflow_dispatch` | One run at a time per project (`concurrency: kbagent-drift-<project id>`). Checks out the base branch and runs `sync drift --open-pr` with the READ-ONLY token: changes made outside git (Keboola UI) become Drift PRs (label `kbagent-drift`, branches `kbagent-drift/...`). |
-| `kbagent-drift-reject.yml` | `pull_request` `closed` | Only for an explicit rejection: a Drift PR closed WITHOUT merging that already carries both `kbagent-drift` and `kbagent-reject` when it is closed (head branch `kbagent-drift/...`, not from a fork). Until vNEXT `labeled` also triggered it, so "label, then close" started two runs and the second failed with `SYNC_CONFLICT`; now a label added after the close does nothing (reopen and close again). Job `preview` (read-only token, no environment, job permissions `contents: read` + `pull-requests: write`, checkout without persisted credentials) posts `sync reconcile --pr N --dry-run` as a PR comment; job `apply` (needs `preview`, in the production environment) runs `sync reconcile --pr N --yes` with the write token: Keboola goes back to what git holds. The PR number reaches the scripts through `env:`. No workflow-level concurrency: GitHub admits a run into a concurrency group before job `if:` filters, so a group shared with the apply would let any PR event replace a waiting apply run. The `apply` job has a job-level group per Drift PR (`kbagent-reject-<project id>-<PR>`); it may run beside an apply, and a config both write is refused by `If-Match` / the version guard, never overwritten. |
+| `kbagent-drift-reject.yml` | `pull_request_target` `closed` | Only for an explicit rejection: a Drift PR closed WITHOUT merging that already carries both `kbagent-drift` and `kbagent-reject` when it is closed (head branch `kbagent-drift/...`, not from a fork). Until vNEXT `labeled` also triggered it, so "label, then close" started two runs and the second failed with `SYNC_CONFLICT`; now a label added after the close does nothing (reopen and close again). Job `preview` (read-only token, no environment, job permissions `contents: read` + `pull-requests: write`, checkout without persisted credentials) posts `sync reconcile --pr N --dry-run` as a PR comment; job `apply` (needs `preview`, in the production environment) runs `sync reconcile --pr N --yes` with the write token: Keboola goes back to what git holds. The PR number reaches the scripts through `env:`. No workflow-level concurrency: GitHub admits a run into a concurrency group before job `if:` filters, so a group shared with the apply would let any PR event replace a waiting apply run. The `apply` job has a job-level group per Drift PR (`kbagent-reject-<project id>-<PR>`); it may run beside an apply, and a config both write is refused by `If-Match` / the version guard, never overwritten. |
 | `kbagent-digest.yml` | `schedule` (Monday 06:00 UTC) + `workflow_dispatch` | One run at a time per project. Full history checkout (`fetch-depth: 0`), `sync report --days 7 --format markdown` with the READ-ONLY token, then `sync digest-publish` updates the pinned issue "kbagent weekly digest" (see "Weekly digest and PR labels"). Posts a one-line summary and the issue link to Slack when the secret `SLACK_WEBHOOK_URL` is set. A report that could not read part of Keboola is still published, then the job fails. |
 | `kbagent-apply-deletions.yml` | `workflow_dispatch` (run by hand) | Same environment and concurrency group. Runs `sync push --force --activate-schedules --change-description "deletions approved by <actor> in run <url>"` on the base branch tip, so each deletion run waits for the environment's required reviewers. |
 | `kbagent-preview.yml` | `pull_request` opened / synchronize / reopened in the same repository | Set `KBAGENT_PREVIEW=1`. A configured `KBAGENT_OUTPUT_CHECK` runs without a label. Otherwise use the `kbagent-preview` label. `sync preview --pr N --repo $GITHUB_REPOSITORY --format markdown` in the GitHub Environment `kbagent-preview` with the WRITE token `KBC_TOKEN_PREVIEW`, a secret of that environment ONLY (no repository-level fallback); the environment MUST have required reviewers. Then ONE PR comment whose first line is `<!-- kbagent-preview -->`. See "Pull-request preview" below. |
@@ -973,9 +978,27 @@ tried with a live token of each kind.
 | Workflow | Secret | What it calls | Least privilege |
 |---|---|---|---|
 | check, drift, digest, reject preview | `KBC_TOKEN_READONLY` | reads every configuration, branch metadata, versions, jobs, schedules | the token of a project member with the **read-only** role |
+| preview (automatic and label), cleanup | `KBC_TOKEN_PREVIEW` in the preview Environment only | writes dev configurations, runs jobs and removes the branch | separate limited credential with `canManageBuckets` and `canManageDevBranches`. Check job rights on protected projects. |
 | apply, deletions: the apply record | `KBC_TOKEN` | writes Storage branch metadata on the default branch before the first change | limited token: `canManageDevBranches`; admin token: any project role but read-only |
 | apply, deletions, reject: configurations and rows | `KBC_TOKEN` | creates, updates, deletes configurations of every component | limited token: `canManageBuckets` (Keboola has no narrower permission that reaches every component); admin token: role admin, share or guest |
 | apply, deletions, reject: **schedules** | `KBC_TOKEN` | Scheduler service: activates, deregisters | **an admin token with the project role admin or share**; a limited token is always refused (`Role "none" is insufficient`) |
+
+(since vNEXT) Run `kbagent sync doctor --workflow apply -p ALIAS -d DIR` with the
+credential intended for that job. Substitute `check`, `drift`, `digest`, `preview`,
+`apply-deletions` or `drift-reject` as appropriate. The ordinary doctor sees only
+GitHub secret names. Regenerate workflows with `sync ci-init --force` to run the check
+where each secret is available. The cleanup job has no checkout and shares the preview
+Environment. A fork gets offline checks only. Verification checks the stack, project
+and declared grants, never writes test data or prints the credential. Runtime policies
+and target-specific permissions can still deny the operation.
+If a network or Storage error prevents rights verification, apply stops before any write. Rerun the workflow.
+
+Provision the read-only member first. A limited credential with `canCreateJobs`
+can read component configurations but can also start jobs. Avoid that grant on PRs.
+For the two writers use distinct credentials, created in a trusted provisioning session.
+Keep the apply secret in the protected deployment Environment. No workflow needs
+`canManageTokens`. Reject uses the read credential to preview and the writer for
+configuration changes. It does not write an apply record.
 
 - No full admin token is needed for pull requests that change no schedule. Mint the limited one with a
   master token: `kbagent token create --project ALIAS --description 'kbagent apply' --can-manage-buckets
@@ -987,8 +1010,11 @@ tried with a live token of each kind.
   share or admin). With a limited token the configuration is written, the activation fails
   (`errors[]` `schedule_activation`, `ACCESS_DENIED`) and every later apply tries it again: replace
   `KBC_TOKEN`, then run the apply workflow again.
-- A project with a protected default branch (SOX) refuses limited tokens in production and
-  `canManageDevBranches`; its schedules need the role production manager. PR mode there is unverified.
+- For a protected Keboola default branch (SOX), check `canManageProtectedDefaultBranch` for
+  limited production writers and `canCreateJobs` for dev preview. The standard minting
+  command does not grant these. A production manager needs branch metadata access for
+  the apply record. Only a production manager can change schedules. Confirm provisioning
+  and effective rights on the target stack. These policies are separate from GitHub rules.
 - Unverified: whether a read-only member can be given a Storage token on every stack.
 
 Set up in the GitHub repository before the first run (the command prints these; `--verify`
@@ -1005,21 +1031,20 @@ Set up in the GitHub repository before the first run (the command prints these; 
   apply, deletion run and rejection waits for an approval, and a **deployment branch policy** that
   allows only the base branch (`main`), so no other branch's run can use the environment or its
   secret;
-- branch protection: the apply jobs push their state commit to the base branch. Allow
-  `github-actions[bot]` to push, or set the optional secret `KBAGENT_PUSH_TOKEN` to a GitHub App
-  or fine-grained token that may push (the checkout then uses it). The drift run also opens
-  its PRs with it. On a Drift PR opened with `github.token`, GitHub creates the
+- branch protection: the apply jobs push their state commit to the base branch. If needed,
+  set the optional deployment Environment secret `KBAGENT_PUSH_TOKEN` to a GitHub App
+  or fine-grained token that may push (the checkout then uses it). On a Drift PR opened with `github.token`, GitHub creates the
   `kbagent-check.yml` run with the conclusion `action_required`: it waits (pending /
   blocked on the PR) until someone approves it in the Actions tab. Approve it by hand, or
-  set `KBAGENT_PUSH_TOKEN` for automatic checks. A Drift PR merged or closed before anyone
+  set `KBAGENT_DRIFT_TOKEN` for automatic checks at PR creation only. A Drift PR merged or closed before anyone
   approved the run leaves it as `failure` with **no jobs** and the annotation "This workflow
   run required approval but was not approved before it expired". That is the unapproved run,
   not a broken workflow file (GitHub's "likely failed because of a workflow file issue" note
   is misleading there); nothing ran, so nothing was checked.
 - Drift PRs: GitHub refuses a pull request opened with `github.token` unless **Settings >
   Actions > General > Workflow permissions > "Allow GitHub Actions to create and approve pull
-  requests"** is on, and it is OFF by default. Turn it on, or set `KBAGENT_PUSH_TOKEN` (with it the
-  check on the Drift PRs also runs without a manual approval). Without either, the drift run pushes the
+  requests"** is on, and it is OFF by default. Turn it on, or set `KBAGENT_DRIFT_TOKEN` (with it the
+  initial check runs without manual approval). Without either, the drift run pushes the
   `kbagent-drift/...` branch and then fails; its last step prints an error naming the setting
   and the secret.
 
@@ -1467,6 +1492,74 @@ unique path and GitHub merge SHA agree later, `sync report` adds `confirmed_late
 `pr` and `pr_sha` (up to 20 lookups in the latest 500 first-parent commits). This does
 not change the receipt, identify the original actor or establish independent approval.
 
+### Unmarked credentials
+
+(since vNEXT) Before validation or push, scan the selected sync branch, including rows and separate
+code files. Even `--changed`, `--force` and plaintext fallback do not waive this check.
+`change finish` checks edited files and the history it is about to publish, including
+earlier commits subsequently reverted. Manual Git pushes bypass this pre-publication check.
+Keep repository secret scanning enabled. Before publishing, `sync drift --open-pr`
+excludes configurations with plaintext findings, including `#` fields. Only a
+reviewed unmarked fixture matching the base branch policy by path, key and
+exact SHA-256 of the pulled bytes is exempt. Symbolic links must be unchanged,
+relative and point to unchanged tracked files inside the sync tree. Follow the paths in `DRIFT_PLAINTEXT_SECRET`, remove the
+literal or use an encrypted field or Vault in Keboola, then rerun drift.
+If a previous drift was merged despite a failed check, an unrelated production
+apply may warn for that unchanged file only after a fresh private pull verifies
+the entire configuration against Keboola. A reviewed sibling edit may differ
+when production matches the complete pre-merge version and the finding file is unchanged. Differences or missing proof block it.
+
+Outside PR mode these findings only warn in `sync validate` and `sync push`.
+In PR mode a suspected password, token, private key or URI with a password blocks
+only added or modified files. Editing any part of that file requires cleanup.
+Validation warns for unchanged files. Production apply also checks the configuration as a whole.
+`sync doctor` and `sync report` list **Existing plaintext credentials** by path.
+Actions compares bytes with the PR base or pre-push commit. An ordinary
+production apply independently checks unchanged findings against a fresh pull.
+Git receipts and manifest hashes alone cannot authorize production writes.
+Verification adds a pull only when there are findings to verify. Windows pull
+hashes also match LF checkouts. For manual deletion dispatch, ID and link
+rewrites can be replayed against the successful Storage checkpoint.
+An unrelated merge cannot turn a refused edit into an applied edit. Preview and
+drift rejection read Git evidence from their original checkout. Git checkout CRLF is compared against LF as well as exact bytes.
+The manual `kbagent-apply-deletions.yml` workflow has no event base. Its guarded
+production push with `--force` uses the last successful Storage record for this
+project and sync directory. Missing or invalid evidence exempts no findings.
+Local validation and push use per-file pull hashes. Scheduled and manual
+doctor/report inventories use pull hashes when there is no event base. This
+read-only fallback never exempts a write. Restore missing history or
+refresh a clean checkout before retrying.
+
+In a PR-mode tree `sync clone` treats the target as a new project. It checks the
+prepared files after overrides, before creating any bucket or configuration.
+`--dry-run` lists the paths and reports failure too. Encrypt the value or add a
+reviewed allowlist entry for a verified public fixture. On retry the already
+prepared target directory is reused, so fix that copy or use a fresh directory.
+A refused clone or dry run still requires a fresh project on retry.
+Clones outside PR mode retain their previous behavior.
+Only file and JSON Pointer paths are reported. Remove the literal, use a whole Vault
+reference where supported, or move credentials to a supported encrypted field.
+If a real credential ever entered Git, rotate it and remove it from unpublished history.
+Do not paste suspected values into chat or a PR. These heuristics cannot identify
+arbitrary opaque strings under unrelated names or credentials assembled at runtime.
+
+For a verified public fixture only, review a record in
+`.keboola/credential-allow.json` in the same commit as the fixture. Protect this
+file with required owner review. Use a sync-root-relative file path, the exact
+reported key (`/code` for source files), a nonempty reason and the lowercase SHA-256 of the entire
+file with CRLF converted to LF. For a cross-platform digest run
+`python -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes().replace(b"\r\n",b"\n")).hexdigest())' FILE`.
+Exact byte digests still work when Git preserves those bytes. No glob or global exemption.
+Any other edit invalidates the approval. Each historical commit needs its own matching
+exception. No exception unlocks plaintext `#` values. If `change finish` encrypts
+a field in the same file, it stops before staging an invalidated approval.
+Review the encrypted file, update the fixture digest and retry. The CLI never
+updates its own approval.
+
+```json
+[{"file":"main/example/_config.yml","key":"/parameters/password","sha256":"REPLACE_WITH_FILE_DIGEST","reason":"Public example in the vendor manual"}]
+```
+
 ### Require checks before merging
 
 (since vNEXT) Regenerate and review all workflow files with `sync ci-init --force`.
@@ -1504,3 +1597,25 @@ PRs. Missing GitHub access or incomplete coverage produces a warning.
 A malformed PR is skipped with its own warning. The other results remain available.
 GitHub jobs `kbagent-check`, `kbagent-preview` and `kbagent-output-check` keep
 the same report names as older workflows (`check`, `preview`, `output-check`).
+
+### Undecided drift
+
+(since vNEXT) Closing a Drift PR without `kbagent-reject` leaves production alone. If the
+difference persists, the next successful `sync drift --open-pr` proposes it
+again. An unchanged scan reuses that open PR. A later UI edit updates it.
+Run `sync report --project ALIAS` on an up-to-date base checkout. For plain
+closures it compares the tree to production even outside the activity window.
+`undecided_drift` gives the configuration path (component/id for remote-only
+configs), closure time, closed link, current PR when available and next step.
+Review the current diff. Merge the replacement to keep Keboola's version or
+label it `kbagent-reject` and close it to request restoration from Git.
+A missing project, incomplete GitHub history (latest 500 labeled PRs) or
+failed diff means coverage is incomplete. Check warnings before declaring zero.
+
+Since vNEXT the reject workflow runs on the trusted default branch and both
+jobs check out the configured base. Keep that base as the default branch
+for a base-only deployment policy. Never authorize pull request merge refs
+for the production environment. Regenerate workflows with `sync ci-init --force`.
+The plan JSON passed to the label job includes paths and risk, omitting diff values.
+A cross-project `config clone` checks the destination for PR mode. Unsupported
+production config, flow and transformation writes remain refused.

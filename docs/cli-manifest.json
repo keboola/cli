@@ -4340,6 +4340,7 @@
       "params": [
         {"kind": "option", "name": "directory", "opts": ["--directory", "-d"], "type": "path", "default": ".", "help": "Sync directory (contains .keboola/)"},
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project). Without a project the token and marker checks are skipped"},
+        {"kind": "option", "name": "workflow", "opts": ["--workflow"], "type": "choice", "choices": ["check", "drift", "digest", "preview", "apply", "apply-deletions", "drift-reject"], "default": null, "help": "Only verify the supplied project credential for check, drift, digest, preview, apply, apply-deletions or drift-reject."},
         {"kind": "option", "name": "environment", "opts": ["--environment"], "type": "text", "default": null, "help": "GitHub Environment of the apply workflow (default: the one the workflow names, else keboola-production)"}
       ]
     },

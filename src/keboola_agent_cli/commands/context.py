@@ -2637,16 +2637,17 @@ remain branch-aware because modifying a dev branch is the expected intent.
     Workflows of another sync directory of the repository are
     refused, also with --force. Local files only. Existing files with other content: ALREADY_EXISTS (exit
     1) unless --force; no git repo or a symlinked .github: CONFIG_ERROR (exit 5). Tell the
-    user to set secrets KBC_TOKEN + KBC_TOKEN_READONLY, variable KBC_STORAGE_API_URL, the
-    environment's required reviewers, and to let github-actions[bot] push to the base
-    branch (or set secret KBAGENT_PUSH_TOKEN).
+    user to put KBC_TOKEN and optional KBAGENT_PUSH_TOKEN only in the deployment Environment
+    with required reviewers. Set KBC_STORAGE_API_URL. Every repository writer can access
+    KBC_TOKEN_READONLY and read production data. Optional KBAGENT_DRIFT_TOKEN needs
+    Pull requests: write only, without bypass rights.
 
   sync doctor (since vNEXT, #1065)
+    --workflow NAME checks only the supplied project credential. Regenerate CI to check each secret on its runner.
     Read-only readiness check of a PR-mode repository; each check pass|warn|fail|skip with
     `fix` (the exact command): pr_mode, git_repository, github (gh), secrets KBC_TOKEN +
-    KBC_TOKEN_READONLY (names only), push_token KBAGENT_PUSH_TOKEN (recommended default: a GitHub
-    App or fine-grained token; an Environment-only one serves the apply jobs, not the drift job
-    -- set it as a repository secret), variable KBC_STORAGE_API_URL, environment (required
+    KBC_TOKEN_READONLY (names only), push_token KBAGENT_PUSH_TOKEN (deployment
+    Environment only), variable KBC_STORAGE_API_URL, environment (required
     reviewers), actions_pull_requests, branch_protection (can github-actions[bot] push),
     workflows (every file sync ci-init writes, equal to its output), kbagent_version, preview
     (KBC_TOKEN_PREVIEW only in the kbagent-preview Environment with required reviewers; a
@@ -2790,6 +2791,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     the result envelope under `orphaned` instead (see sync diff). --dry-run agrees.
 
   sync clone
+    Since vNEXT, PR-mode clones check credentials before bucket creation. --dry-run lists blocked paths.
     Clone a reference synced tree into a fresh target project + parameterize it
     (bucket_map / variable_values / instance_rename overrides), then push so every
     config CREATEs fresh. keboola.flow task configIds + variable links remap
@@ -2823,6 +2825,7 @@ remain branch-aware because modifying a dev branch is the expected intent.
     Show current branch mapping status.
 
   sync validate (since vNEXT, #1065)
+    Unmarked credentials only block new or edited PR-mode files. See sync doctor/report for old findings. Review .keboola/credential-allow.json for public fixtures only.
     Read-only check of the local tree, meant as the CI check of a PR-mode PR.
     Runs the checks the write commands run: strict _config.yml reading
     (SYNC_LOCAL_FILE_INVALID, also a non-mapping _configuration_extra), the

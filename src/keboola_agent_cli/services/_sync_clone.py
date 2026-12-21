@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from ..effective_branch import record_branch
-from ..errors import ConfigError
+from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..sync.clone import (
     apply_bucket_map,
     apply_instance_rename,
@@ -30,6 +30,7 @@ from ..sync.clone import (
 )
 from ..sync.dir_lock import sync_dir_lock
 from ..sync.manifest import load_manifest, save_manifest
+from . import _sync_credentials as credentials
 from ._sync_clone_warnings import collect_clone_warnings, read_encrypted_values
 from ._sync_project_guard import verified_project_id
 from ._sync_push_ops import create_refusals
@@ -300,6 +301,43 @@ def _clone_prepared(
         "variable_overrides": prepared.variable_overrides,
         "renamed_instances": prepared.renamed_instances,
     }
+
+    # Overrides have already been applied under the target lock. The source
+    # project's pull hashes cannot exempt a transfer to a different project.
+    manifest = load_manifest(target_path)
+    if manifest.pr_mode:
+        # A refused clone or dry run leaves a prepared directory but has
+        # never established ownership of any target configuration. Source
+        # pull marks were stripped, so only a real target write can stamp one.
+        already_cloned = already_cloned and any(
+            cfg.metadata.get("pull_hash") for cfg in manifest.configurations
+        )
+        target = service._resolve_branch_id(target_alias, manifest, target_path, branch_override)
+        branch = service._resolve_source_branch_path(manifest, target_path, target)
+        blocked = credentials.scan(target_path, (target_path / branch).rglob("*"))
+        if blocked:
+            for finding in blocked:
+                if finding.get("secret_keys"):
+                    finding["message"] = (
+                        f"{finding['file']}: {', '.join(finding['secret_keys'])}. Encrypt the value or add a reviewed allowlist entry in {credentials.ALLOW}."
+                    )
+            if not dry_run:
+                raise KeboolaApiError(
+                    message=blocked[0]["message"],
+                    status_code=0,
+                    error_code=ErrorCode(blocked[0]["code"]),
+                    details={"errors": blocked},
+                )
+            return {
+                "status": "dry_run",
+                "target_alias": target_alias,
+                "target_dir": str(target_path),
+                "summary": {"added": 0},
+                "warnings": [],
+                "errors": blocked,
+                "credential_preflight_failed": True,
+                **override_counts,
+            }
 
     # Every run reads the diff before it pushes: the dry run reports it, the
     # fresh-target guard checks it, and the encrypted values are read from the

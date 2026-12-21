@@ -301,3 +301,175 @@ def check_next_pr(root: Path, folder: Path, base: str, state: str, case: str) ->
     if success:
         assert row["pr"] == 6
         assert row["match"] == "unique_path"
+
+
+@pytest.mark.parametrize("dispatch", [False, True])
+@pytest.mark.parametrize("tampered", [False, True])
+def test_credential_guard_state(
+    tmp_path: Path,
+    tmp_config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dispatch: bool,
+    tampered: bool,
+) -> None:
+    import hashlib
+
+    from keboola_agent_cli.errors import KeboolaApiError
+    from keboola_agent_cli.services import _sync_credentials as c
+    from keboola_agent_cli.sync.manifest import load_manifest
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    api = Storage()
+    sql = api.add("Orders")
+    root = tmp_path / "sync"
+    ws = workspace(tmp_config_dir, root, api)
+    folder = ws.new_local_config(ws.dir_of(sql), "Fresh")
+    body = ws.read_yaml(folder)
+    body.setdefault("parameters", {})["password"] = "synthetic-public"
+    ws.write_yaml(folder, body)
+    path = folder / "_config.yml"
+    # Authorize the canonical bytes reviewed in Git, including on CRLF checkouts.
+    git(root, "config", "core.autocrlf", "true")
+    policy = root / c.ALLOW
+    policy.write_text(
+        json.dumps(
+            [
+                {
+                    "file": path.relative_to(root).as_posix(),
+                    "key": "/parameters/password",
+                    "sha256": hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest(),
+                    "reason": "public example",
+                }
+            ]
+        )
+    )
+    source = commit(root, "fixture (#5)")
+    result = ws.service().push(
+        alias="prod", project_root=root, change_description=DESC, included_prs=[5]
+    )
+    assert not result["errors"]
+    finalize(root, True)
+    assert ws.read_yaml(folder)["_keboola"]["config_id"]
+    if tampered:
+        new = ws.read_yaml(folder)
+        new["parameters"]["password"] = "synthetic-other"
+        ws.write_yaml(folder, new)
+    state = commit(root, f"kbagent: record sync push state for {source[:7]} [skip ci]")
+    (root / "README.md").write_text("unrelated")
+    commit(root, "docs (#6)")
+    event = tmp_path / "event.json"
+    event.write_text(
+        json.dumps({"inputs": {}, "ref": "refs/heads/main"} if dispatch else {"before": state})
+    )
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    guard = c.guard_push(root, "main", load_manifest(root), checkpoint=source if dispatch else None)
+    if tampered:
+        with pytest.raises(KeboolaApiError), guard:
+            pytest.fail("modified payload passed")
+    else:
+        with guard as warnings:
+            assert "/parameters/password" in str(warnings)
+
+
+@pytest.mark.parametrize("diverged", [False, True])
+@pytest.mark.parametrize("forged", [False, True])
+def test_credential_drift_unrelated_round6(
+    forged: bool,
+    tmp_path: Path,
+    tmp_config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    diverged: bool,
+) -> None:
+    from keboola_agent_cli.errors import KeboolaApiError
+    from keboola_agent_cli.sync import apply_receipt
+    from keboola_agent_cli.sync.manifest import load_manifest
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    api = Storage()
+    target = api.add("Orders", component_id="keboola.ex-db", configuration={"parameters": {"v": 1}})
+    other = api.add("Other")
+    root = tmp_path / "sync"
+    ws = workspace(tmp_config_dir, root, api)
+    initial = git(root, "rev-parse", "HEAD")
+    apply_receipt.write_receipt(
+        root,
+        {"status": "ok", "source_sha": initial, "project_id": load_manifest(root).project.id},
+        apply_receipt.receipt_name(apply_receipt.utc_now(), initial),
+    )
+    commit(root, "state")
+    api.configs[target]["configuration"]["parameters"]["password"] = "public-test-marker"
+    api.configs[target]["version"] += 1
+    ws.pull()
+    before = commit(root, "accepted drift")
+    if forged:
+        apply_receipt.write_receipt(
+            root,
+            {"status": "ok", "source_sha": before, "project_id": load_manifest(root).project.id},
+            f"20991231T235959Z-{before}.json",
+        )
+        before = commit(root, "untrusted receipt")
+    ws.edit_description(ws.dir_of(other), "unrelated")
+    commit(root, "unrelated")
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"before": before}))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    if diverged:
+        api.configs[target]["configuration"]["parameters"]["v"] = 2
+        api.configs[target]["version"] += 1
+        with pytest.raises(KeboolaApiError, match="suspected credential"):
+            ws.service().push("prod", root, force=True, guard_apply=False)
+        assert api.configs[other]["version"] == 1
+    else:
+        result = ws.service().push("prod", root, force=True, guard_apply=False)
+        assert "/parameters/password" in str(result["warnings"])
+        assert api.configs[other]["version"] == 2
+        assert api.configs[target]["version"] == 2
+
+
+@pytest.mark.parametrize("diverged", [False, True])
+@pytest.mark.parametrize("sibling", [True, False])
+def test_verified_link_push(
+    sibling: bool,
+    tmp_path: Path,
+    tmp_config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    diverged: bool,
+) -> None:
+    import os
+
+    from formal_sync_fake import sql_configuration
+    from keboola_agent_cli.errors import KeboolaApiError
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    api = Storage()
+    target = api.add("Legacy", script=["SELECT 1 WHERE password = 'public-example'"])
+    other = api.add("Other")
+    root = tmp_path / "sync"
+    ws = workspace(tmp_config_dir, root, api)
+    link = ws.dir_of(target) / "transform.sql"
+    shared = root / "shared.sql"
+    if not sibling:
+        git(root, "config", "core.symlinks", "true")
+        link.rename(shared)
+        link.symlink_to(os.path.relpath(shared, link.parent))
+    before = git(root, "rev-parse", "HEAD") if sibling else commit(root, "legacy linked script")
+    ws.edit_description(ws.dir_of(other), "unrelated")
+    if sibling:
+        ws.edit_description(ws.dir_of(target), "mapping change")
+    commit(root, "unrelated")
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"before": before}))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    if diverged:
+        api.configs[target]["configuration"] = sql_configuration(["SELECT 2"])
+        api.configs[target]["version"] += 1
+        with pytest.raises(KeboolaApiError, match="suspected credential"):
+            ws.service().push("prod", root, force=True, guard_apply=False)
+        assert api.configs[other]["version"] == 1
+    else:
+        result = ws.service().push("prod", root, force=True, guard_apply=False)
+        assert "transform.sql" in str(result["warnings"])
+        assert api.configs[other]["version"] == 2

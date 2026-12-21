@@ -885,3 +885,34 @@ def test_namespaced_check_keeps_report_output(
     assert [row["failed_checks"] for row in result["stopped_before_production"]] == [
         [{"name": job, "run_url": url}]
     ] * 2
+
+
+@pytest.mark.parametrize(
+    "event", [None, {"schedule": "0 6 * * 1"}, {"inputs": {}, "ref": "refs/heads/main"}]
+)
+def test_credential_guard_report(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: dict[str, Any] | None
+) -> None:
+    import hashlib
+
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    if event:
+        source = repo.parent / "event.json"
+        source.write_text(json.dumps(event))
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        monkeypatch.setenv("GITHUB_EVENT_PATH", str(source))
+
+    from keboola_agent_cli.sync.manifest import load_manifest, save_manifest
+
+    m = load_manifest(repo)
+    m.pr_mode = True
+    path = repo / TREE / EXTRACTOR / "_config.yml"
+    path.write_text("parameters: {password: synthetic-hidden}")
+    next(c for c in m.configurations if c.id == "201").metadata["pull_hash"] = hashlib.sha256(
+        path.read_bytes()
+    ).hexdigest()
+    save_manifest(repo, m)
+    report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+    assert "/parameters/password" in str(report["existing_plaintext_credentials"])
+    assert "existing plaintext credentials" in render_markdown(report).lower()
+    assert "synthetic-hidden" not in str(report) + render_markdown(report)

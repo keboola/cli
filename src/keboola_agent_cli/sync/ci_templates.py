@@ -69,7 +69,7 @@ Adding a workflow: write a ``_render_<name>`` function and add a
 entry of that tuple.
 
 Authentication is kbagent's headless mode: ``KBAGENT_PROJECT_FROM_ENV=1``,
-``KBC_TOKEN`` from a repository secret, ``KBC_STORAGE_API_URL`` from the
+``KBC_TOKEN`` from the workflow-specific secret, ``KBC_STORAGE_API_URL`` from the
 repository variable of that name, and ``--project __env__``. The token
 reaches kbagent only as an environment variable; GitHub masks secrets.
 
@@ -106,6 +106,7 @@ PLAN_MARKER = "<!-- kbagent-sync-plan -->"
 TOKEN_SECRET = "KBC_TOKEN"
 READONLY_TOKEN_SECRET = "KBC_TOKEN_READONLY"
 PUSH_TOKEN_SECRET = "KBAGENT_PUSH_TOKEN"
+DRIFT_TOKEN_SECRET = "KBAGENT_DRIFT_TOKEN"
 STACK_URL_VARIABLE = "KBC_STORAGE_API_URL"
 
 WORKFLOWS_DIR = ".github/workflows"
@@ -134,8 +135,8 @@ DRIFT_PR_FAILURE_HINT = (
     "the log prints for it, or keep Keboola's by reverting the merged change in a pull "
     "request. If the drift run failed creating or updating a Drift PR: GitHub refuses pull requests "
     f"from github.token unless '{ACTIONS_PR_SETTING}' is on. Turn it on, or set the "
-    f"{PUSH_TOKEN_SECRET} secret to a GitHub App or fine-grained token that may open pull "
-    "requests (then kbagent-check.yml runs on the Drift PRs without a manual approval). "
+    f"{DRIFT_TOKEN_SECRET} secret to a dedicated bot limited to opening pull "
+    "requests (no bypass or qualifying reviews). Updates may need workflow approval. "
     "The kbagent-drift/... "
     "branch may already be pushed; the next run opens its PR."
 )
@@ -429,13 +430,21 @@ def _plan_step() -> str:
         f"{_headless_env(READONLY_TOKEN_SECRET, '          ')}"
         f"{_GH_READ}"
         "        run: |\n"
+        '          kbagent sync doctor --workflow check --project __env__ --directory "$SYNC_DIR"\n'
+        '          raw=$(mktemp "$RUNNER_TEMP/kbagent-plan.XXXXXXXX")\n'
+        "          trap 'rm -f -- \"$raw\"' EXIT\n"
         "          set +e\n"
         '          kbagent --json sync plan --project __env__ --directory "$SYNC_DIR" '
-        '--format markdown > "$RUNNER_TEMP/plan.json"\n'
+        '--format markdown > "$raw"\n'
         "          status=$?\n"
         "          set -e\n"
-        "          jq -r '.data.markdown // empty' \"$RUNNER_TEMP/plan.json\" "
+        "          jq -r '.data.markdown // empty' \"$raw\" "
         '> "$RUNNER_TEMP/plan.md" || : > "$RUNNER_TEMP/plan.md"\n'
+        # Only label inputs may cross the job boundary, never diff details.
+        "          jq '.data | {branch_path, changes: [.changes[]? | {path,risk}], "
+        "skipped_deletions: [.skipped_deletions[]? | {path}], "
+        "refused_creates: [.refused_creates[]? | {path}]}' "
+        '  "$raw" > "$RUNNER_TEMP/plan.json"\n'
         '          exit "$status"\n'
     )
 
@@ -483,7 +492,9 @@ def _render_check(params: CiTemplateParams) -> str:
         "        env:\n"
         f"{_headless_env(READONLY_TOKEN_SECRET, '          ')}"
         f"{_GH_READ}"
-        '        run: kbagent sync validate --changed --project __env__ --directory "$SYNC_DIR"\n'
+        "        run: |\n"
+        '          kbagent sync doctor --workflow check --project __env__ --directory "$SYNC_DIR"\n'
+        '          kbagent sync validate --changed --project __env__ --directory "$SYNC_DIR"\n'
         "      # A fork gets no secrets: local checks only, no plan, no comment.\n"
         "      - name: Validate offline (fork)\n"
         f"        if: ${{{{ {_FORK} }}}}\n"
@@ -599,9 +610,11 @@ def _apply_header(
         f"          ref: '{params.base_branch}'\n"
         "          # Full history: the receipt names every PR since the last apply.\n"
         "          fetch-depth: 0\n"
-        f"          # Optional {PUSH_TOKEN_SECRET}: a token branch protection lets push.\n"
+        f"          # Optional {PUSH_TOKEN_SECRET}: deployment Environment only.\n"
         f"          token: ${{{{ secrets.{PUSH_TOKEN_SECRET} || github.token }}}}\n"
         f"{_install_steps(params)}"
+        "      - name: Verify Storage rights\n"
+        f'        run: kbagent sync doctor --workflow {name.removeprefix("kbagent ").replace(" ", "-")} --project __env__ --directory "$SYNC_DIR"\n'
         "      - name: Record the tree before the push\n"
         "        run: |\n"
         "          export LC_ALL=C\n"
@@ -670,8 +683,8 @@ def _commit_back_steps() -> str:
         'git format-patch -1 HEAD -o "$RUNNER_TEMP/kbagent-state"\n'
         "finalize --not-persisted\n"
         'echo "::error::Could not push the sync state (new IDs, ciphertext, manifest) back to '
-        "${BASE_BRANCH}. Most likely branch protection blocks this workflow: allow "
-        f"github-actions[bot] to push to ${{BASE_BRANCH}}, or set the {PUSH_TOKEN_SECRET} "
+        "${BASE_BRANCH}. Check branch protection. Set "
+        f"the {PUSH_TOKEN_SECRET} deployment Environment "
         "secret to a GitHub App or fine-grained token that may push. Until then, apply the "
         "patch in the kbagent-state artifact by hand BEFORE the next merge, or the next "
         'apply creates the same configurations again."\n'
@@ -886,18 +899,16 @@ def _render_drift(params: CiTemplateParams) -> str:
         f"      - uses: {_CHECKOUT}\n"
         "        with:\n"
         f"          ref: '{params.base_branch}'\n"
-        f"          # {PUSH_TOKEN_SECRET} (optional): kbagent check runs on the Drift PRs.\n"
-        "          # On a PR opened with github.token GitHub holds the check run as\n"
-        "          # action_required until someone approves it in the Actions tab; a PR\n"
-        "          # merged or closed first leaves that run as `failure` with no jobs.\n"
-        f"          token: ${{{{ secrets.{PUSH_TOKEN_SECRET} || github.token }}}}\n"
+        "          # Push drift branches with github.token. No branch protection bypass.\n"
+        "          token: ${{ github.token }}\n"
         f"{_install_steps(params)}"
         "      - name: Open or update Drift PRs\n"
         "        env:\n"
         f"{_headless_env(READONLY_TOKEN_SECRET, '          ')}"
-        f"          GH_TOKEN: ${{{{ secrets.{PUSH_TOKEN_SECRET} || github.token }}}}\n"
+        f"          GH_TOKEN: ${{{{ secrets.{DRIFT_TOKEN_SECRET} || github.token }}}}\n"
         "        run: |\n"
         f"{_GIT_IDENTITY}"
+        '          kbagent sync doctor --workflow drift --project __env__ --directory "$SYNC_DIR"\n'
         '          kbagent sync drift --open-pr --project __env__ --directory "$SYNC_DIR"\n'
         "      # GitHub refuses `gh pr create` with github.token unless the repository\n"
         "      # allows it; the branch is pushed by then, so say what to change.\n"
@@ -1025,13 +1036,14 @@ def _reject_preview_job(params: CiTemplateParams) -> str:
         f"          ENVIRONMENT: '{params.environment}'\n"
         f"          RUN_URL: {_RUN_URL}\n"
         "        run: |\n"
+        '          kbagent sync doctor --workflow check --project __env__ --directory "$SYNC_DIR"\n'
         f"{_indent(script, 10)}"
     )
 
 
 def _render_drift_reject(params: CiTemplateParams) -> str:
     trigger = (
-        "  pull_request:\n"
+        "  pull_request_target:\n"
         "    types:\n"
         "      - closed\n"
         "    branches:\n"

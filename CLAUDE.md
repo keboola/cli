@@ -1414,13 +1414,13 @@ kbagent sync ci-init [--directory DIR] [--kbagent-version VERSION] [--environmen
 #   runner and puts --runs-on into its repair commands. --environment and --plan-comment /
 #   --no-plan-comment are kept, refused (details.options) and repeated the same way. A runner other than ubuntu-latest adds the
 #   warning RUNNER_SHARED_WITH_PRODUCTION (also sync init --ci), exit 0. Version gate in gotchas.md.
-kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME]
+kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME | --workflow NAME]
 # sync doctor (#1065 W18, read, filesystem-local + gh, no serve route): PASS/WARN/FAIL/SKIP per check with
 #   the exact fix command: pr_mode, git_repository (origin on GitHub), github (gh can read
-#   the repo), secrets KBC_TOKEN (repo, org or Environment) + KBC_TOKEN_READONLY (names only:
+#   the repo), secrets KBC_TOKEN (deployment Environment only) + KBC_TOKEN_READONLY (names only:
 #   gh secret list + actions/organization-secrets; a user-owned repository has none, read from
-#   .owner.type once), push_token KBAGENT_PUSH_TOKEN (WARN when missing, the recommended default), variable KBC_STORAGE_API_URL (matches apiHost), environment (exists,
-#   required reviewers), actions_pull_requests (can_approve_pull_request_reviews or push token),
+#   .owner.type once), push_token KBAGENT_PUSH_TOKEN (deployment Environment only, WARN when missing), variable KBC_STORAGE_API_URL (matches apiHost), environment (exists,
+#   required reviewers), actions_pull_requests (can_approve_pull_request_reviews or KBAGENT_DRIFT_TOKEN),
 #   branch_protection (classic + rulesets; FAIL when github-actions[bot] cannot push the state commit
 #   and no push token), workflows (present, equal to sync ci-init output for the pinned version and
 #   environment, plan comment on or off), kbagent_version (WARN, never FAIL, below
@@ -1447,7 +1447,7 @@ kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME]
 #   skipped deletions go to the job summary. kbagent-apply-deletions.yml (workflow_dispatch, same
 #   environment + concurrency group): sync push --force on the branch tip, approved by the environment
 #   reviewers. Both apply workflows ALWAYS commit back only what the push rewrote under the sync dir plus
-#   its .keboola/ with [skip ci]; optional secret KBAGENT_PUSH_TOKEN when branch protection blocks
+#   its .keboola/ with [skip ci]; optional deployment Environment secret KBAGENT_PUSH_TOKEN when branch protection blocks
 #   github-actions[bot]. kbagent-drift.yml (hourly + workflow_dispatch, own concurrency group per
 #   project): sync drift --open-pr with KBC_TOKEN_READONLY. kbagent-drift-reject.yml (pull_request
 #   closed only; runs only for an EXPLICIT rejection, D6 = B: closed, not merged, labels

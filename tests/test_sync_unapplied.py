@@ -400,7 +400,7 @@ def test_ciphertexts_are_swapped_at_once(tmp_path: Path) -> None:
     x, y, z = (f"KBC::ProjectSecure::{v}" for v in ("x", "y", "z"))
     baseline = f"parameters:\n  '#a': {x}\n  '#b': {x}\n".encode()
     config_file = tmp_path / "_config.yml"
-    config_file.write_text(f"parameters:\n  '#a': {z}\n  '#b': {y}\n", "utf-8")
+    config_file.write_text(f"parameters:\n  '#a': {z}\n  '#b': {y}\n", "utf-8", newline="")
     pairs: list[tuple[str, str, str]] = [("parameters.#a", z, y), ("parameters.#b", y, x)]
     assert not made_in_git(config_file, hashlib.sha256(baseline).hexdigest(), pairs)
     sequential = config_file.read_bytes().replace(z.encode(), y.encode())

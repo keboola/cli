@@ -245,6 +245,10 @@ def warn_not_via_pr(
     cwd = current_dir()
     tree = cached_pr_mode_tree(cwd) if cwd is not None else None
     alias = params.get("project")
+    if operation == "config.clone" and params.get("target_project"):
+        # The source is read-only. Check both the tree and marker against
+        # the destination, including when invoked from the source checkout.
+        alias = params["target_project"]
     project = None
     if isinstance(alias, str) and alias and config_store is not None:
         try:

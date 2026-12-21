@@ -202,7 +202,7 @@ class TestCheckWorkflow:
 
     def test_validate_checks_changed_configs(self) -> None:
         validate = _step(_render("check"), "Validate")
-        args = validate["run"].split()
+        args = validate["run"].splitlines()[-1].split()
         assert args[:3] == ["kbagent", "sync", "validate"]
         assert "--changed" in args
         # A schema violation is a warning without --strict; the PR check must not
@@ -543,13 +543,17 @@ class TestDriftWorkflows:
         assert step["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN_READONLY }}"
         assert step["env"]["KBAGENT_PROJECT_FROM_ENV"] == "1"
         assert "github.token" in step["env"]["GH_TOKEN"]
-        command = next(ln for ln in step["run"].splitlines() if ln.startswith("kbagent "))
+        command = next(
+            ln for ln in step["run"].splitlines() if ln.startswith("kbagent sync drift ")
+        )
         args = command.split()
         assert args[:3] == ["kbagent", "sync", "drift"]
         assert "--open-pr" in args
         assert args[args.index("--project") + 1] == "__env__"
         secrets = set(re.findall(r"secrets\.(\w+)", yaml.safe_dump(wf)))
-        assert secrets == {"KBC_TOKEN_READONLY", "KBAGENT_PUSH_TOKEN"}
+        assert secrets == {"KBC_TOKEN_READONLY", "KBAGENT_DRIFT_TOKEN"}
+        assert "KBAGENT_PUSH_TOKEN" not in yaml.safe_dump(wf)
+        assert "KBAGENT_DRIFT_TOKEN" not in str(job["steps"][0])
 
     def test_refused_drift_pr_names_the_setting_and_the_secret(self) -> None:
         wf = _render("drift")
@@ -559,7 +563,7 @@ class TestDriftWorkflows:
         assert explain["if"] == "${{ failure() }}"
         assert "::error::" in explain["run"]
         assert "Allow GitHub Actions to create and approve pull requests" in explain["run"]
-        assert "KBAGENT_PUSH_TOKEN" in explain["run"]
+        assert "KBAGENT_DRIFT_TOKEN" in explain["run"]
         assert "secrets." not in explain["run"]
 
     def test_reject_runs_only_for_an_explicit_rejection(self) -> None:
@@ -567,7 +571,14 @@ class TestDriftWorkflows:
         wf = _render("drift-reject")
         # Only `closed` (v5 E2E N2): with `labeled` too, "add the label, then close"
         # started two reject runs and the second failed with SYNC_CONFLICT.
-        assert wf["on"] == {"pull_request": {"types": ["closed"], "branches": ["develop"]}}
+        assert wf["on"] == {"pull_request_target": {"types": ["closed"], "branches": ["develop"]}}
+        for job in wf["jobs"].values():
+            checkout = next(
+                step
+                for step in job["steps"]
+                if step.get("uses", "").startswith("actions/checkout@")
+            )
+            assert checkout["with"]["ref"] == "develop"
         condition = wf["jobs"]["preview"]["if"]
         assert "github.event.pull_request.state == 'closed'" in condition
         assert "github.event.pull_request.merged == false" in condition
@@ -649,7 +660,9 @@ class TestDriftWorkflows:
         assert step["env"]["KBC_TOKEN"] == "${{ secrets.KBC_TOKEN_READONLY }}"
         assert "KBC_TOKEN" not in preview["env"]
         assert "${{" not in step["run"]
-        command = next(ln for ln in step["run"].splitlines() if ln.startswith("kbagent "))
+        command = next(
+            ln for ln in step["run"].splitlines() if ln.startswith("kbagent --json sync reconcile ")
+        )
         args = command.split()
         assert args[:4] == ["kbagent", "--json", "sync", "reconcile"]
         assert "--dry-run" in args and "--yes" not in args
@@ -1001,6 +1014,8 @@ class TestCiInitCli:
         assert "Allow GitHub Actions to create and approve pull requests" in flat
         # A check on a github.token Drift PR is held for approval, not skipped.
         assert "action_required" in flat
+        assert "dedicated bot" in flat and "synchronize" in flat
+        assert "Every repository writer" in flat and "production data" in flat
         # Rich must not eat "[bot]" as a style tag.
         assert "github-actions[bot]" in flat
 
@@ -1046,3 +1061,21 @@ def test_namespaced_job_contexts() -> None:
     assert _render("check")["jobs"]["check"]["name"] == "kbagent-check"
     assert _render("preview")["jobs"]["output-check"]["name"] == "kbagent-output-check"
     assert _render("preview")["jobs"]["preview"]["name"] == "kbagent-preview"
+
+
+@pytest.mark.parametrize("template", WORKFLOWS, ids=lambda t: t.name)
+def test_workflow_rights_guard(template: Any) -> None:
+    wf = _render(template.name)
+    for job_id, job in wf["jobs"].items():
+        if job_id in {"publish", "output-check", "cleanup"}:
+            continue
+        role = (
+            "preview"
+            if template.name == "preview-cleanup"
+            else "check"
+            if template.name == "drift-reject" and job_id == "preview"
+            else template.name
+        )
+        assert any(
+            "sync doctor --workflow " + role + " " in step.get("run", "") for step in job["steps"]
+        )

@@ -54,6 +54,7 @@ from ._sync_disabled import (
 )
 from ._sync_local_snapshot import (
     RowInput,
+    capture_local_input,
     capture_row_input,
     local_edit_warning,
     row_file_unchanged,
@@ -1053,16 +1054,11 @@ def push_create(
     """
     branch_path = service._resolve_source_branch_path(manifest, project_root, branch_id)
     config_dir = project_root / branch_path / config_path_str
-    local_data = service._read_config_file(config_dir)
-    if local_data is None:
+    captured = capture_local_input(service, config_dir, component_id)
+    if captured is None:
         return None
-
-    # Preserve pristine data for writeback (merge_code_files mutates local_data
-    # by injecting parameters.blocks which should not end up in _config.yml).
-    pristine_data = copy.deepcopy(local_data)
-
-    # Merge code files (transform.sql, transform.py, code.py) back into config
-    merge_code_files(component_id, local_data, config_dir)
+    pristine_data = captured.data
+    local_data = captured.merged
     # A new config has no remote packages to keep (T1).
     require_decided_packages(
         client,

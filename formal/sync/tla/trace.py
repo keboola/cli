@@ -55,6 +55,10 @@ def main():
         d = json.load(fh)
     prev = None
     for n, (lab, s) in enumerate(steps(d)):
+        if "s" in s:
+            state = s["s"]
+            print(n, lab, state["main"], state["prod"], state["phase"], state["drift"])
+            continue
         cur = snap(s)
         print(f"--- step {n}: {lab}   lastOp={s['lastOp']['kind']}@{s['lastOp']['b']}")
         for sect in ("file", "manifest", "remote"):
@@ -70,4 +74,5 @@ def main():
         prev = cur
 
 
-main()
+if __name__ == "__main__":
+    main()

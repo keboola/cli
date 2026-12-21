@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import subprocess
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -19,6 +20,7 @@ from urllib.parse import quote
 
 from ..sync.ci_templates import (
     ACTIONS_PR_SETTING,
+    DRIFT_TOKEN_SECRET,
     PUSH_TOKEN_SECRET,
     READONLY_TOKEN_SECRET,
     STACK_URL_VARIABLE,
@@ -136,12 +138,7 @@ class NameList:
 
 @dataclass(frozen=True)
 class PushToken:
-    """Whether each workflow can use KBAGENT_PUSH_TOKEN (None = unknown).
-
-    The apply workflows run in the GitHub Environment, so an Environment
-    secret counts for them; the drift workflow has no Environment and sees
-    repository and organization secrets only.
-    """
+    """Separate state commit and drift PR capabilities. None denotes unreadable scope."""
 
     apply: bool | None
     drift: bool | None
@@ -284,109 +281,76 @@ class GitHubReader:
 
 
 def check_secrets(report: DoctorReport, gh: GitHubReader, env: str) -> PushToken:
-    """Secrets by name only; returns where KBAGENT_PUSH_TOKEN can be used."""
+    """Verify secret placement by name only, including shadowed copies."""
     repo = gh.names("secret", "list")
-    if repo.names is None:
-        report.add(
-            "secrets",
-            WARN,
-            f"Cannot list the repository secrets: {repo.why}.",
-            f"gh secret list -R {gh.repo}  (as a repository admin, with a current gh)",
-        )
-        report.add("push_token", WARN, f"Unknown whether {PUSH_TOKEN_SECRET} is set ({repo.why}).")
-        return PushToken(None, None)
     org = gh.org_names("secrets")
-    # Kept as a NameList: an Environment listing gh cannot read is "unknown",
-    # never "empty" (a token without Environment read access is common).
-    env_list = gh.names("secret", "list", "--env", env)
-    env_secrets = env_list.names or frozenset()
-    known = repo.names | (org.names or frozenset())
-    missing = [s for s in (READONLY_TOKEN_SECRET,) if s not in known]
-    # The apply jobs run in the Environment, so its secret counts for KBC_TOKEN.
-    missing += [s for s in (TOKEN_SECRET,) if s not in known | env_secrets]
-    fix = "; ".join(f"gh secret set {name} -R {gh.repo}" for name in missing)
-    # Where a missing secret may still be, because that place could not be read.
-    unread = [f"organization secrets ({org.why})"] if missing and org.names is None else []
-    if TOKEN_SECRET in missing and env_list.names is None:
-        unread.append(f"secrets of the Environment '{env}' ({env_list.why})")
-    if unread:
-        report.add(
-            "secrets",
-            WARN,
-            f"Not repository secrets: {', '.join(missing)}; unknown whether they are set, "
-            f"because these could not be read: {'; '.join(unread)}.",
-            fix,
-        )
-    elif missing:
-        rights = {TOKEN_SECRET: APPLY_TOKEN_RIGHTS, READONLY_TOKEN_SECRET: READONLY_TOKEN_RIGHTS}
-        needs = " ".join(f"{name} needs: {rights[name]}." for name in missing)
-        report.add("secrets", FAIL, f"Missing secret(s): {', '.join(missing)}. {needs}", fix)
-    else:
-        report.add(
-            "secrets",
-            PASS,
-            f"Secrets {TOKEN_SECRET} and {READONLY_TOKEN_SECRET} are set. Not checked: what their "
-            f"tokens may do. {TOKEN_SECRET} needs {APPLY_TOKEN_RIGHTS}.",
-        )
-    return _push_token(report, gh, known, env_list, org)
-
-
-def _push_token(
-    report: DoctorReport,
-    gh: GitHubReader,
-    known: frozenset[str],
-    env_list: NameList,
-    org: NameList,
-) -> PushToken:
-    env_secrets = env_list.names or frozenset()
-    fix = f"gh secret set {PUSH_TOKEN_SECRET} -R {gh.repo}"
-    if PUSH_TOKEN_SECRET in known:
-        report.add(
-            "push_token", PASS, f"{PUSH_TOKEN_SECRET} is set for every workflow (recommended)."
-        )
-        return PushToken(True, True)
-    unknown_org = org.names is None
-    if PUSH_TOKEN_SECRET in env_secrets:
-        report.add(
-            "push_token",
-            WARN,
-            f"{PUSH_TOKEN_SECRET} is set only in the Environment: the apply workflows use it, "
-            "the drift workflow (no Environment) cannot, so it opens Drift PRs with the "
-            "workflow token. Set it as a repository secret too.",
-            fix,
-        )
-        return PushToken(True, None if unknown_org else False)
-    if unknown_org:
-        report.add(
-            "push_token",
-            WARN,
-            f"{PUSH_TOKEN_SECRET} is not a repository secret; organization secrets could not "
-            f"be read ({org.why}).",
-            fix,
-        )
-        return PushToken(None, None)
-    if env_list.names is None:
-        # The drift job (no Environment) has no copy; the apply jobs may have one.
-        report.add(
-            "push_token",
-            WARN,
-            f"{PUSH_TOKEN_SECRET} is not a repository secret; whether the apply workflows get "
-            f"it from their Environment is unknown, its secrets could not be read "
-            f"({env_list.why}).",
-            fix,
-        )
-        return PushToken(None, False)
-    note = f" ({org.note[0].upper()}{org.note[1:]}.)" if org.note else ""
-    report.add(
-        "push_token",
-        WARN,
-        f"{PUSH_TOKEN_SECRET} is not set.{note} Recommended: a GitHub App token or a "
-        "fine-grained token that may push to the base branch and open pull requests; with it "
-        "the state commit passes branch protection and Drift PRs get their checks without a "
-        "manual approval.",
-        fix,
+    deployment = gh.names("secret", "list", "--env", env)
+    public = (repo.names or frozenset()) | (org.names or frozenset())
+    private = deployment.names or frozenset()
+    unknown = repo.names is None or org.names is None
+    reasons = []
+    if repo.names is None:
+        reasons.append(f"repository secrets could not be read ({repo.why})")
+    if org.names is None:
+        reasons.append(f"organization secrets could not be read ({org.why})")
+    if deployment.names is None:
+        reasons.append(f"Environment {env} secrets could not be read ({deployment.why})")
+    note = " ".join(reasons)
+    env_arg = shlex.quote(env)
+    read_note = (
+        f"{READONLY_TOKEN_SECRET} is readable by every repository writer and reads production data."
     )
-    return PushToken(False, False)
+    errors = []
+    fixes = []
+    if deployment.names is None:
+        errors.append(f"Cannot verify {TOKEN_SECRET} in the deployment Environment {env}.")
+    if TOKEN_SECRET in public or (deployment.names is not None and TOKEN_SECRET not in private):
+        errors.append(
+            f"{TOKEN_SECRET} must exist only in the {env} Environment. It needs {APPLY_TOKEN_RIGHTS}."
+        )
+    if TOKEN_SECRET in public or TOKEN_SECRET not in private:
+        fixes.append(f"gh secret set {TOKEN_SECRET} --env {env_arg} -R {gh.repo}")
+    if TOKEN_SECRET in public:
+        fixes.append(
+            "Remove repository and organization copies from this repository and rotate the exposed credential."
+        )
+    if READONLY_TOKEN_SECRET not in public and not unknown:
+        errors.append(f"Missing {READONLY_TOKEN_SECRET}. It needs {READONLY_TOKEN_RIGHTS}.")
+        fixes.append(f"gh secret set {READONLY_TOKEN_SECRET} -R {gh.repo}")
+    status = FAIL if errors else WARN if reasons else PASS
+    summary = " ".join(errors) or (
+        f"{TOKEN_SECRET} placement unverified."
+        if reasons
+        else f"{TOKEN_SECRET} is set only in the deployment Environment. Rights not checked."
+    )
+    report.add("secrets", status, f"{summary} {read_note} {note}".strip(), "; ".join(fixes) or None)
+    drift = True if DRIFT_TOKEN_SECRET in public else None if unknown else False
+    fix = f"gh secret set {PUSH_TOKEN_SECRET} --env {env_arg} -R {gh.repo}"
+    present = PUSH_TOKEN_SECRET in private
+    if PUSH_TOKEN_SECRET in public:
+        report.add(
+            "push_token",
+            FAIL,
+            f"{PUSH_TOKEN_SECRET} can bypass branch protection. Restrict it to the deployment Environment.",
+            fix + " and remove repository/organization copies and rotate.",
+        )
+    elif reasons:
+        report.add("push_token", WARN, f"Unknown placement of {PUSH_TOKEN_SECRET}. {note}", fix)
+    elif present:
+        report.add(
+            "push_token",
+            PASS,
+            f"{PUSH_TOKEN_SECRET} is set only in the Environment for state commits.",
+        )
+    else:
+        suffix = f" {org.note[0].upper()}{org.note[1:]}." if org.note else ""
+        report.add(
+            "push_token",
+            WARN,
+            f"{PUSH_TOKEN_SECRET} is optional for protected state commits.{suffix}",
+            fix,
+        )
+    return PushToken(None if deployment.names is None else present, drift)
 
 
 def check_variable(report: DoctorReport, gh: GitHubReader, manifest: Manifest) -> None:
@@ -471,35 +435,37 @@ def check_environment(report: DoctorReport, gh: GitHubReader, env: str) -> None:
 
 
 def check_actions_pr(report: DoctorReport, gh: GitHubReader, push_token: bool | None) -> None:
-    """*push_token*: whether the DRIFT workflow (no Environment) can use the push token."""
+    """*push_token*: whether the DRIFT workflow (no Environment) can use the drift token."""
     reply = gh.api("actions/permissions/workflow")
     fix = (
         f"gh api -X PUT repos/{gh.repo}/actions/permissions/workflow "
-        f"-F can_approve_pull_request_reviews=true  (or set the secret {PUSH_TOKEN_SECRET})"
+        f"-F can_approve_pull_request_reviews=true  (or set {DRIFT_TOKEN_SECRET} for a dedicated bot outside required reviewers, Pull requests: write only, no bypass)"
     )
     allowed = isinstance(reply.data, dict) and reply.data.get("can_approve_pull_request_reviews")
-    if allowed:
-        report.add("actions_pull_requests", PASS, f"'{ACTIONS_PR_SETTING}' is on.")
-    elif push_token:
+    if push_token:
         report.add(
             "actions_pull_requests",
             PASS,
-            f"{PUSH_TOKEN_SECRET} is set, so the drift run opens its PRs with it.",
+            f"{DRIFT_TOKEN_SECRET} is set. Use a dedicated bot whose reviews do not count "
+            "towards required approvals. Grant Pull requests: write only, no bypass. "
+            "Updates via github.token may require manual workflow approval.",
         )
+    elif allowed:
+        report.add("actions_pull_requests", PASS, f"'{ACTIONS_PR_SETTING}' is on.")
     elif reply.status != "ok" or push_token is None:
         what = f"read '{ACTIONS_PR_SETTING}'" if reply.status != "ok" else "tell"
         report.add(
             "actions_pull_requests",
             WARN,
             f"Cannot {what} whether the drift run may open pull requests "
-            f"({reply.status if reply.status != 'ok' else 'push token unknown'}).",
+            f"({reply.status if reply.status != 'ok' else 'drift token unknown'}).",
             fix,
         )
     else:
         report.add(
             "actions_pull_requests",
             FAIL,
-            f"'{ACTIONS_PR_SETTING}' is off and {PUSH_TOKEN_SECRET} is not set: GitHub refuses "
+            f"'{ACTIONS_PR_SETTING}' is off and {DRIFT_TOKEN_SECRET} is not set: GitHub refuses "
             "the Drift PRs.",
             fix,
         )
@@ -565,8 +531,8 @@ def check_protection(
         if reply.status not in ("ok", "not_found")
     ]
     bypass = (
-        f"gh secret set {PUSH_TOKEN_SECRET} -R {gh.repo}  (a GitHub App or fine-grained token "
-        "allowed to bypass the rules), or add github-actions as a bypass actor of the ruleset"
+        f"gh secret set {PUSH_TOKEN_SECRET} --env {shlex.quote(report.environment)} -R {gh.repo}  (a GitHub App or fine-grained token "
+        "registered as a bypass actor for state commits)"
     )
     if blocking:
         if push_token:

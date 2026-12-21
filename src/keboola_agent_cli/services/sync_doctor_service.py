@@ -6,11 +6,11 @@ that fixes it:
 - the manifest is in PR mode (``prMode: true``) and the tree is in a git
   repository whose ``origin`` is on GitHub;
 - through ``gh`` (names only, never a value): the secrets ``KBC_TOKEN`` and
-  ``KBC_TOKEN_READONLY`` (repository, organization or, for ``KBC_TOKEN``, the
-  Environment), the recommended ``KBAGENT_PUSH_TOKEN``, the variable
+  ``KBC_TOKEN_READONLY``, optional ``KBAGENT_PUSH_TOKEN`` (like ``KBC_TOKEN``,
+  deployment Environment only), the variable
   ``KBC_STORAGE_API_URL`` (and that it names the manifest's stack), the
   Environment with required reviewers, the setting "Allow GitHub Actions to
-  create and approve pull requests" (or the push token), branch protection of
+  create and approve pull requests" (or KBAGENT_DRIFT_TOKEN), branch protection of
   the base branch and whether ``github-actions[bot]`` can push the state commit;
 - the workflow files: present, and equal to what ``sync ci-init`` writes for
   the version they pin; that version supports PR mode;
@@ -56,6 +56,7 @@ from ..sync.ci_templates import (
 )
 from ..sync.git_utils import get_git_root
 from ..sync.manifest import Manifest, load_manifest
+from . import _sync_credentials as credentials
 from ._doctor_github import (
     FAIL,
     GH_TIMEOUT_SECONDS,
@@ -118,7 +119,12 @@ class SyncDoctorService(BaseService):
         self._which = gh_path
 
     def run(
-        self, directory: Path, *, alias: str | None = None, environment: str | None = None
+        self,
+        directory: Path,
+        *,
+        alias: str | None = None,
+        environment: str | None = None,
+        workflow: str | None = None,
     ) -> dict[str, Any]:
         """Run every check for the sync tree at *directory*.
 
@@ -132,6 +138,8 @@ class SyncDoctorService(BaseService):
         except (ValueError, ValidationError) as exc:
             raise ConfigError(f"Cannot read .keboola/manifest.json in {root}: {exc}") from exc
         base = manifest.git_branching.default_branch or "main"
+        if workflow is not None:
+            return self._workflow(root, manifest, alias, workflow)
         git_root = get_git_root(root)
         workflows = _read_workflows(git_root)
         texts = {t.path: text for t in WORKFLOWS if (text := workflows.get(t.name)) is not None}
@@ -145,6 +153,12 @@ class SyncDoctorService(BaseService):
         report = DoctorReport(str(root), repo, base, env)
 
         self._check_manifest(report, manifest, root)
+        if paths := credentials.existing(root, manifest):
+            report.add(
+                "existing_plaintext_credentials",
+                WARN,
+                "Existing plaintext credentials: " + ", ".join(paths),
+            )
         rel = self._check_git(report, git_root, root, repo)
         gh = self._check_gh(report, repo, git_root)
         if gh is not None:
@@ -161,6 +175,36 @@ class SyncDoctorService(BaseService):
         return report.to_dict()
 
     # ---- git / gh -----------------------------------------------------------
+
+    def _workflow(
+        self, root: Path, manifest: Manifest, alias: str | None, workflow: str
+    ) -> dict[str, Any]:
+        from ._workflow_rights import READ, WRITE, check_rights
+
+        if workflow not in READ | WRITE:
+            raise ConfigError("Choose --workflow from " + ", ".join(sorted(READ | WRITE)))
+        report = DoctorReport(str(root), None, manifest.git_branching.default_branch or "main", "")
+        project = self._config_store.get_project(alias) if alias else None
+        if project is None or host(project.stack_url) != host(manifest.project.api_host):
+            report.add("workflow_rights", FAIL, "Supply --project for the manifest stack.")
+        else:
+            client = self._client_factory(project.stack_url, project.token)
+            try:
+                info = client.get_project_info()
+                check_rights(report, workflow, info, manifest.project.id)
+            except (KeboolaApiError, OSError, ValueError):
+                report.add(
+                    "workflow_rights",
+                    FAIL,
+                    "Storage verification failed. Check credential validity and connectivity.",
+                )
+            finally:
+                client.close()
+        result = report.to_dict()
+        result["ok"] = result["summary"]["failed"] == 0
+        result["environment"] = None
+        result["workflow"] = workflow
+        return result
 
     def _repo(self, git_root: Path | None) -> str | None:
         if git_root is None:
@@ -235,7 +279,7 @@ class SyncDoctorService(BaseService):
             )
             return None
         gh = GitHubReader(repo, git_root, self._runner)
-        reply = gh.call("api", f"repos/{repo}", "--jq", ".full_name")
+        reply = gh.call("api", f"repos/{repo}", "--jq", "[ .default_branch ]")
         if reply.status != "ok":
             report.add(
                 "github",
@@ -246,6 +290,16 @@ class SyncDoctorService(BaseService):
             )
             return None
         report.add("github", PASS, f"gh can read {repo}.")
+        # pull_request_target runs the trusted workflow from the default
+        # branch. A base-only deployment policy must admit that same ref.
+        if reply.data != [report.base_branch]:
+            report.add(
+                "drift_reject_branch",
+                FAIL,
+                "Cannot verify the sync base as the GitHub default branch for drift rejection.",
+                f"Align the sync base ({report.base_branch}) with the repository default branch, "
+                "regenerate workflows on that branch and keep production restricted to it.",
+            )
         return gh
 
     # ---- Keboola -------------------------------------------------------------

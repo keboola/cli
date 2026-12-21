@@ -58,7 +58,12 @@ def _run(tmp_path: Path, script: str, kbagent_output: str, kbagent_exit: int) ->
     bin_dir.mkdir()
     payload = tmp_path / "kbagent-output.json"
     payload.write_text(kbagent_output, encoding="utf-8")
-    _fake(bin_dir, "kbagent", f'cat "{payload}"\nexit {kbagent_exit}')
+    # The fixture simulates the command after the rights preflight.
+    _fake(
+        bin_dir,
+        "kbagent",
+        f'if [ "$1 $2" = "sync doctor" ]; then exit 0; fi\ncat "{payload}"\nexit {kbagent_exit}',
+    )
     # `gh pr comment N --body-file F` keeps the comment for the test.
     _fake(
         bin_dir,
@@ -379,5 +384,42 @@ ln -s "{sys.prefix}" tools/keboola-cli
 @pytest.mark.parametrize("conclusion", ["skipped", "failure", "cancelled", "success"])
 def test_required_preview_result(tmp_path: Path, conclusion: str) -> None:
     script = _step("preview", "Require a completed preview")["run"]
-    run = _run(tmp_path, f"PREVIEW_RESULT={conclusion}\n" + script, "", 0)
+    # Exercise the generated shell in Git Bash instead of the Windows WSL stub.
+    bash = "bash"
+    if os.name == "nt":
+        git = shutil.which("git")
+        assert git
+        bash = str(Path(git).parents[1] / "bin" / "bash.exe")
+    run = subprocess.run(
+        [bash, "-e", "-c", script],
+        env={**os.environ, "PREVIEW_RESULT": conclusion},
+        cwd=tmp_path,
+        check=False,
+    )
     assert (run.returncode == 0) == (conclusion == "success")
+
+
+@needs_jq
+def test_plan_artifact_projection(tmp_path: Path) -> None:
+    row = {"path": "example", "risk": "write", "details": ["synthetic-private-diff"]}
+    payload = json.dumps(
+        {
+            "data": {
+                "markdown": "summary",
+                "branch_path": "main",
+                "changes": [row],
+                "remote_changes": [row],
+                "conflicts": [row],
+                "skipped_deletions": [row],
+                "refused_creates": [row],
+            }
+        }
+    )
+    result = _run(tmp_path, _step("check", "Plan")["run"], payload, 0)
+    assert result.returncode == 0
+    data = json.loads((tmp_path / "runner/plan.json").read_text())
+    assert "synthetic-private-diff" not in str(data)
+    assert data["changes"] == [{"path": "example", "risk": "write"}]
+    assert data["branch_path"] == "main"
+    assert data["refused_creates"] == data["skipped_deletions"] == [{"path": "example"}]
+    assert (tmp_path / "runner/plan.md").read_text().strip() == "summary"

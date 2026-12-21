@@ -263,7 +263,7 @@ def sync_init(
                 f"  Git-branching: enabled (default branch: {result['default_branch']})"
             )
         if result.get("sync_snapshots"):
-            formatter.console.print("  Snapshots: enabled (state/, read-only)")
+            formatter.console.print("  Snapshots: enabled (snapshots/, read-only)")
         if result.get("pr_mode"):
             formatter.console.print("  PR mode: on -- start with 'kbagent change create'")
         marker = result.get("marker")

@@ -93,7 +93,10 @@ def is_fatal_push_error(exc: Exception) -> bool:
     """
     if isinstance(exc, ManifestCheckpointError):
         return True
-    return isinstance(exc, KeboolaApiError) and exc.error_code == ErrorCode.ENCRYPTION_FAILED
+    return isinstance(exc, KeboolaApiError) and exc.error_code in {
+        ErrorCode.ENCRYPTION_FAILED,
+        ErrorCode.SYNC_PLAINTEXT_SECRET,
+    }
 
 
 def checkpoint_manifest(

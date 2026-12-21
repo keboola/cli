@@ -722,3 +722,162 @@ class TestFinishCodeowners:
         assert exc.value.error_code == ErrorCode.CHANGE_REFUSED
         assert "CODEOWNERS could not be regenerated" in exc.value.message
         assert git(repo, "rev-list", "--count", "main..HEAD") == "0"
+
+
+@pytest.mark.parametrize("history", [False, True])
+def test_credential_guard_finish(service: ChangeService, repo: Path, history: bool) -> None:
+    service.create(repo, "Unmarked value")
+    path = repo / FLOW_DIR / "script.py"
+    value = "901-55555-" + "SyntheticTestOnly" * 2
+    path.write_text(f"data = '{value}'")
+    if history:
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "intermediate")
+        path.write_text("data = None")
+    before = git(repo, "rev-parse", "HEAD")
+    with pytest.raises(KeboolaApiError) as err:
+        service.finish(repo, no_pr=True)
+    assert err.value.error_code == ErrorCode.CHANGE_REFUSED
+    assert "script.py" in str(err.value.message)
+    assert value not in str(err.value.details) + err.value.message
+    if not history:
+        assert git(repo, "rev-parse", "HEAD") == before
+
+
+def test_credential_guard_malformed_yaml_redacted(repo: Path, service: ChangeService) -> None:
+    service.create(repo, "Broken")
+    path = repo / FLOW_DIR / "_config.yml"
+    path.write_text("parameters: [password: synthetic-secret\n")
+    with pytest.raises(KeboolaApiError) as err:
+        service.finish(repo, no_pr=True)
+    assert err.value.error_code == ErrorCode.SYNC_LOCAL_FILE_INVALID
+    assert "synthetic-secret" not in str(err.value)
+
+
+@pytest.mark.parametrize("filename", ["_config.yml", "pyproject.toml", "_description.md"])
+@pytest.mark.parametrize("history", [False, True])
+def test_credential_guard_companions(
+    service: ChangeService, repo: Path, history: bool, filename: str
+) -> None:
+    service.create(repo, "Companion")
+    path = repo / FLOW_DIR / filename
+    raw = 'dependencies = ["demo @ https://user:synthetic@vendor.test/p"]'
+    if filename == "_config.yml":
+        data = yaml.safe_load(path.read_text())
+        data["parameters"] = {"#container": {"password": "synthetic"}}
+        raw = yaml.safe_dump(data)
+    path.write_text(raw)
+    if history:
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "intermediate")
+        path.unlink()
+    with pytest.raises(KeboolaApiError) as err:
+        service.finish(repo, no_pr=True)
+    assert filename in err.value.message and "synthetic" not in err.value.message
+
+
+@pytest.mark.parametrize("normalize", ["true", "false"])
+def test_credential_guard_crlf(service: ChangeService, repo: Path, normalize: str) -> None:
+    import hashlib
+
+    git(repo, "config", "core.autocrlf", normalize)
+    service.create(repo, "CRLF")
+    path = repo / FLOW_DIR / "script.py"
+    path.write_bytes(b"password = 'synthetic'\r\n")
+    policy = {
+        "file": path.relative_to(repo).as_posix(),
+        "key": "/code",
+        "sha256": hashlib.sha256(
+            path.read_bytes().replace(b"\r\n", b"\n") if normalize == "true" else path.read_bytes()
+        ).hexdigest(),
+        "reason": "public example",
+    }
+    (repo / ".keboola" / "credential-allow.json").write_text(json.dumps([policy]))
+    assert service.finish(repo, no_pr=True)["pushed"]
+    assert service.finish(repo, no_pr=True)["pushed"]
+
+
+def test_credential_guard_head_race(
+    service: ChangeService, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service.create(repo, "Race")
+    _edit_flow(repo)
+    original = git_change.run
+
+    def race(cwd: Path, *args: str, **kwargs: Any) -> Any:
+        if args[:2] == ("remote", "get-url"):
+            (repo / FLOW_DIR / "script.py").write_text("password='synthetic'")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", "concurrent")
+        return original(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(git_change, "run", race)
+    with pytest.raises(KeboolaApiError):
+        service.finish(repo, no_pr=True)
+    assert not git(repo, "ls-remote", "origin", "race")
+
+
+def test_credential_guard_finish_unrelated(service: ChangeService, repo: Path) -> None:
+    path = repo / FLOW_DIR / "script.py"
+    path.write_text("password='synthetic-hidden'")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "legacy")
+    service.create(repo, "Unrelated")
+    (path.parent / "other.py").write_text("print(1)")
+    service.finish(repo, no_pr=True)
+
+
+def test_credential_guard_encrypted_fixture(
+    service: ChangeService, repo: Path, client: MagicMock
+) -> None:
+    import hashlib
+
+    client.encrypt_values.return_value = {"#parameters.#token": "KBC::ProjectSecure::abc"}
+    service.create(repo, "Fixture with encrypted field")
+    path = repo / FLOW_DIR / "_config.yml"
+    data = yaml.safe_load(path.read_text())
+    data["parameters"] = {"#token": "synthetic-private", "password": "synthetic-public"}
+    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    policy = repo / ".keboola" / "credential-allow.json"
+
+    def approve() -> None:
+        policy.write_text(
+            json.dumps(
+                [
+                    {
+                        "file": path.relative_to(repo).as_posix(),
+                        "key": "/parameters/password",
+                        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                        "reason": "public demo",
+                    }
+                ]
+            )
+        )
+
+    approve()
+    head = git(repo, "rev-parse", "HEAD")
+    approval = policy.read_bytes()
+    with pytest.raises(KeboolaApiError) as err:
+        service.finish(repo, no_pr=True)
+    assert git(repo, "rev-parse", "HEAD") == head
+    assert policy.read_bytes() == approval and "synthetic-private" not in path.read_text()
+    assert "SHA-256" in err.value.message and "/parameters/password" in err.value.message
+    assert "synthetic-" not in err.value.message + str(err.value.details)
+    approve()
+    assert service.finish(repo, no_pr=True)["pushed"]
+    client.encrypt_values.assert_called_once()
+
+
+def test_guard_round6_merge_main(service: ChangeService, repo: Path) -> None:
+    service.create(repo, "Unrelated")
+    _edit_flow(repo)
+    git(repo, "commit", "-qam", "ours")
+    branch = git(repo, "branch", "--show-current").strip()
+    git(repo, "checkout", "-q", "main")
+    (repo / FLOW_DIR / "other.py").write_text("password='public-example'")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "legacy drift")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", branch)
+    git(repo, "merge", "--no-edit", "origin/main")
+    assert service.finish(repo, no_pr=True)["pushed"]

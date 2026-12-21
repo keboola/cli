@@ -176,6 +176,7 @@ dev = [
     "ruff>=0.16",
     "ty>=0.0.33",
     "bandit>=1.9.4",
+    "hypothesis>=6.120,<7",
 ]
 
 [tool.uv]

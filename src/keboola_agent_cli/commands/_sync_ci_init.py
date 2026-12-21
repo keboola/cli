@@ -169,11 +169,12 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         f"  - secret {s['readonly_secret']}: a READ-ONLY Storage token (pull request checks, "
         f"drift, digest): {READONLY_TOKEN_RIGHTS}"
     )
+    formatter.console.print(s["readonly_exposure"])
     formatter.console.print(f"  - variable {s['variable']}: {s['variable_value']}")
     formatter.console.print(
         f"  - environment {s['environment']}: required reviewers (gate every apply, deletion "
         f"and rejection) and a deployment branch policy that allows only "
-        f"'{result['base_branch']}'"
+        f"'{result['base_branch']}'. For Drift PR rejection this must also be the repository default branch."
     )
     formatter.console.print(
         f"  - deletions: the apply never deletes; run the '{s['deletions_workflow']}' "
@@ -181,18 +182,14 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
     )
     formatter.console.print(
         # "\\[" keeps Rich from reading "[bot]" as a style tag.
-        f"  - branch protection: let github-actions\\[bot] push to '{result['base_branch']}' "
-        "(the apply job commits back the pushed state), or set the optional secret "
-        f"{s['optional_push_secret']} to a token that may push"
+        f"  - branch protection: optional {s['optional_push_secret']} only in the "
+        f"{s['environment']} Environment if github-actions\\[bot] cannot push state commits. Remove any repository or organization copy."
     )
     formatter.console.print(
-        f"  - Drift PRs: turn on '{s['actions_pr_setting']}' (off by default; without it "
-        "GitHub refuses the Drift PRs), or set "
-        f"{s['optional_push_secret']}. With github.token the kbagent-check.yml run on a "
-        "Drift PR waits (action_required) until someone approves it in the Actions tab; "
-        "merged or closed before that, the run ends as 'failure' with no jobs ('required "
-        "approval but was not approved before it expired'), not a workflow error. "
-        f"{s['optional_push_secret']} runs it without approval"
+        f"  - Drift PRs: turn on '{s['actions_pr_setting']}' or use {s['optional_drift_secret']} "
+        "for a dedicated bot whose reviews do not count towards required approvals. "
+        "Pull requests: write only, no branch bypass. Updates (synchronize) via github.token "
+        "may need manual approval (action_required)."
     )
     formatter.console.print(
         f"  - weekly digest (optional Slack): set the secret {s['optional_slack_secret']} "

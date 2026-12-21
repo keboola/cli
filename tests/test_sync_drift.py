@@ -1066,15 +1066,48 @@ class TestDrift:
         assert _git(repo, "status", "--porcelain") == ""
         assert len(_git(repo, "worktree", "list").splitlines()) == 1
 
-    def test_plaintext_secret_is_masked_in_the_drift_pr(self, repo: Path, tmp_path: Path) -> None:
-        result = _drift(repo, tmp_path, FakeGh(), FakeSync(secret=True), open_pr=True)
-        assert "DRIFT_PLAINTEXT_SECRET" in {w["code"] for w in result["warnings"]}
+    @pytest.mark.parametrize(
+        "key", ["#password", "password", "#pin", "variables", "headers", "endpoint"]
+    )
+    @pytest.mark.parametrize("mixed", [False, True])
+    def test_credential_drift_excluded(
+        self, repo: Path, tmp_path: Path, key: str, mixed: bool
+    ) -> None:
+        class Unsafe(FakeSync):
+            def pull(self, alias: str, project_root: Path, **kwargs: Any) -> dict[str, Any]:
+                result = super().pull(alias, project_root, **kwargs)
+                path = project_root / "main" / ORDERS / "_config.yml"
+                data = _read(path)
+                data["parameters"][key] = {
+                    "headers": {"Authorization": "Basic " + "YWJjOjEyMw=="},
+                    "endpoint": "https://hooks.slack.com/services/"
+                    + "TESTA/TESTB/public-test-marker",
+                    "#pin": 123456789,
+                    "variables": [{"name": "#pin", "value": 123456789}],
+                }.get(key, "public-test-marker")
+                path.write_text(yaml.safe_dump(data), encoding="utf-8")
+                return result
+
+        diff = dict(DIFF)
+        if not mixed:
+            diff["changes"] = DIFF["changes"][:1]
+        result = _drift(repo, tmp_path, FakeGh(), Unsafe(diff), open_pr=True, gap_minutes=1440)
+        assert "123456789" not in str(result)
+        assert "public-test-marker" not in str(result)
+        warnings = str(result["warnings"])
+        assert "DRIFT_PLAINTEXT_SECRET" in warnings and key in warnings and "Keboola" in warnings
         _git(repo, "fetch", "-q", "origin")
-        text = _git(
-            repo, "show", f"origin/kbagent-drift/2026-12-03-1:kbc/main/{ORDERS}/_config.yml"
-        )
-        assert "hunter2" not in text
-        assert yaml.safe_load(text)["parameters"]["#password"] == MASK_PLACEHOLDER
+        if not mixed:
+            assert not result["prs"]
+            assert not _git(repo, "branch", "-r", "--list", "origin/kbagent-drift/*").strip()
+            return
+        assert result["prs"]
+        assert len(result["cascades"]) == 1
+        diff_text = _git(repo, "diff", "main", "origin/" + result["prs"][0]["branch"])
+        assert "remote" in diff_text
+        assert f"/{ORDERS}/_config.yml" not in diff_text
+        assert "123456789" not in diff_text
+        assert "public-test-marker" not in diff_text
 
     def test_open_pr_updates_an_unreviewed_pr_keeping_its_notes(
         self, repo: Path, tmp_path: Path
@@ -2115,3 +2148,79 @@ def test_cascade_dicts_are_json_ready() -> None:
     data = json.loads(json.dumps(cascade.to_dict()))
     assert data["start"] == "2026-12-03T10:00:00Z"
     assert data["time_range"] == "10:00-10:05 UTC"
+
+
+def test_credential_guard_reconcile(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from keboola_agent_cli.services import _sync_credentials as c
+
+    root = repo / "kbc"
+    manifest = load_manifest(root)
+    manifest.pr_mode = True
+    save_manifest(root, manifest)
+    path = root / "main" / TRANSFORM / "_config.yml"
+    path.write_text(path.read_text() + "\npassword: synthetic\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "legacy")
+    _git(repo, "push", "-q", "origin", "main")
+    source = tmp_path / "event.json"
+    source.write_text(
+        json.dumps({"pull_request": {"base": {"sha": _git(repo, "rev-parse", "HEAD").strip()}}})
+    )
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(source))
+
+    class GuardedSync(FakeSync):
+        def push(self, alias: str, project_root: Path, **kwargs: Any) -> dict[str, Any]:
+            with c.guard_push(project_root, "main", load_manifest(project_root)) as warnings:
+                assert "/password" in str(warnings)
+                return super().push(alias, project_root, **kwargs)
+
+    service = _service(
+        tmp_path, _client(), GuardedSync(), FakeGh(views={42: _pr_view(42, _block({TR: 8}))})
+    )
+    plan = service.plan_reconcile(ReconcileOptions(project_root=root, alias="prod", pr=42))
+    assert service.apply_reconcile(plan)["status"] == "reconciled"
+
+
+@pytest.mark.parametrize("exact", [True, False])
+def test_reviewed_input_drift(repo: Path, tmp_path: Path, exact: bool) -> None:
+    import hashlib
+    import json
+
+    from keboola_agent_cli.services import _sync_credentials as c
+
+    file = f"main/{ORDERS}/_config.yml"
+    path = repo / "kbc" / file
+    data = _read(path)
+    data["parameters"] = {"v": "remote", "password": "public-example"}
+    raw = yaml.safe_dump(data, sort_keys=False).encode()
+    digest = hashlib.sha256(raw if exact else raw + b" ").hexdigest()
+    (repo / "kbc" / c.ALLOW).write_text(
+        json.dumps(
+            [
+                {
+                    "key": "/parameters/password",
+                    "file": file,
+                    "sha256": digest,
+                    "reason": "public example",
+                }
+            ]
+        )
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "approve example")
+    _git(repo, "push", "-q", "origin", "main")
+
+    class Fixture(FakeSync):
+        def pull(self, alias: str, project_root: Path, **kwargs: Any) -> dict[str, Any]:
+            result = super().pull(alias, project_root, **kwargs)
+            (project_root / file).write_bytes(raw)
+            return result
+
+    result = _drift(
+        repo, tmp_path, FakeGh(), Fixture(dict(DIFF, changes=DIFF["changes"][:1])), open_pr=True
+    )
+    assert bool(result["prs"]) == exact
+    assert not result["errors"]
