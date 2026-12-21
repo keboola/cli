@@ -24,6 +24,7 @@ response-shape gotchas. Three functional groups:
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -43,6 +44,18 @@ from ._data_app_git_change import (
     managed_deletion_warning,
     map_change_error,
 )
+from ._data_app_git_check import (
+    branch_not_found_blocker,
+    build_check_result,
+    collect_secrets,
+    drafts_unknown_blocker,
+    empty_target_and_source_blocker,
+    map_git_check_blocker,
+    open_drafts_blocker,
+    scrub_api_error,
+    validate_app_for_check,
+    validate_git_check_args,
+)
 from ._data_app_git_source import (
     GIT_AUTH_ORGANIZATION,
     VALID_GIT_AUTH_TYPES,
@@ -59,6 +72,7 @@ from .base import (
 )
 
 DataScienceClientFactory = Any  # Callable[[str, str], DataScienceClient]
+logger = logging.getLogger(__name__)
 
 
 class DataAppGitService(BaseService):
@@ -247,6 +261,114 @@ class DataAppGitService(BaseService):
         finally:
             ds_client.close()
         return change_result(alias, str(app_id), raw, warnings)
+
+    def check_data_app_git_repository(
+        self,
+        *,
+        alias: str,
+        target: str,
+        app_id: str | None = None,
+        repository: str | None = None,
+        branch: str | None = None,
+        auth_type: str | None = None,
+        username: str | None = None,
+        password: str | None = None,
+        ssh_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Read-only pre-check of whether ``data-app git-change`` would be accepted.
+
+        Changes nothing. Reports every blocker at once (open or unreadable drafts,
+        non-admin token, missing GitHub connection or App coverage, unsupported
+        host, unreachable repository, missing branch). For a python-js app in a
+        Keboola-managed repository with ``target="external"``, also reports
+        ``source_repository_empty`` and blocks an empty target when the managed
+        source has no branch either (never set for Streamlit apps; an unreadable
+        source never blocks the switch). Secrets are sent once to
+        ``POST /git/repository`` and scrubbed from any message.
+        """
+        auth = validate_git_check_args(
+            target=target,
+            app_id=app_id,
+            repository=repository,
+            auth_type=auth_type,
+            username=username,
+            password=password,
+            ssh_key=ssh_key,
+        )
+        project = self.resolve_projects([alias])[alias]
+        blockers: list[dict[str, str]] = []
+        branches: list[str] = []
+        repository_empty: bool | None = None
+        source_repository_empty: bool | None = None
+        app: dict[str, Any] | None = None
+        ds_client = self._ds_client_factory(project.stack_url, project.token)
+        try:
+            if app_id is not None:
+                app = ds_client.get_app(str(app_id))
+                validate_app_for_check(app, str(app_id))
+                app_branch = app_branch_id(app)
+                if app_branch is not None:
+                    with self._client_factory(project.stack_url, project.token) as storage_client:
+                        self._record_app_branch(alias, storage_client, app_branch)
+                else:
+                    record_branch(self._config_store, alias, None, "data_app", fixed=True)
+                if not (target == "managed" and bool(app.get("hasManagedGitRepo"))):
+                    try:
+                        drafts: list[dict[str, Any]] | None = ds_client.list_drafts(str(app_id))
+                    except Exception:
+                        logger.exception("Failed to list drafts of data app %s", app_id)
+                        drafts = None
+                    if drafts:
+                        blockers.append(open_drafts_blocker(drafts))
+                    elif drafts is None:
+                        blockers.append(drafts_unknown_blocker())
+
+            if (
+                target == "external"
+                and app_id is not None
+                and app is not None
+                and app.get("type") == "python-js"
+                and app.get("hasManagedGitRepo") is True
+            ):
+                try:
+                    source_repository_empty = not ds_client.list_app_git_branches(str(app_id))
+                except Exception:
+                    logger.warning(
+                        "Could not read the branches of the managed repository of data app %s",
+                        app_id,
+                        exc_info=True,
+                    )
+
+            if target == "external":
+                assert repository is not None
+                assert auth is not None
+                secrets = collect_secrets(password, ssh_key)
+                try:
+                    branches = ds_client.check_git_repository(repository, branch=branch, auth=auth)
+                except KeboolaApiError as exc:
+                    blocker = map_git_check_blocker(exc, repository=repository, secrets=secrets)
+                    if blocker is None:
+                        raise scrub_api_error(exc, secrets) from None
+                    blockers.append(blocker)
+                else:
+                    repository_empty = not branches
+                    if repository_empty and source_repository_empty:
+                        blockers.append(empty_target_and_source_blocker())
+                    elif not repository_empty and branch and branch not in branches:
+                        blockers.append(branch_not_found_blocker(branch, branches))
+        finally:
+            ds_client.close()
+
+        return build_check_result(
+            alias=alias,
+            app_id=app_id,
+            target=target,
+            repository=repository,
+            blockers=blockers,
+            repository_empty=repository_empty,
+            source_repository_empty=source_repository_empty,
+            branches=branches,
+        )
 
     def _record_app_branch(
         self,
