@@ -1073,13 +1073,13 @@ def _store_with_active_branch(tmp_path: Path) -> ConfigStore:
 # ---------------------------------------------------------------------------
 
 
-def _invoke(args: list[str], store: ConfigStore, mock: MagicMock):
+def _invoke(args: list[str], store: ConfigStore, service: MagicMock | DataAppService):
     with (
         patch("keboola_agent_cli.cli.ConfigStore") as mock_store,
         patch("keboola_agent_cli.cli.DataAppService") as mock_service,
     ):
         mock_store.return_value = store
-        mock_service.return_value = mock
+        mock_service.return_value = service
         return runner.invoke(app, args)
 
 
