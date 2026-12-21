@@ -31,7 +31,6 @@ secrets commands share.
 
 from __future__ import annotations
 
-import contextlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -39,7 +38,7 @@ from typing import Any
 
 from ..data_science_client import DataScienceClient
 from ..errors import ErrorCode, KeboolaApiError
-from ._conditional_update import SentUpdate, put_if_unchanged
+from ._conditional_update import SentUpdate, decoded_configuration, put_if_unchanged
 from ._data_app_bodies import DATA_APP_COMPONENT_ID, _redact_storage_config
 from ._data_app_branch import record_app_branch, refuse_other_branch
 from ._data_app_git_change import deploy_command
@@ -291,7 +290,7 @@ def probe_writable_table(
     if table is None:
         return TableProbe(
             exists=False,
-            grantable=True,
+            grantable=False,
             problem="table does not exist",
             reason=(
                 "the table does not exist, and the platform never creates it. "
@@ -394,9 +393,7 @@ def _configuration_dict(raw: Any, app_id: str, config_id: str) -> dict[str, Any]
     """The Storage ``configuration`` as a dict; raises when it cannot be read (never ``{}``)."""
     if raw is None or raw == []:
         return {}
-    if isinstance(raw, str):
-        with contextlib.suppress(ValueError):
-            raw = json.loads(raw)
+    raw = decoded_configuration(raw)
     if isinstance(raw, dict):
         return raw
     raise KeboolaApiError(

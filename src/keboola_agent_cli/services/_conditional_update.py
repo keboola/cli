@@ -12,6 +12,7 @@ tables (``_data_app_writable_tables``).
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -71,16 +72,33 @@ def same_json(a: Any, b: Any) -> bool:
     return a == b
 
 
+def decoded_configuration(raw: Any) -> Any:
+    """A Storage ``configuration`` with a JSON-string shape decoded; anything else unchanged.
+
+    Storage can return ``configuration`` as a JSON string. A string that is not
+    valid JSON is returned as it is, so the caller decides what an unreadable
+    value means.
+    """
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return raw
+    return raw
+
+
 def holds_sent(remote: dict[str, Any] | None, sent: SentUpdate) -> bool:
     """True iff *remote* holds every field *sent* sets (R1, R2).
 
     The exact outgoing configuration -- encrypted values compared as the
     ciphertext sent -- plus name, description and the enabled state when the
-    PUT sent them.
+    PUT sent them. A configuration returned as a JSON string is decoded first;
+    one that cannot be decoded does not match.
     """
     if not isinstance(remote, dict):
         return False
-    if not same_json(remote.get("configuration") or {}, sent.configuration or {}):
+    configuration = decoded_configuration(remote.get("configuration")) or {}
+    if not same_json(configuration, sent.configuration or {}):
         return False
     if sent.name is not None and (remote.get("name") or "") != sent.name:
         return False

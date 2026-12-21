@@ -391,6 +391,21 @@ def test_412_with_the_sent_body_on_the_remote_is_done(tmp_path: Path) -> None:
     storage.update_config.assert_called_once()
 
 
+def test_412_with_the_sent_body_returned_as_a_json_string_is_done(tmp_path: Path) -> None:
+    service, _ds, storage = _service(tmp_path, _WORKSPACE)
+    storage.update_config.side_effect = _precondition_failed()
+    sent = copy.deepcopy(_WORKSPACE) | {"storage": {"output": {"tables": [_entry(TABLE)]}}}
+    read = storage.get_config_detail.return_value
+    storage.get_config_detail.side_effect = [
+        read,
+        {"id": "cfg-1", "version": "8", "configuration": json.dumps(sent)},
+    ]
+    result = service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE])
+    assert result["status"] == "updated"
+    assert result["config_version_after"] == "8"
+    storage.update_config.assert_called_once()
+
+
 def _change(service: DataAppService, action: str) -> dict[str, Any]:
     if action == "add":
         return service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE])
@@ -674,6 +689,32 @@ def test_add_refuses_alias_table(tmp_path: Path, alias_keys: dict[str, Any], fra
     storage.update_config.assert_not_called()
 
 
+# The D1 refusals hold for a dry run too: the check runs before the preview.
+_D1_DRY_RUN_CASES = [
+    pytest.param({"tables": {OTHER}}, "the table does not exist", id="missing-table"),
+    pytest.param(
+        {"aliases": {TABLE: {"isAlias": True, "sourceTable": {"id": "in.c-src.t"}}}},
+        "an alias of in.c-src.t",
+        id="alias-table",
+    ),
+    pytest.param(
+        {"buckets": {"out.c-app": {"isReadOnly": True}}}, "read-only bucket", id="read-only"
+    ),
+]
+
+
+@pytest.mark.parametrize(("setup", "fragment"), _D1_DRY_RUN_CASES)
+def test_add_dry_run_refuses_ungrantable_tables(
+    tmp_path: Path, setup: dict[str, Any], fragment: str
+) -> None:
+    service, _ds, storage = _service(tmp_path, _WORKSPACE, **setup)
+    with pytest.raises(KeboolaApiError) as excinfo:
+        service.add_writable_tables(alias="prod", app_id="42", table_ids=[TABLE], dry_run=True)
+    assert excinfo.value.error_code == ErrorCode.VALIDATION_ERROR
+    assert fragment in excinfo.value.message
+    storage.update_config.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # remove
 # ---------------------------------------------------------------------------
@@ -834,6 +875,20 @@ def test_list_reports_alias_table_as_not_grantable(tmp_path: Path) -> None:
     ]
 
 
+def test_list_reports_missing_table_as_not_grantable(tmp_path: Path) -> None:
+    configuration = {**_WORKSPACE, "storage": {"output": {"tables": [_entry(TABLE)]}}}
+    service, _ds, _storage = _service(tmp_path, configuration, tables=set())
+    result = service.list_writable_tables(alias="prod", app_id="42")
+    assert result["writable_tables"] == [
+        {
+            "destination": TABLE,
+            "exists": False,
+            "grantable": False,
+            "problem": "table does not exist",
+        }
+    ]
+
+
 def test_list_limit_sets_has_more(tmp_path: Path) -> None:
     configuration = {"storage": {"output": {"tables": [_entry(TABLE), _entry(OTHER)]}}}
     service, _ds, storage = _service(tmp_path, configuration)
@@ -930,6 +985,19 @@ def test_create_refuses_alias_table_before_post_apps(tmp_path: Path) -> None:
         service.create_data_app(**_create_kwargs(writable_tables=[TABLE]))
     assert excinfo.value.error_code == ErrorCode.VALIDATION_ERROR
     assert "an alias of in.c-src.t" in excinfo.value.message
+    ds.create_app.assert_not_called()
+    storage.update_config.assert_not_called()
+
+
+@pytest.mark.parametrize(("setup", "fragment"), _D1_DRY_RUN_CASES)
+def test_create_dry_run_refuses_ungrantable_tables(
+    tmp_path: Path, setup: dict[str, Any], fragment: str
+) -> None:
+    service, ds, storage = _service(tmp_path, {}, **setup)
+    with pytest.raises(KeboolaApiError) as excinfo:
+        service.create_data_app(**_create_kwargs(writable_tables=[TABLE], dry_run=True))
+    assert excinfo.value.error_code == ErrorCode.VALIDATION_ERROR
+    assert fragment in excinfo.value.message
     ds.create_app.assert_not_called()
     storage.update_config.assert_not_called()
 
