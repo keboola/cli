@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 from typer.testing import CliRunner
 
 from keboola_agent_cli.cli import app
@@ -127,6 +128,7 @@ class TestGitRepoService:
     def test_create_http_token_returns_one_time_secret(self, tmp_path: Path) -> None:
         store = _make_store(tmp_path)
         ds = MagicMock()
+        ds.get_git_repo.return_value = {"isManagedGitRepo": True}
         ds.create_git_credential.return_value = {
             "id": "uuid-2",
             "type": "http_token",
@@ -147,6 +149,54 @@ class TestGitRepoService:
         # The client must be called without a publicKey for http_token.
         _, kwargs = ds.create_git_credential.call_args
         assert kwargs["public_key"] is None
+        assert kwargs["permissions"] == "readOnly"
+        ds.create_git_access_token.assert_not_called()
+
+    def test_create_managed_http_token_without_repo_metadata(self, tmp_path: Path) -> None:
+        ds = MagicMock()
+        ds.get_git_repo.side_effect = KeboolaApiError("No repository configured", status_code=409)
+        ds.create_git_credential.return_value = {"secret": "managed-token"}
+        service = _make_service(_make_store(tmp_path), ds)
+
+        result = service.create_data_app_git_credential(
+            alias="prod", app_id="42", type_="http_token"
+        )
+
+        assert result["credential"]["secret"] == "managed-token"
+        ds.create_git_credential.assert_called_once_with(
+            "42", type_="http_token", permissions="readWrite", public_key=None, name=None
+        )
+        ds.create_git_access_token.assert_not_called()
+
+    @pytest.mark.parametrize("permissions", ["readOnly", "readWrite"])
+    def test_create_organization_http_token(self, tmp_path: Path, permissions: str) -> None:
+        ds = MagicMock()
+        ds.get_git_repo.return_value = {
+            "isManagedGitRepo": False,
+            "supportsAccessToken": True,
+        }
+        ds.create_git_access_token.return_value = {
+            "username": "x-access-token",
+            "token": "organization-token",
+            "expiresAt": "2026-12-14T03:00:00Z",
+        }
+        service = _make_service(_make_store(tmp_path), ds)
+
+        result = service.create_data_app_git_credential(
+            alias="prod", app_id="42", type_="http_token", permissions=permissions
+        )
+
+        assert result["credential"] == {
+            "type": "http_token",
+            "permissions": permissions,
+            "username": "x-access-token",
+            "secret": "organization-token",
+            "expires_at": "2026-12-14T03:00:00Z",
+        }
+        ds.get_git_repo.assert_called_once_with("42")
+        ds.create_git_access_token.assert_called_once_with("42", permissions=permissions)
+        ds.create_git_credential.assert_not_called()
+        ds.close.assert_called_once()
 
     def test_create_ssh_key_has_no_secret_and_forwards_key(self, tmp_path: Path) -> None:
         store = _make_store(tmp_path)
@@ -341,7 +391,12 @@ class TestGitRepoCli:
         assert result.exit_code == 2, result.output
         mock.create_data_app_git_credential.assert_not_called()
 
-    def test_credentials_create_http_token_prints_one_time_secret(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        ("options", "permissions"), [(["--permissions", "readOnly"], "readOnly"), ([], "readWrite")]
+    )
+    def test_credentials_create_http_token_prints_one_time_secret(
+        self, tmp_path: Path, options: list[str], permissions: str
+    ) -> None:
         store = _store(tmp_path)
         mock = MagicMock()
         mock.create_data_app_git_credential.return_value = {
@@ -351,7 +406,7 @@ class TestGitRepoCli:
                 "id": "uuid",
                 "type": "http_token",
                 "name": "ci",
-                "permissions": "readOnly",
+                "permissions": permissions,
                 "owner_admin_id": "7",
                 "created_at": "2026-06-13T00:00:00+00:00",
                 "secret": "ghs_one_time",
@@ -368,8 +423,7 @@ class TestGitRepoCli:
                 "42",
                 "--type",
                 "http_token",
-                "--permissions",
-                "readOnly",
+                *options,
                 "--yes",
             ],
             store=store,
@@ -381,6 +435,7 @@ class TestGitRepoCli:
         _, kwargs = mock.create_data_app_git_credential.call_args
         assert kwargs["type_"] == "http_token"
         assert kwargs["public_key"] is None
+        assert kwargs["permissions"] == permissions
 
     def test_credentials_create_ssh_key_from_file(self, tmp_path: Path) -> None:
         store = _store(tmp_path)
@@ -568,3 +623,15 @@ class TestGitRepoClient:
         assert "publicKey" not in sent
         assert sent == {"type": "http_token", "permissions": "readWrite", "name": "ci"}
         assert created["secret"] == "ghs_x"
+
+    def test_create_git_access_token_sends_permissions(self, httpx_mock) -> None:
+        token = {"username": "x-access-token", "token": "organization-token"}
+        httpx_mock.add_response(
+            url=f"{self.DATA_SCIENCE_BASE}/v2/apps/42/git-repo/access-token",
+            method="POST",
+            match_json={"permissions": "readOnly"},
+            json=token,
+            status_code=201,
+        )
+        with self._client() as client:
+            assert client.create_git_access_token("42", permissions="readOnly") == token

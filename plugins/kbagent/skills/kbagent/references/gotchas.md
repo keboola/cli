@@ -5645,13 +5645,13 @@ re-run the git-repo command.
 
 Other behaviors of this family:
 
-- `git-credentials` / `git-credentials-create` only apply to a **managed** git
-  repo (`app.managedGitRepoId` set). Apps created via
-  `data-app create --git-repo <url>` are **external**, so
-  `git-credentials-create` returns **409 "no managed Git repository"** for them.
-  These two endpoints also need an **admin** storage token
-  (`CanManageAppRepoCredentials`), unlike `git-repo` which needs only the
-  ordinary project storage token.
+- `git-credentials` lists only **managed** credentials, which need an **admin**
+  storage token (`CanManageAppRepoCredentials`). With `--type http_token`,
+  `git-credentials-create` also supports GitHub repositories connected through
+  the organization's GitHub connection (since vNEXT). Those tokens expire and
+  cannot be listed. Other external repositories still return **409**.
+  Use `--permissions readOnly` for cloning or copying; omitted permissions
+  default to `readWrite` (since vNEXT).
 - For `--type http_token`, the create response carries a **one-time secret**
   that is printed once and can never be retrieved again; the
   `git-credentials` list never returns it. `--type

@@ -41,7 +41,7 @@ generated, authoritative list).
 | `get_jobs` | `kbagent job list` | or `job detail` |
 | `run_job` | `kbagent job run` | add `--wait` to collect the result |
 | `create_oauth_url` | `kbagent config oauth-url` | |
-| `create_python_js_data_app_git_credential` | `kbagent data-app git-credentials-create` | |
+| `get_data_app_git_credentials` / `create_python_js_data_app_git_credential` | `kbagent data-app git-credentials-create` | Use `--app-id ID --type http_token --permissions readOnly` to clone or fetch without push access. Managed repositories already supported `readOnly`; organization GitHub repositories also support it and `readWrite` is the default (since vNEXT). In `kbagent serve`, POST `/data-apps/{project}/{app_id}/git-repo/credentials` with `type: http_token` and `permissions: readOnly`. |
 | `delete_python_js_data_app_draft` | `kbagent data-app delete` | |
 | `deploy_data_app` | `kbagent data-app deploy` | or `data-app stop` |
 | `get_data_apps` | `kbagent data-app list` | or `data-app detail` |

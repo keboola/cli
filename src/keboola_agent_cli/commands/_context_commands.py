@@ -381,9 +381,9 @@ Keboola data-app lifecycle (create, deploy, manage)
     List the credentials of a data app's MANAGED git repository.
 
   kbagent data-app git-credentials-create [--project PROJECT] --app-id ID
-      --type TYPE --permissions PERMISSIONS [--public-key KEY]
+      --type TYPE [--permissions PERMISSIONS] [--public-key KEY]
       [--public-key-file PATH] [--name NAME] [--yes]
-    Create a git credential (SSH key or HTTP token) for a MANAGED repo.
+    Create a managed git credential or an organization GitHub HTTP token.
 
   kbagent data-app git-repo [--project PROJECT] --app-id ID
     Show the clone URLs of a data app's configured git repository.

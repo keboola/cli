@@ -880,11 +880,11 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     `data-app create --git-repo` produces) have no managed credentials.
 
   data-app git-credentials-create
-    Mint a git credential for the app's MANAGED git repository. ssh_key
-    requires a public key; http_token returns a ONE-TIME secret printed
-    once and never retrievable again. Requires
-    an admin storage token. Apps created via `data-app create --git-repo`
-    are EXTERNAL (not managed) -> 409 "no managed Git repository".
+    Mint a managed git credential (admin storage token required) or an
+    organization GitHub HTTP token (since vNEXT). ssh_key requires a public
+    key; http_token returns a ONE-TIME secret. Organization GitHub tokens
+    include a username and expire. Use --permissions readOnly to clone or
+    fetch without push access; the default is readWrite (since vNEXT).
     Confirmation prompt unless --yes or --json.
 
   data-app git-auth-set

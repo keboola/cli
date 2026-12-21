@@ -388,6 +388,12 @@ class DataScienceClient(BaseHttpClient):
             payload["name"] = name
         return self._post_json(f"{_app_path(app_id)}/git-repo/credentials", payload)
 
+    def create_git_access_token(self, app_id: str, *, permissions: str) -> dict[str, Any]:
+        """Mint a short-lived HTTP token through the organization's GitHub connection."""
+        return self._post_json(
+            f"{_app_path(app_id)}/git-repo/access-token", {"permissions": permissions}
+        )
+
     def change_git_repo(self, app_id: str, body: dict[str, Any]) -> dict[str, Any] | None:
         """Change the git repository of the app's configuration.
 
