@@ -32,6 +32,7 @@ from keboola_agent_cli.constants import (
     DEFERRED_UPDATE_STALE_SECONDS,
     ENV_DEFER_UPDATE,
 )
+from keboola_agent_cli.services.version_service import build_kbagent_upgrade_command
 from keboola_agent_cli.update_runner import (
     DeferredUpdateRequest,
     DeferredUpdateStatus,
@@ -175,7 +176,7 @@ class TestBuildWaiterScript:
             exit_file=tmp_path / DEFERRED_UPDATE_EXIT_FILENAME,
             install_log=tmp_path / "install.log",
             max_wait_seconds=900,
-            poll_seconds=2,
+            poll_milliseconds=200,
             process_name="kbagent",
         )
 
@@ -186,7 +187,9 @@ class TestBuildWaiterScript:
     def test_then_waits_for_every_other_kbagent(self, script: str) -> None:
         """The PID wait cannot see a second shell holding the same venv open."""
         assert "Get-Process -Name 'kbagent'" in script
-        assert "Start-Sleep -Seconds 2" in script
+        assert "Start-Sleep -Milliseconds 200" in script
+        assert "$idleSince = $null" in script
+        assert "($timer.Elapsed.TotalSeconds - $idleSince) -ge 5" in script
 
     def test_gives_up_without_installing_when_kbagent_never_exits(self, script: str) -> None:
         """Doing nothing is always safe; a partial install never is."""
@@ -257,6 +260,32 @@ class TestBuildHelperCommand:
 
 class TestRequestDeferredUpdate:
     """Scheduling writes evidence first, then spawns a detached helper."""
+
+    def test_windows_uv_install_adds_force_only_to_the_collision_retry(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        uv = r"C:\tools\uv.exe"
+        monkeypatch.setattr("keboola_agent_cli.services.version_service.APP_NAME", "keboola-cli")
+        monkeypatch.setattr("keboola_agent_cli.services.version_service.shutil.which", lambda _: uv)
+        command = build_kbagent_upgrade_command(target_version=REQUEST.target_version)
+        assert command is not None
+        assert "--force" not in command
+        monkeypatch.setattr("keboola_agent_cli.update_runner.os.name", "nt")
+        captured: list[list[str]] = []
+
+        def fake_popen(argv: list[str], **kwargs: object) -> None:
+            captured.append(argv)
+
+        monkeypatch.setattr("keboola_agent_cli.update_runner.subprocess.Popen", fake_popen)
+        assert request_deferred_update(replace(REQUEST, install_command=tuple(command)))
+
+        script = captured[0][-1]
+        original = " ".join(map(quote_for_powershell, command))
+        forced = " ".join(map(quote_for_powershell, [*command[:3], "--force", *command[3:]]))
+        collision = "Executable already exists: kbagent.exe (use `--force` to overwrite)"
+        guard = f"if (($code -ne 0) -and ($output -cmatch [regex]::Escape('{collision}'))) {{"
+        assert script.index(f"$output = (& {original}") < script.index(guard)
+        assert script.index(guard) < script.index(f"$output += (& {forced}")
 
     @pytest.fixture(autouse=True)
     def _powershell_available(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -709,9 +738,7 @@ class TestWaiterScriptOnWindows:
                 exit_file=exit_file,
                 install_log=install_log,
                 max_wait_seconds=60,
-                poll_seconds=1,
-                # Nothing is named `kbagent` on the runner, so the wait loop
-                # falls straight through to the install.
+                idle_seconds=1,
                 process_name="kbagent",
             )
         )
@@ -738,7 +765,7 @@ class TestWaiterScriptOnWindows:
                 exit_file=exit_file,
                 install_log=tmp_path / "install.log",
                 max_wait_seconds=60,
-                poll_seconds=1,
+                idle_seconds=1,
                 process_name="kbagent",
             )
         )
@@ -765,7 +792,7 @@ class TestWaiterScriptOnWindows:
                 exit_file=exit_file,
                 install_log=install_log,
                 max_wait_seconds=60,
-                poll_seconds=1,
+                idle_seconds=1,
                 process_name="kbagent",
             )
         )
@@ -820,6 +847,72 @@ class TestWaiterScriptOnWindows:
         assert exit_code == "1"
         assert "RETRY-RAN" not in log
 
+    def test_uv_executable_conflict_retries_with_force(self, tmp_path: Path) -> None:
+        exit_file = tmp_path / DEFERRED_UPDATE_EXIT_FILENAME
+        install_log = tmp_path / "install.log"
+        request = replace(
+            REQUEST, install_command=("uv.exe", *REQUEST.install_command[1:3], "spec")
+        )
+        fake_uv = (
+            f"function uv.exe {{ & {quote_for_powershell(sys.executable)} '-c' "
+            + quote_for_powershell(
+                "import sys; "
+                "sys.stderr.write('Executable already exists: kbagent.exe (use `--force` to overwrite)') "
+                "if '--force' not in sys.argv else print('installed'); "
+                "sys.exit(0 if '--force' in sys.argv else 2)"
+            )
+            + " @args }\n"
+        )
+        self._run_helper(
+            fake_uv
+            + build_waiter_script(
+                request,
+                pid=self._already_exited_pid(),
+                exit_file=exit_file,
+                install_log=install_log,
+                idle_seconds=1,
+            )
+        )
+        assert exit_file.read_text(encoding="utf-8").strip() == "0"
+        log = install_log.read_text(encoding="utf-8")
+        assert "Executable already exists: kbagent.exe" in log
+        assert "retrying with --force" in log
+        assert "installed" in log
+
+    def test_a_new_invocation_resets_the_quiet_window(self, tmp_path: Path) -> None:
+        exit_file = tmp_path / DEFERRED_UPDATE_EXIT_FILENAME
+        request = replace(REQUEST, install_command=(sys.executable, "-c", "print('installed')"))
+        processes = (
+            "$script:samples = 0\n"
+            "function Get-Process {\n"
+            "  $script:samples++\n"
+            "  if ($script:samples -eq 2) { return $true }\n"
+            "  if ($script:samples -eq 3 -and $null -ne $idleSince) {\n"
+            "    throw 'The next process did not reset the quiet window'\n"
+            "  }\n"
+            "}\n"
+        )
+        script = build_waiter_script(
+            request,
+            pid=self._already_exited_pid(),
+            exit_file=exit_file,
+            install_log=tmp_path / "install.log",
+            idle_seconds=1,
+            poll_milliseconds=100,
+        )
+        # Sample 1 is the gap, sample 2 the next command. Require a new full
+        # quiet period from sample 3 instead of counting the initial gap.
+        script = script.replace(
+            "  $output = (",
+            "  if ($script:samples -lt 4 -or $timer.Elapsed.TotalSeconds - $idleSince -lt 1) {\n"
+            "    throw 'Installed without waiting through a new quiet window'\n"
+            "  }\n"
+            "  $output = (",
+            1,
+        )
+        self._run_helper(processes + script)
+        assert exit_file.read_text(encoding="utf-8").strip() == "0"
+
     def test_gives_up_without_installing_while_a_process_is_still_running(
         self, tmp_path: Path
     ) -> None:
@@ -848,7 +941,7 @@ class TestWaiterScriptOnWindows:
                 exit_file=exit_file,
                 install_log=tmp_path / "install.log",
                 max_wait_seconds=3,
-                poll_seconds=1,
+                poll_milliseconds=100,
                 process_name=Path(sys.executable).stem,
             )
         )
