@@ -1136,8 +1136,20 @@ class TestCli:
         args = ["--json", *BASE, "writable-tables-add", *APP, "--table", f"{TABLE},{OTHER}"]
         result = _invoke(args, _store(tmp_path), mock)
         assert result.exit_code == 2, result.output
-        assert json.loads(result.stdout)["error"]["code"] == "INVALID_ARGUMENT"
+        error = json.loads(result.stdout)["error"]
+        assert error["code"] == "INVALID_ARGUMENT"
+        assert "--table" in error["message"]
         mock.add_writable_tables.assert_not_called()
+
+    def test_remove_refuses_comma_in_table(self, tmp_path: Path) -> None:
+        mock = MagicMock()
+        args = ["--json", *BASE, "writable-tables-remove", *APP, "--table", f"{TABLE},{OTHER}"]
+        result = _invoke(args, _store(tmp_path), mock)
+        assert result.exit_code == 2, result.output
+        error = json.loads(result.stdout)["error"]
+        assert error["code"] == "INVALID_ARGUMENT"
+        assert "--table" in error["message"]
+        mock.remove_writable_tables.assert_not_called()
 
     def test_add_validation_error_exits_2(self, tmp_path: Path) -> None:
         mock = MagicMock()
@@ -1334,6 +1346,16 @@ class TestCli:
         result = _invoke(self._create_args("--writable-table", TABLE, *dry_run), store, mock)
         assert result.exit_code == 6, result.output
         assert json.loads(result.stdout)["error"]["code"] == "PERMISSION_DENIED"
+        mock.create_data_app.assert_not_called()
+
+    def test_create_refuses_comma_in_writable_table(self, tmp_path: Path) -> None:
+        mock = MagicMock()
+        args = self._create_args("--writable-table", f"{TABLE},{OTHER}", "--dry-run")
+        result = _invoke(args, _store(tmp_path), mock)
+        assert result.exit_code == 2, result.output
+        error = json.loads(result.stdout)["error"]
+        assert error["code"] == "INVALID_ARGUMENT"
+        assert "--writable-table" in error["message"]
         mock.create_data_app.assert_not_called()
 
     def test_create_without_writable_table_ignores_add_permission(self, tmp_path: Path) -> None:
