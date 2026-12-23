@@ -64,6 +64,28 @@ class TestJobDetailLogTail:
         assert [e["message"] for e in detail["logTail"]] == ["second", "first"]
         mock_client.close.assert_called_once()
 
+    @pytest.mark.parametrize("branch_id", ["42", "100"])
+    def test_log_tail_uses_job_branch(self, tmp_config_dir: Path, branch_id: str) -> None:
+        store = setup_single_project(tmp_config_dir)
+        store.set_project_branch("prod", 7)
+        mock_client = MagicMock()
+        mock_client.get_job_detail.return_value = {
+            "id": "123",
+            "runId": "parent.123",
+            "branchId": branch_id,
+        }
+        mock_client.list_dev_branches.return_value = [{"id": 100, "isDefault": True}]
+        mock_client.fetch_job_events.return_value = SAMPLE_EVENTS
+        service = JobService(config_store=store, client_factory=lambda url, token: mock_client)
+
+        detail = service.get_job_detail(alias="prod", job_id="123", log_tail_lines=50)
+
+        if branch_id == "42":
+            mock_client.fetch_job_events.assert_called_once_with("123", limit=50, branch_id=42)
+        else:
+            mock_client.fetch_job_events.assert_called_once_with("123", limit=50)
+        assert detail["logTail"] == SAMPLE_EVENTS
+
     def test_log_tail_off_by_default(self, tmp_config_dir: Path) -> None:
         """A plain `job detail` must not spend an extra events call."""
         store = setup_single_project(tmp_config_dir)

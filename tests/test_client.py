@@ -4078,6 +4078,16 @@ class TestFetchJobEvents:
         with KeboolaClient(stack_url=_BASE, token=_TOKEN) as client:
             client.fetch_job_events("j-2", limit=50)
 
+    def test_events_use_branch_endpoint(self, httpx_mock) -> None:
+        payload = [{"uuid": "u1", "message": "branch event"}]
+        httpx_mock.add_response(
+            url="https://connection.keboola.com/v2/storage/branch/42/events?runId=j-2&limit=50",
+            method="GET",
+            json=payload,
+        )
+        with KeboolaClient(stack_url=_BASE, token=_TOKEN) as client:
+            assert client.fetch_job_events("j-2", limit=50, branch_id=42) == payload
+
     def test_events_dict_wrapped_payload(self, httpx_mock) -> None:
         """Tolerant of a future dict shape {events: [...]}"""
         httpx_mock.add_response(
