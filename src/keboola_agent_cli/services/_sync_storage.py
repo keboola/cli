@@ -3,8 +3,8 @@
 Free functions that materialise a project's storage metadata (buckets/tables),
 per-config job history, and table data samples to the filesystem during
 ``sync pull``. Only :func:`fetch_jobs_per_config` needs the ``SyncService`` (for
-its ``_resolve_max_workers`` helper); the rest are pure. ``_ensure_path_within``
-(the storage-write path-traversal guard) moved here with its only callers.
+its ``_resolve_max_workers`` helper); the rest are pure. The storage-write
+path-traversal guard is ``sync.path_guard.ensure_path_within``.
 :func:`create_buckets_from_export` reads the ``buckets.json`` written on pull
 back, to recreate a clone's buckets in the target project.
 """
@@ -29,9 +29,10 @@ from ..constants import (
     STORAGE_DIR_NAME,
     STORAGE_SAMPLES_DIR_NAME,
 )
-from ..errors import ConfigError, KeboolaApiError
+from ..errors import KeboolaApiError
 from ..sync.manifest import ManifestConfiguration
 from ..sync.naming import sanitize_path_segment
+from ..sync.path_guard import ensure_path_within
 from .base import item_failure
 
 if TYPE_CHECKING:
@@ -42,27 +43,6 @@ logger = logging.getLogger(__name__)
 
 # Storage API sync-export column ceiling (avoids the API 400 on wide tables).
 _MAX_SYNC_COLUMNS = 30
-
-
-def _ensure_path_within(base_dir: Path, target: Path, what: str) -> None:
-    """Reject a write whose path escapes *base_dir* (defense-in-depth).
-
-    Mirrors ``_ensure_within_branch`` for non-config writes (storage metadata +
-    samples) whose path segments derive from API-controlled bucket ids / table
-    names (GHSA-833q-c5wv-26r7). Raises ConfigError on escape so a malformed or
-    compromised Storage response cannot write outside the sync workspace.
-    """
-    try:
-        base_resolved = base_dir.resolve()
-        target_resolved = target.resolve()
-    except OSError as exc:
-        raise ConfigError(f"Cannot resolve sync path: {exc}") from exc
-    if not target_resolved.is_relative_to(base_resolved):
-        raise ConfigError(
-            f"Storage path escapes sync workspace ({what}). Refusing to write "
-            f"outside '{base_resolved}'. This indicates a malformed or compromised "
-            f"API response or a path-sanitization regression."
-        )
 
 
 def _linked_source(bucket: dict[str, Any]) -> dict[str, Any] | None:
@@ -139,7 +119,7 @@ def write_storage_metadata(
         # (GHSA-833q-c5wv-26r7).
         safe_bucket = sanitize_path_segment(bucket_id).replace(".", "-")
         bucket_dir = tables_dir / safe_bucket
-        _ensure_path_within(storage_dir, bucket_dir, f"bucket_id={bucket_id!r}")
+        ensure_path_within(storage_dir, bucket_dir, f"bucket_id={bucket_id!r}")
         bucket_dir.mkdir(parents=True, exist_ok=True)
 
         for t in bucket_tables:
@@ -166,7 +146,7 @@ def write_storage_metadata(
             # metadata body above.
             safe_table = sanitize_path_segment(table_name)
             table_file = bucket_dir / f"{safe_table}.json"
-            _ensure_path_within(storage_dir, table_file, f"table={table_name!r}")
+            ensure_path_within(storage_dir, table_file, f"table={table_name!r}")
             table_file.write_text(
                 json.dumps(table_meta, indent=2, ensure_ascii=False),
                 encoding="utf-8",
@@ -189,7 +169,7 @@ def write_storage_metadata(
                 safe_bucket = sanitize_path_segment(table_id.replace(".", "-"))
                 safe_table = "data"
             sample_dir = samples_dir / safe_bucket / safe_table
-            _ensure_path_within(storage_dir, sample_dir, f"table_id={table_id!r}")
+            ensure_path_within(storage_dir, sample_dir, f"table_id={table_id!r}")
             sample_dir.mkdir(parents=True, exist_ok=True)
 
             masked_csv = mask_encrypted_columns(csv_data)
