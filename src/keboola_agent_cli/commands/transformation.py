@@ -20,6 +20,14 @@ from ..config_store import ConfigStore
 from ..effective_branch import resolve_branch
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..services.transformation_service import TransformationService
+from ._code_first import (
+    DIRECT_HELP,
+    REASON_CALLBACK,
+    REASON_FILE_HELP,
+    REASON_HELP,
+    direct_reason,
+    report_code_first,
+)
 from ._helpers import (
     RefuseAtFile,
     check_cli_permission,
@@ -327,6 +335,11 @@ def transformation_edit(
         "--dry-run",
         help="Apply ops locally and print the resulting tree without writing",
     ),
+    direct: bool = typer.Option(False, "--direct", help=DIRECT_HELP),
+    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP, callback=REASON_CALLBACK),
+    reason_file: Path | None = typer.Option(
+        None, "--reason-file", help=REASON_FILE_HELP, allow_dash=True
+    ),
 ) -> None:
     """Edit a SQL transformation's blocks/codes with positional operations.
 
@@ -334,6 +347,10 @@ def transformation_edit(
     (b0, b0.c0, ...) refer to positions at the start of the batch, and
     elements added within the batch are not addressable until the next
     invocation. Run 'kbagent transformation show' first to get IDs.
+
+    In a code-first sync tree (manifest `gitops: true`) the edit is applied to
+    the transformation's local files in the open change (`kbagent change
+    start`), not to Keboola; --direct --reason writes to Keboola instead.
 
     \b
     Examples:
@@ -387,6 +404,7 @@ def transformation_edit(
             storage=storage_payload,
             branch_id=branch_id,
             dry_run=dry_run,
+            direct_reason=direct_reason(ctx, "transformation.edit", direct, reason, reason_file),
         )
     except ValueError as exc:
         formatter.error(message=str(exc), error_code=ErrorCode.VALIDATION_ERROR)
@@ -399,6 +417,8 @@ def transformation_edit(
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
     emit_result_warnings(formatter, result)
+    if report_code_first(formatter, result, change_description_given=True):
+        return
 
     def _human(console: Console, data: dict[str, Any]) -> None:
         if data.get("dry_run"):
