@@ -28,13 +28,13 @@ from collections.abc import Callable
 from typing import Any
 
 from ..data_science_client import DataScienceClient
-from ..effective_branch import BranchSource, record_branch
 from ..errors import ErrorCode, KeboolaApiError
 from ._data_app_bodies import (
     DATA_APP_COMPONENT_ID,
     _coerce_config_dict,
     _redact_git_block,
 )
+from ._data_app_branch import record_app_branch, refuse_other_branch
 from ._data_app_git_change import (
     build_change_body,
     change_result,
@@ -54,7 +54,6 @@ from ._data_app_password import app_branch_id
 from .base import (
     BaseService,
     ClientFactory,
-    find_default_branch_id,
     make_session_aware_client_factory,
 )
 
@@ -233,7 +232,9 @@ class DataAppGitService(BaseService):
             app = ds_client.get_app(str(app_id))
             app_branch = app_branch_id(app)
             with self._client_factory(project.stack_url, project.token) as storage_client:
-                dev_branch = self._record_app_branch(alias, storage_client, app_branch)
+                dev_branch = record_app_branch(
+                    self._config_store, alias, storage_client, app_branch
+                )
             leaves_managed = target == "external" and bool(app.get("hasManagedGitRepo"))
             warnings = [managed_deletion_warning()] if leaves_managed else []
             if dry_run:
@@ -247,27 +248,6 @@ class DataAppGitService(BaseService):
         finally:
             ds_client.close()
         return change_result(alias, str(app_id), raw, warnings)
-
-    def _record_app_branch(
-        self,
-        alias: str,
-        storage_client: Any,
-        app_branch: int | None,
-        requested: int | None = None,
-    ) -> int | None:
-        """Report the app's branch and return it, or ``None`` for production.
-
-        The app record names the default branch by its ID too.
-        """
-        source: BranchSource = "explicit" if requested == app_branch else "data_app"
-        if app_branch is not None:
-            try:
-                if app_branch == find_default_branch_id(storage_client.list_dev_branches()):
-                    source = "production"
-            except KeboolaApiError:
-                pass
-        record_branch(self._config_store, alias, app_branch, source, fixed=True)
-        return None if source == "production" else app_branch
 
     def set_data_app_git_auth(
         self,
@@ -362,8 +342,8 @@ class DataAppGitService(BaseService):
         """Return ``(config_id, storage_envelope)`` of an app that clones an external repo."""
         app = ds_client.get_app(app_id)
         app_branch = app_branch_id(app)
-        self._refuse_other_branch(storage_client, app_id, app_branch, branch_id)
-        self._record_app_branch(alias, storage_client, app_branch, branch_id)
+        refuse_other_branch(storage_client, app_id, app_branch, branch_id)
+        record_app_branch(self._config_store, alias, storage_client, app_branch, branch_id)
         self._refuse_organization_auth_for(app, app_id)
         config_id = str(app.get("configId") or "")
         if not config_id:
@@ -377,32 +357,6 @@ class DataAppGitService(BaseService):
             DATA_APP_COMPONENT_ID, config_id, branch_id=app_branch
         )
         return config_id, envelope if isinstance(envelope, dict) else {}
-
-    @staticmethod
-    def _refuse_other_branch(
-        storage_client: Any, app_id: str, app_branch: int | None, requested: int | None
-    ) -> None:
-        """The service writes only the app's own branch, whatever the caller names.
-
-        ``requested`` 0 is production, and so is the ID of the default branch.
-        """
-        if requested is None or requested == app_branch:
-            return
-        if requested == 0 or app_branch is None:
-            default_id = find_default_branch_id(storage_client.list_dev_branches())
-            production = (None, default_id)
-            if app_branch in production and (requested == 0 or requested == default_id):
-                return
-        where = "the production branch" if app_branch is None else f"branch {app_branch}"
-        raise KeboolaApiError(
-            message=(
-                f"Data app {app_id} is configured in {where}, not in branch {requested}. "
-                "The change always writes the app's own branch: omit --branch."
-            ),
-            status_code=0,
-            error_code=ErrorCode.VALIDATION_ERROR,
-            retryable=False,
-        )
 
     @staticmethod
     def _refuse_organization_auth_for(app: dict[str, Any], app_id: str) -> None:

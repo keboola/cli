@@ -10543,6 +10543,137 @@ class TestE2EDataAppLifecycle:
         assert deploy["config_version"], "deploy must pin a configVersion"
 
     @skip_without_data_app_public
+    def test_data_app_writable_tables_round_trip(self) -> None:
+        """writable-tables-add -> -list -> -remove on a real app and a real table.
+
+        A shell app (--no-deploy, --auth public) and a fresh out-stage bucket with
+        one table. Add writes a direct-grant entry, a repeat changes nothing, list
+        reports it as existing and grantable, remove drops it (tables: []).
+        """
+        repo = os.environ[ENV_DATA_APP_GIT_REPO_PUBLIC]
+        bucket_name = f"wt_{RUN_ID.replace('-', '_')}"
+        bucket_id = ""
+        _step(1, "Create a bucket and a table to write to")
+        try:
+            bucket = _json_ok(
+                _invoke(
+                    self.config_dir,
+                    [
+                        "--json",
+                        "storage",
+                        "create-bucket",
+                        "--project",
+                        self.alias,
+                        "--stage",
+                        "out",
+                        "--name",
+                        bucket_name,
+                    ],
+                )
+            )["data"]
+            bucket_id = bucket["id"]
+            table = _json_ok(
+                _invoke(
+                    self.config_dir,
+                    [
+                        "--json",
+                        "storage",
+                        "create-table",
+                        "--project",
+                        self.alias,
+                        "--bucket-id",
+                        bucket_id,
+                        "--name",
+                        "results",
+                        "--column",
+                        "id:INTEGER",
+                    ],
+                )
+            )["data"]
+            table_id = table["table_id"]
+
+            _step(2, "Create shell app")
+            create = _json_ok(
+                _invoke(
+                    self.config_dir,
+                    [
+                        "--json",
+                        "data-app",
+                        "create",
+                        "--project",
+                        self.alias,
+                        "--name",
+                        f"E2E Writable {RUN_ID}",
+                        "--slug",
+                        f"e2e-wt-{RUN_ID}"[:60],
+                        "--git-repo",
+                        repo,
+                        "--git-public",
+                        "--auth",
+                        "public",
+                        "--no-deploy",
+                    ],
+                )
+            )["data"]
+            app_id = create["app_id"]
+            self._created_app_ids.append(app_id)
+            app_args = ["--project", self.alias, "--app-id", app_id]
+
+            _step(3, "writable-tables-add, then again (unchanged)")
+            add_args = ["--json", "data-app", "writable-tables-add", *app_args, "--table", table_id]
+            added = _json_ok(_invoke(self.config_dir, add_args))["data"]
+            assert added["status"] == "updated", added
+            assert added["tables"] == [{"destination": table_id, "status": "added"}]
+            again = _json_ok(_invoke(self.config_dir, add_args))["data"]
+            assert again["status"] == "unchanged", again
+
+            _step(4, "writable-tables-list")
+            listed = _json_ok(
+                _invoke(self.config_dir, ["--json", "data-app", "writable-tables-list", *app_args])
+            )["data"]
+            assert listed["storage_access_enabled"] is True
+            assert listed["writable_tables"] == [
+                {"destination": table_id, "exists": True, "grantable": True, "problem": None}
+            ]
+
+            _step(5, "writable-tables-remove")
+            removed = _json_ok(
+                _invoke(
+                    self.config_dir,
+                    [
+                        "--json",
+                        "data-app",
+                        "writable-tables-remove",
+                        *app_args,
+                        "--table",
+                        table_id,
+                        "--yes",
+                    ],
+                )
+            )["data"]
+            assert removed["tables"] == [{"destination": table_id, "status": "removed"}]
+            listed = _json_ok(
+                _invoke(self.config_dir, ["--json", "data-app", "writable-tables-list", *app_args])
+            )["data"]
+            assert listed["writable_tables"] == []
+        finally:
+            if bucket_id:
+                _invoke(
+                    self.config_dir,
+                    [
+                        "--json",
+                        "storage",
+                        "delete-bucket",
+                        "--project",
+                        self.alias,
+                        "--bucket-id",
+                        bucket_id,
+                        "--force",
+                        "--yes",
+                    ],
+                )
+
+    @skip_without_data_app_public
     def test_data_app_secrets_round_trip(self) -> None:
         """secrets-set -> secrets-list -> secrets-get -> secrets-remove on a real app.
 

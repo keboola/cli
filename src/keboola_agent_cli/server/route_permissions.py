@@ -317,6 +317,12 @@ ROUTE_OPERATIONS: dict[tuple[str, str], str] = {
     ("PATCH", "/data-apps/{project}/{app_id}/git-auth"): "data-app.git-auth-set",
     ("POST", "/data-apps/{project}/{app_id}/git-repo/change"): "data-app.git-change",
     ("POST", "/data-apps/{project}/{app_id}/secrets/remove"): "data-app.secrets-remove",
+    ("GET", "/data-apps/{project}/{app_id}/writable-tables"): "data-app.writable-tables-list",
+    ("POST", "/data-apps/{project}/{app_id}/writable-tables"): "data-app.writable-tables-add",
+    (
+        "POST",
+        "/data-apps/{project}/{app_id}/writable-tables/remove",
+    ): "data-app.writable-tables-remove",
     ("POST", "/data-apps/validate-repo"): "data-app.validate-repo",
     ("GET", "/data-apps/{project}/{app_id}/git-repo"): "data-app.git-repo",
     ("GET", "/data-apps/{project}/{app_id}/git-repo/credentials"): "data-app.git-credentials",

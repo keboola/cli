@@ -319,6 +319,31 @@ COMMA_VALUES: list[tuple[list[str], str]] = [
     (["storage", "download-table", "--table-id", "in.c-a.t1", "--column", "a,b"], "--column"),
     (["storage", "unload-table", "--table-id", "in.c-a.t1", "--column", "a,b"], "--column"),
     (["token", "list", "--column", "id,description"], "--column"),
+    (
+        ["data-app", "writable-tables-add", "--app-id", "42", "--table", "in.c-a.t1,in.c-a.t2"],
+        "--table",
+    ),
+    (
+        ["data-app", "writable-tables-remove", "--app-id", "42", "--table", "in.c-a.t1,in.c-a.t2"],
+        "--table",
+    ),
+    (
+        [
+            "data-app",
+            "create",
+            "--name",
+            "App",
+            "--slug",
+            "my-app",
+            "--git-repo",
+            "https://github.com/o/r",
+            "--git-public",
+            "--writable-table",
+            "in.c-a.t1,in.c-a.t2",
+            "--dry-run",
+        ],
+        "--writable-table",
+    ),
 ]
 
 
