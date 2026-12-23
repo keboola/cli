@@ -200,7 +200,7 @@ python <skill_dir>/scripts/migrate_cicd.py /path/to/repo --write \
     --version X.Y.Z --main-branch main --schedule "0 * * * *"
 ```
 Produces:
-- `.github/workflows/kbagent-validate.yml` — on PR: `sync diff` + `sync push --dry-run` per project (read-only drift + secret-encryption preflight).
+- `.github/workflows/kbagent-validate.yml` — on PR: `sync diff` + `sync push --dry-run` per project (read-only drift + a preview of the push; the dry run does not encrypt, so an encryption failure shows only in the real push).
 - `.github/workflows/kbagent-pull.yml` — manual + optional cron: `sync pull --force` per project, commits state back.
 - `.github/workflows/kbagent-push.yml` — manual, **GitHub-Environment-gated**: `sync push` per project, with an `allow_delete` input.
 
