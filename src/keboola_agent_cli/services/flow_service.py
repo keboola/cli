@@ -48,7 +48,11 @@ from .flow_run_selection import (
     summarize_task_results,
     task_failure_warning,
 )
-from .flow_validation import find_unreachable_phases, validate_conditional_flow
+from .flow_validation import (
+    find_unreachable_phases,
+    validate_conditional_flow,
+    with_inferred_job_task_types,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +148,7 @@ class FlowSchemaFetch:
     ``schema`` holds the JSON Schema dict on success and is ``None`` when it
     could not be obtained; ``reason`` explains the failure (``None`` on
     success). A ``None`` schema must NOT block a write -- callers degrade to
-    semantic-only validation and surface ``reason`` as a warning.
+    local validation and surface ``reason`` as a warning.
 
     ``error`` holds the API error when the request itself failed (network,
     auth, HTTP status). A caller that reports the failure as an error keeps
@@ -334,7 +338,7 @@ class FlowService(BaseService):
         Returns a ``FlowSchemaFetch`` with ``schema`` set on success, or
         ``schema=None`` + a ``reason`` when the schema cannot be obtained
         (network error, KeboolaApiError, malformed or empty schema). A ``None``
-        schema must NOT block a write -- the caller degrades to semantic-only
+        schema must NOT block a write -- the caller degrades to local
         validation and surfaces ``reason`` as a warning.
         """
         ai_client = self._ai_client_factory(project.stack_url, project.token)
@@ -344,7 +348,7 @@ class FlowService(BaseService):
             return FlowSchemaFetch(schema=None, reason=exc.message, error=exc)
         except Exception as exc:
             # Intentionally broad: ANY schema-fetch failure must degrade to
-            # semantic-only validation, never block the write. Narrowing to
+            # local validation, never block the write. Narrowing to
             # OSError-style transport errors would miss httpx exceptions
             # (httpx.HTTPError does not subclass OSError) and re-raise them.
             return FlowSchemaFetch(schema=None, reason=str(exc))
@@ -564,7 +568,10 @@ class FlowService(BaseService):
 
         warnings: list[str] = []
 
-        configuration: dict[str, Any] = {"phases": phases, "tasks": tasks}
+        configuration: dict[str, Any] = {
+            "phases": phases,
+            "tasks": with_inferred_job_task_types(tasks),
+        }
 
         client = self._client_factory(project.stack_url, project.token)
         try:
@@ -645,10 +652,14 @@ class FlowService(BaseService):
                 current_body = _parse_configuration(current.get("configuration"))
                 merged_phases = phases if phases is not None else current_body.get("phases", [])
                 if tasks is None:
-                    merged_tasks = current_body.get("tasks", [])
+                    merged_tasks = with_inferred_job_task_types(current_body.get("tasks", []))
                 else:
                     normalized = normalize_flow_config(
-                        FLOW_COMPONENT_ID, client, effective_branch, {"tasks": tasks}, warnings
+                        FLOW_COMPONENT_ID,
+                        client,
+                        effective_branch,
+                        {"tasks": with_inferred_job_task_types(tasks)},
+                        warnings,
                     )
                     merged_tasks = normalized["tasks"]
 
