@@ -1214,6 +1214,19 @@ class TestCli:
         assert json.loads(result.stdout)["data"]["tables"][0]["status"] == "removed"
         assert mock.remove_writable_tables.call_args.kwargs["dry_run"] is False
 
+    def test_remove_yes_runs_without_json_or_terminal(self, tmp_path: Path) -> None:
+        mock = MagicMock()
+        mock.remove_writable_tables.return_value = _change_result(
+            tables=[{"destination": TABLE, "status": "removed"}], warnings=[]
+        )
+        args = [*BASE, "writable-tables-remove", *APP, "--table", TABLE, "--yes"]
+        result = _invoke(args, _store(tmp_path), mock)
+        assert result.exit_code == 0, result.output
+        assert "CONFIRMATION_REQUIRED" not in result.stderr
+        assert f"{TABLE}: removed" in result.stdout
+        mock.remove_writable_tables.assert_called_once()
+        assert mock.remove_writable_tables.call_args.kwargs["dry_run"] is False
+
     def test_remove_dry_run_skips_prompt(self, tmp_path: Path) -> None:
         mock = MagicMock()
         mock.remove_writable_tables.return_value = _change_result(dry_run=True, warnings=[])
@@ -1244,6 +1257,98 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert json.loads(result.stdout)["data"]["writable_tables"][0]["destination"] == TABLE
         assert mock.list_writable_tables.call_args.kwargs["limit"] == 5
+
+    @staticmethod
+    def _list_result(
+        writable_tables: list[dict[str, Any]], *, has_more: bool = False, **extra: Any
+    ) -> dict[str, Any]:
+        return {
+            "project_alias": "prod",
+            "app_id": "42",
+            "config_id": "cfg-1",
+            "storage_access_enabled": True,
+            "governed": False,
+            "writable_tables": writable_tables,
+            "count": len(writable_tables),
+            "limit": 2,
+            "has_more": has_more,
+            "other_output_tables": [],
+            "warnings": [],
+            **extra,
+        }
+
+    @pytest.mark.parametrize("has_more", [False, True], ids=["complete", "has-more"])
+    def test_list_human_output(self, tmp_path: Path, has_more: bool) -> None:
+        mock = MagicMock()
+        mock.list_writable_tables.return_value = self._list_result(
+            [
+                {"destination": TABLE, "exists": True, "grantable": True, "problem": None},
+                {
+                    "destination": OTHER,
+                    "exists": False,
+                    "grantable": False,
+                    "problem": "the table does not exist",
+                },
+            ],
+            has_more=has_more,
+        )
+        args = [*BASE, "writable-tables-list", *APP, "--limit", "2"]
+        result = _invoke(args, _store(tmp_path), mock)
+        assert result.exit_code == 0, result.output
+        lines = result.stdout.splitlines()
+        assert "2 writable table(s) on data app 42 in prod:" in lines
+        assert f"  {TABLE}" in lines
+        assert f"  {OTHER}  (the table does not exist)" in lines
+        assert ("Showing 2; raise --limit for the rest." in result.stdout) is has_more
+
+    def test_list_human_output_empty(self, tmp_path: Path) -> None:
+        mock = MagicMock()
+        mock.list_writable_tables.return_value = self._list_result([])
+        result = _invoke([*BASE, "writable-tables-list", *APP], _store(tmp_path), mock)
+        assert result.exit_code == 0, result.output
+        assert "No writable tables on this data app." in result.stdout
+        assert "writable table(s) on data app" not in result.stdout
+
+    _BRANCH_HINT = (
+        "kbagent config update --project prod --component-id keboola.data-apps "
+        "--config-id cfg-1 --branch 123 --merge --set 'runtime.workspace.enabled=true'"
+    )
+
+    def _hinted_warning(self) -> list[dict[str, str]]:
+        return [
+            {
+                "code": "WORKSPACE_NOT_ENABLED",
+                "message": "Storage access is off.",
+                "hint": self._BRANCH_HINT,
+            }
+        ]
+
+    def test_add_human_prints_fix_line_on_stderr(self, tmp_path: Path) -> None:
+        mock = MagicMock()
+        mock.add_writable_tables.return_value = _change_result(warnings=self._hinted_warning())
+        args = [*BASE, "writable-tables-add", *APP, "--table", TABLE]
+        result = _invoke(args, _store(tmp_path), mock)
+        assert result.exit_code == 0, result.output
+        assert f"  Fix: {self._BRANCH_HINT}" in result.stderr.splitlines()
+        assert "Fix:" not in result.stdout
+
+    def test_list_human_prints_fix_line_on_stderr(self, tmp_path: Path) -> None:
+        mock = MagicMock()
+        mock.list_writable_tables.return_value = self._list_result(
+            [], warnings=self._hinted_warning()
+        )
+        result = _invoke([*BASE, "writable-tables-list", *APP], _store(tmp_path), mock)
+        assert result.exit_code == 0, result.output
+        assert f"  Fix: {self._BRANCH_HINT}" in result.stderr.splitlines()
+
+    def test_add_json_has_hint_in_warnings_not_fix_line(self, tmp_path: Path) -> None:
+        mock = MagicMock()
+        mock.add_writable_tables.return_value = _change_result(warnings=self._hinted_warning())
+        args = ["--json", *BASE, "writable-tables-add", *APP, "--table", TABLE]
+        result = _invoke(args, _store(tmp_path), mock)
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["warnings"][0]["hint"] == self._BRANCH_HINT
+        assert "Fix:" not in result.stderr
 
     @pytest.mark.parametrize(
         ("writable_tables", "header"),
