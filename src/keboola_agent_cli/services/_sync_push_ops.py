@@ -283,6 +283,7 @@ def create_refusals(
                     "change_type": "added",
                     "component_id": change["component_id"],
                     "config_id": change.get("config_id", ""),
+                    "path": change.get("path", ""),
                     "message": exc.message,
                     "error_code": str(exc.error_code),
                 }
@@ -306,6 +307,8 @@ def _dependent_row_refusals(
             "change_type": "added",
             "component_id": row["component_id"],
             "config_id": row.get("config_id", ""),
+            "path": row.get("path", ""),
+            "parent_ref": row.get("parent_path") or row.get("parent_config_id", ""),
             "message": (
                 f"Row {row.get('path', '')} would not be created: its config "
                 f"{parent['component_id']} at {path} is refused (see its error)."
@@ -408,24 +411,37 @@ def add_select_skips(
     branch_path = service._resolve_source_branch_path(manifest, project_root, branch_id)
     found: list[dict[str, Any]] = []
     for change in candidates:
-        config_dir = project_root / branch_path / change.get("path", "")
-        local_data = service._read_config_file(config_dir)
-        if local_data is None:
-            continue
-        merge_code_files(change["component_id"], local_data, config_dir)
-        # Scan the script[] push will send: guard_script_shape splits an inline
-        # string or a multi-statement element first, which can put a SELECT at
-        # the start of a statement of its own.
-        sent, _ = normalize_blocks_codes_script(change["component_id"], local_data)
-        found += skipped_select_warnings(
+        found += local_select_skips(
+            service,
             change["component_id"],
-            sent,
+            project_root / branch_path / change.get("path", ""),
             config_id=change.get("config_id", ""),
             path=change.get("path", ""),
         )
     if found:
         shown = {**shown, "companion_warnings": [*shown.get("companion_warnings", []), *found]}
     return shown
+
+
+def local_select_skips(
+    service: SyncService, component_id: str, config_dir: Path, *, config_id: str, path: str
+) -> list[dict[str, Any]]:
+    """The SQL_SELECT_SKIPPED_BY_RUNTIME entries of one local config, as push would send it.
+
+    Shared by ``sync push`` (:func:`add_select_skips`) and ``sync validate``.
+    Empty for a component the runtime does not skip SELECTs in.
+    """
+    if component_id not in SELECT_SKIPPING_COMPONENTS:
+        return []
+    local_data = service._read_config_file(config_dir)
+    if local_data is None:
+        return []
+    merge_code_files(component_id, local_data, config_dir)
+    # Scan the script[] push will send: guard_script_shape splits an inline
+    # string or a multi-statement element first, which can put a SELECT at
+    # the start of a statement of its own.
+    sent, _ = normalize_blocks_codes_script(component_id, local_data)
+    return skipped_select_warnings(component_id, sent, config_id=config_id, path=path)
 
 
 def guard_script_shape(

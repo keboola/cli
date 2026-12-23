@@ -547,9 +547,11 @@
       "sync clone": "terminal-only: works on a local directory tree of the caller",
       "sync diff": "terminal-only: works on a local directory tree of the caller",
       "sync init": "terminal-only: works on a local directory tree of the caller",
+      "sync plan": "terminal-only: works on a local directory tree of the caller",
       "sync pull": "terminal-only: works on a local directory tree of the caller",
       "sync push": "terminal-only: works on a local directory tree of the caller",
       "sync status": "terminal-only: works on a local directory tree of the caller",
+      "sync validate": "terminal-only: works on a local directory tree of the caller",
       "update": "terminal-only: manages kbagent itself, not Keboola"
     },
     "serve.dry-run-parity": {
