@@ -392,10 +392,14 @@ class SessionAuthUnsupportedError(ConfigError):
             message = f"{message} {remedy}"
         else:
             message = (
-                f"{message} Point the project at a static Storage token instead: "
-                "`kbagent project edit --project <alias> --token-stdin` converts the "
+                f"{message} Point the project at a legacy Storage token instead (for "
+                "CI and unattended runs; get it from Settings -> API tokens in the "
+                "project): "
+                "`kbagent project edit --project <alias> --legacy-token --token-stdin` "
+                "converts the "
                 "alias you are already using, replacing its session credential. Use "
-                "`kbagent project add --alias <new-alias> --url <stack> --token-stdin` "
+                "`kbagent project add --alias <new-alias> --url <stack> "
+                "--legacy-token --token-stdin` "
                 "only for a genuinely new alias -- `project add` rejects one that already exists."
             )
         super().__init__(message)

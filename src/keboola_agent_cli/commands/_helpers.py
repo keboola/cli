@@ -67,7 +67,11 @@ def manage_token_if_available(*, allow_env: bool = False) -> str | None:
 
     is_tty = hasattr(sys.stdin, "isatty") and sys.stdin.isatty()
     if is_tty:
-        return typer.prompt("Manage API token", hide_input=True)
+        return typer.prompt(
+            "Manage API token (from the Keboola UI account settings: Personal "
+            "access tokens and Manage API tokens)",
+            hide_input=True,
+        )
     return None
 
 
@@ -101,7 +105,10 @@ def resolve_manage_token(*, allow_env: bool = False) -> str:
     if token is not None:
         return token
     typer.echo(
-        "Error: No manage token available. Run interactively, or pass "
+        "Error: No manage token available. Get a Manage API token in the Keboola "
+        "UI account settings (Personal access tokens and Manage API tokens); a "
+        "user-created personal access token (kbc_pat_) also works for "
+        "'org setup --project-id'. Run interactively to be asked, or pass "
         f"--allow-env-manage-token to read {ENV_KBC_MANAGE_API_TOKEN} "
         "from env.",
         err=True,
@@ -391,7 +398,7 @@ LEGACY_PANEL = "Legacy"
 LEGACY_TOKEN_OPTION = typer.Option(
     False,
     "--legacy-token",
-    help="[LEGACY] Acknowledge that this command takes a legacy Storage API token "
+    help="[LEGACY] Acknowledge that this command takes a legacy Storage token "
     "(--token / --token-stdin / --token-file / --token-env / KBC_TOKEN). Prefer "
     "'kbagent auth login --stack URL --register-projects' (PKCE browser login, "
     "--device-code on a headless host) instead; set KBAGENT_LEGACY_TOKEN=1 to opt in "
@@ -453,11 +460,12 @@ def legacy_token_deprecation_warning(
     turns the missing flag into an error.
     """
     formatter.warning(
-        f"Legacy Storage API token via {source} on '{command}' is deprecated. "
+        f"Legacy Storage token via {source} on '{command}' is deprecated. "
         "Prefer 'kbagent auth login --stack URL --register-projects' (PKCE browser "
-        "login; --device-code on a headless host). Pass --legacy-token (or set "
-        "KBAGENT_LEGACY_TOKEN=1) to keep using a token; a future release will "
-        "require it.",
+        "login; --device-code on a headless host). For CI and unattended runs, use "
+        "a legacy Storage token from Settings -> API tokens in the project (a dedicated token "
+        "per tool, e.g. 'kbagent - <name>', is recommended) and pass --legacy-token "
+        "(or set KBAGENT_LEGACY_TOKEN=1); a future release will require it.",
         code=LEGACY_TOKEN_DEPRECATION_CODE,
         source=source,
     )
@@ -578,7 +586,10 @@ def resolve_storage_token_input(
     if token_stdin:
         return _report(
             "--token-stdin",
-            _require_single_line(read_password_stdin(label="Storage API token: "), "--token-stdin"),
+            _require_single_line(
+                read_password_stdin(label="Legacy Storage token (CI and unattended runs): "),
+                "--token-stdin",
+            ),
         )
 
     if token_file is not None:
@@ -612,13 +623,15 @@ def resolve_storage_token_input(
     if hasattr(sys.stdin, "isatty") and sys.stdin.isatty():
         return _report(
             "interactive prompt",
-            typer.prompt("Storage API token", hide_input=True),
+            typer.prompt("Legacy Storage token (CI and unattended runs)", hide_input=True),
         )
 
     typer.echo(
         "Error: No token available. Prefer 'kbagent auth login --stack URL "
-        "--register-projects' (browser login). To connect a project with a legacy "
-        "Storage API token instead, pass --token-stdin, --token-file, "
+        "--register-projects' (browser login). For CI and unattended runs, connect "
+        "with a legacy Storage token from Settings -> API tokens in the project (a "
+        "dedicated token per tool, e.g. 'kbagent - <name>', is recommended): pass "
+        "--token-stdin, --token-file, "
         f"--token-env, or --token together with --legacy-token (or set "
         f"{ENV_KBAGENT_LEGACY_TOKEN}=1), or set {ENV_KBC_TOKEN}.",
         err=True,

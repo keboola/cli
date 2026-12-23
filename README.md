@@ -143,7 +143,7 @@ This CLI is built AI-first. Every command outputs structured JSON (`--json`), er
 /kbagent:setup
 ```
 
-`/kbagent:setup` is the whole rest of the setup in one command: it installs the `kbagent` CLI if you don't have it, connects a Keboola project (browser login, so there is no token to paste; on a headless host it falls back to an account login from the environment, then to a static token), and verifies the result with `kbagent doctor`. Every step is conditional, so re-running it after a partial setup just fills the gaps.
+`/kbagent:setup` is the whole rest of the setup in one command: it installs the `kbagent` CLI if you don't have it, connects a Keboola project (browser login, so there is no token to paste; on a headless host it falls back to an account login from the environment, then to a legacy Storage token), and verifies the result with `kbagent doctor`. Every step is conditional, so re-running it after a partial setup just fills the gaps.
 
 Then either let the `kbagent` skill auto-trigger from natural prompts, or delegate explicitly with `/keboola <task>` -- the slash command spawns a `kbagent:keboola-expert` subagent with fresh context, hard rules (fresh fetch, dry-run first, prefer CLI over raw REST, version gate), and a JSON verification payload. See [docs/TUTORIAL.md §6](docs/TUTORIAL.md#6-using-the-agent-and-slash-commands).
 
@@ -171,7 +171,7 @@ Three protection layers (kbagent policy + filesystem chmod + Claude Code deny ru
 
 ## Use as a library
 
-Besides the CLI and `kbagent serve`, kbagent exposes a small **stateless, importable client** for in-process use -- a Keboola Data App, a transformation, or any Python service can run Query Service SQL and read/write Storage Files without spawning the CLI, running the daemon, or maintaining a config-dir. Auth is the storage token you pass in (12-factor); nothing is written to disk.
+Besides the CLI and `kbagent serve`, kbagent exposes a small **stateless, importable client** for in-process use -- a Keboola Data App, a transformation, or any Python service can run Query Service SQL and read/write Storage Files without spawning the CLI, running the daemon, or maintaining a config-dir. Auth is the legacy Storage token you pass in (12-factor); nothing is written to disk.
 
 ```python
 import os
@@ -197,7 +197,7 @@ with Client(url=os.environ["KBC_URL"], token=os.environ["KBC_TOKEN"]) as kbc:
 # Connect a project: browser login (PKCE) -- no token to paste
 kbagent auth login --stack https://connection.keboola.com --register-projects
 
-# Legacy alternative for CI/unattended (Storage API token, typed at a hidden prompt):
+# Legacy alternative for CI/unattended (legacy Storage token from Settings -> API tokens in the project, typed at a hidden prompt):
 kbagent project add --alias prod --legacy-token \
   --url https://connection.keboola.com --token-stdin
 
@@ -259,13 +259,15 @@ kbagent auth register-projects --all      # non-interactive
 ```
 > **Approval needs a human at a browser.** Never run `auth login` from an
 > unattended AI-agent task or a CI step — use `auth login-password` or a
-> legacy static Storage token there instead. In an attended session an agent may
+> legacy Storage token there instead (from Settings -> API tokens in the
+> project; a dedicated token per tool, e.g. "kbagent - <name>", is recommended).
+> In an attended session an agent may
 > drive it from a background shell and relay the code. Session-registered
 > projects also do not work with every command (Kai, data apps, semantic
-> layer, streams, the Python SDK need a static token). Details, capability
+> layer, streams, the Python SDK need a legacy Storage token). Details, capability
 > matrix and error codes: [docs/auth.md](docs/auth.md).
 
-**Single project (legacy token)** — you have a Storage API token from the UI. This input is
+**Single project (legacy token)** — you have a legacy Storage token from the UI (Settings -> API tokens in the project). This input is
 deprecated in favor of browser login; pass `--legacy-token` (or set `KBAGENT_LEGACY_TOKEN=1`
 in CI) to acknowledge — without it kbagent prints a deprecation warning, and a future release
 will require the flag. `--token-stdin` shows a hidden prompt on a terminal and reads a pipe
