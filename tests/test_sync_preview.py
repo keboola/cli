@@ -1007,7 +1007,10 @@ class TestWorkflows:
         assert "--format" in args and "markdown" in args
         assert run["env"]["SHOW_VALUES"] == "${{ vars.KBAGENT_PREVIEW_VALUES }}"
         assert 'if [[ "$SHOW_VALUES" == "1" ]]; then check+=(--values)' in run["run"]
-        assert '"${check[@]}"' in args and "tee" not in run["run"]
+        assert '"${check[@]}"' in args
+        # Errors reach the run log; the comment on stdout, which can hold values, never does.
+        assert '2> >(tee "$RUNNER_TEMP/preview.err" >&2)' in run["run"]
+        assert run["run"].count("tee") == 1
         # The PR number reaches the script through env, never interpolated.
         assert "${{" not in run["run"]
 

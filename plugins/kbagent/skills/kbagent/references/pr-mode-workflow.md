@@ -356,7 +356,7 @@ kbagent change create "Run the orders flow hourly"     # git branch from main, n
 kbagent flow schedule --project ALIAS --flow-id 123 --cron "0 * * * *"
 kbagent config update --project ALIAS --component-id C --config-id ID --set 'parameters.x=1'
 kbagent change detail                                  # what changed under the sync tree
-kbagent change finish --summary "Refresh orders hourly so sales sees new orders sooner."
+kbagent change finish --project P --summary "Refresh orders hourly so sales sees new orders sooner."
 ```
 
 - `change create TITLE [--with-dev-branch] [--project ALIAS] [--dry-run]` creates
@@ -769,7 +769,7 @@ git checkout main && git pull
 kbagent change create "Recover the apply of <sha>"
 kbagent sync recover --project ALIAS --dry-run   # what it would record
 kbagent sync recover --project ALIAS             # pending_creates in .keboola/manifest.json
-kbagent change finish --summary "Record the last deployment so the next one avoids duplicate orders."
+kbagent change finish --project P --summary "Record the last deployment so the next one avoids duplicate orders."
 ```
 
 `sync recover` writes a `pending_creates` record per created config or row; the next push reads
