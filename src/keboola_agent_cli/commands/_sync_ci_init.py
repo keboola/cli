@@ -197,6 +197,7 @@ def _print_result(formatter: Any, result: dict[str, Any]) -> None:
         "to post a summary; the pinned issue 'kbagent weekly digest' is updated either way"
     )
     formatter.console.print(
+        "  - KBAGENT_PREVIEW_VALUES=1 shares small table values with everyone who can read the private repository (off by default).\n"
         f"  - optional PR preview (off until variable {s['preview_variable']}=1). "
         "KBAGENT_OUTPUT_CHECK requests preview without a label on open, reopen and push "
         "for matching same-repo PRs and runs the matching transformation after apply. "

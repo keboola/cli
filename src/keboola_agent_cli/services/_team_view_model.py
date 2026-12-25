@@ -270,7 +270,7 @@ def build_changes(inputs: TeamInputs) -> list[dict[str, Any]]:
         configs = (apply or {}).get("configs") or []
         change = {
             **pr,
-            "actor": attribution(str(pr.get("title") or "")),
+            "actor": pr.get("actor") or attribution(str(pr.get("title") or "")),
             "age_days": _age_days(parse_time(pr.get("created_at")), inputs.now),
             "apply": apply,
             "teams": sorted({c["team"] for c in configs if c.get("team")}),

@@ -124,7 +124,17 @@ The stable release calls it **PR mode**. The old names are refused, never read a
   (`INVALID_ARGUMENT`); never guess the Environment, ask the user. `--force` never overwrites the workflows of
   another sync directory of the repository. See `pr-mode-workflow.md` > "Runners".
 - **The PR check runs `sync validate --changed` without `--strict`**: a schema violation is only a warning there; secrets, flow semantics, schedule rules and invalid files still fail it. **The PR check uses a read-only token** (secret `KBC_TOKEN_READONLY`, on the validate and plan steps only); the production `KBC_TOKEN` is used only by the apply workflows. A fork PR gets no token: `sync validate --changed --offline` only, no plan, no comment.
-- **The plan comment shows configuration to everyone who can read the repository.** In a public repository pass `--no-plan-comment`: the plan goes to the job summary instead.
+- **PR review (since vNEXT).** A new PR requires `change finish --summary "what changes and why"` or `--summary-file PATH` (`-` reads stdin).
+  Write the business result in the owner's language. Omit it for `--no-pr` or to keep an existing summary.
+  Supplying it again replaces only that block. Attribution below it is self-declared. The title is the change title.
+  Configuration names and deletions stay visible. The plan appears once, in CI's comment or in the description if comments are off.
+  Preview compares production and dev-branch row counts. `new` means production returned 404 and `unknown` means unreadable.
+  Without branched storage the outputs cannot be compared. Values are off by default. In a private GitHub repository
+  `KBAGENT_PREVIEW_VALUES=1` passes `--values` and exposes small table contents to every repository reader.
+  Both tables must fit 20 rows and 8 columns. Matching uses the primary key or a unique first column.
+  Without a unique key the comment lists removals and additions. A successful run alone does not verify the result.
+  Drift PRs show who edited what in Keboola and when (UTC), field differences and line counts.
+  Merge to keep the edit. To restore the approved version, add `kbagent-reject` before closing.
 - **The apply on merge never deletes.** Deletions are listed in its job summary; run the `kbagent-apply-deletions.yml` workflow by hand, the GitHub Environment's required reviewers approve it. A label on a PR cannot authorize a deletion: one apply run can cover several merges.
 - **Closing a Drift PR without merging writes git back to Keboola only when it carries the label `kbagent-reject`** *(since vNEXT)*. `kbagent-drift-reject.yml` then posts a preview comment and, after the environment approval, runs `sync reconcile --pr N --yes` with the production token for a same-repository PR labelled `kbagent-drift` on a `kbagent-drift/...` branch; merge the Drift PR to keep the Keboola change instead. On a Drift PR opened with `github.token`, GitHub holds the `kbagent-check.yml` run as `action_required` (pending on the PR) until someone approves it in the Actions tab; set `KBAGENT_DRIFT_TOKEN` for automatic checks at PR creation only. Later pushes with `github.token` may require approval. Merged or closed before that approval, the run ends as `failure` with no jobs and the annotation "required approval but was not approved before it expired" -- an unapproved run, not a broken workflow file, and nothing was checked. A rejection preview on a private repository works without git credentials *(since vNEXT)*: `sync reconcile --dry-run` falls back to the `origin/<base>` its checkout wrote (warning `BASE_NOT_FETCHED`); before, the preview exited 5 and the rejection never ran. A real reconcile never falls back: a failed fetch is `CONFIG_ERROR`. A failed preview names the error code and message in the job log (step *Preview the rejection*), the PR comment only the error code. **With `github.token` the repository setting "Allow GitHub Actions to create and approve pull requests" (Settings > Actions > General, OFF by default) must be on**, or GitHub refuses the Drift PR after the branch was pushed; the drift run then fails with an error naming the setting and the secret.
 - **The apply and reject workflows commit back what `sync push` rewrote** (new IDs, ciphertext, manifest) with `[skip ci]`, also after a failed push. If branch protection blocks `github-actions[bot]`, set the optional deployment Environment secret `KBAGENT_PUSH_TOKEN`; otherwise the job fails and leaves a `kbagent-state` artifact: apply it by hand before the next merge, or the next apply creates the same configurations again.
@@ -8592,10 +8602,8 @@ request and revision history; the result shape is the same; `serve`'s
   (`CHANGE_REFUSED`); fix the files rather than reaching for `--skip-checks`. It checks the
   production tree, also on a change linked to a dev branch, and does not refuse a plaintext `#`
   value (it encrypts it before the commit; CI still refuses one that reaches a commit). Without a project
-  the validation runs offline and the plan is skipped (`PLAN_NOT_AVAILABLE`); CI still posts it.
-  The plan goes into the body of a NEW pull request only (an existing PR keeps its body), is
-  built after the encryption, and is left out when `kbagent-check.yml` does not post plan
-  comments (`sync ci-init --no-plan-comment`). Since vNEXT, keep `KBC_TOKEN` and optional
+  the validation runs offline. When CI posts a plan, read it there. Otherwise the new PR
+  includes the plan if it could be computed. Since vNEXT, keep `KBC_TOKEN` and optional
   `KBAGENT_PUSH_TOKEN` only in the deployment Environment. Use a separate
   `KBAGENT_DRIFT_TOKEN` (Pull requests: write only, no bypass) for Drift PRs.
   Every repository writer can read production data via `KBC_TOKEN_READONLY`.

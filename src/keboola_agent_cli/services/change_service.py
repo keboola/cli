@@ -44,11 +44,12 @@ from ..sync.pr_mode import (
     OWNERSHIP_LINE,
     PrModeTree,
     find_pr_mode_tree,
+    markdown_cell,
     tree_matches_project,
 )
 from . import _change_status as change_status
 from . import _sync_credentials as credentials
-from ._change_actor import attributed_title
+from ._change_actor import attributed_title, credit, plain_title
 from ._encryption import collect_secrets, encrypt_secrets_in_config, holds_no_plaintext
 from ._gh_labels import CHANGE_LABEL, apply_labels, areas, label_update
 from ._sync_owners import (
@@ -321,6 +322,7 @@ class ChangeService(BaseService):
         directory: Path,
         *,
         draft: bool = False,
+        summary: str | None = None,
         no_pr: bool = False,
         alias: str | None = None,
         dry_run: bool = False,
@@ -379,6 +381,21 @@ class ChangeService(BaseService):
                 errors=((checks or {}).get("validate") or {}).get("errors", [])[:20],
                 codes=((checks or {}).get("validate") or {}).get("codes", []),
             )
+        if summary is not None:
+            summary = summary.strip()
+            if credentials._looks_sensitive(summary) or credentials._looks_sensitive(
+                " ".join(summary.split())
+            ):
+                raise git_change.refused("Remove the credential from --summary before publishing.")
+        if (
+            not no_pr
+            and _gh_available()
+            and (not summary or summary == "-")
+            and (summary is not None or not _open_pr(ctx.repo, change.branch))
+        ):
+            raise git_change.refused(
+                'A new pull request needs --summary. Example: kbagent change finish --summary "Count paid order 6 so German sales include it."'
+            )
         with sync_dir_lock(ctx.tree.root, outside=REFUSE):
             # Before the file list: a regenerated CODEOWNERS is committed with the change.
             codeowners = self._sync_codeowners(ctx, dry_run=False)
@@ -435,6 +452,8 @@ class ChangeService(BaseService):
             check=False,
         )
         configs = self._changed_configs(ctx, files)
+        if not no_pr:
+            _classify_configs(repo, change.base_commit, files, configs)
         result: dict[str, Any] = {
             "status": "finished",
             "title": change.title,
@@ -461,6 +480,7 @@ class ChangeService(BaseService):
                 draft,
                 remote_url.stdout.strip(),
                 result["warnings"],
+                summary,
                 plan_provider,
             )
             if checks is not None and plan_provider is not None:
@@ -512,6 +532,7 @@ class ChangeService(BaseService):
         draft: bool,
         remote_url: str,
         warnings: list[dict[str, str]],
+        summary: str | None,
         plan_provider: Callable[[], str | None] | None = None,
     ) -> dict[str, Any]:
         """Reuse the open pull request of the branch, or create one; without ``gh`` a compare URL.
@@ -531,7 +552,9 @@ class ChangeService(BaseService):
             )
             return {"status": "not_created", "url": url, "number": None}
         try:
-            pull_request = self._gh_pull_request(ctx, change, configs, draft, plan_provider)
+            pull_request = self._gh_pull_request(
+                ctx, change, configs, draft, summary, plan_provider
+            )
         except (KeboolaApiError, ValueError, KeyError, IndexError, TypeError) as exc:
             message = getattr(exc, "message", None) or str(exc)
             warnings.append(
@@ -587,20 +610,33 @@ class ChangeService(BaseService):
         change: git_change.OpenChange,
         configs: list[dict[str, Any]],
         draft: bool,
+        summary: str | None,
         plan_provider: Callable[[], str | None] | None = None,
     ) -> dict[str, Any]:
-        listed = _run_gh(
-            ctx.repo, "pr", "list", "--head", change.branch, "--state", "open",
-            "--json", "number,url",
-        )  # fmt: skip
-        existing = json.loads(listed or "[]")
+        existing = _open_pr(ctx.repo, change.branch)
         if existing:
-            return {"status": "exists", "url": existing[0]["url"], "number": existing[0]["number"]}
+            if summary:
+                old = existing.get("body") or ""
+                rest = (
+                    old.partition(SUMMARY_START)[0] + old.partition(SUMMARY_END)[2]
+                    if SUMMARY_START in old and SUMMARY_END in old
+                    else "\n\n" + old
+                )
+                with tempfile.TemporaryDirectory() as folder:
+                    path = Path(folder) / "body.md"
+                    path.write_text(_summary_block(summary) + rest, encoding="utf-8")
+                    _run_gh(
+                        ctx.repo, "pr", "edit", str(existing["number"]), "--body-file", str(path)
+                    )
+            return {"status": "exists", "url": existing["url"], "number": existing["number"]}
+        if not summary:
+            raise ValueError("The PR closed during finish. Retry with --summary.")
         body = _pr_body(
             change.title,
             configs,
             plan_provider() if plan_provider else None,
             ctx.ownership_files_changed(change.base_commit),
+            summary=summary,
         )
         # A file, not --body: no command-line length limit (Windows: 32767
         # characters, and quoting grows the text) and no quoting of the body.
@@ -609,7 +645,7 @@ class ChangeService(BaseService):
             body_file.write_text(body, encoding="utf-8")
             args = [
                 "pr", "create", "--base", ctx.base_branch, "--head", change.branch,
-                "--title", change.title, "--body-file", str(body_file),
+                "--title", plain_title(change.title), "--body-file", str(body_file),
             ]  # fmt: skip
             if draft:
                 args.append("--draft")
@@ -1096,28 +1132,92 @@ def _checks_refusal(failed: int, checks: dict[str, Any] | None = None) -> str:
     )
 
 
+SUMMARY_START = "<!-- kbagent-summary:start -->"
+SUMMARY_END = "<!-- kbagent-summary:end -->"
+
+
+def _open_pr(repo: Path, branch: str) -> dict[str, Any] | None:
+    raw = _run_gh(
+        repo, "pr", "list", "--head", branch, "--state", "open", "--json", "number,url,body"
+    )
+    try:
+        return next(iter(json.loads(raw or "[]")), None)
+    except ValueError as exc:
+        raise git_change.refused("Could not check the open PR. Retry with --summary.") from exc
+
+
+def _classify_configs(
+    repo: Path, base: str, files: list[str], configs: list[dict[str, Any]]
+) -> None:
+    """A removed directory is only readable in the base revision."""
+    current = {c["path"]: c for c in configs}
+    for cfg in configs:
+        cfg["kind"] = "updated"
+    for file in files:
+        path = Path(file)
+        if path.name != CONFIG_FILENAME or "rows" in path.parts:
+            continue
+        key = path.parent.as_posix()
+        old = git_change.run(repo, "show", f"{base}:{file}", check=False)
+        if key in current:
+            if old.returncode:
+                current[key]["kind"] = "created"
+        elif not old.returncode:
+            try:
+                data = yaml.safe_load(old.stdout)
+            except yaml.YAMLError:
+                data = {}
+            data = data if isinstance(data, dict) else {}
+            footer = data.get("_keboola") or {}
+            if not isinstance(footer, dict):
+                footer = {}
+            configs.append(
+                {
+                    "kind": "deleted",
+                    "path": key,
+                    "name": data.get("name") or path.parent.name,
+                    "component_id": footer.get("component_id"),
+                    "config_id": footer.get("config_id"),
+                }
+            )
+
+
+def _summary_block(summary: str) -> str:
+    text = markdown_cell(" ".join(summary.split()))
+    return f"{SUMMARY_START}\n{text}\n{SUMMARY_END}"
+
+
 def _pr_body(
     title: str,
     configs: list[dict[str, Any]],
     plan_markdown: str | None = None,
     ownership_files: list[str] | None = None,
+    *,
+    summary: str = "",
 ) -> str:
-    lines = [f"Change: {title}", ""]
+    lines = [_summary_block(summary), "", credit(title), ""]
     if ownership_files:
-        shown = ", ".join(f"`{f}`" for f in ownership_files)
+        shown = ", ".join(markdown_cell(f) for f in ownership_files)
         lines += [f"**{OWNERSHIP_LINE}:** {shown}", ""]
-    lines.append("Configurations changed:")
-    for cfg in configs:
+    details = ["<details><summary>Technical details</summary>", ""]
+    for cfg in sorted(configs, key=lambda c: c.get("kind") != "deleted"):
+        name = cfg.get("name") or Path(cfg["path"]).name
+        kind = cfg.get("kind", "updated")
+        note = " (held back until separately approved)" if kind == "deleted" else ""
+        lines.append(f"- {markdown_cell(credentials.display_value(name))} — {kind}{note}")
         ident = f"{cfg.get('component_id') or '?'}/{cfg.get('config_id') or 'new'}"
-        name = f" {cfg['name']}" if cfg.get("name") else ""
-        lines.append(f"- `{ident}`{name} ({cfg['path']})")
+        details.append(f"- {markdown_cell(ident)} — {markdown_cell(cfg['path'])}")
     if not configs:
-        lines.append("- (none: only other files of the sync tree)")
-    lines += ["", "Applied to Keboola by `kbagent sync push` after the merge."]
+        lines.append("No configuration files changed.")
+    details += ["", "After merge, `kbagent sync push` applies the approved changes to Keboola."]
     plan = change_status.plan_for_body(plan_markdown)
     if plan:
-        lines += ["", plan]
-    body = "\n".join(lines)
-    if len(body) > change_status.PR_BODY_LIMIT:  # a very long list of changed configs
+        visible, tag, folded = plan.partition("<details>")
+        if tag:
+            lines += ["", visible.strip()]
+            plan = folded.partition("</summary>")[2].removesuffix("</details>").strip()
+        details += ["", plan]
+    body = "\n".join([*lines, "", *details, "", "</details>"])
+    if len(body) > change_status.PR_BODY_LIMIT:
         body = change_status.cut_markdown(body, change_status.PR_BODY_LIMIT)
     return body

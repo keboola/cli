@@ -356,7 +356,7 @@ kbagent change create "Run the orders flow hourly"     # git branch from main, n
 kbagent flow schedule --project ALIAS --flow-id 123 --cron "0 * * * *"
 kbagent config update --project ALIAS --component-id C --config-id ID --set 'parameters.x=1'
 kbagent change detail                                  # what changed under the sync tree
-kbagent change finish                                  # encrypt secrets, commit, push, open the PR
+kbagent change finish --summary "Refresh orders hourly so sales sees new orders sooner."
 ```
 
 - `change create TITLE [--with-dev-branch] [--project ALIAS] [--dry-run]` creates
@@ -389,6 +389,14 @@ kbagent change finish                                  # encrypt secrets, commit
   apply workflow pushes after the merge (`sync plan` previews it). Pull: on the base branch. A
   linked dev branch (`--with-dev-branch`) or `--branch DEV_ID` still works, and so do `sync diff`,
   `status`, `plan` and `validate`.
+(since vNEXT) A new PR requires `change finish --summary "what changes and why"` or `--summary-file PATH` (`-` reads stdin).
+Write the business result in the owner's language. Omit it for `--no-pr` or to keep an existing summary.
+Supplying it again replaces only that block. Attribution below it is self-declared. The title is the change title.
+Configuration names and deletions stay visible. The plan appears once, in CI's comment or in the description if comments are off.
+
+Drift PRs show who edited what in Keboola and when (UTC), field differences and line counts.
+Merge to keep the edit. To restore the approved version, add `kbagent-reject` before closing.
+
 - `change finish [--draft] [--no-pr] [--dry-run]` encrypts every plaintext `#` value in the
   changed `_config.yml` files (Encryption API; the ciphertext is written back),
   commits only `.keboola/` and the branch folders, pushes, and opens the PR with
@@ -421,9 +429,7 @@ kbagent change finish                                  # encrypt secrets, commit
   checks (CI still runs them).
 - `sync plan` runs AFTER the encryption and the commit, so it reads ciphertext only, and its
   Markdown is masked once more with the plaintext values the tree held. It goes into the body of
-  a NEW pull request only when `kbagent-check.yml` posts plan comments: `sync ci-init
-  --no-plan-comment` keeps the plan out of PR comments AND PR bodies (`checks.plan_in_body`
-  false). A plan that cannot be computed is a `PLAN_NOT_AVAILABLE` warning. The result has
+  a new pull request when `kbagent-check.yml` does not post plan comments. A plan that cannot be computed is a `PLAN_NOT_AVAILABLE` warning. The result has
   `checks` (`validate`: `configs`, `failed`, `warnings`, `offline`, `summary`, `errors`,
   `will_encrypt`; `plan`: `summary`, `changes`, `errors`; `plan_in_body`). The body goes to `gh`
   as a file.
@@ -763,7 +769,7 @@ git checkout main && git pull
 kbagent change create "Recover the apply of <sha>"
 kbagent sync recover --project ALIAS --dry-run   # what it would record
 kbagent sync recover --project ALIAS             # pending_creates in .keboola/manifest.json
-kbagent change finish                            # review and merge it
+kbagent change finish --summary "Record the last deployment so the next one avoids duplicate orders."
 ```
 
 `sync recover` writes a `pending_creates` record per created config or row; the next push reads
@@ -1071,9 +1077,7 @@ never written to a file or echoed.
 
 Rules and pitfalls:
 
-- **Plan comments are visible to every reader of the repository.** In a public repository pass
-  `--no-plan-comment`: the plan then goes to the job summary of the run, and `change finish`
-  *(since vNEXT)* no longer puts it into the pull request body either. A plan never carries a
+- **All repository readers can see the plan.** With `--no-plan-comment` it moves to the PR description and CI job summary. A plan never carries a
   `#` value: it names key paths only, and its Markdown is masked against the tree's plaintext
   values before it leaves the machine.
 - **Deletions need their own approved run.** The apply on merge never deletes, because one apply
@@ -1178,6 +1182,12 @@ command on that machine, before any review. Therefore:
 
 ## Pull-request preview (`sync preview`)
 
+(since vNEXT) Preview compares production and dev-branch row counts. `new` means production returned 404 and `unknown` means unreadable.
+Without branched storage the outputs cannot be compared. Values are off by default. In a private GitHub repository
+`KBAGENT_PREVIEW_VALUES=1` passes `--values` and exposes small table contents to every repository reader.
+Both tables must fit 20 rows and 8 columns. Matching uses the primary key or a unique first column.
+Without a unique key the comment lists removals and additions. A successful run alone does not verify the result.
+
 *(since vNEXT, #1065 W24)* See what a pull request does before the merge: its changed
 transformations run in a Keboola dev branch and the PR gets a comment with each job's status,
 duration, output row counts and a link to the job.
@@ -1202,7 +1212,7 @@ before enabling production jobs.
 ```bash
 # Locally, in a checkout of the PR (writes Keboola: a dev branch, configs in it, jobs).
 kbagent sync preview --pr 42 --project prod --directory ./my-project --dry-run
-kbagent sync preview --pr 42 --project prod --directory ./my-project [--run-flows] [--timeout 1800]
+kbagent sync preview --pr 42 --project prod --directory ./my-project [--values] [--run-flows] [--timeout 1800]
 
 # After the PR is closed (CI does it in kbagent-preview-cleanup.yml).
 kbagent sync preview-delete --pr 42 --project prod --directory ./my-project --yes
@@ -1236,7 +1246,7 @@ What `sync preview --pr N` does:
    an error item with status `not_pushed`, never run: running it would run the version the
    branch inherited from production and look green. Jobs run one after the other.
 5. Reads the row count of each table a job wrote (from the job result, else the config's output
-   mapping), in the dev branch, right after that job and before the next one.
+   mapping), in production and the dev branch, right after that job and before the next one.
 
 Rules and pitfalls:
 
@@ -1266,14 +1276,14 @@ Rules and pitfalls:
   Keboola". The full message is in `--json` and the terminal only.
 - **Branched storage changes the numbers.** With the project feature for branched storage the
   dev branch has its own tables. Without it, dev-branch jobs read production tables and write to
-  branch-prefixed buckets, so a row count may be missing (`rows_count: null`) or differ.
+  branch-prefixed buckets. The preview reports the counts as incomparable.
 - **Data volumes.** A transformation runs on the data its input mapping reads; on a large table
   the preview costs as much as a production run.
 - Exit 1 when a job failed, timed out, was not started or a config was not pushed (one `errors[]`
   item each); `--json` keys: `status` (`previewed`, `no_changes`, `nothing_to_run`, `dry_run`),
   `repo`, `branch` (`name`, `id`, `replaces`), `planned`, `skipped`, `warnings`, `push`
   (`created`, `updated`, `errors`, `warnings`, `skipped`, `skipped_reason`), `jobs` (`config`,
-  `status`, `job_id`, `duration_seconds`, `url`, `tables[]` with `table_id` and `rows_count`,
+  `status`, `job_id`, `duration_seconds`, `url`, `tables[]` with `table_id`, `production_rows`, `rows_count` and optional `values` or `reason`,
   `error_code` / `message` on failure), `errors`, `notes`, `summary`.
 
 ## Weekly digest and PR labels

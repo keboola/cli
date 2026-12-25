@@ -631,7 +631,9 @@ def _apply_evidence(
                 "prs": receipt.get("included_prs"),
                 "status": receipt.get("status"),
                 "description": receipt.get("change_description"),
-                "actor": actor if isinstance(actor, dict) else {"mode": "unknown"},
+                "actor": actor
+                if isinstance(actor, dict)
+                else apply_attribution(receipt.get("change_description") or ""),
             }
         )
     evidence.confirm_later(root, str(branch_tree_path(manifest, None)), rows, runner)

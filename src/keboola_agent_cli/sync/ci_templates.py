@@ -358,8 +358,7 @@ def _truncation_note() -> str:
 
 
 # The name of the step that posts the plan as a PR comment. `change finish`
-# looks for it: the plan goes into a PR body only when the check workflow
-# posts plan comments (one switch, `sync ci-init --no-plan-comment`, governs both).
+# looks for it to avoid duplicating a CI plan comment in the description.
 PLAN_COMMENT_STEP = "Post the plan comment"
 PLAN_SUMMARY_STEP = "Write the plan to the job summary"
 

@@ -14,7 +14,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..constants import DRIFT_MAX_ORPHAN_BRANCHES
+import yaml
+
+from ..constants import CONFIG_FILENAME, DRIFT_MAX_ORPHAN_BRANCHES
 from ..errors import KeboolaApiError
 from ..sync.branch_scope import branch_tree_path, find_branch_entry
 from ..sync.manifest import load_manifest
@@ -27,6 +29,7 @@ from ._drift_model import (
     DriftBlock,
     DriftScope,
     OpenDriftPr,
+    _cell,
     block_for,
     changes_comment,
     commit_message,
@@ -330,6 +333,55 @@ def _skipped(applied: AppliedConfigs) -> list[dict[str, str]]:
     ]
 
 
+def drift_comparison(gh: GitHub, worktree: Path, base: str) -> list[str]:
+    """Use the same merge base as GitHub's Files changed tab, including previous updates."""
+    fields = []
+    files = []
+    start = gh.run(
+        ["git", "merge-base", f"refs/remotes/origin/{base}", "HEAD"], cwd=worktree
+    ).strip()
+    stats = gh.run(["git", "diff", "--no-renames", "--numstat", "-z", start, "HEAD"], cwd=worktree)
+    for entry in stats.rstrip("\0").split("\0") if stats else []:
+        added, removed, path = entry.split("\t", 2)
+        files.append(f"- {_cell(path)} — +{added} / -{removed} lines")
+        if Path(path).name != CONFIG_FILENAME:
+            continue
+        configs = []
+        for revision in (start, "HEAD"):
+            ref = f"{revision}:{path}"
+            if not gh.ok(["git", "cat-file", "-e", ref], cwd=worktree):
+                configs.append({})
+                continue
+            try:
+                data = yaml.safe_load(gh.run(["git", "show", ref], cwd=worktree))
+            except yaml.YAMLError:
+                data = None
+            if not isinstance(data, dict):
+                break
+            configs.append(
+                {
+                    "Name": data.get("name"),
+                    "Description": data.get("description"),
+                    "Status": "disabled" if data.get("is_disabled") else "enabled",
+                }
+            )
+        if len(configs) != 2:
+            continue
+        old, new = configs
+        name = _cell(new.get("Name") or old.get("Name") or path)
+        for key in ("Name", "Description", "Status"):
+            if old.get(key) != new.get(key):
+                fields.append(
+                    f"| {name} | {key} | {_cell(old.get(key)) or '—'} | {_cell(new.get(key)) or '—'} |"
+                )
+    lines = (
+        ["| Configuration | Field | Before | After |", "|---|---|---|---|", *fields, ""]
+        if fields
+        else []
+    )
+    return [*lines, "See **Files changed** for the full differences.", "", *files, ""]
+
+
 def publish_one(ctx: PublishContext, plan: PublishPlan, outcome: PublishOutcome) -> None:
     """Write, commit and push one cascade, then open or update its PR."""
     gh, cascade = ctx.gh, plan.cascade
@@ -364,6 +416,7 @@ def publish_one(ctx: PublishContext, plan: PublishPlan, outcome: PublishOutcome)
             subject = f"{DRIFT_COMMIT_PREFIX} rebuild on {ctx.base}"
             message = message or f"{subject}\n\n{block.render()}"
         committed = bool(message) and commit(gh, worktree, ctx.relative, message)
+        comparison = drift_comparison(gh, worktree, ctx.base)
         if committed and lease:
             # Only a branch holding nothing but kbagent's drift commits is rewritten.
             gh.run(
@@ -389,7 +442,9 @@ def publish_one(ctx: PublishContext, plan: PublishPlan, outcome: PublishOutcome)
         item.update(written=applied.written, removed=applied.removed, skipped=applied.skipped)
         outcome.prs.append(item)
         return
-    item = _open_or_update(ctx, plan, block, [c.to_dict() for c in new_changes], committed)
+    item = _open_or_update(
+        ctx, plan, block, [c.to_dict() for c in new_changes], committed, comparison
+    )
     if plan.replaces is not None and item.get("url"):
         comment = f"Replaced by {item['url']}: rebuilt on {ctx.base} by `kbagent sync drift`."
         _retire(ctx, plan.replaces, comment, outcome)
@@ -485,6 +540,7 @@ def _open_or_update(
     block: DriftBlock,
     new_rows: list[dict[str, Any]],
     committed: bool,
+    comparison: list[str],
 ) -> dict[str, Any]:
     gh, pr = ctx.gh, plan.cascade.pr
     stem = plan.branch.replace("/", "-")
@@ -501,13 +557,13 @@ def _open_or_update(
                 comment_file.write_text(changes_comment(new_rows), encoding="utf-8")
                 gh.comment_pr(pr.number, comment_file)
         else:
-            body_file.write_text(update_body(pr.body, block), encoding="utf-8")
+            body_file.write_text(update_body(pr.body, block, comparison), encoding="utf-8")
             gh.edit_pr(pr.number, title=title, body_file=body_file)
         item = pr_item(plan, block, "updated")
         return item
     if not block.configs or (not committed and plan.reuse is None):
         return pr_item(plan, block, "unchanged")
-    body_file.write_text(render_body(block), encoding="utf-8")
+    body_file.write_text(render_body(block, comparison), encoding="utf-8")
     item = pr_item(plan, block, "created")
     item["url"] = gh.create_pr(base=ctx.base, branch=plan.branch, title=title, body_file=body_file)
     return item

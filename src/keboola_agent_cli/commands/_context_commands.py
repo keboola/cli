@@ -155,8 +155,9 @@ Work on a PR-mode tree through reviewed changes (git branch + pull request).
     Show the open change: its files, last checks, pull request, Drift PRs and
     next step.
 
-  kbagent change finish [--directory PATH] [--draft] [--no-pr]
-      [--project PROJECT] [--dry-run] [--skip-checks] [--return-to-base]
+  kbagent change finish [--directory PATH] [--summary SUMMARY]
+      [--summary-file PATH] [--draft] [--no-pr] [--project PROJECT]
+      [--dry-run] [--skip-checks] [--return-to-base]
     Finish the change: check, encrypt secrets, commit the sync tree, push,
     open the PR.
 """,
@@ -1505,8 +1506,8 @@ Sync project configurations with local filesystem
     the one.
 
   kbagent sync preview --pr N [--project PROJECT] [--directory PATH]
-      [--repo REPO] [--verify-output PATH] [--run-flows] [--timeout N]
-      [--dry-run] [--format text|markdown]
+      [--repo REPO] [--values] [--verify-output PATH] [--run-flows]
+      [--timeout N] [--dry-run] [--format text|markdown]
     Run a pull request's changed transformations in a Keboola dev branch.
 
   kbagent sync preview-delete --pr N [--project PROJECT] [--repo REPO]

@@ -1784,16 +1784,22 @@ kbagent sync report [--directory DIR] [--project ALIAS] [--days N] [--stale-days
 #   Version gate lives in gotchas.md.
 kbagent change create TITLE [--directory DIR] [--with-dev-branch] [--project ALIAS] [--dry-run]
 kbagent change detail [--directory DIR]
-kbagent change finish [--directory DIR] [--draft] [--no-pr] [--project ALIAS] [--dry-run] [--skip-checks] [--return-to-base]
+kbagent change finish [--summary TEXT | --summary-file PATH] [--directory DIR] [--draft] [--no-pr] [--project ALIAS] [--dry-run] [--skip-checks] [--return-to-base]
+# (since vNEXT) A new PR requires `change finish --summary "what changes and why"` or `--summary-file PATH` (`-` reads stdin).
+# Write the business result in the owner's language. Omit it for `--no-pr` or to keep an existing summary.
+# Supplying it again replaces only that block. Attribution below it is self-declared. The title is the change title.
+# Configuration names and deletions stay visible. The plan appears once, in CI's comment or in the description if comments are off.
+# Drift PRs show who edited what in Keboola and when (UTC), field differences and line counts.
+# Merge to keep the edit. To restore the approved version, add `kbagent-reject` before closing.
 # change finish (W20): first sync validate --changed (offline without a project) on the PRODUCTION
 #   tree/branch (commands/_change_checks.py); a validate error refuses (CHANGE_REFUSED, nothing
 #   committed, --skip-checks skips the checks) except SYNC_PLAINTEXT_SECRET (finish encrypts it:
 #   checks.validate.will_encrypt). sync plan runs after the encryption and commit, masked with the
-#   tree's former plaintext values, and goes into a new PR body only when kbagent-check.yml posts
+#   tree's former plaintext values, and goes into a new PR body only when kbagent-check.yml does not post
 #   plan comments (one switch: ci-init --no-plan-comment); a plan that cannot run is a
 #   PLAN_NOT_AVAILABLE warning. sync plan --format markdown masks the same way. The result
 #   is kept in git config branch.<b>.kbagentChangeChecks; the plan Markdown (without its marker line,
-#   cut at 40000 chars outside tables, body at 60000, sent with --body-file) goes into the body of a NEW pull request. --return-to-base checks out the base
+#   cut at 40000 chars outside tables, body at 60000, sent with --body-file) goes into the body of a NEW pull request without a CI comment. --return-to-base checks out the base
 #   branch after the PR was opened or found (or with --no-pr); a failed checkout is a
 #   RETURN_TO_BASE_FAILED warning. change detail adds last_checks, pull_request (number, url, state,
 #   draft, checks passing|failing|pending|none), overlapping_drift_prs, receipt (after the merge: the
@@ -1972,8 +1978,13 @@ kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]
 #   closes the others (a failed close is a DRIFT_PR_NOT_CLOSED warning; a re-run skips a closed PR
 #   whose configs the target holds). New error codes: GH_UNAVAILABLE, GIT_COMMAND_FAILED. Version
 #   gate lives in gotchas.md.
-kbagent sync preview --pr N [--project ALIAS] [--directory DIR] [--repo OWNER/NAME] [--run-flows] [--timeout SECONDS] [--dry-run] [--format text|markdown]
+kbagent sync preview --pr N [--values] [--project ALIAS] [--directory DIR] [--repo OWNER/NAME] [--run-flows] [--timeout SECONDS] [--dry-run] [--format text|markdown]
 kbagent sync preview-delete --pr N [--project ALIAS] [--repo OWNER/NAME] [--directory DIR] [--dry-run] [--yes]
+# (since vNEXT) Preview compares production and dev-branch row counts. `new` means production returned 404 and `unknown` means unreadable.
+# Without branched storage the outputs cannot be compared. Values are off by default. In a private GitHub repository
+# `KBAGENT_PREVIEW_VALUES=1` passes `--values` and exposes small table contents to every repository reader.
+# Both tables must fit 20 rows and 8 columns. Matching uses the primary key or a unique first column.
+# Without a unique key the comment lists removals and additions. A successful run alone does not verify the result.
 # sync preview (#1065 W24, PR mode): write-class (IMPLIED_OPERATIONS: sync.push, job.run,
 #   branch.create, branch.delete), filesystem-local, no serve route. Changed configs = files that
 #   differ from the manifest baseline (offline, as validate --changed). What runs comes from the

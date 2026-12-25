@@ -43,7 +43,7 @@ from ._drift_model import (
     split_key,
     update_body,
 )
-from ._drift_publish import commit, fetch_branch
+from ._drift_publish import commit, drift_comparison, fetch_branch
 from ._drift_tree import apply_configs, reconcile_tree, remote_versions
 from ._sync_credentials import source_checkout
 from ._sync_models import SCHEDULER_COMPONENT_ID
@@ -850,10 +850,11 @@ def drift_merge(
     if dry_run or not todo:
         return result
     with scratch_dir("kbagent-drift-merge-") as scratch:
-        _fold(repo, target, todo, merged, scratch)
+        comparison = _fold(repo, target, todo, merged, scratch)
         body_file = scratch / "body.md"
         body_file.write_text(
-            update_body(str(infos[target.number].get("body") or ""), merged), encoding="utf-8"
+            update_body(str(infos[target.number].get("body") or ""), merged, comparison),
+            encoding="utf-8",
         )
         gh.edit_pr(target.number, title=result["title"], body_file=body_file)
     for source in todo:
@@ -877,7 +878,7 @@ def _fold(
     todo: list[_MergeSource],
     merged: DriftBlock,
     scratch: Path,
-) -> None:
+) -> list[str]:
     gh = repo.gh
     target_wt = scratch / "target"
     gh.run(["git", "worktree", "add", "--detach", str(target_wt), fetch_branch(gh, target.branch)])
@@ -904,5 +905,6 @@ def _fold(
         message = f"{DRIFT_COMMIT_PREFIX} merge Drift PR(s) {listed} into #{target.number}\n\n{merged.render()}"
         if commit(gh, target_wt, repo.relative, message):
             gh.run(["git", "push", "origin", f"HEAD:refs/heads/{target.branch}"], cwd=target_wt)
+        return drift_comparison(gh, target_wt, repo.base)
     finally:
         gh.ok(["git", "worktree", "remove", "--force", str(target_wt)])

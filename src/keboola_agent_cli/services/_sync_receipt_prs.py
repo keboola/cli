@@ -39,6 +39,7 @@ from ..constants import (
 )
 from ..errors import ErrorCode, KeboolaApiError
 from ..sync import apply_receipt as receipts
+from ._change_actor import receipt_title
 from ._drift_github import GitHub
 
 _MERGE_PR_NUMBER = re.compile(r"^Merge pull request #(\d+)\b")
@@ -223,7 +224,7 @@ def _pr_info(
         if attempt:
             sleep(RECEIPT_PR_VIEW_BACKOFF_SECONDS * attempt)
         try:
-            out = gh.run(["gh", "pr", "view", str(number), "--json", "number,title,author"])
+            out = gh.run(["gh", "pr", "view", str(number), "--json", "number,title,author,body"])
             data = json.loads(out or "{}")
         except (KeboolaApiError, ValueError) as exc:
             error = getattr(exc, "message", None) or str(exc)
@@ -233,7 +234,7 @@ def _pr_info(
                 break
             continue
         if isinstance(data, dict):
-            _fill(info, _login_of(data.get("author")), data.get("title"))
+            _fill(info, _login_of(data.get("author")), receipt_title(data))
         if info["login"] and info["title"]:
             info["source"] = "gh_pr_view"
             return info
@@ -293,7 +294,7 @@ def _from_api(gh: GitHub, number: int, commit: MergeCommit) -> tuple[str, str]:
         return "", ""
     for pull in pulls if isinstance(pulls, list) else []:
         if isinstance(pull, dict) and pull.get("number") == number:
-            return _login_of(pull.get("user")), str(pull.get("title") or "")
+            return _login_of(pull.get("user")), receipt_title(pull)
     return "", ""
 
 

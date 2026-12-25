@@ -15,7 +15,7 @@ does not fail its CI check for something the author could see first.
   tree held before (defense in depth: the renderers print key paths, never
   values).
 - The plan goes into the PR body only when the repository's check workflow
-  posts plan comments: ``sync ci-init --no-plan-comment`` turns both off.
+  does not post plan comments.
 - A plan that cannot be computed (no project, an API error) is a
   ``PLAN_NOT_AVAILABLE`` warning: the plan informs, it does not gate.
 """
@@ -88,7 +88,7 @@ class ChangeChecks:
 def _plan_missing(why: str) -> dict[str, str]:
     return {
         "code": PLAN_NOT_AVAILABLE_CODE,
-        "message": f"No plan in the pull request body: {why}. CI posts it.",
+        "message": f"No plan in the pull request body: {why}.",
     }
 
 
@@ -135,5 +135,5 @@ def run_change_checks(
         alias=alias,
         root=root,
         secrets=plaintext_secret_values(root),
-        in_body=git_root is not None and plan_comments_enabled(git_root),
+        in_body=git_root is None or not plan_comments_enabled(git_root),
     )

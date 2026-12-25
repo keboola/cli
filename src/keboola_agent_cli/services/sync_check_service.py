@@ -427,6 +427,11 @@ class SyncCheckService(BaseService):
             warnings.append(ownership_warning(owner_files))
         skipped_checks: list[dict[str, str]] = []
         if manifest.pr_mode:
+            checked = credentials.assess(
+                project_root, branch_path, credentials.baseline_for(project_root, manifest)
+            )
+            errors += checked.errors
+            warnings += checked.warnings
             touched = _touched(planned.changes + planned.skipped_deletions + conflicts)
             # A local edit of a config the diff calls remote_deleted is no
             # planned change: take every changed config of the tree too.

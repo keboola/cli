@@ -16,6 +16,7 @@ from pathlib import Path
 
 import typer
 
+from ..sync.pr_mode import find_pr_mode_tree
 from ..sync.secrets import mask_secret_values, plaintext_secret_values
 from ._helpers import finish_items, get_formatter, get_service, resolve_project_alias_or_none
 from ._project_ref import PROJECT_DEFAULT, PROJECT_HELP
@@ -164,7 +165,10 @@ def register(app: typer.Typer) -> None:
         def comment() -> str:
             # Defense in depth (the renderer prints key paths, never values): a
             # plaintext `#` value of the tree never reaches a PR comment.
-            return mask_secret_values(plan_markdown(result), plaintext_secret_values(project_root))
+            return mask_secret_values(
+                plan_markdown(result, pr_mode=find_pr_mode_tree(project_root) is not None),
+                plaintext_secret_values(project_root),
+            )
 
         if formatter.json_mode and output_format == PlanFormat.MARKDOWN:
             # One plan run gives CI both the comment and the data (sync pr-labels --file).

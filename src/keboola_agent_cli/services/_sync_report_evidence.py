@@ -12,7 +12,7 @@ from typing import Any
 import yaml
 
 from ..sync.apply_receipt import is_receipt_name
-from ._change_actor import attribution
+from ._change_actor import attribution, receipt_title
 from ._sync_bindings import (
     _RUN_TARGET_LINK_TYPES,
     _SCRIPT_FILENAMES,
@@ -327,13 +327,13 @@ def _confirm(root: Path, runner: Runner, number: int, sha: str) -> dict[str, Any
     try:
         result = _run(
             runner,
-            ["gh", "pr", "view", str(number), "--json", "mergeCommit,title,mergedAt,author"],
+            ["gh", "pr", "view", str(number), "--json", "mergeCommit,title,mergedAt,author,body"],
             root,
         )
         data = json.loads(result.stdout)
         if result.returncode == 0 and data.get("mergedAt") and data["mergeCommit"]["oid"] == sha:
             return {
-                "actor": attribution(data["title"]),
+                "actor": attribution(receipt_title(data)),
                 "pr_author": (data.get("author") or {}).get("login"),
             }
     except (OSError, ValueError, KeyError, AttributeError, TypeError, subprocess.SubprocessError):

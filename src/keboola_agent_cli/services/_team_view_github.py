@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ._change_actor import attribution, receipt_title
 from ._change_status import checks_state
 from ._gh_labels import AREA_PREFIX, CHANGE_LABEL, RISK_PREFIX
 from ._sync_report_sources import DRIFT_LABEL, Runner, _run, parse_time
@@ -26,7 +27,7 @@ from ._sync_report_sources import DRIFT_LABEL, Runner, _run, parse_time
 PR_LIMIT = 200
 RUN_LIMIT = 100
 _PR_FIELDS = (
-    "number,title,url,author,state,isDraft,labels,createdAt,mergedAt,closedAt,mergedBy,"
+    "number,title,body,url,author,state,isDraft,labels,createdAt,mergedAt,closedAt,mergedBy,"
     "mergeCommit,reviewDecision,reviews,reviewRequests,statusCheckRollup,headRefName"
 )
 _RUN_FIELDS = "databaseId,workflowName,status,conclusion,createdAt,updatedAt,url,headSha,event"
@@ -141,6 +142,7 @@ def normalize_pr(pr: dict[str, Any]) -> dict[str, Any]:
     return {
         "number": pr.get("number"),
         "title": str(pr.get("title") or ""),
+        "actor": attribution(receipt_title(pr)),
         "url": pr.get("url"),
         "author": login_of(author),
         "author_name": (author or {}).get("name") or None,

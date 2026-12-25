@@ -39,6 +39,8 @@ from ..constants import (
     DRIFT_MAX_TITLE_AUTHORS,
     DRIFT_REJECT_LABEL,
 )
+from ..sync.pr_mode import markdown_cell
+from ._sync_credentials import _looks_sensitive, display_value
 
 __all__ = ["DRIFT_BRANCH_PREFIX", "DRIFT_COMMIT_PREFIX", "DRIFT_LABEL", "DRIFT_REJECT_LABEL"]
 
@@ -166,9 +168,12 @@ class DriftChange:
             "version": self.version,
             "author": self.author,
             "time": _iso(self.time),
-            # Raw text: --json carries what Keboola holds. Only the GitHub text
-            # (titles, commit messages, the body table) is sanitised.
-            "change_description": self.change_description[:MAX_DESCRIPTION_CHARS],
+            # Detect before truncation, including when a signature spans the cutoff.
+            "change_description": (
+                "[masked]"
+                if _looks_sensitive(self.change_description)
+                else self.change_description[:MAX_DESCRIPTION_CHARS]
+            ),
         }
 
 
@@ -205,7 +210,16 @@ class DriftBlock:
                 "configs": self.configs,
                 "base_versions": self.base_versions,
                 "last_change": self.last_change,
-                "changes": self.changes,
+                "changes": [
+                    {
+                        k: "[masked]"
+                        if k in {"author", "config_name", "change_description"}
+                        and _looks_sensitive(str(v))
+                        else v
+                        for k, v in row.items()
+                    }
+                    for row in self.changes
+                ],
                 "project_id": self.project_id,
                 "directory": self.directory,
             },
@@ -386,7 +400,7 @@ def pr_refusal(head: str, pr_base: str, cross_repository: bool, base: str) -> st
 
 
 def _author_list(authors: list[str]) -> str:
-    authors = [clean_text(a) for a in authors]
+    authors = [clean_text(display_value(a)) for a in authors]
     shown = authors[:MAX_TITLE_AUTHORS]
     rest = len(authors) - len(shown)
     return ", ".join(shown) + (f" +{rest} more" if rest > 0 else "")
@@ -422,10 +436,7 @@ def commit_message(changes: list[DriftChange]) -> str:
 
 
 def _cell(value: Any) -> str:
-    text = clean_text(value)
-    for char in ("\\", "|", "`", "<", ">"):
-        text = text.replace(char, f"\\{char}")
-    return text
+    return markdown_cell(clean_text(display_value(value or "")).replace("@\u200b", "@"))
 
 
 def changes_table(rows: list[dict[str, Any]]) -> list[str]:
@@ -447,11 +458,11 @@ def changes_table(rows: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
-def update_body(old_body: str, block: DriftBlock) -> str:
+def update_body(old_body: str, block: DriftBlock, comparison: list[str] | None = None) -> str:
     """``old_body`` with the generated section and the block replaced; text outside kept."""
     if SECTION_START not in old_body or SECTION_END not in old_body:
-        return render_body(block)
-    section = render_body(block).split(SECTION_END)[0] + SECTION_END
+        return render_body(block, comparison)
+    section = render_body(block, comparison).split(SECTION_END)[0] + SECTION_END
     new = _SECTION_RE.sub(lambda _: section, old_body, count=1)
     return replace_block(new, block)
 
@@ -473,26 +484,39 @@ def changes_comment(rows: list[dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_body(block: DriftBlock) -> str:
-    """The Drift PR body: the generated section (text and change table) and the block."""
+def render_body(block: DriftBlock, comparison: list[str] | None = None) -> str:
+    """Keep the generated section replaceable and the machine block last."""
     rows = block.changes[-MAX_CHANGE_ROWS:]
-    lines = [
-        SECTION_START,
-        (
-            "Configurations were changed in Keboola outside git. Merging this PR takes the "
-            "changes into the base branch. To REJECT them, first add the label "
-            f"`{DRIFT_REJECT_LABEL}`, then close the PR without a merge (a label added after "
-            "the close does nothing; reopen and close again): the reject workflow "
-            "(when installed) posts a preview, then, after the production environment's "
-            "approval, runs `kbagent sync reconcile --pr`, which writes the base branch "
-            "version back over production. A plain close changes nothing in Keboola."
-        ),
+    lines = [SECTION_START]
+    for row in rows:
+        time = parse_time(row.get("time"))
+        when = time.strftime("on %Y-%m-%d at %H:%M:%S UTC") if time else "at an unknown time"
+        who = _cell(row.get("author") or "Someone")
+        name = _cell(row.get("config_name") or row.get("config") or "a configuration")
+        verb = {"remote_added": "created", "remote_deleted": "deleted"}.get(
+            row.get("kind"), "changed"
+        )
+        lines += [f"{who} {verb} {name} in Keboola {when}.", ""]
+    if not rows:
+        lines += ["Keboola changed outside Git. The author and time are unknown.", ""]
+    lines += comparison or ["See **Files changed** for the differences.", ""]
+    lines += [
+        "**Merge** to keep the change.",
+        "",
+        f"**Add `{DRIFT_REJECT_LABEL}`, then close** to restore the approved version.",
+        "",
+        "<details><summary>Version history and restore procedure</summary>",
+        "",
+        "Closing alone leaves Keboola unchanged. The reject workflow must be installed and approved to restore production.",
         "",
         *changes_table(rows),
+        "",
+        "</details>",
+        SECTION_END,
+        "",
+        block.render(),
+        "",
     ]
-    if len(block.changes) > len(rows):
-        lines.append(f"\n{len(block.changes) - len(rows)} older change(s) not shown.")
-    lines += [SECTION_END, "", block.render(), ""]
     return "\n".join(lines)
 
 

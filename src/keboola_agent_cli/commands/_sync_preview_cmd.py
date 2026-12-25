@@ -56,8 +56,14 @@ def _tables(job: dict[str, Any], *, markdown: bool = False) -> str:
     parts = []
     for table in job["tables"]:
         rows = table["rows_count"]
-        name = _code(table["table_id"]) if markdown else table["table_id"]
-        parts.append(f"{name} {rows:,}" if rows is not None else f"{name} ?")
+        if markdown:
+            parts.append(_code(table["table_id"]))
+            continue
+        name = table["table_id"]
+        before = table.get("production_rows")
+        parts.append(
+            f"{name} {before if before is not None else 'unknown'} -> {rows if rows is not None else 'unknown'}"
+        )
     return ", ".join(parts) or "-"
 
 
@@ -72,6 +78,10 @@ _COMMENT_DEFAULT = "see the job in Keboola, or the workflow run log"
 
 
 def _comment_reason(error: dict[str, Any], job_status: str) -> str:
+    if error.get("verification") == "failed":
+        return "The output differs from the expected result."
+    if error.get("verification"):
+        return "The expected result could not be verified."
     if job_status == "not_pushed":
         return "not written to the preview branch (a conflict or a remote change): not run"
     return _COMMENT_TEXT.get(str(error.get("error_code")), _COMMENT_DEFAULT)
@@ -84,8 +94,9 @@ def preview_markdown(result: dict[str, Any]) -> str:
     and no job or push error message is copied in (see ``_COMMENT_TEXT``).
     """
     branch = result["branch"]
-    lines = [PREVIEW_MARKER, f"### kbagent preview of #{result['pr']}", ""]
+    lines = [PREVIEW_MARKER]
     status = result["status"]
+    job_details = []
     if status in ("no_changes", "nothing_to_run"):
         lines.append(
             "No changed configuration to run: no dev branch was created."
@@ -103,9 +114,44 @@ def preview_markdown(result: dict[str, Any]) -> str:
         where = _code(branch["name"]) + (f" (ID {branch['id']})" if branch["id"] else "")
         summary = result["summary"]
         lines += [
-            f"Dev branch {where}: {summary['succeeded']} of {summary['jobs']} job(s) succeeded.",
+            "The preview failed." if result["errors"] else "The preview ran successfully.",
             "",
-            "| Configuration | Status | Duration | Output tables (rows) | Job |",
+        ]
+        comparisons = []
+        multiple = sum(len(job["tables"]) for job in result["jobs"]) > 1
+        for job in result["jobs"]:
+            for table in job["tables"]:
+                before = table.get("production_rows")
+                after = table["rows_count"]
+                lines += [
+                    (
+                        f"**{_cell(table['table_id'])}** — rows (production -> preview): "
+                        f"{before if before is not None else 'unknown'} -> {after if after is not None else 'unknown'}"
+                    ),
+                    "",
+                ]
+                if table.get("reason"):
+                    lines += [table["reason"], ""]
+                if values := table.get("values"):
+                    comparisons += [
+                        *([f"Values in {_cell(table['table_id'])}", ""] if multiple else []),
+                        "| Result | " + " | ".join(map(_cell, values["columns"])) + " |",
+                        "|" + "---|" * (len(values["columns"]) + 1),
+                    ]
+                    comparisons.extend(
+                        "| "
+                        + " | ".join(_cell(cell).replace(" -&gt; ", " -> ") for cell in row)
+                        + " |"
+                        for row in values["rows"]
+                    )
+                    comparisons.append("")
+        lines += comparisons
+        job_details = [
+            f"On {where}, {summary['succeeded']} of {summary['jobs']} jobs succeeded."
+            if summary["jobs"] != 1
+            else f"Dev branch {where}",
+            "",
+            "| Configuration | Status | Duration | Output tables | Job |",
             "|---|---|---|---|---|",
         ]
         statuses = {}
@@ -114,7 +160,7 @@ def preview_markdown(result: dict[str, Any]) -> str:
             job_id = _cell(job["job_id"] or "-")
             link = f"[{job_id}]({job['url']})" if job["url"] else job_id
             name = _cell(job["name"] or job["config"])
-            lines.append(
+            job_details.append(
                 f"| {name} | {_cell(job['status'])} | {_duration(job['duration_seconds'])} "
                 f"| {_tables(job, markdown=True)} | {link} |"
             )
@@ -123,7 +169,9 @@ def preview_markdown(result: dict[str, Any]) -> str:
         for error in result["errors"]:
             reason = _comment_reason(error, statuses.get(error["config"], ""))
             lines.append(f"- {_code(error['config'])}: {_cell(error['error_code'])}: {reason}")
-    if check := result.get("verification"):
+    for check in result.get("verifications") or (
+        [result["verification"]] if result.get("verification") else []
+    ):
         lines += [
             "",
             f"Output verified for job {_code(check['job_id'])}, {check['rows']} rows matched.",
@@ -133,7 +181,17 @@ def preview_markdown(result: dict[str, Any]) -> str:
     if result["skipped"]:
         lines += ["", "Not run:"]
         lines += [f"- {_code(s['config'])}: {_cell(s['reason'])}" for s in result["skipped"]]
-    lines += ["", *(f"_{note}_" for note in result["notes"])]
+    if lines[-1]:
+        lines.append("")
+    lines += [
+        "<details><summary>Jobs and preview notes</summary>",
+        "",
+        *job_details,
+        "",
+        *(f"_{note}_" for note in result["notes"]),
+        "",
+        "</details>",
+    ]
     return "\n".join(lines) + "\n"
 
 
@@ -150,6 +208,13 @@ def _print_preview(formatter: Any, result: dict[str, Any]) -> None:
             f"  {escape(job['name'] or job['config'])}: {job['status']} "
             f"{_duration(job['duration_seconds'])} {escape(_tables(job))} {escape(job['url'])}"
         )
+        for table in job["tables"]:
+            if table.get("reason"):
+                console.print(table["reason"], markup=False)
+            if values := table.get("values"):
+                console.print(" | ".join(["Result", *values["columns"]]), markup=False)
+                for row in values["rows"]:
+                    console.print(" | ".join(row), markup=False)
     for skipped in result["skipped"]:
         console.print(
             f"  [dim]not run: {escape(skipped['config'])} ({escape(skipped['reason'])})[/dim]"
@@ -180,6 +245,11 @@ def register(app: typer.Typer) -> None:
         project: str | None = typer.Option(None, "--project", "-p", help=PROJECT_HELP),
         directory: Path = typer.Option(Path("."), "--directory", "-d", help=DIRECTORY_HELP),
         repo: str | None = typer.Option(None, "--repo", help=REPO_HELP),
+        values: bool = typer.Option(
+            False,
+            "--values",
+            help="Include small table values for all repository readers (private GitHub only).",
+        ),
         verify_output_file: Path | None = typer.Option(
             None,
             "--verify-output",
@@ -230,6 +300,7 @@ def register(app: typer.Typer) -> None:
             repo=repo,
             run_flows=run_flows,
             verify_output_file=verify_output_file,
+            values=values,
             timeout=float(timeout),
             dry_run=dry_run,
         )

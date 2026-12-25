@@ -43,8 +43,9 @@ from typing import Any
 
 from ..config_store import ConfigStore
 from ..constants import KEBOOLA_DIR_NAME, PREVIEW_DEFAULT_TIMEOUT_SECONDS, PREVIEW_MAX_JOBS
-from ..errors import ErrorCode
+from ..errors import ErrorCode, KeboolaApiError
 from ..models import ProjectConfig
+from ..sync import git_change
 from ..sync.branch_scope import branch_tree_path, same_branch
 from ..sync.dir_lock import REFUSE, sync_dir_lock
 from ..sync.manifest import Manifest, load_manifest
@@ -81,17 +82,9 @@ _LOCK_DIR = "lock"
 JOBS_CAPPED_CODE = "PREVIEW_JOBS_CAPPED"
 # Shown in every result: what a preview does not show.
 PREVIEW_NOTES = (
+    "A preview runs the pull request's code with a write token.",
     (
-        "A preview runs the pull request's code with a write token: it must be approved by a "
-        "reviewer of the kbagent-preview environment."
-    ),
-    (
-        "Extractors and writers never run in a preview; flows only with --run-flows, and never "
-        "a flow with a data app task (it names the production app)."
-    ),
-    (
-        "Without the project feature for branched storage, a dev-branch job reads production "
-        "tables and writes branch-prefixed buckets, so row counts can differ from production."
+        "By default only changed transformations run. With --run-flows, eligible flows can also start extractors and writers."
     ),
 )
 
@@ -119,6 +112,7 @@ class PreviewOptions:
     timeout: float = PREVIEW_DEFAULT_TIMEOUT_SECONDS
     dry_run: bool = False
     verify_output_file: Path | None = None
+    values: bool = False
 
 
 @dataclass
@@ -176,6 +170,26 @@ class SyncPreviewService(BaseService):
         contract = checks[0] if checks and not targeted else None
         project = self.resolve_projects([options.alias])[options.alias]
         repo = repo_identity(options.repo, options.project_root)
+        if options.values:
+            visibility = git_change.run(
+                options.project_root,
+                "repo",
+                "view",
+                "--json",
+                "visibility",
+                "--jq",
+                ".visibility",
+                "--",
+                repo,
+                program="gh",
+                check=False,
+            )
+            if visibility.returncode or visibility.stdout.strip() != "PRIVATE":
+                raise KeboolaApiError(
+                    message="--values requires a confirmed private GitHub repository. Public repositories cannot show table data.",
+                    error_code=ErrorCode.INVALID_ARGUMENT,
+                    status_code=400,
+                )
         with tempfile.TemporaryDirectory(prefix="kbagent-preview-") as scratch:
             copy_root = Path(scratch) / "tree"
             with sync_dir_lock(options.project_root, outside=REFUSE):
@@ -231,24 +245,36 @@ class SyncPreviewService(BaseService):
         result = _finish(base, push, runs)
         verified = []
         for contract in checks:
-            matches = [r for r in runs if contract.table_id in r.reported_tables]
-            if len(matches) != 1 or (
-                targeted and matches[0].config != f"{contract.component_id}/{contract.config_id}"
-            ):
-                raise failure(
-                    f"Preview branch {branch_id} needs exactly one job producing the requested table."
+            try:
+                matches = [r for r in runs if contract.table_id in r.reported_tables]
+                if len(matches) != 1 or (
+                    targeted
+                    and matches[0].config != f"{contract.component_id}/{contract.config_id}"
+                ):
+                    raise failure(
+                        f"Preview branch {branch_id} needs exactly one job producing the requested table."
+                    )
+                run = matches[0]
+                result["verification"] = verify_output(
+                    StorageService(self._config_store, self._client_factory),
+                    contract,
+                    alias=options.alias,
+                    branch_id=branch_id,
+                    job_id=str(run.job_id or ""),
+                    status=run.status,
+                    tables=run.reported_tables,
                 )
-            run = matches[0]
-            result["verification"] = verify_output(
-                StorageService(self._config_store, self._client_factory),
-                contract,
-                alias=options.alias,
-                branch_id=branch_id,
-                job_id=str(run.job_id or ""),
-                status=run.status,
-                tables=run.reported_tables,
-            )
-            verified.append(result["verification"])
+                verified.append(result["verification"])
+            except KeboolaApiError as exc:
+                # A failed check still has a preview. Keep its counts and fail the run.
+                result["errors"].append(
+                    {
+                        "config": contract.table_id,
+                        "error_code": str(exc.error_code),
+                        "message": exc.message,
+                        "verification": (exc.details or {}).get("verification", "unverified"),
+                    }
+                )
         if targeted:
             result["verifications"] = verified
             if len(verified) > 1:
@@ -326,11 +352,19 @@ class SyncPreviewService(BaseService):
                     continue
                 started = any(r.job_id for r in runs)
                 run = run_preview_job(ctx, target, config_id, first=not started)
-                if not run.failed:
+                if not run.failed or run.reported_tables:
                     # Right after the job, before the next one: two jobs that
                     # write one table must each show their own count.
                     tables = run.reported_tables or list(target.output_tables)
-                    run.tables = table_row_counts(client, tables, branch_id)
+                    run.tables = table_row_counts(
+                        client,
+                        tables,
+                        branch_id,
+                        alias=options.alias,
+                        storage=StorageService(self._config_store, self._client_factory)
+                        if options.values
+                        else None,
+                    )
                 runs.append(run)
         finally:
             client.close()

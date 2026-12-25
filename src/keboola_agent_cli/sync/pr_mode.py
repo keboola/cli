@@ -12,10 +12,12 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import json
+import re
 from collections.abc import Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from ..constants import KEBOOLA_DIR_NAME, MANIFEST_FILENAME
 from ..models import ProjectConfig
@@ -219,3 +221,26 @@ def append_direct_writes(root: Path, *, command: str, reason: str, user: str, ou
     with path.open("a", encoding="utf-8", newline="") as handle:
         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
     return path
+
+
+# Characters with a meaning in GitHub Markdown; escaped in text from the PR.
+# Only what can start markup inside one table cell: emphasis, code, links and
+# images (a `[`), strikethrough and the cell separator. Parentheses, `#`, `+`
+# and `!` alone render as text there.
+_MARKDOWN_SPECIAL = re.compile(r"([\\`*_\[\]~|])")
+
+
+def markdown_cell(text: Any) -> str:
+    """Text for one Markdown line or table cell, safe to post as a PR comment.
+
+    Config names come from the pull request itself, so they are shown as
+    text, never as markup: HTML is entity-escaped (no tag, and no hidden
+    ``<!-- kbagent-sync-plan -->`` marker), every Markdown character is
+    backslash-escaped (no link, image, emphasis or heading), a pipe or a line
+    break cannot end a table cell, and ``@`` cannot mention a GitHub user or
+    team (a zero-width space follows it).
+    """
+    text = str(text).replace("\r", " ").replace("\n", " ")
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    text = _MARKDOWN_SPECIAL.sub(r"\\\1", text)
+    return text.replace("@", "@\u200b")

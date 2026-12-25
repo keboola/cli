@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from rich.markup import escape
 
 from ..sync.pr_mode import OWNERSHIP_LINE
+from ..sync.pr_mode import markdown_cell as _cell
 from ._sync_owners_render import ownership_markdown, print_ownership
 
 # The first line of `sync plan --format markdown`: CI finds its own earlier
@@ -16,11 +16,6 @@ PLAN_MARKER = "<!-- kbagent-sync-plan -->"
 # Impact is read from the local tree; a flow or schedule only in Keboola is not seen.
 IMPACT_NOTE = "flows and schedules of the local tree only"
 _SYMBOLS = {"create": "+", "adopt": "=", "update": "~", "delete": "-"}
-# Characters with a meaning in GitHub Markdown; escaped in text from the PR.
-# Only what can start markup inside one table cell: emphasis, code, links and
-# images (a `[`), strikethrough and the cell separator. Parentheses, `#`, `+`
-# and `!` alone render as text there.
-_MARKDOWN_SPECIAL = re.compile(r"([\\`*_\[\]~|])")
 
 
 def change_label(change: dict[str, Any]) -> str:
@@ -207,22 +202,6 @@ def print_plan(formatter: Any, result: dict[str, Any]) -> None:
         formatter.item_error(change_label(error), error.get("message", ""))
 
 
-def _cell(text: Any) -> str:
-    """Text for one Markdown line or table cell, safe to post as a PR comment.
-
-    Config names come from the pull request itself, so they are shown as
-    text, never as markup: HTML is entity-escaped (no tag, and no hidden
-    ``<!-- kbagent-sync-plan -->`` marker), every Markdown character is
-    backslash-escaped (no link, image, emphasis or heading), a pipe or a line
-    break cannot end a table cell, and ``@`` cannot mention a GitHub user or
-    team (a zero-width space follows it).
-    """
-    text = str(text).replace("\r", " ").replace("\n", " ")
-    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    text = _MARKDOWN_SPECIAL.sub(r"\\\1", text)
-    return text.replace("@", "@\u200b")
-
-
 def _code(text: Any) -> str:
     """Inline code, also inside a table cell.
 
@@ -234,14 +213,33 @@ def _code(text: Any) -> str:
     return "`" + flat.replace("|", "\\|") + "`"
 
 
-def plan_markdown(result: dict[str, Any]) -> str:
+def plan_markdown(result: dict[str, Any], *, pr_mode: bool = True) -> str:
     """The plan as a PR comment: marker line, summary, change table, impact, held-back items."""
-    lines = [PLAN_MARKER, "### kbagent sync plan", "", f"**{plan_summary(result)}**", ""]
+    changes = result["changes"]
+    count = len(changes)
+    sentence = f"Keboola would apply {count} edit{'s' if count != 1 else ''}."
+    if not count:
+        sentence = "There are no changes ready to apply."
+    elif (
+        count == 1
+        and changes[0].get("config_name")
+        and changes[0].get("action") in ("create", "update")
+    ):
+        sentence = f"Keboola would {changes[0]['action']} {_cell(changes[0]['config_name'])}."
+    if result.get("errors") or result.get("conflicts"):
+        sentence = "This change needs attention before it can be applied."
+    lines = (
+        [PLAN_MARKER, sentence, ""]
+        if pr_mode
+        else [PLAN_MARKER, "### kbagent sync plan", "", f"**{plan_summary(result)}**", ""]
+    )
     owner_files = result.get("ownership_files_changed") or []
     if owner_files:  # who must review changes: visible at the top (#1081 review NB-2)
         shown = ", ".join(_code(f) for f in owner_files)
         lines += [f"**{OWNERSHIP_LINE}:** {shown}", ""]
-    changes = result["changes"]
+    visible = lines
+    if pr_mode:
+        lines = ["<details><summary>Plan and reviewers</summary>", "", plan_summary(result), ""]
     if changes:
         lines += ["| Config | Change | Risk |", "|---|---|---|"]
         for change in changes:
@@ -253,11 +251,24 @@ def plan_markdown(result: dict[str, Any]) -> str:
         lines.append("")
     else:
         lines += ["No changes for push to apply.", ""]
+    details = []
+    if pr_mode:
+        lines += ownership_markdown(result, change_label, _cell, _code, section="owners")
+        details = [*lines, "</details>"]
+        lines = visible
+        for change in changes:
+            if change["action"] == "delete":
+                lines += [
+                    f"- Deleted: {_cell(change.get('config_name') or change_label(change))}",
+                    "",
+                ]
     impact = _impact_lines(result["impact"])
     if impact:
         lines += ["#### Impact", "", f"_{IMPACT_NOTE.capitalize()}._", ""]
         lines += [f"- {_cell(line)}" for line in impact] + [""]
-    lines += ownership_markdown(result, change_label, _cell, _code)
+    lines += ownership_markdown(
+        result, change_label, _cell, _code, section="impact" if pr_mode else "all"
+    )
     sections = (
         ("Creates push would refuse (see the errors)", result.get("refused_creates", [])),
         ("Deletions held back (need `sync push --force`)", result["skipped_deletions"]),
@@ -291,4 +302,4 @@ def plan_markdown(result: dict[str, Any]) -> str:
             for s in result["skipped_checks"]
         ]
         lines.append("")
-    return "\n".join(lines).rstrip() + "\n"
+    return "\n".join(lines + details).rstrip() + "\n"

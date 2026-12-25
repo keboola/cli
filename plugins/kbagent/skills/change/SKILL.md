@@ -34,8 +34,13 @@ See [PR mode](../kbagent/references/pr-mode-workflow.md) for recovery and flags.
 1. Read the current config. Dry-run the edit, apply it to the local tree and
    inspect `git diff`. Stop if it would write production. Never use `--direct`,
    `--force`, another client or a changed branch to get around a refusal.
-2. Run `kbagent change finish --project P --dry-run` then, when publication is
-   authorized, `kbagent change finish --project P`. Record the PR URL and head
+2. Write the summary in the owner's language. Explain the business result and
+   why it matters. Leave files and IDs for the technical details. For example,
+   "Order 6 was paid. Including it raises German sales from 75 to 105 and leaves Czech sales at 100."
+   Run `kbagent change finish --project P --dry-run`. Once authorized, run
+   `kbagent change finish --project P --summary "…"` or use `--summary-file PATH`.
+   Use the preview to check the expected outcome. Never enable
+   `KBAGENT_PREVIEW_VALUES=1` without permission to share rows with every repository reader. Record the PR URL and head
    SHA. Check the preview and output check for that SHA. For a manual preview
    with permission to run dev jobs, use `kbagent --json sync preview --pr N
    --project P --directory . --verify-output FILE`. Never start a second

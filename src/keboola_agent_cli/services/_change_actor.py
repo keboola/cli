@@ -38,3 +38,26 @@ def apply_attribution(description: str) -> dict[str, str]:
     if not re.match(r"^PR #\d+ [a-fA-F0-9]+ by [^:]+: ", description):
         return {"mode": "unknown"}
     return attribution(description.partition(": ")[2])
+
+
+def plain_title(title: str) -> str:
+    return _ACTOR.sub("", title, count=1)
+
+
+def credit(title: str) -> str:
+    match = _ACTOR.match(title)
+    if not match:
+        return "Preparer not specified."
+    text = "Prepared by a human."
+    if match["mode"]:
+        text = f"Prepared by {match['agent']} ({match['mode']}), requested by {match['owner']}."
+    return f"{text} _(Self-declared.)_ <!-- kbagent-actor {match[0].strip()} -->"
+
+
+def receipt_title(pr: dict) -> str:
+    """Restore the legacy prefix for version descriptions and receipts only."""
+    title = str(pr.get("title") or "")
+    marker = re.search(r"<!-- kbagent-actor (\[[^\]\n]+\]) -->", str(pr.get("body") or ""))
+    if marker and _ACTOR.fullmatch(marker[1] + " ") and not _ACTOR.match(title):
+        return f"{marker[1]} {title}"
+    return title

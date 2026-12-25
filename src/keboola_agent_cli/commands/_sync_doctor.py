@@ -67,6 +67,9 @@ def print_doctor(formatter: Any, report: dict[str, Any]) -> None:
             f"PR-mode doctor: {escape(report['directory'])} ({escape(repo)}, base branch "
             f"'{escape(report['base_branch'])}', environment '{escape(report['environment'])}')"
         )
+        console.print(
+            "KBAGENT_PREVIEW_VALUES=1 shares small table values with everyone who can read the private repository (off by default)."
+        )
     for check in report["checks"]:
         console.print(
             f"  {_LABEL.get(check['status'], check['status'])} {escape(check['check'])}: "

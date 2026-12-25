@@ -77,6 +77,18 @@ def _looks_sensitive(text: str, key: str = "") -> bool:
     return False
 
 
+def display_value(value: Any, key: str = "") -> str:
+    """Mask before shortening so truncation cannot hide a credential signature."""
+    if value is None:
+        return "—"
+    text = str(value)
+    if _looks_sensitive(text, key) or _KEY.search(re.sub("[^a-z0-9]", "", key.lower())):
+        return "[masked]"
+    text = " ".join(text.split())
+    text = "".join(c for c in text if c.isprintable())
+    return text if len(text) <= 120 else text[:119] + "…"
+
+
 class _GuardLoader(yaml.SafeLoader):
     """Reject duplicate keys before a later value hides an earlier literal."""
 

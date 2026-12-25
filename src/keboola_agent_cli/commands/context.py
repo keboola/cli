@@ -2533,10 +2533,21 @@ remain branch-aware because modifying a dev branch is the expected intent.
   compare URL (warning, exit 0) and is safe to re-run; it refuses a plaintext # value in any
   commit of the change (squash first). `change delete` (destructive, --dry-run) discards it.
   Git state refusals are CHANGE_REFUSED (exit 1); a failed git/gh call is GIT_COMMAND_FAILED.
+  (since vNEXT) A new PR requires `change finish --summary "what changes and why"` or `--summary-file PATH` (`-` reads stdin).
+  Write the business result in the owner's language. Omit it for `--no-pr` or to keep an existing summary.
+  Supplying it again replaces only that block. Attribution below it is self-declared. The title is the change title.
+  Configuration names and deletions stay visible. The plan appears once, in CI's comment or in the description if comments are off.
+  Preview compares production and dev-branch row counts. `new` means production returned 404 and `unknown` means unreadable.
+  Without branched storage the outputs cannot be compared. Values are off by default. In a private GitHub repository
+  `KBAGENT_PREVIEW_VALUES=1` passes `--values` and exposes small table contents to every repository reader.
+  Both tables must fit 20 rows and 8 columns. Matching uses the primary key or a unique first column.
+  Without a unique key the comment lists removals and additions. A successful run alone does not verify the result.
+  Drift PRs show who edited what in Keboola and when (UTC), field differences and line counts.
+  Merge to keep the edit. To restore the approved version, add `kbagent-reject` before closing.
   (since vNEXT) `change finish` first runs `sync validate --changed` on the production tree: a
   validate error refuses it (fix the files; --skip-checks only on the user's ask), a plaintext #
   value is encrypted, not refused; `sync plan` runs after the encryption and goes into the PR
-  body only when kbagent-check.yml posts plan comments; --return-to-base checks out the base branch afterwards (else it prints the git command).
+  body only when kbagent-check.yml does not post plan comments; --return-to-base checks out the base branch afterwards (else it prints the git command).
   `change detail` shows last_checks, pull_request (state, checks), overlapping_drift_prs (merge
   them first), the apply receipt after the merge and next_step: read next_step to say what to do.
   Inside a PR-mode tree its project is the default --project of every command; a --project or

@@ -176,13 +176,16 @@ def _preview_job(params: base.CiTemplateParams, condition: str, *, manual: bool 
         "      - name: Preview in a Keboola dev branch\n"
         "        env:\n"
         "          PR_NUMBER: ${{ github.event.pull_request.number }}\n"
+        "          GH_TOKEN: ${{ github.token }}\n"
+        "          SHOW_VALUES: ${{ vars.KBAGENT_PREVIEW_VALUES }}\n"
         "          CHECK_JSON: ${{ vars.KBAGENT_OUTPUT_CHECK }}\n"
         "        run: |\n"
         "          check=()\n"
         '          if [[ -n "$CHECK_JSON" ]]; then check=(--verify-output "$RUNNER_TEMP/expected.json"); fi\n'
+        '          if [[ "$SHOW_VALUES" == "1" ]]; then check+=(--values); fi\n'
         '          kbagent sync preview --pr "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" '
         '--project __env__ --directory "$SYNC_DIR" --format markdown "${check[@]}" '
-        '> "$RUNNER_TEMP/preview.md" 2> >(tee "$RUNNER_TEMP/preview.err" >&2)\n'
+        '> "$RUNNER_TEMP/preview.md" 2> "$RUNNER_TEMP/preview.err"\n'
         f"{_post_comment_step()}"
     )
 

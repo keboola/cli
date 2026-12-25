@@ -12,6 +12,7 @@ from rich.markup import escape
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ._change_checks import ChangeChecks, run_change_checks
 from ._helpers import (
+    RefuseAtFile,
     _confirm_or_abort,
     check_cli_operation,
     check_cli_permission,
@@ -19,6 +20,7 @@ from ._helpers import (
     get_formatter,
     get_service,
     map_error_to_exit_code,
+    text_input,
 )
 
 change_app = typer.Typer(
@@ -175,6 +177,15 @@ def change_detail(
 def change_finish(
     ctx: typer.Context,
     directory: Path = typer.Option(Path("."), "--directory", "-d", help=DIRECTORY_HELP),
+    summary: str | None = typer.Option(
+        None,
+        "--summary",
+        callback=RefuseAtFile("--summary-file").callback,
+        help="What changes and why, in the owner's language. Required for a new PR.",
+    ),
+    summary_file: Path | None = typer.Option(
+        None, "--summary-file", help="Read --summary from a UTF-8 file or - for stdin."
+    ),
     draft: bool = typer.Option(False, "--draft", help="Open the pull request as a draft."),
     no_pr: bool = typer.Option(False, "--no-pr", help="Commit and push only; open no PR."),
     project: str = typer.Option(
@@ -204,7 +215,7 @@ def change_finish(
 
     First runs 'sync validate --changed' and 'sync plan' on the tree: a
     validate error refuses the finish (--skip-checks skips both), and the
-    plan goes into the body of the new pull request. Every plaintext '#'
+    plan goes in the new PR only if CI does not comment. Every plaintext '#'
     value in a changed _config.yml is encrypted first and written back, so
     plaintext is never committed. Only files under the sync tree are
     committed (refused when other files are uncommitted). The pull request
@@ -214,6 +225,10 @@ def change_finish(
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "change_service")
+    try:
+        summary = text_input(summary, summary_file, label="--summary")
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
     checks = ChangeChecks()
     if not skip_checks:
         _call(formatter, service.check_can_finish, directory)
@@ -225,6 +240,7 @@ def change_finish(
         service.finish,
         directory,
         draft=draft,
+        summary=summary,
         no_pr=no_pr,
         alias=project,
         dry_run=dry_run,
@@ -276,9 +292,7 @@ def _print_checks(formatter: Any, checks: dict[str, Any] | None) -> None:
             f"{escape(', '.join(validate['will_encrypt']))}"
         )
     if checks.get("plan_in_body") is False:
-        formatter.console.print(
-            "  Plan: not in the pull request body (plan comments are off in kbagent-check.yml)."
-        )
+        formatter.console.print("  Plan: not in the pull request body (CI posts a plan comment).")
     if checks.get("plan"):
         formatter.console.print(f"  Plan: {escape(checks['plan']['summary'])}")
 

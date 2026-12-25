@@ -51,16 +51,20 @@ def ownership_markdown(
     label: Callable[[dict[str, Any]], str],
     cell: Callable[[Any], str],
     code: Callable[[Any], str],
+    *,
+    section: str = "owners",
 ) -> list[str]:
     """The ``#### Owners`` section of the plan comment (empty without an owners file)."""
     ownership = result.get("ownership") or {}
     if not ownership.get("checked"):
         return []
     changes = result.get("changes", [])
-    cross = ownership.get("cross_team", [])
+    cross = ownership.get("cross_team", []) if section != "owners" else []
+    if section == "impact" or (section == "owners" and not any(c.get("owner") for c in changes)):
+        changes = []
     if not changes and not cross:
         return []  # no heading over nothing (#1065)
-    lines = ["#### Owners", ""]
+    lines = ["#### Owners", ""] if changes else []
     for change in changes:
         owner = change.get("owner")
         handles = " ".join(owner.get("github") or []) if owner else ""

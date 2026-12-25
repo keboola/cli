@@ -12,15 +12,18 @@ systems outside Keboola, so a preview never starts them; flows run only with
 
 from __future__ import annotations
 
+import csv
 import re
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..constants import CONFIG_FILENAME, PREVIEW_MIN_JOB_SECONDS
+from ..constants import CONFIG_FILENAME, PREVIEW_MIN_JOB_SECONDS, STORAGE_BRANCHES_FEATURE
 from ..errors import ErrorCode, KeboolaApiError
+from ._sync_credentials import display_value
 from ._sync_local_files import load_config_yaml
 from ._sync_models import FLOW_COMPONENT_ID, ORCHESTRATOR_COMPONENT_ID
 
@@ -261,21 +264,118 @@ def job_output_tables(job: dict[str, Any]) -> list[str]:
     return [str(t["id"]) for t in tables if isinstance(t, dict) and t.get("id")]
 
 
-def table_row_counts(client: Any, table_ids: list[str], branch_id: int) -> list[dict[str, Any]]:
-    """``{table_id, rows_count}`` per table, read in the preview branch.
+MAX_ROWS = 20
+MAX_COLUMNS = 8
 
-    A table that cannot be read gets ``rows_count: None`` and the error code:
-    a project without branched storage writes dev-branch output elsewhere.
-    """
+
+def table_row_counts(
+    client: Any, table_ids: list[str], branch_id: int, *, alias: str, storage: Any = None
+) -> list[dict[str, Any]]:
+    """Read both counts immediately after each job. Only a production 404 means new."""
     counts: list[dict[str, Any]] = []
+    if not table_ids:
+        return counts
+    try:
+        branched = client.has_feature(STORAGE_BRANCHES_FEATURE)
+    except KeboolaApiError:
+        branched = None
     for table_id in dict.fromkeys(table_ids):
-        try:
-            detail = client.get_table_detail(table_id, branch_id=branch_id)
-        except KeboolaApiError as exc:
-            counts.append(
-                {"table_id": table_id, "rows_count": None, "error_code": str(exc.error_code)}
+        item: dict[str, Any] = {"table_id": table_id, "rows_count": None, "production_rows": None}
+        counts.append(item)
+        details = []
+        for branch, key in ((None, "production_rows"), (branch_id, "rows_count")):
+            try:
+                detail = client.get_table_detail(table_id, branch_id=branch)
+            except KeboolaApiError as exc:
+                if branch is None and exc.status_code == 404:
+                    item["production_rows"] = "new"
+                if branch is not None:
+                    item["error_code"] = str(exc.error_code)
+                continue
+            rows = detail.get("rowsCount") if isinstance(detail, dict) else None
+            if type(rows) is int and rows >= 0:
+                item[key] = rows
+                details.append(detail)
+        if not branched:
+            item["rows_count"] = None
+            item["reason"] = (
+                "This project lacks branched storage. The outputs cannot be compared."
+                if branched is False
+                else "Could not verify branched storage. The outputs cannot be compared."
             )
-            continue
-        rows = detail.get("rowsCount") if isinstance(detail, dict) else None
-        counts.append({"table_id": table_id, "rows_count": rows if isinstance(rows, int) else None})
+        elif storage is not None:
+            if len(details) != 2:
+                item["reason"] = "Two readable tables are required."
+            elif any(
+                d["rowsCount"] > MAX_ROWS or len(d.get("columns") or []) > MAX_COLUMNS
+                for d in details
+            ):
+                item["reason"] = "Values require at most 20 rows and 8 columns in each table."
+            elif not all(d.get("columns") for d in details):
+                item["reason"] = "Column names are unavailable."
+            else:
+                try:
+                    item["values"] = _compare(storage, alias, table_id, branch_id, details)
+                except (KeboolaApiError, OSError, ValueError, csv.Error):
+                    item["reason"] = "Could not read both tables completely."
     return counts
+
+
+def _compare(
+    storage: Any, alias: str, table_id: str, branch_id: int, details: list[dict[str, Any]]
+) -> dict[str, Any]:
+    columns = list(dict.fromkeys([*details[0]["columns"], *details[1]["columns"]]))
+    tables = []
+    with tempfile.TemporaryDirectory(prefix="kbagent-values-") as directory:
+        for branch, detail in zip((0, branch_id), details, strict=True):
+            path = Path(directory) / f"{branch}.csv"
+            storage.download_table(
+                alias,
+                table_id,
+                output_path=str(path),
+                branch_id=branch,
+                columns=detail["columns"],
+                limit=MAX_ROWS + 1,
+            )
+            with path.open(encoding="utf-8-sig", newline="") as stream:
+                reader = csv.reader(stream, strict=True)
+                if next(reader, None) != detail["columns"]:
+                    raise ValueError
+                rows = []
+                for row in reader:
+                    values = dict(zip(detail["columns"], row, strict=True))
+                    rows.append([values.get(col) for col in columns])
+            if len(rows) != detail["rowsCount"]:
+                raise ValueError
+            tables.append(rows)
+    primary = details[0].get("primaryKey") or details[1].get("primaryKey") or columns[:1]
+    indices = [columns.index(col) for col in primary]
+
+    def key(row: list[str | None]) -> tuple[str | None, ...]:
+        return tuple(row[i] for i in indices)
+
+    unique = all(all(col in d["columns"] for col in primary) for d in details) and all(
+        len(set(map(key, table))) == len(table) for table in tables
+    )
+    if (
+        not any(d.get("primaryKey") for d in details)
+        and details[0]["columns"][0] != details[1]["columns"][0]
+    ):
+        unique = False
+    before, after = tables
+    remaining = {key(row): row for row in after} if unique else {}
+    output = []
+    for row in before:
+        other = remaining.pop(key(row), None)
+        cells = []
+        for i, col in enumerate(columns):
+            old = display_value(row[i], col)
+            if other is not None and row[i] != other[i]:
+                old += " -> " + display_value(other[i], col)
+            cells.append(old)
+        output.append(
+            ["Removed" if other is None else "Unchanged" if row == other else "Changed", *cells]
+        )
+    for row in remaining.values() if unique else after:
+        output.append(["Added", *(display_value(row[i], col) for i, col in enumerate(columns))])
+    return {"columns": [display_value(col) for col in columns], "rows": output}
