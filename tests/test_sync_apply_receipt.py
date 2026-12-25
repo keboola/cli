@@ -919,7 +919,46 @@ class TestIncludedPrs:
         assert [p["number"] for p in result["prs"]] == [41, 42]
         assert _no_sleep == []
         # One `gh pr view`, then no gh call at all (no `gh api` either).
-        assert gh.calls == [["gh", "pr", "view", "41", "--json", "number,title,author"]]
+        assert gh.calls == [["gh", "pr", "view", "41", "--json", "number,title,author,body"]]
+
+    @pytest.mark.parametrize("legacy", [False, True])
+    def test_actor_from_pr_through_receipt_to_report(self, repo: Path, legacy: bool) -> None:
+        from datetime import UTC, datetime
+
+        from keboola_agent_cli.services.change_service import _pr_body
+        from keboola_agent_cli.services.sync_report_service import _apply_evidence
+
+        title = "[autonomous:claude:padak] Orders"
+        view = {
+            "number": 41,
+            "title": title if legacy else "Orders",
+            "author": {"login": "alice"},
+            "body": "" if legacy else _pr_body(title, [], summary="Count paid orders."),
+        }
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "Merge pull request #41 from a/x")
+        gh = FakeGh({41: view})
+        root = repo / "kbc"
+        description = SyncReceiptService(
+            ConfigStore(config_dir=repo / "cfg"), runner=gh
+        ).included_prs(root)["change_description"]
+        assert description.endswith("by alice: " + title)
+        client = FakeClient(
+            listing=[{"id": "keboola.ex-db", "configurations": [{"id": "abc", "version": 1}]}]
+        )
+        run, _ = _push(root, created=("abc",))
+        result = push_with_receipt(_svc(client), run, _request(root, description))
+        saved = json.loads((root / result["receipt"]["path"]).read_text())
+        (row,) = _apply_evidence(root, datetime(2000, 1, 1, tzinfo=UTC), load_manifest(root), gh)
+        assert (
+            row["actor"]
+            == saved["actor"]
+            == {
+                "mode": "autonomous",
+                "agent": "claude",
+                "delegated_by": "padak",
+                "source": "self_declared",
+            }
+        )
 
     def test_empty_gh_answer_falls_back_to_the_github_api(self, repo: Path) -> None:
         _git(repo, "commit", "-q", "--allow-empty", "-m", "Merge pull request #18 from x/y")

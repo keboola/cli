@@ -226,6 +226,32 @@ class TestSanitising:
 
 
 class TestBlock:
+    def test_owner_comparison(self, repo: Path) -> None:
+        from keboola_agent_cli.services._drift_publish import drift_comparison
+
+        path = repo / "kbc" / "main" / ORDERS / "_config.yml"
+        data = _read(path)
+        secret = "ghp_" + "x" * 24
+        data.update(name="New <orders> @team", description=secret, is_disabled=True)
+        path.write_text(yaml.safe_dump(data))
+        _git(repo, "commit", "-qam", "Changed orders")
+        comparison = drift_comparison(GitHub(repo), repo, "main")
+        row = {
+            "config": EX,
+            "config_name": "Orders",
+            "author": "Alice",
+            "time": "2026-12-03T11:10:00+01:00",
+            "change_description": secret,
+        }
+        block = _block({EX: 4}, changes=[row])
+        body = render_body(block, comparison)
+        visible = body.split("<details>")[0]
+        assert "Alice changed Orders in Keboola on 2026-12-03 at 10:10:00 UTC." in visible
+        assert "| Status | enabled | disabled |" in visible and "Files changed" in visible
+        assert secret not in body and "masked" in visible and "@team" not in visible
+        assert "&lt;orders&gt;" in visible and "kbagent-reject" in visible
+        assert DriftBlock.parse(body) is not None
+
     def test_round_trip(self) -> None:
         block = _block(
             {EX: 4, TR: None},

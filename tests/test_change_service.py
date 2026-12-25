@@ -171,6 +171,60 @@ class TestStatus:
 
 
 class TestFinish:
+    @pytest.mark.parametrize("summary", [None, " ", "ghp_" + "x" * 24])
+    def test_summary_checked_before_commit(
+        self,
+        service: ChangeService,
+        repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        summary: str | None,
+    ) -> None:
+        monkeypatch.setattr(change_module, "_gh_available", lambda: True)
+        monkeypatch.setattr(change_module, "_run_gh", MagicMock(return_value="[]"))
+        service.create(repo, "Orders")
+        _edit_flow(repo)
+        with pytest.raises(KeboolaApiError, match="--summary"):
+            service.finish(repo, summary=summary)
+        assert git(repo, "rev-parse", "HEAD") == git(repo, "rev-parse", "main")
+        assert not git(repo, "ls-remote", "origin", "orders")
+
+    def test_deletion_and_summary_update(
+        self, service: ChangeService, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bodies: list[str] = []
+
+        def github(_repo: Path, *args: str) -> str:
+            if args[:2] == ("pr", "list"):
+                return json.dumps(
+                    [
+                        {
+                            "body": bodies[-1] + "\nReviewer note",
+                            "number": 7,
+                            "url": "https://github.com/o/r/pull/7",
+                        }
+                    ]
+                    if bodies
+                    else []
+                )
+            if "--body-file" in args:
+                bodies.append(Path(args[args.index("--body-file") + 1]).read_text())
+                if args[1] == "create":
+                    assert args[args.index("--title") + 1] == "Orders"
+                return "https://github.com/o/r/pull/7"
+            return ""
+
+        monkeypatch.setattr(change_module, "_gh_available", lambda: True)
+        monkeypatch.setattr(change_module, "_run_gh", github)
+        service.create(repo, "Orders", actor="assisted:claude:padak")
+        (repo / FLOW_DIR / "_config.yml").unlink()
+        service.finish(repo, summary="Retire <b>old</b> @team")
+        visible = bodies[0].split("<details>")[0]
+        assert "My flow — deleted" in visible and "claude (assisted)" in visible
+        assert "<b>" not in visible and "@team" not in visible
+        service.finish(repo, summary="Stop duplicate orders.")
+        assert "Retire" not in bodies[1] and "Stop duplicate orders." in bodies[1]
+        assert bodies[1].endswith("Reviewer note") and "My flow — deleted" in bodies[1]
+
     def test_commits_only_the_sync_tree_and_pushes(
         self, service: ChangeService, repo: Path
     ) -> None:
@@ -210,7 +264,7 @@ class TestFinish:
 
     def test_pr_body_names_ownership_files(self) -> None:
         body = change_module._pr_body("T", [], None, [".github/CODEOWNERS"])
-        assert body.splitlines()[2].startswith("**Changes who must review: OWNERS.yml / CODEOWNERS")
+        assert "**Changes who must review: OWNERS.yml / CODEOWNERS" in body.split("<details>")[0]
         assert "Changes who must review" not in change_module._pr_body("T", [], None, [])
 
     def test_only_the_honoured_codeowners_is_part_of_a_change(
@@ -276,7 +330,7 @@ class TestFinish:
         monkeypatch.setattr(change_module, "_run_gh", fake_gh)
         service.create(repo, "Rename flow")
         _edit_flow(repo)
-        first = service.finish(repo, draft=True)
+        first = service.finish(repo, draft=True, summary="Use the new name to avoid confusion.")
         second = service.finish(repo)
 
         assert first["pull_request"] == {
@@ -422,7 +476,7 @@ class TestFinish:
         git(repo, "remote", "set-url", "--push", "origin", str(repo.parent / "origin.git"))
         service.create(repo, "Rename flow")
         _edit_flow(repo)
-        result = service.finish(repo)
+        result = service.finish(repo, summary="Use the new name to avoid confusion.")
         assert result["pushed"] is True
         assert result["pull_request"]["status"] == "not_created"
         assert "compare/main...rename-flow" in result["warnings"][0]["message"]
@@ -594,7 +648,7 @@ class TestFinishLabels:
         calls = self._gh(monkeypatch)
         service.create(repo, "Rename flow")
         _edit_flow(repo)
-        result = service.finish(repo)
+        result = service.finish(repo, summary="Use the new name to avoid confusion.")
 
         assert result["pull_request"]["labels"] == ["area:other", "kbagent-change"]
         created = [c[2] for c in calls if c[:2] == ("label", "create")]
@@ -627,7 +681,7 @@ class TestFinishLabels:
         monkeypatch.setattr(change_module, "_run_gh", fake_gh)
         service.create(repo, "Rename flow")
         _edit_flow(repo)
-        result = service.finish(repo)
+        result = service.finish(repo, summary="Use the new name to avoid confusion.")
         assert result["warnings"] == []
         assert len(edits) == 1
 
@@ -637,7 +691,7 @@ class TestFinishLabels:
         self._gh(monkeypatch, fail_on=("pr", "edit"))
         service.create(repo, "Rename flow")
         _edit_flow(repo)
-        result = service.finish(repo)
+        result = service.finish(repo, summary="Use the new name to avoid confusion.")
         assert result["pull_request"]["status"] == "created"
         assert result["pull_request"]["labels"] == []
         assert [w["code"] for w in result["warnings"]] == ["GH_LABELS_NOT_SET"]

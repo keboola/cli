@@ -112,6 +112,7 @@ def _client() -> MagicMock:
     ):
         getattr(client, name).return_value = []
     client.create_dev_branch.return_value = {"id": NEW_BRANCH_ID, "name": "kbagent-pr-7"}
+    client.has_feature.return_value = True
     client.get_table_detail.return_value = {"rowsCount": 120}
     return client
 
@@ -376,6 +377,102 @@ class TestSelection:
 
 
 class TestPreview:
+    def test_public_values_refused_before_writes(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        with (
+            patch(
+                "keboola_agent_cli.sync.git_change.run",
+                return_value=MagicMock(returncode=0, stdout="PUBLIC"),
+            ),
+            pytest.raises(KeboolaApiError, match="private"),
+        ):
+            tree.service().preview(tree.options(values=True))
+        tree.client.create_dev_branch.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "values,size,key",
+        [
+            (False, 2, "id"),
+            (True, 21, "id"),
+            (True, 2, "id"),
+            (True, 2, ""),
+            (True, 2, "duplicate"),
+        ],
+    )
+    def test_preview_comparison(self, tree: Tree, values: bool, size: int, key: str) -> None:
+        import csv
+
+        tree.edit("tr-1")
+        tree.client.get_table_detail.return_value = {
+            "rowsCount": size,
+            "columns": ["country", "id", "total", "note"],
+            "primaryKey": ["id"] if key == "id" else [],
+        }
+        branches = []
+
+        def download(
+            alias: str, table: str, *, branch_id: int, output_path: str, **kwargs: Any
+        ) -> None:
+            branches.append(branch_id)
+            with Path(output_path).open("w", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["country", "id", "total", "note"])
+                rows = [
+                    ["CZ", "1", "100", "ghp_" + "x" * 24],
+                    ["CZ" if key else "DE", "2", "105" if branch_id else "75", "<b>@team|\nx"],
+                ]
+                writer.writerows(rows[::-1] if branch_id else rows)
+
+        with (
+            patch(
+                "keboola_agent_cli.services.sync_preview_service.StorageService.download_table",
+                side_effect=download,
+            ),
+            patch(
+                "keboola_agent_cli.sync.git_change.run",
+                return_value=MagicMock(returncode=0, stdout="PRIVATE"),
+            ),
+        ):
+            result = tree.service().preview(tree.options(values=values))
+        text = preview_markdown(result)
+        assert f"{size} -> {size}" in text
+        if not values or size > 20:
+            assert not branches and "| Result |" not in text
+            if values:
+                assert "20 rows" in text
+            return
+        assert branches == [0, NEW_BRANCH_ID]
+        assert "ghp_" not in str(result) and "masked" in text
+        assert "<b>" not in text and "@team" not in text and "team\\| x" in text
+        if key == "duplicate":
+            assert "| Removed |" in text and "| Added |" in text
+        else:
+            assert "75 -> 105" in text and "| Unchanged | CZ | 1 | 100" in text
+
+    def test_failed_output_check_keeps_the_counts(self, tree: Tree, tmp_path: Path) -> None:
+        tree.edit("tr-1")
+        contract = tmp_path / "expected.json"
+        contract.write_text('{"table_id":"out.c-main.tr-1","columns":["country"],"rows":[["CZ"]]}')
+        mismatch = KeboolaApiError(
+            message="not for the comment",
+            status_code=400,
+            error_code=ErrorCode.VALIDATION_ERROR,
+            details={"verification": "failed"},
+        )
+        with patch(
+            "keboola_agent_cli.services.sync_preview_service.verify_output", side_effect=mismatch
+        ):
+            result = tree.service().preview(tree.options(verify_output_file=contract))
+        text = preview_markdown(result)
+        assert result["errors"] and "120 -> 120" in text
+        assert "differs from the expected result" in text and "not for the comment" not in text
+
+    def test_without_branched_storage(self, tree: Tree) -> None:
+        tree.edit("tr-1")
+        tree.client.has_feature.return_value = False
+        text = preview_markdown(tree.service().preview(tree.options()))
+        assert "cannot be compared" in text and "unknown" in text
+
     def test_recreates_branch_pushes_a_copy_and_runs_the_changed_transformation(
         self, tree: Tree
     ) -> None:
@@ -412,10 +509,11 @@ class TestPreview:
         assert job["status"] == "success"
         assert job["duration_seconds"] == 65.0
         assert job["url"].endswith(f"/admin/projects/258/branch/{NEW_BRANCH_ID}/queue/job-tr-1")
-        assert job["tables"] == [{"table_id": "out.c-main.tr-1", "rows_count": 120}]
-        tree.client.get_table_detail.assert_called_once_with(
-            "out.c-main.tr-1", branch_id=NEW_BRANCH_ID
-        )
+        assert job["tables"] == [
+            {"table_id": "out.c-main.tr-1", "rows_count": 120, "production_rows": 120}
+        ]
+        tree.client.get_table_detail.assert_any_call("out.c-main.tr-1", branch_id=None)
+        tree.client.get_table_detail.assert_any_call("out.c-main.tr-1", branch_id=NEW_BRANCH_ID)
         assert result["errors"] == []
         assert result["summary"] == {"jobs": 1, "succeeded": 1, "failed": 0, "skipped": 0}
 
@@ -555,7 +653,9 @@ class TestPreview:
         # No job result tables: the output mapping of the file names the table.
         tree.job_results["new-77"] = {"id": "j", "status": "success"}
         result = tree.service().preview(tree.options())
-        assert result["jobs"][0]["tables"] == [{"table_id": "out.c-main.fresh", "rows_count": 120}]
+        assert result["jobs"][0]["tables"] == [
+            {"table_id": "out.c-main.fresh", "rows_count": 120, "production_rows": 120}
+        ]
 
     def test_a_new_config_the_push_did_not_create_is_not_run(self, tree: Tree) -> None:
         tree.add_new_transformation()
@@ -592,6 +692,17 @@ class TestPreview:
         tree.jobs.run_job.assert_not_called()
         assert len(result["errors"]) == 1
 
+    @pytest.mark.parametrize("status,expected", [(404, "new"), (403, "unknown")])
+    def test_production_count_missing(self, tree: Tree, status: int, expected: str) -> None:
+        tree.edit("tr-1")
+        tree.client.get_table_detail.side_effect = [
+            KeboolaApiError(
+                message="unavailable", status_code=status, error_code=ErrorCode.API_ERROR
+            ),
+            {"rowsCount": 0},
+        ]
+        assert f"{expected} -> 0" in preview_markdown(tree.service().preview(tree.options()))
+
     def test_unreadable_table_has_no_row_count(self, tree: Tree) -> None:
         tree.edit("tr-1")
         tree.client.get_table_detail.side_effect = KeboolaApiError(
@@ -601,7 +712,12 @@ class TestPreview:
         result = tree.service().preview(tree.options())
 
         assert result["jobs"][0]["tables"] == [
-            {"table_id": "out.c-main.tr-1", "rows_count": None, "error_code": "NOT_FOUND"}
+            {
+                "table_id": "out.c-main.tr-1",
+                "rows_count": None,
+                "production_rows": "new",
+                "error_code": "NOT_FOUND",
+            }
         ]
         assert result["errors"] == []
 
@@ -701,7 +817,7 @@ class TestOutput:
         text = preview_markdown(result)
 
         assert text.splitlines()[0] == PREVIEW_MARKER
-        assert "| Orders | success | 1m 5s | `out.c-main.tr-1` 120 |" in text
+        assert "| Orders | success | 1m 5s | `out.c-main.tr-1` |" in text
         assert f"`{EXTRACTOR}/ex-1`" in text
 
     def test_markdown_shows_pull_request_text_as_text(self, tree: Tree) -> None:
@@ -889,6 +1005,9 @@ class TestWorkflows:
         assert args[:3] == ["kbagent", "sync", "preview"]
         assert args[args.index("--repo") + 1] == '"$GITHUB_REPOSITORY"'
         assert "--format" in args and "markdown" in args
+        assert run["env"]["SHOW_VALUES"] == "${{ vars.KBAGENT_PREVIEW_VALUES }}"
+        assert 'if [[ "$SHOW_VALUES" == "1" ]]; then check+=(--values)' in run["run"]
+        assert '"${check[@]}"' in args and "tee" not in run["run"]
         # The PR number reaches the script through env, never interpolated.
         assert "${{" not in run["run"]
 

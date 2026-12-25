@@ -62,6 +62,34 @@ def _break_flow(repo: Path) -> None:
 
 
 class TestFinishChecks:
+    def test_summary_file_and_inline_are_exclusive(self, repo: Path, tmp_path: Path) -> None:
+        result = _run(
+            tmp_path, "change", "finish", "--summary", "Count orders", "--summary-file", "-"
+        )
+        assert result.exit_code == 2
+        message = json.loads(result.stdout)["error"]["message"]
+        assert "--summary" in message and "--summary-file" in message
+
+    def test_summary_file_reaches_the_pr(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _edit_flow(repo, "My flow", "Renamed")
+        path = tmp_path / "summary.txt"
+        path.write_text("Započítat zaplacenou objednávku.", encoding="utf-8")
+        bodies = []
+
+        def github(_repo: Path, *args: str) -> str:
+            if args[:2] == ("pr", "create"):
+                bodies.append(Path(args[args.index("--body-file") + 1]).read_text())
+                return "https://github.com/o/r/pull/7"
+            return "[]"
+
+        monkeypatch.setattr(change_module, "_gh_available", lambda: True)
+        monkeypatch.setattr(change_module, "_run_gh", github)
+        result = _run(tmp_path, "change", "finish", "--summary-file", str(path))
+        assert result.exit_code == 0, result.output
+        assert path.read_text() in bodies[0].split("<details>")[0]
+
     def test_validate_error_refuses_before_commit(self, repo: Path, tmp_path: Path) -> None:
         base = git(repo, "rev-parse", "HEAD")
         _break_flow(repo)
@@ -195,6 +223,7 @@ class TestPullRequestBody:
 
         result = service.finish(
             repo,
+            summary="Run orders hourly for timely reporting.",
             plan_provider=provider,
             checks={"validate": {"failed": 0}},
             return_to_base=True,
@@ -525,7 +554,7 @@ class TestChecksContract:
         assert "s3cr3t-value" not in text and "***" in text
         assert service.plan.call_args.kwargs["branch_override"] == 0
 
-    def test_no_plan_comment_keeps_the_plan_out_of_the_body(self, tmp_path: Path) -> None:
+    def test_ci_plan_comment_keeps_the_plan_out_of_the_body(self, tmp_path: Path) -> None:
         from unittest.mock import MagicMock
 
         service = MagicMock()

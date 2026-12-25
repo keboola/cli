@@ -452,10 +452,10 @@ class TestOwnersHeading:
         result = {"changes": [], "ownership": {"checked": True, "cross_team": []}}
         assert ownership_markdown(result, change_label, str, str) == []
 
-    def test_heading_with_a_change(self) -> None:
+    def test_no_heading_without_any_owners(self) -> None:
         change = {"component_id": "c", "config_id": "1", "owner": None}
         result = {"changes": [change], "ownership": {"checked": True, "cross_team": []}}
-        assert ownership_markdown(result, change_label, str, str)[0] == "#### Owners"
+        assert ownership_markdown(result, change_label, str, str) == []
 
 
 class TestOwnershipFilesChanged:
