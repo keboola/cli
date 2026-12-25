@@ -44,7 +44,7 @@ def _drift_check(drift: dict) -> str:
     checked = drift["last_success_at"] or drift["freshness"]
     warning = " (over 24 hours ago)" if drift["freshness"] == "stale" else ""
     if drift["freshness"] != "fresh":
-        warning += ". Warning: run kbagent-drift.yml manually for an immediate check."
+        warning += ". Run kbagent-drift.yml manually for an immediate check."
     return f"Last successful drift check: {checked}{warning}"
 
 

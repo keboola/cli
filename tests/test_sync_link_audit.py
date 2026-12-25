@@ -290,7 +290,9 @@ def check_next_pr(root: Path, folder: Path, base: str, state: str, case: str) ->
     }
     with patch(
         "keboola_agent_cli.services._sync_report_evidence._confirm",
-        return_value=None if case == "unconfirmed" else {"mode": "human"},
+        return_value=None
+        if case == "unconfirmed"
+        else {"actor": {"mode": "human"}, "pr_author": "padak"},
     ):
         record_origins(root, current, "main")
     (row,) = changes(current, "main", [])
