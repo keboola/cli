@@ -232,6 +232,9 @@ WORKSPACE_LOAD_JOB_MAX_WAIT: float = 300.0  # 5 min default wait for workspace-l
 # metadata-job default under queue load; a create that times out locally keeps
 # running and leaves a workspace kbagent never reported.
 WORKSPACE_JOB_MAX_WAIT: float = 300.0  # 5 min default wait for workspace create/delete jobs
+# A dev branch create/delete can wait in the project's Storage queue: a 2 s
+# devBranchCreate was measured queued for 171 s, which failed a PR preview.
+DEV_BRANCH_JOB_MAX_WAIT: float = 300.0  # 5 min default wait for branch create/delete jobs
 # Above this on-disk size, a COPY (physical data movement, billed warehouse
 # time) needs an explicit confirmation or --force. CLONE is zero-copy and is
 # never guarded.

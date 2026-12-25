@@ -5,7 +5,7 @@ Extracted verbatim from the former single-file ``client.py`` (issue #520).
 
 from typing import Any
 
-from ..constants import METADATA_NOT_FOUND, PR_MODE_MARKER_TIMEOUT
+from ..constants import DEV_BRANCH_JOB_MAX_WAIT, METADATA_NOT_FOUND, PR_MODE_MARKER_TIMEOUT
 from ._core import _CoreClient
 
 
@@ -32,7 +32,7 @@ class _BranchesMixin(_CoreClient):
         if description:
             body["description"] = description
         response = self._request("POST", "/v2/storage/dev-branches", json=body)
-        job = self._wait_for_storage_job(response.json())
+        job = self._wait_for_storage_job(response.json(), max_wait=DEV_BRANCH_JOB_MAX_WAIT)
         return job.get("results", {})
 
     def delete_dev_branch(self, branch_id: int) -> None:
@@ -45,7 +45,7 @@ class _BranchesMixin(_CoreClient):
             KeboolaApiError: If the API call or job fails.
         """
         response = self._request("DELETE", f"/v2/storage/dev-branches/{branch_id}")
-        self._wait_for_storage_job(response.json())
+        self._wait_for_storage_job(response.json(), max_wait=DEV_BRANCH_JOB_MAX_WAIT)
 
     def list_dev_branches(self) -> list[dict[str, Any]]:
         """List development branches for the project.
