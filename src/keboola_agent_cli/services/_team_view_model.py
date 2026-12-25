@@ -56,7 +56,7 @@ class TeamInputs:
         prs_reason: Why the pull requests are unknown, or None.
         apply_runs: Runs of ``kbagent-apply.yml``.
         drift_runs: Runs of ``kbagent-drift.yml``.
-        drift_hourly: The drift workflow's cron runs every hour.
+        drift_hourly: The drift workflow's cron specifies an hourly schedule.
         receipts: ``(file name, receipt)`` of the local tree, oldest first.
         report: ``sync report`` data for the period, or None.
         report_reason: Why it is None.

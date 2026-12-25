@@ -19,12 +19,12 @@ if TYPE_CHECKING:
 # Change descriptions of the versions the PR-mode workflows write (`sync ci-init`
 # templates, sync/ci_templates.py, #1067): the apply workflow sends
 # `PR #N <sha> by <login>: <title>` (`sync push --change-description`, #1069) and the
-# manual deletions workflow `deletions approved by <actor> in run <url>`. Such a
+# manual deletions workflow `deletions started by <actor> in run <url>`. Such a
 # version came from git, so it is not drift. Both workflows commit back, so the
 # last-commit cutoff is the primary rule; the prefixes catch what it misses.
 # An apply that includes several merged PRs writes `PRs #41, #42 <sha> by ...` (W14).
 APPLY_DESCRIPTION = re.compile(r"^PRs? #\d+\b")
-DELETIONS_DESCRIPTION_PREFIX = "deletions approved by "
+DELETIONS_DESCRIPTION_PREFIX = "deletions started by "
 # `sync reconcile` writes these (``_drift_reconcile.reconcile_note``): a rejected
 # Drift PR puts the base branch back, which is git's state, not drift.
 RECONCILE_DESCRIPTION = "kbagent sync reconcile"
@@ -45,7 +45,12 @@ def git_originated(description: Any, legacy: bool = True) -> bool:
     if legacy and APPLY_DESCRIPTION.match(text):
         return True
     return text.startswith(
-        (DELETIONS_DESCRIPTION_PREFIX, DRIFT_REJECTED_PREFIX, RECONCILE_DESCRIPTION)
+        (
+            DELETIONS_DESCRIPTION_PREFIX,
+            "deletions approved by ",
+            DRIFT_REJECTED_PREFIX,
+            RECONCILE_DESCRIPTION,
+        )
     )
 
 

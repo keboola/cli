@@ -2528,8 +2528,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
   write outside the tree. A read of another project runs, with a PROJECT_OUTSIDE_TREE warning.
   Coverage (state it, never say "enforced"): via pull request (reviewed before production, by
   convention) = configurations changed through a change; detected after the fact =
-  configurations changed outside git (a Drift PR typically within an hour; GitHub runs
-  schedules late and disables them after 60 days without repository activity); not covered = table data, jobs, tokens, triggers and notifications
+  configurations changed outside git (drift is scheduled hourly. GitHub can delay it by hours.
+  Run kbagent-drift.yml manually for an immediate check. GitHub disables schedules after 60 days without repository activity); not covered = table data, jobs, tokens, triggers and notifications
   (snapshots only), writes through kbagent serve or other tokens until the next drift run.
 """,
     "sync": """\
@@ -2619,8 +2619,8 @@ remain branch-aware because modifying a dev branch is the expected intent.
     <sha> by <login>: <title>" in GitHub Environment --environment, NEVER --force (skipped
     deletions listed in the job summary), then commits back what the push rewrote.
     kbagent-apply-deletions.yml (run by hand, approved by the environment reviewers): sync
-    push --force. kbagent-drift.yml (hourly): sync drift --open-pr with the read-only
-    token. kbagent-digest.yml (Monday 06:00 UTC): sync report + sync digest-publish, optional
+    push --force. kbagent-drift.yml runs sync drift --open-pr with the read-only token.
+    Scheduled hourly, it can be delayed by GitHub for hours. Run it manually for an immediate check. kbagent-digest.yml (Monday 06:00 UTC): sync report + sync digest-publish, optional
     Slack via secret SLACK_WEBHOOK_URL (a PUBLIC repo is refused by digest-publish). The check
     has a read-only check job (validate, CODEOWNERS --check, one plan run) and a publish job
     (comment + sync pr-labels --file; the only job that writes, no Keboola token). kbagent-drift-reject.yml: only a Drift PR closed without merging AND labelled

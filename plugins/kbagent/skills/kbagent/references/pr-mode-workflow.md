@@ -22,7 +22,7 @@ prints it as its header line and `sync doctor` under its checks.
 | Class | What | How |
 |---|---|---|
 | Via pull request (reviewed before production, by convention) | component configurations and their rows (flows, schedules, transformations, extractors, writers) changed through a `kbagent change` in the PR-mode tree | a pull request, reviewed when the repository requires review (branch protection), then the apply workflow (`sync push`) after the Environment approval |
-| Detected after the fact | configurations changed in Keboola outside git: the UI, the API, another token, `kbagent serve`, a write outside the tree, a `--direct` write | `sync drift` opens a Drift PR at the next hourly drift run, typically within an hour (scheduled workflows can run late, and GitHub disables them after 60 days without repository activity); snapshots show trigger, notification and token changes as a diff |
+| Detected after the fact | configurations changed in Keboola outside git: the UI, the API, another token, `kbagent serve`, a write outside the tree, a `--direct` write | `sync drift` opens a Drift PR when it detects changes. Drift is scheduled hourly. GitHub can delay it by hours. Run the workflow manually for an immediate check. GitHub disables schedules after 60 days without repository activity; snapshots show trigger, notification and token changes as a diff |
 | Not covered | table data, jobs and their runs, Storage buckets and tables, tokens, table triggers and notification subscriptions (read-only snapshots only), any write through `kbagent serve` or another token before the next drift run | their own commands and the Keboola audit log |
 
 The project marker (branch metadata `KBC.kbagent.prMode`, when set) makes kbagent flag or
@@ -581,7 +581,8 @@ the top-level body skips the check (a preview writes nothing).
 **Coverage** (guard rails, not security, D1): the marker reaches kbagent only. The
 Keboola UI, the Storage API, an older kbagent and any other client ignore it, and any
 token that may write branch metadata can delete it. Changes made that way are
-detected after the fact by `sync drift` (a Drift PR within the hour), not prevented.
+detected after the fact by `sync drift`. Drift is scheduled hourly. GitHub can delay it by hours.
+Run `kbagent-drift.yml` manually for an immediate check.
 
 ## Drift
 
@@ -594,7 +595,7 @@ default `main`) does not hold. Three commands handle it:
 # What changed in Keboola outside git, grouped into cascades (read-only)
 kbagent sync drift --project prod --directory ./kbc
 
-# Open or update the Drift PRs (CI: hourly, on a clean checkout of main)
+# Open or update the Drift PRs (CI on a clean checkout of main)
 kbagent sync drift --project prod --directory ./kbc --open-pr --dry-run
 kbagent sync drift --project prod --directory ./kbc --open-pr
 
@@ -619,7 +620,7 @@ How changes become PRs:
 - Each drifted config's version history gives the changes: version, author
   (`creatorToken.description`), time and change description. Versions older than the last
   commit of the config's directory are not drift; neither is a version a PR-mode workflow wrote
-  (change description starting `PR #N ` from the apply workflow or `deletions approved by ` from
+  (change description starting `PR #N ` from the apply workflow or `deletions started by ` (formerly `deletions approved by `) from
   the deletions workflow).
 - Cascades: changes sorted by time; one 60 minutes or more (`--gap-minutes`) after the previous one
   starts a new cascade. One cascade = one Drift PR.
@@ -865,10 +866,24 @@ return to the base branch: `git checkout main && git pull`.
 A write on the base branch inside the tree is refused and names `change create`. That is the
 rule working, not an error to work around.
 
+Since vNEXT, deletion receipts keep the former path, including the row folder for
+a deleted row. `sync report` separates the PR author (`origin.pr_author`) from
+the workflow starter (`workflow_actor`). The latter is not evidence of environment
+approval. A PR is confirmed only when GitHub matches its merge to the removal.
+Otherwise read `origin.reason` and leave attribution unconfirmed. A deleted
+configuration’s Keboola history is unavailable. Deleting a row preserves the
+parent configuration’s history.
+
 ### 3. Drift (changes made outside git)
 
-`kbagent-drift.yml` opens a Drift PR (label `kbagent-drift`) at its next hourly run (typically within the hour; GitHub can run schedules late and disables them after 60 days without repository activity), or at once with
+`kbagent-drift.yml` opens a Drift PR (label `kbagent-drift`) when it detects changes.
+It is scheduled hourly. GitHub can delay it by hours. For an immediate check, run it manually with
 `gh workflow run kbagent-drift.yml -R OWNER/REPO`.
+
+Since vNEXT, `sync report` shows the last successful run of `kbagent-drift.yml`
+(`drift.last_success_at`, from GitHub Actions). It warns after 24 hours or if no
+success is recorded. Missing `gh` or Actions access makes the time unknown.
+Existing digest workflows need `actions: read` to include this check.
 
 - **Accept** = merge the Drift PR (git takes the Keboola state).
 - **Reject** = add the label `kbagent-reject` first, then close it without merging (only the
@@ -958,10 +973,10 @@ What it writes (into `<git root>/.github/workflows/`):
 |------|---------|--------------|
 | `kbagent-check.yml` | every `pull_request` update | `sync validate --changed` (without `--strict`: a schema violation is a warning; a plaintext secret, a broken flow, a schedule rule or an invalid file fails the check), then `sync plan --format markdown`. Both steps get the READ-ONLY token `KBC_TOKEN_READONLY`; no other step and no job-level setting has a token. The plan becomes ONE PR comment whose first line is `<!-- kbagent-sync-plan -->`, updated on every push to the PR (via `gh api`, no third-party action), or with `--no-plan-comment` the job summary. A plan over 60 kB is cut on a UTF-8 character boundary and the full plan is uploaded as the `kbagent-plan` artifact, linked from the cut. A PR from a fork gets no token: `sync validate --changed --offline` only, no plan, no comment. |
 | `kbagent-apply.yml` | `push` to the base branch (`gitBranching.defaultBranch` from the manifest, default `main`) touching the sync directory | Runs in the GitHub Environment `--environment` (default `keboola-production`), one at a time per project (`concurrency: kbagent-apply-<project id>`, never cancelled in progress). Finds the merged PR of the commit and runs `sync push --activate-schedules --change-description "PR #N <sha> by <login>: <title>"` (it activates only schedules this push created or updated, and those whose activation failed before *(since vNEXT)*). It fails when a merged change was not applied, also for a conflict with Keboola *(since vNEXT)*. It NEVER passes `--force`: the deletions push holds back are listed in the job summary. |
-| `kbagent-drift.yml` | `schedule` (hourly) + `workflow_dispatch` | One run at a time per project (`concurrency: kbagent-drift-<project id>`). Checks out the base branch and runs `sync drift --open-pr` with the READ-ONLY token: changes made outside git (Keboola UI) become Drift PRs (label `kbagent-drift`, branches `kbagent-drift/...`). |
+| `kbagent-drift.yml` | Scheduled hourly. GitHub can delay it by hours. Run manually for an immediate check (`workflow_dispatch`) | One run at a time per project (`concurrency: kbagent-drift-<project id>`). Checks out the base branch and runs `sync drift --open-pr` with the READ-ONLY token: changes made outside git (Keboola UI) become Drift PRs (label `kbagent-drift`, branches `kbagent-drift/...`). |
 | `kbagent-drift-reject.yml` | `pull_request_target` `closed` | Only for an explicit rejection: a Drift PR closed WITHOUT merging that already carries both `kbagent-drift` and `kbagent-reject` when it is closed (head branch `kbagent-drift/...`, not from a fork). Until vNEXT `labeled` also triggered it, so "label, then close" started two runs and the second failed with `SYNC_CONFLICT`; now a label added after the close does nothing (reopen and close again). Job `preview` (read-only token, no environment, job permissions `contents: read` + `pull-requests: write`, checkout without persisted credentials) posts `sync reconcile --pr N --dry-run` as a PR comment; job `apply` (needs `preview`, in the production environment) runs `sync reconcile --pr N --yes` with the write token: Keboola goes back to what git holds. The PR number reaches the scripts through `env:`. No workflow-level concurrency: GitHub admits a run into a concurrency group before job `if:` filters, so a group shared with the apply would let any PR event replace a waiting apply run. The `apply` job has a job-level group per Drift PR (`kbagent-reject-<project id>-<PR>`); it may run beside an apply, and a config both write is refused by `If-Match` / the version guard, never overwritten. |
 | `kbagent-digest.yml` | `schedule` (Monday 06:00 UTC) + `workflow_dispatch` | One run at a time per project. Full history checkout (`fetch-depth: 0`), `sync report --days 7 --format markdown` with the READ-ONLY token, then `sync digest-publish` updates the pinned issue "kbagent weekly digest" (see "Weekly digest and PR labels"). Posts a one-line summary and the issue link to Slack when the secret `SLACK_WEBHOOK_URL` is set. A report that could not read part of Keboola is still published, then the job fails. |
-| `kbagent-apply-deletions.yml` | `workflow_dispatch` (run by hand) | Same environment and concurrency group. Runs `sync push --force --activate-schedules --change-description "deletions approved by <actor> in run <url>"` on the base branch tip, so each deletion run waits for the environment's required reviewers. |
+| `kbagent-apply-deletions.yml` | `workflow_dispatch` (run by hand) | Same environment and concurrency group. Runs `sync push --force --activate-schedules --change-description "deletions started by <actor> in run <url>"` on the base branch tip, so each deletion run waits for the environment's required reviewers. |
 | `kbagent-preview.yml` | `pull_request` opened / synchronize / reopened in the same repository | Set `KBAGENT_PREVIEW=1`. A configured `KBAGENT_OUTPUT_CHECK` runs without a label. Otherwise use the `kbagent-preview` label. `sync preview --pr N --repo $GITHUB_REPOSITORY --format markdown` in the GitHub Environment `kbagent-preview` with the WRITE token `KBC_TOKEN_PREVIEW`, a secret of that environment ONLY (no repository-level fallback); the environment MUST have required reviewers. Then ONE PR comment whose first line is `<!-- kbagent-preview -->`. See "Pull-request preview" below. |
 | `kbagent-preview-cleanup.yml` | Manual preview on `labeled`, cleanup on `pull_request` `closed` of a same-repository PR with the label or an output contract + `workflow_dispatch` (input `pr`) | Same environment and token as the preview. `sync preview-delete --pr N --repo $GITHUB_REPOSITORY --yes`: deletes the dev branch `kbagent-pr-<N>` kbagent stamped. Shares one concurrency group per PR with the preview and never cancels, so it waits for a running preview. |
 

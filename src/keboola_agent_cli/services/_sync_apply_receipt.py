@@ -27,6 +27,8 @@ after it (also when the push raises or is interrupted).
 from __future__ import annotations
 
 import logging
+import os
+import re
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
@@ -37,7 +39,7 @@ from typing import TYPE_CHECKING, Any
 from ..constants import APPLY_DESCRIPTION_MAX_CHARS
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..sync import apply_receipt as receipts
-from ..sync.branch_scope import is_production
+from ..sync.branch_scope import find_branch_entry, is_production
 from ..sync.manifest import Manifest, load_manifest
 from . import _sync_apply_record as record_ops
 from . import _sync_credentials as credentials
@@ -229,6 +231,10 @@ def _run_recorded(
         "created": [],
         "errors": [],
     }
+    if request.deletion_branch is not None:
+        login = os.environ.get("GITHUB_ACTOR", "")
+        if re.fullmatch(r"[a-zA-Z0-9-]{1,39}(?:\[bot\])?", login):
+            receipt["workflow_actor"] = login
     if schedules_pending:  # until this run has tried them itself (a killed one has not)
         receipt["schedules_pending"] = schedules_pending
     try:
@@ -331,7 +337,22 @@ def _close(
         receipt["versions"] = written_versions(receipt["configs"], receipt["created"], versions)
         if links:
             _extend_link_writes(receipt, links)
-        if receipt.get("previous_source_sha") and receipt.get("configs"):
+        deletions = [c for c in receipt["configs"] if c["change_type"] == "deleted"]
+        for item in deletions:
+            # The diff has no local file. Only the pre-push manifest still owns the ID.
+            cfg = find_branch_entry(before, item["component_id"], item["config_id"], branch_id)
+            if cfg and item["is_row"]:
+                paths = [f"{cfg.path}/{r.path}" for r in cfg.rows if r.id == item["row_id"]]
+                item["path"] = paths[0] if len(paths) == 1 else ""
+            elif cfg:
+                item["path"] = cfg.path
+            item["origin"] = {
+                "match": "unconfirmed",
+                "reason": "lookup_failed",
+                "pr": None,
+                "actor": {"mode": "unknown"},
+            }
+        if deletions or (receipt.get("previous_source_sha") and receipt.get("configs")):
             from ..sync.branch_scope import branch_tree_path
             from ._sync_report_evidence import record_origins
 
@@ -454,6 +475,8 @@ def _item(
         "version": versions[1].get(key),
         "error": error,
     }
+    if is_row and item["change_type"] == "deleted":
+        item["row_id"] = str(change.get("config_id") or "")
     if type(change.get("written_version")) is int:
         item["written_version"] = change["written_version"]
     if config_id in schedules and component_id == "keboola.scheduler":

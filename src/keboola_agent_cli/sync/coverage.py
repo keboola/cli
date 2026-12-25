@@ -39,8 +39,9 @@ COVERAGE: tuple[CoverageClass, ...] = (
             "configurations changed in Keboola outside git: the UI, the API, another token, "
             "kbagent serve, a write outside the tree, a --direct write"
         ),
-        how="sync drift opens a Drift PR at the next hourly drift run, typically within an "
-        "hour; scheduled workflows can run late and GitHub disables them after 60 days without "
+        how="sync drift opens a Drift PR when it detects changes. Drift is scheduled hourly. "
+        "GitHub can delay it by hours. Run kbagent-drift.yml manually for an immediate "
+        "check. GitHub disables schedules after 60 days without "
         "repository activity; snapshots show trigger, notification and token changes as a diff",
     ),
     CoverageClass(
@@ -59,8 +60,9 @@ COVERAGE: tuple[CoverageClass, ...] = (
 COVERAGE_LINE = (
     "Coverage (auditable by convention, not enforced): via pull request (reviewed before production, "
     "by convention) = configurations changed through a kbagent change; detected after the "
-    "fact = configurations changed outside git (a Drift PR, typically within an hour; "
-    "scheduled workflows can run late and GitHub disables them after 60 days without "
+    "fact = configurations changed outside git (drift is scheduled hourly. "
+    "GitHub can delay it by hours. Run kbagent-drift.yml manually for an immediate check. "
+    "GitHub disables schedules after 60 days without "
     "repository activity); not covered = table data, jobs, tokens, "
     "triggers and notifications (snapshots only), writes through kbagent serve or other "
     "tokens until the next drift run."
