@@ -52,6 +52,7 @@ from ._sync_companions import merge_with_remote, record_companions
 from ._sync_disabled import record_disabled
 from ._sync_link_pending import carries_transformation_link
 from ._sync_models import (
+    AMBIGUOUS_CONFIG_PLACEHOLDER_KEY,
     AMBIGUOUS_ROW_PLACEHOLDERS_KEY,
     CREATED_FROM_KEY,
     LINK_PENDING_KEY,
@@ -92,7 +93,10 @@ def is_fatal_push_error(exc: Exception) -> bool:
     """
     if isinstance(exc, ManifestCheckpointError):
         return True
-    return isinstance(exc, KeboolaApiError) and exc.error_code == ErrorCode.ENCRYPTION_FAILED
+    return isinstance(exc, KeboolaApiError) and exc.error_code in {
+        ErrorCode.ENCRYPTION_FAILED,
+        ErrorCode.SYNC_PLAINTEXT_SECRET,
+    }
 
 
 def checkpoint_manifest(
@@ -237,6 +241,89 @@ def differs_from_local(
         or existing.get("configuration") != configuration
         or bool(existing.get("isDisabled")) != is_disabled
     )
+
+
+def tally_create(
+    pushed_details: list[dict[str, Any]],
+    change: dict[str, Any],
+    outcome: CreateOutcome,
+    created: int,
+) -> int:
+    """Record one config create of a push; the ``created`` count after it.
+
+    A config found again by its pending id (#926, ``sync recover``) is
+    adopted, not created: its ``pushed_details`` entry carries the real id and
+    ``adopted_pending: true`` (the push counts those in ``adopted``), so the summary and
+    the apply receipt never report it as created with an empty id (#1065 E2E O3).
+    """
+    if not outcome.recovered:
+        pushed_details.append(change)
+        return created + 1
+    config_id = str(outcome.result.get("id") or "")
+    pushed_details.append({**change, "config_id": config_id, "adopted_pending": True})
+    return created
+
+
+def mark_pending_adoptions(
+    report: dict[str, Any],
+    manifest: Manifest,
+    branch_id: int | None,
+    remote_raw: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Say what push does with a new folder that has a ``pending_creates`` id (#926).
+
+    After ``sync recover`` (or a create whose answer was lost) the folder is
+    still untracked, so the diff calls it ``added``. Push then reads the
+    recorded id (:func:`plan_create`); the diff already holds the remote
+    listing, so it says the same (#1065 E2E O3, #1081 review NB-5):
+
+    - the id is in Keboola at version 1: ``adopt: true`` (plan ``adopt``), and
+      the config leaves ``remote_only`` -- it is this folder, not one to pull;
+    - the id is in Keboola at another version (changed since, e.g. in the UI):
+      push refuses it with ``SYNC_CONFLICT``; ``pending_create_conflict`` holds
+      that message, so plan and dry run list it as a refused create; the config
+      stays in ``remote_only``, so ``sync drift`` still sees the edit;
+    - the id is not in Keboola: a create under that id (``pending_create_id``).
+    """
+    records = (pending_config_creates(manifest, branch_id) or {}).get(PENDING_CREATES_KEY) or {}
+    if not records:
+        return report
+    adopting: set[tuple[str, str]] = set()
+    for change in report.get("changes") or []:
+        if change.get("is_row") or change.get("change_type") != "added":
+            continue
+        component_id = str(change.get("component_id"))
+        recorded = records.get(f"{component_id}/{change.get('path', '')}")
+        if not recorded:
+            continue
+        change["pending_create_id"] = str(recorded)
+        remote = remote_raw.get(f"{component_id}/{recorded}")
+        if remote is None:
+            continue
+        if remote.get("version") == 1:
+            change["adopt"] = True
+            adopting.add((component_id, str(recorded)))
+            continue
+        # The create push makes refuses it (`plan_create`): `create_refusals`
+        # reports it in plan and dry run with the same code and fix.
+        change["pending_create_conflict"] = (
+            f"Config {component_id} at {change.get('path', '')} was not created: an earlier "
+            f"push already created it as {recorded}, and it changed in Keboola since (version "
+            f"{remote.get('version')}). Run `kbagent sync pull` for this branch: it fetches that "
+            "object into its own folder. Move your changes there and delete this folder."
+        )
+    summary = report.get("summary")
+    if isinstance(summary, dict):
+        summary["adopt"] = len(adopting)
+    if adopting and report.get("remote_only"):
+        report["remote_only"] = [
+            r
+            for r in report["remote_only"]
+            if (str(r.get("component_id")), str(r.get("config_id"))) not in adopting
+        ]
+        if isinstance(summary, dict):
+            summary["remote_only"] = len(report["remote_only"])
+    return report
 
 
 def settle_create(holder: dict[str, Any], key: str) -> None:
@@ -509,6 +596,8 @@ def record_created_config(
         extra_hashes={},
     )
     entry = writeback.entry
+    if manifest.pr_mode and type(result.get("version")) is int:
+        entry.metadata["observed_version"] = result["version"]
     if promote:
         association = PromotedFrom(target.branch_path, source_config_id)
         entry.metadata[PROMOTED_FROM_KEY] = association.as_metadata()
@@ -523,8 +612,10 @@ def record_created_config(
         )
         if placeholder and placeholder != new_id:
             entry.metadata[CREATED_FROM_KEY] = placeholder
-        if (component_id, config_path_str) in ledger.ambiguous:
-            warnings.append(ledger.ambiguous[(component_id, config_path_str)])
+        ambiguity = ledger.ambiguous.get((component_id, config_path_str))
+        if ambiguity:
+            entry.metadata[AMBIGUOUS_CONFIG_PLACEHOLDER_KEY] = ambiguity["placeholder"]
+            warnings.append(ambiguity)
         shared = ledger.ambiguous_rows.get((component_id, config_path_str))
         if shared:  # in the create's own checkpoint: a retry must not forget it
             entry.metadata[AMBIGUOUS_ROW_PLACEHOLDERS_KEY] = sorted(shared)

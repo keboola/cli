@@ -63,10 +63,17 @@ AUTHORED_ROW_KEY = "promoted_authored"
 # ``sync clone`` reference id, a scaffold's id) a push created this config or
 # row from. Lets a later push map a reference still naming that id (D9).
 CREATED_FROM_KEY = "created_from_id"
+# A duplicated source ID is never a mapping. Remember it after create
+# replaces the placeholder in the file, so retries still require a real ID.
+AMBIGUOUS_CONFIG_PLACEHOLDER_KEY = "ambiguous_config_placeholder"
 # Config metadata of a flow, orchestration or schedule a push created outside
 # the promote path whose references may still name placeholder ids: set in its
 # create checkpoint, cleared once every reference resolves (D9).
 LINK_PENDING_KEY = "link_pending"
+# Config metadata of a keboola.scheduler config `sync push --activate-schedules`
+# wrote but has not activated yet (its activation failed, or the push stopped
+# before it): the next push with the option activates it (#1065).
+SCHEDULE_PENDING_KEY = "schedule_activation_pending"
 # Config metadata of a config registered by its id (adopted): every row id its
 # local row dirs carried then, an ambiguous one included. A row dir that later
 # carries one of them alone is that row, never a new one (round 6).

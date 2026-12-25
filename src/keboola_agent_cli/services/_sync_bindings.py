@@ -38,6 +38,7 @@ from ..sync.config_format import api_config_to_local, local_config_to_api
 from ..sync.diff_engine import config_hash
 from ..sync.manifest import Manifest
 from ._sync_baseline import apply_stamp, config_baseline
+from ._sync_change_note import change_note, record_link_write
 from ._sync_companions import record_companions
 from ._sync_disabled import record_disabled
 from ._sync_link_pending import (
@@ -497,7 +498,7 @@ def _apply_variable_binding(
             component_id=created.component_id,
             config_id=created.config_id,
             configuration=configuration,
-            change_description="Resolve variables link via kbagent sync push",
+            change_description=change_note("Resolve variables link via kbagent sync push"),
             branch_id=branch_id,
         )
     finally:
@@ -557,6 +558,18 @@ def _refresh_binding_hashes(
     # default branch id (and the other way round) -- a raw ``==`` missed it.
     cfg = find_branch_entry(manifest, created.component_id, created.config_id, branch_id)
     if cfg is not None:
+        # A read-back could include a UI write. Only the PUT itself can
+        # confirm the very next version, including a second link on this config.
+        previous = cfg.metadata.get("observed_version")
+        version = response.get("version") if isinstance(response, dict) else None
+        if (
+            manifest.pr_mode
+            and type(previous) is int
+            and type(version) is int
+            and version == previous + 1
+        ):
+            cfg.metadata["observed_version"] = version
+            record_link_write(created.component_id, created.config_id, version)
         cfg.metadata["pull_hash"] = hashes.file_hash
         record_companions(cfg.metadata, hashes.extra_hashes)
         record_disabled(cfg.metadata, disabled=hashes.disabled)
@@ -870,7 +883,7 @@ def _apply_shared_code_binding(
             component_id=created.component_id,
             config_id=created.config_id,
             configuration=configuration,
-            change_description="Resolve shared code link via kbagent sync push",
+            change_description=change_note("Resolve shared code link via kbagent sync push"),
             branch_id=branch_id,
         )
     finally:
@@ -1081,7 +1094,7 @@ def put_configuration_only(
         component_id=component_id,
         config_id=config_id,
         configuration=configuration,
-        change_description=change_description,
+        change_description=change_note(change_description),
         branch_id=branch_id,
     )
 
@@ -1422,7 +1435,7 @@ def _apply_run_target_binding(
             component_id=created.component_id,
             config_id=created.config_id,
             configuration=configuration,
-            change_description="Remap linked config IDs via kbagent sync push",
+            change_description=change_note("Remap linked config IDs via kbagent sync push"),
             branch_id=branch_id,
         )
     finally:

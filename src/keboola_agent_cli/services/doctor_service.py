@@ -32,6 +32,7 @@ from ..models import AppConfig
 from ..permissions import (
     UNMATCHED_PATTERN_HINT,
     find_inert_patterns,
+    find_legacy_patterns,
 )
 from .base import ClientFactory, make_client_factory
 from .project_service import AUTH_MODE_STATIC, auth_mode_of
@@ -344,6 +345,20 @@ class DoctorService:
             }
 
         inert = find_inert_patterns(policy)
+        legacy = find_legacy_patterns(policy)
+        if legacy:
+            renames = ", ".join(f"'{old}' -> '{new}'" for old, new in legacy.items())
+            return {
+                "check": "inert_permission_patterns",
+                "name": "Inert permission patterns",
+                "status": "warn",
+                "message": (
+                    f"The persisted permission policy uses 1.5.0 beta operation names ({renames}); "
+                    "they still apply under the new name. Set the policy again with the new names."
+                    + (f" Also inert: {', '.join(inert)}." if inert else "")
+                ),
+                "details": {"mode": policy.mode, "patterns": inert, "legacy_patterns": legacy},
+            }
         if not inert:
             return {
                 "check": "inert_permission_patterns",

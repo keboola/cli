@@ -57,6 +57,90 @@ These lists keep `error`, because their entries are not failed items with an err
 - **Removed short flags** (a usage error, exit 2): `-c` (`permissions list --category`, `lineage show --column`), `-r` (`search` and `config search --regex`, `project invite` and `project member-set-role --role`), `-d` on `http post/patch --body`, `permissions set --deny` and `token create --description`, `-f` on `lineage show --format`, `-l` on `search --limit` and `-n` on `changelog` and `kai history --limit` (use `-L`), `-m` on `permissions set --mode`, and `-v` on `changelog --full` (`-v` is the global `--verbose`).
 - **In documents and agent commands, use the long names.** They work on 0.x and 1.x.
 
+## PR mode: the 1.5.0 beta names are refused
+
+*(since vNEXT)* (#1065)
+
+The 1.5.0 betas called the mode "code-first" (and `gitops` in the manifest and in `sync init`).
+The stable release calls it **PR mode**. The old names are refused, never read as aliases:
+
+- **`sync init --gitops` / `--no-gitops`** are a usage error (exit 2) naming `--pr-mode` /
+  `--no-pr-mode`. **`sync gitops-status`** names `sync pr-mode-status`.
+  **`sync reconcile --from-pr N`** names `--pr N` (like `drift-merge`, `preview`, `pr-labels`).
+- **A `.keboola/manifest.json` with the beta key `"gitops"`** is `CONFIG_ERROR` (exit 5) for every
+  command run in that tree. Fix it with `kbagent sync init --project ALIAS --adopt-existing --pr-mode`
+  in the tree: it rewrites the manifest with `"prMode": true`.
+- **The project marker is `KBC.kbagent.prMode`.** kbagent no longer reads the beta key
+  `KBC.kbagent.codeFirst`, so a project marked only by a beta is not guarded until `sync init
+  --pr-mode` runs again. That command (and `--no-pr-mode`) deletes the old key; the result's
+  `marker.legacy_marker.status` is `removed`, `absent` or `failed`. `sync doctor` warns in its
+  `project_marker` check while the old key is there.
+- **Renamed outputs:** error code `PR_MODE_PROJECT` (was `CODE_FIRST_PROJECT`), warnings
+  `PR_MODE_MARKER_UNKNOWN` / `_NOT_WRITTEN` / `_REPLACED`, `DIRECT_WRITE` (was `BREAK_GLASS_WRITE`),
+  `NOT_VIA_PR` (was `NOT_GOVERNED`; also the write-result key `not_via_pr` and the `sync status` /
+  `sync diff` key and `summary.not_via_pr`, was `not_governed`), the coverage class "Via pull request
+  (reviewed before production, by convention)" (was "Governed ..."),
+  `project_source` `pr_mode_tree`, the `--json` key `pr_mode` of `sync init` and
+  `sync pr-mode-status` (one key; `code_first` and `gitops` are gone), the `sync report` key
+  `direct_writes` (was `break_glass`), the `sync doctor` check `pr_mode`, the reconcile key `pr`
+  (was `from_pr`), the permission keys `sync.init --pr-mode` / `--no-pr-mode`, and the serve
+  routes `/pr-mode/overview` and `/pr-mode/report`.
+- **The log of direct writes is `.keboola/direct-writes.log`.** The beta file
+  `.keboola/break-glass.log` is not read: `sync report` and the team view start from an empty log.
+- **Workflows written by a beta `sync ci-init`** still call `sync reconcile --from-pr`: run
+  `sync ci-init --force` again (`sync doctor` reports them as out of date). Do not keep the beta
+  pin: `sync ci-init --kbagent-version` below 1.5.0b3 is `INVALID_ARGUMENT` (exit 2), and the
+  doctor's repair command pins the running version instead.
+- **A permission policy saved with `sync.init --gitops` / `--no-gitops`** keeps applying to
+  `sync.init --pr-mode` / `--no-pr-mode`; `permissions show` (`legacy_patterns`) and `kbagent
+  doctor` name the new spelling. Set the policy again with the new names.
+- **`sync init --adopt-existing --pr-mode` in a beta tree** uses the tree's project (matched by
+  the manifest's project ID and stack), like every command inside a PR-mode tree.
+- **The web UI team view** skips a tree with a beta manifest and names it in a
+  `LEGACY_PR_MODE_MANIFEST` warning (or in the reason, when no other tree is found).
+
+## PR mode: merge the open Drift PRs before changing the same objects
+
+*(since vNEXT)* (#1065)
+
+- **`sync plan` / `sync validate` on a plain git branch of a PR-mode tree target production** *(since vNEXT)*: a branch made with `git checkout -b` (not `change create`) and no dev-branch link used to fail `CONFIG_ERROR` "not linked to a Keboola branch". Plan warns `UNLINKED_BRANCH_PRODUCTION`; validate's `tree.chosen_by` says it. `sync pull` / `push` / `diff` still refuse it; outside a `prMode: true` tree plan and validate do too.
+- **The apply workflow logs the `sync receipt prs` warnings** *(since vNEXT)*: a change description like `PR #18 6886439 by unknown:` (no author, no title) means gh could not read the PR; the step *Find the merged pull requests* now prints why (`warning: CODE: message`).
+- **Merge every open Drift PR that touches the objects you want to change, then `git checkout main && git pull`, before `change create`.** A Drift PR adds what was created or changed in Keboola outside git. A change started from a tree without it does not know those configs: in the live run a schedule edited from such a tree was planned (and would have been applied) as a CREATE of a second schedule, not an UPDATE of the existing one. Check the open Drift PRs first (label `kbagent-drift`) and read the `sync plan` output: an unexpected CREATE of something that already exists in Keboola means the tree is stale.
+- **After the change PR is open, return to the base branch** (`git checkout main && git pull`): the change command leaves you on the change branch, and the next change or report would read the old tree.
+
+## `sync ci-init` writes CI workflows; deletions need a separate approved run
+
+*(since vNEXT)* (#1065)
+
+- **`sync ci-init` writes `.github/workflows/kbagent-check.yml`, `kbagent-apply.yml`, `kbagent-apply-deletions.yml`, `kbagent-drift.yml` and `kbagent-drift-reject.yml`** into the git repository holding the sync directory (local files only). A file that exists with other content is refused (`ALREADY_EXISTS`, exit 1, nothing written) unless `--force`; CRLF line endings alone are no difference. No git repository, or `.github` / `.github/workflows` / a workflow file that is a symbolic link, is `CONFIG_ERROR`, exit 5. See `pr-mode-workflow.md`.
+- **`sync ci-init --runs-on` puts pull request code on that runner** `(since vNEXT)`: the PR check
+  runs there, and a pull request can edit the workflow, so anyone with push access runs any command
+  on it. Never a self-hosted runner for a public repository, and only an ephemeral one: on a machine
+  that stays, a pull request can steal the production `KBC_TOKEN` of a later apply (warning
+  `RUNNER_SHARED_WITH_PRODUCTION`). A re-run without
+  `--runs-on` keeps the runner of the existing workflows, like `--environment` and
+  `--plan-comment` / `--no-plan-comment`: a reset Environment has no reviewers, so the next apply
+  would run unapproved. When the files disagree, `sync ci-init` asks for the option
+  (`INVALID_ARGUMENT`); never guess the Environment, ask the user. `--force` never overwrites the workflows of
+  another sync directory of the repository. See `pr-mode-workflow.md` > "Runners".
+- **The PR check runs `sync validate --changed` without `--strict`**: a schema violation is only a warning there; secrets, flow semantics, schedule rules and invalid files still fail it. **The PR check uses a read-only token** (secret `KBC_TOKEN_READONLY`, on the validate and plan steps only); the production `KBC_TOKEN` is used only by the apply workflows. A fork PR gets no token: `sync validate --changed --offline` only, no plan, no comment.
+- **PR review (since vNEXT).** A new PR requires `change finish --summary "what changes and why"` or `--summary-file PATH` (`-` reads stdin).
+  Write the business result in the owner's language. Omit it for `--no-pr` or to keep an existing summary.
+  Supplying it again replaces only that block. Attribution below it is self-declared. The title is the change title.
+  Configuration names and deletions stay visible. The plan appears once, in CI's comment or in the description if comments are off.
+  Preview compares production and dev-branch row counts. `new` means production returned 404 and `unknown` means unreadable.
+  Without branched storage the outputs cannot be compared. Values are off by default. In a private GitHub repository
+  `KBAGENT_PREVIEW_VALUES=1` passes `--values` and exposes small table contents to every repository reader.
+  Both tables must fit 20 rows and 8 columns. Matching uses the primary key or a unique first column.
+  Without a unique key the comment lists removals and additions. A successful run alone does not verify the result.
+  Drift PRs show who edited what in Keboola and when (UTC), field differences and line counts.
+  Merge to keep the edit. To restore the approved version, add `kbagent-reject` before closing.
+- **The apply on merge never deletes.** Deletions are listed in its job summary; run the `kbagent-apply-deletions.yml` workflow by hand, the GitHub Environment's required reviewers approve it. A label on a PR cannot authorize a deletion: one apply run can cover several merges.
+- **Closing a Drift PR without merging writes git back to Keboola only when it carries the label `kbagent-reject`** *(since vNEXT)*. `kbagent-drift-reject.yml` then posts a preview comment and, after the environment approval, runs `sync reconcile --pr N --yes` with the production token for a same-repository PR labelled `kbagent-drift` on a `kbagent-drift/...` branch; merge the Drift PR to keep the Keboola change instead. On a Drift PR opened with `github.token`, GitHub holds the `kbagent-check.yml` run as `action_required` (pending on the PR) until someone approves it in the Actions tab; set `KBAGENT_DRIFT_TOKEN` for automatic checks at PR creation only. Later pushes with `github.token` may require approval. Merged or closed before that approval, the run ends as `failure` with no jobs and the annotation "required approval but was not approved before it expired" -- an unapproved run, not a broken workflow file, and nothing was checked. A rejection preview on a private repository works without git credentials *(since vNEXT)*: `sync reconcile --dry-run` falls back to the `origin/<base>` its checkout wrote (warning `BASE_NOT_FETCHED`); before, the preview exited 5 and the rejection never ran. A real reconcile never falls back: a failed fetch is `CONFIG_ERROR`. A failed preview names the error code and message in the job log (step *Preview the rejection*), the PR comment only the error code. **With `github.token` the repository setting "Allow GitHub Actions to create and approve pull requests" (Settings > Actions > General, OFF by default) must be on**, or GitHub refuses the Drift PR after the branch was pushed; the drift run then fails with an error naming the setting and the secret.
+- **The apply and reject workflows commit back what `sync push` rewrote** (new IDs, ciphertext, manifest) with `[skip ci]`, also after a failed push. If branch protection blocks `github-actions[bot]`, set the optional deployment Environment secret `KBAGENT_PUSH_TOKEN`; otherwise the job fails and leaves a `kbagent-state` artifact: apply it by hand before the next merge, or the next apply creates the same configurations again.
+- **The workflows pin `--kbagent-version`** (default: the running version; a development build must pass it) and set `KBAGENT_AUTO_UPDATE=false`.
+- The plugin's `kbagent-cicd-migration` generator no longer claims that `sync push --dry-run` catches encryption problems: the dry run does not encrypt; only the real push fails with `ENCRYPTION_FAILED` (before its first write).
+
 ## Flow checks agree with the job queue: `job run` on a flow, `flow validate`, exact task ids
 
 *(since 1.4.1)*
@@ -134,7 +218,7 @@ These lists keep `error`, because their entries are not failed items with an err
 - **Leading whitespace and comments do not matter**: `  SELECT`, a newline, `-- note` + newline and `/* x */ SELECT` are all skipped (Snowflake since keboola/snowflake-transformation#42; a Snowflake component release before it still ran them). **What runs**: `WITH ... SELECT`, `CREATE TABLE ... AS SELECT`, `INSERT ... SELECT`, and a statement after a `//` comment (SqlFormatter does not remove `//`). On Snowflake `SELECT` must be a whole word (`SELECTT ...` runs and fails); BigQuery compares the first 6 characters (`SELECTT ...` is skipped).
 - **`transformation create` and `transformation edit` warn** (also with `--dry-run`): one `warnings[]` entry per skipped statement with `code: "SQL_SELECT_SKIPPED_BY_RUNTIME"`, `component_id`, `config_id` (edit), and `statement: {block, code, index, excerpt}` (`index` counts from 0 inside the code). Human mode prints a `Warning:` line on stderr. The write still happens. Over `kbagent serve` the entries are in the response body's `warnings` key.
 - **`sync push` warns the same way** for each SQL transformation config it creates or updates (also `--dry-run`), with `path` (the config directory) in the entry. Unchanged configs are not checked.
-- **A data check that must stop the job is `SET ABORT_TRANSFORMATION = (SELECT IFF(<ok>, '', '<message>') ...)`**, never `SELECT ... 1/0`: the SELECT form is skipped, so the job succeeds with bad data and sends no failure notification. Until Snowflake transformation 1.7.1 a comment or line break before the SELECT made such a check run by accident. `kbagent doctor --check skipped-selects` lists every skipped SELECT in the connected projects (production branch; a plain `doctor` only names this optional check and its command), `ran_before_fix: true` for those that ran until 1.7.1. Details: [transformation-workflow.md](transformation-workflow.md).
+- **A data check that must stop the job is `SET ABORT_TRANSFORMATION = (SELECT IFF(<ok>, '', '<message>') ...)`** (on BigQuery `IF` instead of `IFF`; the warning names the right one *(since vNEXT)*), never `SELECT ... 1/0`: the SELECT form is skipped, so the job succeeds with bad data and sends no failure notification. Until Snowflake transformation 1.7.1 a comment or line break before the SELECT made such a check run by accident. `kbagent doctor --check skipped-selects` lists every skipped SELECT in the connected projects (production branch; a plain `doctor` only names this optional check and its command), `ran_before_fix: true` for those that ran until 1.7.1. Details: [transformation-workflow.md](transformation-workflow.md).
 - **`config update` / `config row-update` do not check.** Other SQL transformation components (Synapse, Redshift, ...) are not checked: their runtime was not verified.
 
 ## Data apps write to Storage through Writable Tables: `data-app writable-tables-add`, `create --writable-table`
@@ -220,6 +304,51 @@ These lists keep `error`, because their entries are not failed items with an err
 - **A record with an unsafe path is never acted on.** An absolute or drive path, a `..` / `.` / empty segment, a tree that is not a branch tree of the manifest, a path that resolves outside its tree, or a row outside its configuration's rows folder: the record is dropped (`PENDING_REMOVAL_INVALID`) and nothing is deleted. A folder reached through a symbolic link is not deleted either, but keeps its record (`PENDING_REMOVAL_KEPT`). Pull also checks each folder again right before it deletes it -- an outer folder together with every recorded folder inside it, each against its own snapshot -- and keeps one that changed meanwhile. A recorded folder never hides a tracked config or row folder inside it. A recorded row folder follows its configuration when a pull renames or moves that configuration's folder. `sync pull --dry-run` lists the records it did not process (`PENDING_REMOVALS_NOT_PROCESSED`).
 - **A folder is deleted in one step out of the tree.** Pull first renames it into `.keboola/removing/` and deletes it there. A delete that stops half-way (a permission error, a crash) therefore never leaves a partly deleted folder in the tree, which the next pull read as an edit and kept forever. What stays in `.keboola/removing/` (reported as `PENDING_REMOVAL_FAILED`) is outside the sync tree; the next pull deletes it. The folder carries a `.gitignore` of `*`, so nothing in it is committed. A quarantine pull cannot read is reported (`PENDING_REMOVAL_FAILED`); the pull goes on. Pull never uses a `.keboola` or `.keboola/removing` that is a symbolic link or resolves outside the project: then nothing is deleted, the folder stays recorded and every pull reports `PENDING_REMOVAL_FAILED`. A folder on another file system (a mount inside the tree) cannot be moved into `.keboola/removing/` either; it stays recorded the same way until the layout changes, so delete it yourself.
 - **A dev-branch config promoted from a `main/` folder does not keep that folder.** When the production config is deleted remotely, a production pull deletes its folder although a promote entry (`push --branch DEV` from `main/`) points at it; the promote entry goes with the folder, and the dev-branch config stays as it is on the branch. Before, the folder was kept, its record dropped, and the next production push created the deleted config again. A promote entry never outlives the folder it reads from: also when the folder goes because its component is in `ignoredComponents`, and when a later pull finishes a removal that failed before. A removal that fails (the folder stays, recorded under `pendingRemovals`) drops the promote entry at once, so a `sync push --branch DEV --force` after you delete that folder yourself does not delete the dev-branch config.
+
+## PR mode: PR-mode writes go to files, other writes warn `NOT_VIA_PR`
+
+*(since vNEXT)* (#1065)
+
+- **In a sync tree whose manifest has `prMode: true`, `flow schedule`, `flow update`, `config update`, `config row-create/row-update/row-delete` and `transformation edit` do not write to Keboola.** They write the local files of the open change (`kbagent change create`) and return `sink: "local"`, `production_unchanged: true`, `files_changed`. Production changes only after the pull request is merged and CI runs `sync push`. Do not report such a write as "done in Keboola".
+- **On the base branch they are refused** with `USAGE_ERROR` (exit 2) naming `kbagent change create`. Create a change instead of retrying with `--direct`; `--direct --reason TEXT` is the direct write to production (logged to `.keboola/direct-writes.log`, `DIRECT_WRITE` warning) for an explicit user request only.
+- (since vNEXT) PR mode refuses unsupported production CLI writes in config, flow and transformation (PR_MODE_PROJECT). **Other non-staged writes inside such a tree (also `http post/patch/delete`) writes to Keboola as before** and adds a top-level `NOT_VIA_PR` warning (`operation`, `object`, `directory`). Tell the user it skipped review. It is a guard rail, not a lock: `--direct` writes production, and so does any client that is not kbagent.
+- **`sync` commands on a `change create` branch without a dev-branch link work on production** (the tree the PR-mode writes change); any other unlinked git branch is still refused with `sync branch-link`.
+- **A PR-mode command never works from a remote-only object:** a config, row or flow the tree does not track is `NOT_FOUND` (merge its open Drift PR or `sync pull` first). `flow schedule` also reads production once and refuses with `CHANGE_REFUSED` (`details.schedule_ids`) when production already schedules the flow and the tree does not track that schedule, so a merge never creates a second schedule.
+- **A dev-branch target is outside PR mode:** `--branch ID` / `branch use` writes to the dev branch as before, with a `NOT_VIA_PR` warning. `--direct` is destructive-class (`--deny-destructive` blocks it).
+- **`change finish` refuses a plaintext `#` value in any commit of the change** (a commit made by hand), and a non-string value under a `#` key; it names commit, file and key path, never the value. Squash with `git reset --soft <base>` and finish again. `change delete` is destructive (`--dry-run` first) and refuses while a file that was already uncommitted at `change create` still is.
+- **`kbagent serve` never writes the tree's files**, whatever directory the server runs in; for a project with the PR-mode marker (below) its PR-mode routes answer HTTP 409 `PR_MODE_PROJECT`.
+- **Plaintext `#` secrets stay in the working tree until `change finish`**, which encrypts them before it commits. Never commit the sync tree by hand in PR mode.
+- A tree without `prMode: true` (the default) behaves exactly as before. See `pr-mode-workflow.md`.
+
+## PR mode: fixes from the live E2E run
+
+*(since vNEXT)* (#1065)
+
+- **`OWNERS.yml` and CODEOWNERS belong to a change.** `change create` / `finish` / `delete` treat `OWNERS.yml` of the sync directory and the one CODEOWNERS file GitHub honours (first of `.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS`) like the sync tree: the example `sync init --pr-mode` writes no longer makes `change create` refuse, and `change finish` commits it. `sync init --pr-mode` returns `next_step` saying to commit it. Editing either file adds `OWNERSHIP_FILES_CHANGED` (`change finish`, `sync plan`) and a "Changes who must review" line in the PR body and plan comment: tell the user the review rules change.
+- **`change finish` regenerates CODEOWNERS from `OWNERS.yml`** (like `sync owners generate-codeowners`) and commits it, so a new config a `component` rule matches does not fail the PR's CODEOWNERS check; result key `codeowners`; an `OWNERS.yml` it cannot render is `CHANGE_REFUSED`, nothing committed.
+- **`sync receipt prs` takes the PR author only from GitHub's API** (`gh pr view`, then `gh api .../commits/<sha>/pulls`); the merge commit gives only the title, so `by unknown` means the API did not answer (`PR_INFO_FALLBACK`, `prs[].source`). Titles and logins are cleaned and capped.
+- **A no-op apply writes no receipt file** (`receipt.file_written: false`), so the workflow adds no state commit; Keboola's record is closed with `no_op: true` and starts the next apply's PR range.
+- **`sync push` counts a config found by its `pending_creates` id in `adopted`, not `created`** (a narrower `created`; `adopted` is a new key). Diff / plan / `push --dry-run` show it as `adopt` only when that id is in Keboola at version 1; edited since -> a refused create (`SYNC_CONFLICT`, naming `sync pull`) in plan and dry run, as in the push; not in Keboola -> a create.
+- **`config new` without `--push` adds no `NOT_VIA_PR`** (local files only).
+- **The CLI `PR_MODE_PROJECT` envelope names the project** in `error.project` (was `""`), as the REST body does.
+
+## PR-mode project marker: outside the tree a PR-mode write is `PR_MODE_PROJECT`
+
+*(since vNEXT)* (#1065)
+
+- **`sync init --pr-mode` also writes a marker on the project** (Storage branch metadata `KBC.kbagent.prMode` on the default branch: the repository as normalized `host/owner/repo`, the sync directory, when; `enabled_by` is always `kbagent`). The value is untrusted: one not in exactly that shape is an invalid marker (the project still counts as PR mode; nothing of it is shown). `sync pr-mode-status --project ALIAS` shows it; `sync init --adopt-existing --no-pr-mode` turns PR mode off and removes it (destructive-class).
+- **Outside the marked tree** (another folder, a sync tree without `prMode: true`, another machine) **and over `kbagent serve`**, `flow schedule`, `flow update`, `config update`, `config row-create/row-update/row-delete` and `transformation edit` to production of a marked project are refused: `PR_MODE_PROJECT`, exit 1 (HTTP 409), `details.marker` names the repository. Clone it and make the change there with `kbagent change create`; `--direct --reason` (CLI only, explicit user request) still writes, with `DIRECT_WRITE` and no log file (the version comes back as a Drift PR). A dev-branch target and a `--dry-run` are not refused.
+- **Every other write or destructive command of a marked project gets `NOT_VIA_PR`** (with `repo` and `sync_dir`), from any folder; over `kbagent serve` it is an entry in the `Kbagent-Warnings` header.
+- **The marker never blocks on a failure:** it is read once per process (one GET, no retry, 5 s timeout, one in flight per project; `kbagent serve` re-reads it after 5 minutes, a failed read after 30 seconds). A failed read lets the write through; a PR-mode write then adds `PR_MODE_MARKER_UNKNOWN` (REST: a header warning). `config clone --target-project` and a REST body `project` / `target_project` are checked too. Reads never read the marker.
+- **It is a guard rail, not security:** an older kbagent, the Keboola UI, the Storage API and any other client ignore it, and any write token can delete the entry.
+
+## PR mode: closing a Drift PR rejects nothing unless it carries `kbagent-reject`
+
+*(since vNEXT)* (#1065)
+
+- **Rejecting a Drift PR is explicit:** add the label `kbagent-reject` FIRST, then close it without merging. Only the close starts `kbagent-drift-reject.yml` *(since vNEXT)*: before, the `labeled` event started a second run that failed with `SYNC_CONFLICT`; now a label added to an already closed Drift PR does nothing -- reopen it and close it again. `kbagent-drift-reject.yml` then posts a preview comment (`sync reconcile --pr N --dry-run`: configs, the version now, the version the PR was built from) and waits for the production environment's approval before `sync reconcile --pr N --yes` writes git back to Keboola. A plain close (duplicate, superseded, abandoned) changes nothing in Keboola.
+- **`sync reconcile --pr N` refuses a Drift PR without the label** (`INVALID_ARGUMENT`). `sync drift --open-pr` creates the label in the repository.
+- A preview that fails (a config refused, e.g. changed in Keboola since the PR was built) stops the rejection: nothing is written. Fix the cause, then re-run the workflow.
 
 ## One kbagent run at a time per sync directory: `SYNC_DIRECTORY_BUSY`
 
@@ -1728,6 +1857,7 @@ These lists keep `error`, because their entries are not failed items with an err
 
 - **`kbagent token create --project P --description D [--bucket-write B ...]
   [--bucket-read B ...] [--component-access ID ...] [--can-read-all-file-uploads]
+  [--can-manage-buckets] [--can-manage-dev-branches] *(the last two since vNEXT)*
   [--expires-in N]`** mints a NEW Storage token scoped by bucket permissions,
   `token refresh --token-id ID` rotates the secret in place, `token delete
   --token-id ID` revokes. All three back the SDK facade
@@ -2222,6 +2352,12 @@ Idempotent by design -- an existing bucket is skipped, and a per-bucket API fail
 A linked (shared) bucket is **linked** in the target to the same source as in the reference, under the same id (or its `--bucket-map` id), with the stage taken from that id. It is not created as an empty bucket: nothing in the project writes into a linked bucket, so an empty one would stay empty. The source project's sharing settings decide whether the target may link it. A refused link lands in `bucket_errors` and the clone continues. Each link is listed in `linked_buckets` (`bucket_id`, `source_bucket_id`, `source_project_id`) and printed with its source project, so a link to an unexpected source is visible. A pull by an older version does not record the link, so clone cannot tell its linked buckets apart. Creating them empty would be permanent, because every later re-clone skips an existing bucket. So clone creates no bucket from such an export and records one `bucket_errors` entry. Re-pull the reference, or pass `--no-create-buckets`.
 
 Only the buckets are created, never their tables or their data -- the pull export carries table metadata (columns / primary key) but no table data, only truncated samples. Move the actual data by bucket sharing, `storage upload-table`, or by running the flows that populate the output tables. The old Go CLI `kbc` did not materialize storage into the tree at all, so this is strictly more than parity.
+
+## `sync push` resolves new targets of existing configurations
+
+*(since vNEXT)*
+
+When editing an existing flow, orchestration, schedule or transformation, you can refer to a new configuration in the same push by its unique placeholder ID. Push resolves the link before the version-checked update and writes the assigned IDs back to the local files, including task rows and shared-code placeholders in SQL and Python. An ID already live in the project keeps its meaning. If creation fails, the dependent update stays local. Fix the creation error and rerun `sync push`. For a `SYNC_CONFLICT`, reconcile the concurrent edit first.
 
 ## `sync clone` re-points shared code, orchestrator tasks and schedules, and lists what the target still needs
 
@@ -8178,6 +8314,30 @@ production and `--branch 0` stay `null`. The `--dry-run` body of `data-app
 create` shows the same string. On an older version, create the app in
 production or in the Keboola UI.
 
+## `sync pull` can snapshot triggers, notifications and tokens, read-only (`syncSnapshots`)
+
+*(since vNEXT)* With `"syncSnapshots": true` in the manifest (`sync init --with-snapshots`,
+or `--adopt-existing --with-snapshots`) a pull writes `snapshots/table-triggers.json`,
+`snapshots/notifications.json` and `snapshots/tokens.json`. Details:
+`pr-mode-workflow.md` > "What git does not govern".
+
+- **They are not desired state.** Editing a file and pushing does nothing;
+  `sync push` never reads `snapshots/`. While `syncSnapshots` is on, `sync status` /
+  `sync diff` list the files under `not_via_pr`. Change the object with `notification` / `token`
+  commands or the UI, then pull.
+- **Webhook URLs are fingerprinted** (`url_scheme`, `url_host`, `url_sha256`),
+  never stored; to see which URL a subscription uses, run
+  `kbagent notification detail`.
+- **A token without `canManageTokens` is not refused by the API**: it gets
+  200 with only itself. kbagent detects that (verify + listing of exactly the
+  caller) and skips `tokens.json` with a `SNAPSHOT_SKIPPED` warning
+  (`ACCESS_DENIED`), keeping the old file. A payload that is not a list is
+  skipped the same way (`INVALID_FORMAT`). Do not read an unchanged
+  `snapshots/tokens.json` as "no token changed" when that warning is present.
+- **Named `snapshots`, not `state`**: `state` already means a configuration's
+  runtime state (`config state-get` / `config detail --with-state`).
+- **Triggers are production only**, also in a dev-branch pull.
+
 ## `--import-method` chooses how a Snowflake import writes the table
 
 *(since 1.4.2)*
@@ -8230,3 +8390,392 @@ request and revision history; the result shape is the same; `serve`'s
   re-read with `semantic-layer show` before repeating an edit.
 - `import --overwrite` and `promote` still use a whole-record `PUT`: they make the
   target equal to the source, so do not run them while someone edits the target.
+
+## `sync push --change-description` and `--activate-schedules`
+
+*(since vNEXT)*
+
+- **`--change-description TEXT` / `--change-description-file PATH`** stamps every config and
+  row version that push creates or updates (the later link fixes too) with the text, for
+  example `PR #42 abc1234 by jane: ...`. Without it nothing changes: the fixed
+  "Updated via kbagent sync push" texts stay and creates send none. Over 65,535 bytes is cut
+  (start kept). A new data app's FIRST version stays unlabeled: the Data Science API that
+  creates it takes no change description (`warnings[]` `change_description_first_version`). Blank text, an empty file or both options at once: `INVALID_ARGUMENT`, exit 2.
+- **A schedule pushed from git does not fire by itself.** Writing a `keboola.scheduler`
+  config is not enough; the Scheduler service must activate it. `--activate-schedules`
+  activates the scheduler configs THIS push created or updated, and those whose activation
+  failed in an earlier push (manifest mark `schedule_activation_pending`; also when there was
+  nothing to push). `schedule.state: disabled` stays registered but paused (like
+  the UI's pause); to stop a schedule for good, delete its config with `--force`, which
+  deregisters it first (if that fails it is not deleted). A schedule whose new target id
+  could not be linked is not activated. A failure is an `errors[]` item and exit 1, never
+  a warning.
+- **Production only**: on a dev branch the flag is `INVALID_ARGUMENT` (exit 2) before any
+  write; the default branch is the one Storage marks `isDefault`, not the manifest's first.
+  An ignored `keboola.scheduler` (`ignoredComponents`) is never touched. Always explicit:
+  `prMode: true` does not turn it on. A policy denying `flow.schedule` blocks it.
+  `sync clone` never activates.
+- **A schedule the push did not write is never touched** *(since vNEXT; BREAKING: the 1.5.0 betas
+  re-applied every tracked schedule on every push, so the first apply registered all of them)*.
+  To register one, change its config in the same push, or use the Keboola UI. A push without the
+  option leaves nothing behind for a later one to activate. Every push with the option names the
+  ones that do not run as their files say in one top-level `SCHEDULE_NOT_REGISTERED` warning
+  (`schedules[]`: `config_id`, `name`, `path`, `problem`); it never activates them.
+- **Activation needs an admin token with the project role admin or share** *(since vNEXT: the error
+  says so)*; the Scheduler service refuses every limited token (`ACCESS_DENIED`).
+- **A new schedule starts to run.** Every activation carries
+  `registration` `new` / `existing` / `unknown` (one `GET /schedules`); a `new` enabled
+  schedule fires from now on. Run `--dry-run --activate-schedules` first and read
+  `schedules_summary.new`. `unknown` + `warnings[]` `SCHEDULE_LIST_UNAVAILABLE` = the list
+  could not be read (or hit its 1,000-item page).
+- Read `schedules_activated` / `schedules_deregistered` in the result; `--dry-run` lists
+  them from the local files and only reads `GET /schedules` (no write).
+
+## PR mode: a red apply, and push / pull on a change branch
+
+*(since vNEXT)*
+
+- **The apply fails for a merged change it did not apply.** A production `sync push` in a PR-mode
+  tree lists each config or row it holds back because Keboola changed it too in `errors[]`
+  (`SYNC_CONFLICT`, `change_type: conflict`) and exits 1. Before, it only counted them in
+  `skipped_conflicts` and ended green. A tree without PR mode is unchanged. The receipt says
+  `partial` exactly when the push has `errors[]`. No Drift PR brings such a config: run
+  `sync reconcile` for it (git wins) or revert the merged change (Keboola wins). Also an error: an
+  edited config or row deleted in Keboola (`remote_deleted`), and an edit of only an encrypted
+  value (`secret_edit`; diff does not see it, so change something else in the file too).
+- **`sync push` and `sync pull` on a `kbagent change` branch are `CHANGE_REFUSED`** (exit 1, dry run
+  too), unless the target is a dev branch. Before, the push wrote the unreviewed change to
+  production and the pull overwrote the change. Run `change finish`; pull on the base branch.
+- **`ACCESS_DENIED` before anything was pushed** is the apply record: a limited token needs
+  `canManageDevBranches`. Mint one with `token create --can-manage-buckets --can-manage-dev-branches`,
+  without `--component-access` (that hides every other component from kbagent). Schedules need an
+  admin token. See pr-mode-workflow.md, "What each token must be allowed to do".
+
+## `sync validate` / `sync plan`: the read-only PR checks of a PR-mode tree
+
+*(since vNEXT)*
+
+- **`sync plan` is read-class, `sync push --dry-run` is write-class.** Under
+  `--deny-writes` (or a CI token policy without writes) use `sync plan`; it computes
+  the same changes from the same diff and push planning and writes nothing.
+- **Schema findings are warnings unless `--strict`.** Storage does not enforce
+  component schemas: many running configs do not match theirs (`enum: []` dropdowns are
+  skipped). CI runs `sync validate --changed` without `--strict`.
+- **No project = offline.** Without a registered project (or with `--offline`) the
+  component schemas, the live flow schema and remote schedule targets are not
+  checked; read `skipped_checks[]` before calling a tree valid. Without a project and
+  without `--offline` a `CHECKS_SKIPPED` warning says so (a CI job with a missing
+  secret would otherwise pass).
+- **A plaintext `#` value is an error** (`SYNC_PLAINTEXT_SECRET`) even though
+  `sync push` would encrypt it: in a PR-mode repo it is already in git history.
+  An empty value is not reported.
+- **A Vault reference in a `#` key is not a secret** *(since vNEXT)*. A value that is
+  exactly one reference, `"{{ vault.KEY }}"`, is never reported, masked or sent to the
+  Encryption API (sync, `change finish`, Drift PRs, every config write). Quote it in YAML.
+  A value that only contains one (`"user:{{ vault.KEY }}"`) is a plaintext secret: the
+  platform encrypts such a value whole and does not render it. Store the whole string
+  in the Vault variable instead. A config variable (`{{ name }}`) does not count either.
+- **A row with an empty name** *(since vNEXT)*: `sync pull` writes it to `rows/untitled/`.
+  An older kbagent wrote it to `rows/_config.yml`; for a `keboola.variables` values row
+  `sync plan` / `push` then refused that untouched file (top-level key `values`). Such a
+  file, and a row of a tree `kbc` made (`values/<row>/`), is now read as the row it is. Do
+  not move or edit the file to get rid of the old error. When such a row is deleted in
+  Keboola, pull deletes only its own file, never the rows beside it. A file whose
+  `_keboola` footer has a `row_id` and no `config_id` is never pushed as a new
+  configuration: to make one from a copied row file, remove the `row_id`.
+- **`sync plan` deletions are in `skipped_deletions`, not `changes`.** A plain push
+  holds them back; only `sync push --force` (destructive) applies them.
+- **`sync plan --format markdown` on stdout is the whole comment.** The `Success:` /
+  `Failed:` line goes to stderr there; do not merge stderr into the comment file.
+- **Read `skipped_checks[]`.** Components with no row schema, configs of an unknown
+  component and (offline) the network checks are listed there, not checked.
+- **A new schedule for an already scheduled flow is `DUPLICATE_SCHEDULE`.** The tree
+  may not track the existing schedule (its Drift PR is not merged); push would create
+  a second one and the flow would run twice. Pull the existing schedule and edit it.
+- **The impact is local.** `impact.scope` is `local_tree`: a flow or schedule that is
+  not in the synced tree is not seen.
+- Older versions have neither command (`No such command`).
+
+(since vNEXT) sync report apply_evidence[].changes[] shows apply-time PR evidence, self-declared actor, history_status and output_verification. Unknown evidence stays unverified. Missing paths, row entries and ambiguous changes stay unknown.
+
+## `sync report`: activity counts, partial answers and what it does not see
+
+*(since vNEXT)*
+
+- Commit and PR counts are **activity, not productivity**. Never rank people by them.
+- `failures[].pr` comes from the change description of the configuration version the job ran
+  (`PR #N <sha> by <login>: <title>`, written by the PR-mode apply workflow). `pr: null` with
+  `pr_reason` means the change description names no PR, the job recorded no version, the
+  configuration was deleted, or the version-read budget (50 per report) was used up -- not that
+  no PR exists. A failed version read is also an `errors[]` entry (exit 1).
+- A shallow clone (`GIT_SHALLOW_CLONE`) or a failed git read (`STALE_FLOWS_UNKNOWN`) means stale
+  flows are NOT reported (`stale_flows_checked: false`), never that none are stale. In CI check out
+  with `fetch-depth: 0`.
+- `unowned.untriggered_flows` sees cron schedules and table triggers of production only; a
+  trigger-queue config in another project is not checked. Confirm a flow with `flow triggers`.
+- It reads the git history of `HEAD`: run it on the base branch.
+- Without a project, a missing `gh`, or a tree that is not a git repository, the report degrades
+  with a warning (`NO_PROJECT`, `GH_UNAVAILABLE`, `GIT_HISTORY_UNAVAILABLE`) and exits 0. A failed
+  Keboola read is an `errors[]` entry and exits 1 after the full report.
+
+## `sync drift` / `reconcile` / `drift-merge`: what Drift PRs see and what they do not
+
+*(since vNEXT)*
+
+- `sync drift` measures drift against the CHECKED-OUT tree, on production = the branch Keboola marks
+  default. `--open-pr` refuses anywhere but a clean checkout of the base branch equal to
+  `origin/<base>`.
+- A config changed in Keboola AND in the tree (or in one of its rows) is never a Drift PR. A change
+  both sides made never applies (`SYNC_CONFLICT`): `sync reconcile` keeps git's version, reverting
+  the merge Keboola's. *(since vNEXT)* `sync drift` lists it in `conflicts[]` (`DRIFT_CONFLICT`)
+  with that command and the real ids and exits 1; it was a warning with exit 0 that advised
+  `sync push`. Doctor and `change detail` no longer say "the next apply retries" for a held-back
+  change (the apply record gains `held`).
+- *(since vNEXT)* Files equal to Keboola are in sync whatever a stale baseline says: `sync pull`
+  stamps them instead of skipping them as locally modified (never when an encrypted value
+  differs), and `sync reconcile` refreshes the baseline of what it wrote in its directory
+  (`baseline`, else `BASELINE_NOT_REFRESHED`). The refreshed manifest must reach the base branch
+  (the reject workflow commits it back; locally carry it in a change), or CI drift still calls the
+  next Keboola edit a conflict. `REMOTE_CHANGED_SINCE_BASE` / `OVERLAPS_OPEN_DRIFT` count only
+  configs the checked-out branch changed (git merge base), when git can tell.
+- (since vNEXT) A clean `sync diff` can still mean drift. With a recorded version, drift
+  checks newer versions even if the files match. Reconcile leaves gaps visible. For an older
+  manifest that missed a rejection, drift checks the immediately following reconcile note
+  against the closed, labelled Drift PR, its files and its recorded version. If GitHub cannot
+  verify the rejection, the edit stays visible. When the version history cannot be read, the run puts all drift into ONE Drift PR
+  (`DRIFT_HISTORY_UNAVAILABLE`).
+- (since vNEXT) Drift excludes the whole configuration on any plaintext finding,
+  even under a `#` key. Follow the `DRIFT_PLAINTEXT_SECRET` paths in Keboola,
+  encrypt or remove the value, then rerun drift. An unchanged finding from an
+  earlier unconfirmed apply needs a matching fresh production pull to warn only.
+  Older masked files still need repair before push.
+- A Drift PR body ends with a `<!-- kbagent-drift {...} -->` block. Never edit it by hand. A PR with
+  a malformed block, from a fork, with another base branch or with a head outside `kbagent-drift/`
+  is not used (`DRIFT_PR_SKIPPED`). A reviewed PR is not rewritten: new changes arrive as a comment.
+- `sync reconcile` overwrites production with `origin/<base>`, never with the working tree.
+  `--pr` only takes a Drift PR closed WITHOUT a merge. It refuses a config whose production
+  version differs from the PR's, a config the PR does not change, a config with a row deleted in
+  Keboola (restore it first), and never deletes a config created in Keboola nor restores one deleted
+  there. Rows added in Keboola ARE deleted.
+- "No drift" means production matches the tree. Configs that differ but are already in an open
+  Drift PR are listed as "already in open Drift PR #X" (`summary.in_open_prs`). `--open-pr` rebuilds
+  a stale Drift PR (behind `origin/<base>`): in place when only kbagent committed to it, else as a
+  replacement PR.
+- `sync drift`, `drift --open-pr` and `drift-merge` are `read` for permission policies: they change
+  git and GitHub, never Keboola (spec S1). Only `reconcile` is `destructive`.
+- `--json` values (`author`, `config_name`, `change_description`) are the raw Keboola text; only
+  the GitHub text (titles, commit messages, the PR table) has `@`/`#N` neutralised.
+- `gh` missing or signed out, or an `origin` that is not a GitHub repository, is `GH_UNAVAILABLE`
+  (exit 5); the message says which. Without `--open-pr`, `sync drift` only
+  warns and does not join open PRs.
+
+## PR mode: `sync doctor`, the tree's project, `change finish` checks
+
+*(since vNEXT)* (#1065)
+
+- **Inside a PR-mode tree the tree's project is the default `--project`** of every command
+  (`project_source` `pr_mode_tree`), ahead of `project use`. A `--project` or
+  `KBAGENT_PROJECT` naming another project refuses a write, destructive or admin command with
+  `PROJECT_MISMATCH` (exit 5) BEFORE it runs: run such a write from outside the tree. A READ of
+  another project runs and adds a `PROJECT_OUTSIDE_TREE` warning (`warnings[]`; one stderr line in
+  human mode). With no registered project that is the tree's project, an omitted `--project`
+  follows the same split (register it with `project add`). A project registered without a project ID (the headless
+  `__env__` project in CI) is never refused.
+- `sync doctor` reads secret NAMES only (`gh secret list`, organization secrets, the Environment's
+  secrets for `KBC_TOKEN`); it never sees a value. Listing secrets, Environments and branch
+  protection needs admin access to the repository: without it the check is `warn` ("cannot
+  read"), not `pass`; an unreadable list (or an old `gh` without `--json`) is unknown, never
+  "missing". Organization secrets and variables are read page by page; when they cannot be read a
+  missing repository secret is `warn`. Branch protection is read from classic protection AND
+  rulesets (the rulesets need no admin access); a rule that requires pull requests, status checks,
+  signatures, a merge queue, deployments, code scanning or workflows stops `github-actions[bot]`
+  from pushing the state commit, so without `KBAGENT_PUSH_TOKEN` that is `fail` -- unless a
+  ruleset lists it as a bypass actor, which the API does not show. `ok` is false when the GitHub
+  checks were skipped.
+- `sync doctor`'s `workflows` check renders `sync ci-init` for the version and Environment the
+  files pin and compares; a hand-edited workflow is `warn`, never rewritten. `kbagent_version`
+  only warns (never fails) below the first release with PR mode, vNEXT; until that
+  release the doctor compares with a guessed 1.5.0, and a pre-release of it counts as supported.
+- A missing project marker (`KBC.kbagent.prMode`) is only `warn`: the marker is a guard rail
+  for writes outside the tree, not security.
+- `change finish` refuses on a `sync validate --changed` error BEFORE it commits or pushes
+  (`CHANGE_REFUSED`); fix the files rather than reaching for `--skip-checks`. It checks the
+  production tree, also on a change linked to a dev branch, and does not refuse a plaintext `#`
+  value (it encrypts it before the commit; CI still refuses one that reaches a commit). Without a project
+  the validation runs offline. When CI posts a plan, read it there. Otherwise the new PR
+  includes the plan if it could be computed. Since vNEXT, keep `KBC_TOKEN` and optional
+  `KBAGENT_PUSH_TOKEN` only in the deployment Environment. Use a separate
+  `KBAGENT_DRIFT_TOKEN` (Pull requests: write only, no bypass) for Drift PRs.
+  Every repository writer can read production data via `KBC_TOKEN_READONLY`.
+- `change detail` reads GitHub through `gh` when it is installed; a failed read is a
+  `GH_STATUS_UNAVAILABLE` warning and the local part is still shown. The apply receipt is read from
+  the local `origin/<base>` ref without a fetch: fetch first after a merge. With the tree's
+  registered project it also reads the record Keboola keeps of the last apply (`apply_record`);
+  a `started` or unknown-outcome record means the next apply refuses until `sync recover` runs.
+- `change finish` names `OVERLAPS_OPEN_DRIFT` / `REMOTE_CHANGED_SINCE_BASE` in its refusal:
+  merge the Drift PR (or pull) first, never `--skip-checks` around it.
+- `sync receipt prs|finalize` and `sync recover` are CI-only too: hidden from `kbagent sync
+  --help`, still runnable, documented in `kbagent context sync`.
+- `sync reconcile` and `sync drift-merge` are hidden from `kbagent sync --help` (CI-only) but work as
+  before.
+- Coverage: say "auditable by convention", never "enforced"; drift is scheduled hourly.
+  GitHub can delay it by hours. Run `kbagent-drift.yml` manually for an immediate check.
+  GitHub disables schedules after 60 days without repository activity. Table data, jobs, tokens, table
+  triggers and notifications are not reviewed (snapshots only show them).
+
+## PR-mode apply receipts, recovery and overlap checks
+
+- (since vNEXT) For deletions, distinguish the merged PR author from the person who
+  started the workflow. Neither proves who approved the environment. An unconfirmed
+  origin has a reason. Never treat a candidate number as a confirmed PR. Deleted
+  configurations have no readable version history. A row deletion leaves the parent history.
+- (since vNEXT) `sync report` warns when the last successful drift run is older than
+  24 hours, absent or unknown. Without `gh` or Actions read access, unknown does
+  not mean the workflow never ran. Give existing digest workflows `actions: read`.
+
+*(since vNEXT)*
+
+- A production `sync push` in a PR-mode tree (not `--dry-run`, not a dev branch) refuses with
+  `APPLY_RECOVERY_REQUIRED` (exit 1, nothing written) when the last apply did not finish or its
+  commit-back never reached git. Do not retry the push: run `sync recover` in a change on the base
+  branch and merge it (see `pr-mode-workflow.md` > "Apply receipts and recovery").
+- With `--change-description` the push writes `.keboola/receipts/<UTC>-<sha>.json` and the record
+  `KBC.kbagent.applyReceipt` (default branch metadata); the apply token must be able to write branch
+  metadata, else the push stops before its first write.
+- An apply of several merged PRs writes `PRs #41, #42 <sha> by alice, bob: ...`; `sync report` reads
+  `pr` (the first) and `prs` (all), `sync drift` treats it as git's.
+- In a PR-mode tree `sync plan` and `sync validate` exit 1 with `OVERLAPS_OPEN_DRIFT` (a touched
+  config is in an open Drift PR) or `REMOTE_CHANGED_SINCE_BASE` (changed in Keboola since the
+  baseline). Read `skipped_checks` before calling a tree clean: without `gh` or with `--offline`
+  those two checks did not run.
+- `sync drift --open-pr` dismisses the approvals of a Drift PR whose content it changed.
+- In GitHub Actions the overlap checks fail when they cannot run (`gh` or the API failed); locally they
+  become `skipped_checks` notes.
+- In a tree with receipts, `sync drift` judges by the versions the receipts record, not by the change
+  description: a UI edit described as `PR #1 ...` is drift.
+- `sync recover` never adopts a data app (`manual`): the Data Science API chooses its id.
+## Weekly digest, PR labels and `OWNERS.yml`: what they do and do not do
+
+*(since vNEXT)*
+
+- `sync pr-labels` owns the `risk:*` and `area:*` label namespaces: a label with one of those
+  prefixes that the plan no longer supports is removed, also one a person added by hand. It never
+  adds `kbagent-change` to a Drift PR and never adds or removes `kbagent-drift`.
+- The labels describe the PLAN, not the diff: a PR whose plan cannot be computed (no token, fork)
+  is not relabelled. A Drift PR usually gets no `risk:*` label: merging it changes nothing in
+  Keboola.
+- `sync digest-publish` finds its issue by the `kbagent-digest` LABEL plus the marker line; an
+  issue that lost the label is not found and a new one is created. Do not edit the first two
+  body lines. Run it under the workflow's concurrency group: two runs started at the same moment
+  with no digest issue yet both create one (the next run warns `DIGEST_DUPLICATE_ISSUES`).
+- Without a signed-in `gh` both commands warn `GH_UNAVAILABLE` and exit 0 with nothing changed --
+  read `applied` / `published` in the JSON before saying the labels or the issue were updated.
+- `OWNERS.yml` paths are relative to the production tree (`main/`), not to the sync directory or
+  the repository. The LAST matching rule wins. A rule that matches nothing is only a warning
+  (`OWNERS_RULE_UNMATCHED`) -- check it, a typo silently leaves configurations unowned.
+- `generate-codeowners` expands a `component` rule to today's configuration directories: run it
+  again after a pull adds configurations of that component. It appends its block to a CODEOWNERS
+  that has none, so its rules win over earlier hand-written lines for the sync tree's paths.
+- Ownership routes reviews and reports; it is not an access control (CODEOWNERS only takes
+  effect when branch protection requires code-owner review).
+- `sync digest-publish` refuses a PUBLIC repository (`CONFIG_ERROR`, nothing posted) unless
+  `--allow-public`: the digest names authors, PRs, configuration IDs, direct writes and failed
+  jobs. Do not add `--allow-public` to the workflow without the user's explicit decision.
+- In `OWNERS.yml` a rule whose team has no handles writes a line WITHOUT owners: it removes the
+  owners of earlier lines for those paths (nobody is asked to review). A hand-written CODEOWNERS
+  line the kbagent block overrides is a `CODEOWNERS_OVERRIDES_MANUAL` warning -- the block always
+  comes last.
+
+## `sync preview`: a pull request run in a dev branch
+
+*(since vNEXT)*
+
+- `sync preview` WRITES Keboola: a dev branch `kbagent-pr-<N>`, the PR's configs in it, and jobs
+  that cost credits. Ask the user before running it; `--dry-run` reads only.
+- It runs the PR's code with a write token: in CI only from the GitHub Environment
+  `kbagent-preview` with required reviewers, token `KBC_TOKEN_PREVIEW` as that environment's
+  secret only. With `KBAGENT_PREVIEW=1`, a configured `KBAGENT_OUTPUT_CHECK` requests
+  preview without a label on open, reopen and push for matching same-repository PRs.
+  Otherwise use the label `kbagent-preview`. Never suggest a repository secret.
+- Lifecycle: every run deletes and recreates the branch, and only a branch whose description
+  carries kbagent's stamp for this repository and PR (`kbagent-preview {"pr": N, "repo": ...}`).
+  An unstamped `kbagent-pr-<N>` is `PREVIEW_BRANCH_FOREIGN`: never deleted; tell the user to
+  rename or delete it. Pass `--repo` (CI: `$GITHUB_REPOSITORY`) when the checkout has no origin.
+- The working tree and `.keboola/manifest.json` are never written (the push goes to a copy).
+- What runs is decided from the component ID only, never the folder. Transformations by default,
+  flows with `--run-flows` (never a flow with a data app task: in a dev branch it still names the
+  production app), extractors and writers never. At most 20 jobs
+  (`PREVIEW_JOBS_CAPPED` warning).
+- A changed config the push did not write to the dev branch (conflict, remote change) is
+  `not_pushed`, an error: kbagent never runs the version the branch inherited from production.
+- A job is never killed: past `--timeout` it is `timeout` and keeps running, the rest are
+  `not_started` (the first job always starts). Until it ends, `sync preview` and
+  `sync preview-delete` refuse with `PREVIEW_BRANCH_BUSY` (`retryable: true`).
+- `preview-delete` on a PR with no branch is `status: not_found`, exit 0 (safe on every close).
+- The PR comment never quotes job error messages; read them with `--json` or `job detail`.
+- Without branched storage, a dev-branch job reads production tables: row counts can be missing
+  (`rows_count: null`) or differ from production.
+
+## PR mode: a change of only an encrypted value, and the plan comment
+
+- **A pull request that changes only an encrypted value is applied** *(since vNEXT)*. Before, the check was green,
+  the plan said "No changes" and the apply failed with `secret_edit`. Now such an edit is an update
+  ("update, encrypted value" in `sync plan`, `secret_only: true` in `sync diff`) when the file, with
+  Keboola's current ciphertext put back, equals the file of the last pull or push byte for byte
+  (`pull_hash`). No secret and no new hash is stored: the existing baseline is enough.
+- **Keboola changed it too** (a secret rotated in the UI), or the file changed in other ways diff
+  does not see (a comment, formatting): still held back (`secret_edit`, `SYNC_CONFLICT`), and now
+  an error of `sync plan` too, so the pull-request check fails before the apply. Change something
+  else in the same file too (git wins), or copy Keboola's value into the file (Keboola wins).
+- **A ciphertext pasted into two keys of one file proves nothing** and is held back.
+- **The check workflow checks out the full history** (`fetch-depth: 0`), so the plan comment says
+  "Changes who must review" when a PR edits `OWNERS.yml` / `CODEOWNERS`. Run `sync ci-init --force`
+  to get it; `sync doctor` reports the older workflow as different. The plan comment no longer
+  prints an empty "Owners" heading.
+
+
+### PR mode evidence
+
+*(since vNEXT, #1065)*
+
+Use `change create TITLE --actor autonomous:agent:owner` for delegated work or
+`assisted:agent:owner` for collaboration. Only use a known owner. Missing attribution
+is unknown. This label is self-declared. Keep the GitHub author separately.
+For an isolated test output pass `--verify-output trusted.json` to `sync preview`
+and `job run --wait`. Require `verification.status=passed` before reporting verified data.
+
+*(since vNEXT)* In PR mode a held conflict on a dev branch also fails `sync push` with `SYNC_CONFLICT`. Check the exit code and errors even when the write count is zero. Keep the local edit and reapply against a fresh dev baseline.
+
+- (since vNEXT) PR-mode `sync clone` checks the prepared target before creating
+  buckets or configurations. `--dry-run` shows credential paths. Encrypt or add
+  a reviewed allowlist entry for a public fixture. Fix the prepared copy on retry.
+  Manual apply-deletions uses the successful Storage checkpoint. Without evidence, findings block.
+
+- (since vNEXT) Unmarked credentials only warn outside PR mode. In PR mode, validation,
+  change finish and push block added or edited files. Unchanged files warn.
+  See existing plaintext credentials in sync doctor and sync report. A reverted literal can still be in Git history. Report paths only.
+  For confirmed public fixtures see the file-bound exception in the [PR mode guide](pr-mode-workflow.md).
+
+- (since vNEXT) A failed preview can still be merged without branch rules. Require
+  `kbagent-check` and, with `KBAGENT_OUTPUT_CHECK`, `kbagent-output-check`. Regenerate workflows
+  with `sync ci-init --force` and review the diff. Check both `required_checks`
+  and the state writer's `branch_protection` in `sync doctor`. A GitHub Pro
+  refusal is a plan limitation. Unknown bypass actors leave enforcement uncertain.
+- (since vNEXT) A successful SQL job can fail output verification before apply.
+  Read `sync report` → `stopped_before_production` for current-head failures of open
+  and closed unmerged PRs. Missing GitHub access means coverage is unknown.
+- (since vNEXT) With `KBAGENT_OUTPUT_CHECK` set, fork PRs always fail
+  `kbagent-output-check` because preview skips forks. Keep credentials private.
+  If `KBAGENT_PREVIEW` is missing or differs from `1`, every PR fails that check.
+  `sync doctor` warns about this combination. Secure the preview Environment first.
+- (since vNEXT) Replace generic required contexts after the new jobs run. A foreign
+  `check` cannot satisfy doctor's `kbagent-check` requirement. Report names stay
+  stable across upgrades. A malformed PR produces a warning and only that PR is skipped.
+- (since vNEXT) GitHub only returns secret names. Use `sync doctor --workflow apply -p ALIAS`
+  with the actual deployment credential. Regenerate workflows to verify each job's own
+  credential on the runner. A filtered component list hides configurations from drift.
+
+- **Plain close leaves drift undecided (since vNEXT).** It never restores Git.
+  Check `sync report --project ALIAS` on current main, including
+  `undecided_drift` and coverage warnings. Review the replacement Drift PR,
+  then merge it to keep production or add `kbagent-reject` and close it.

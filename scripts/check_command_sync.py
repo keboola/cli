@@ -95,6 +95,39 @@ def _walk(
     return leaves, groups
 
 
+def hidden_leaf_keys() -> set[str]:
+    """Permission keys of hidden leaf commands (CI-only steps such as `sync reconcile`).
+
+    They are not part of the documented surface, but they still run and keep
+    their OPERATION_REGISTRY entry, so that entry is not a dead key.
+    """
+    click_app = typer.main.get_command(app)
+    found: set[str] = set()
+
+    def walk(group: click.Group, ctx: click.Context, prefix: CommandPath, hidden: bool) -> None:
+        for name in group.list_commands(ctx):
+            cmd = group.get_command(ctx, name)
+            if cmd is None:
+                continue
+            path = (*prefix, name)
+            is_hidden = hidden or getattr(cmd, "hidden", False)
+            if _is_group(cmd):
+                # A hidden top-level group is an alias (`sl`); a hidden nested
+                # group (`sync receipt`) holds CI-only commands.
+                if not (getattr(cmd, "hidden", False) and not prefix):
+                    if is_hidden:
+                        found.add(".".join(path))  # its permission callback key
+                    with click.Context(cmd, parent=ctx) as sub_ctx:
+                        walk(cmd, sub_ctx, path, is_hidden)
+            elif is_hidden:
+                found.add(".".join(path))
+
+    assert _is_group(click_app)
+    with click.Context(click_app) as ctx:
+        walk(click_app, ctx, (), False)
+    return found
+
+
 def collect_commands() -> tuple[list[CommandPath], list[CommandPath]]:
     """Return (leaf_paths, group_paths) for the live CLI command tree."""
     click_app = typer.main.get_command(app)
@@ -185,7 +218,8 @@ def main() -> int:
         # enforced on `kbagent serve` routes), so they are not dead keys. They
         # stay in `registry_keys` so a future CLI leaf command with the same
         # name still counts as categorised.
-        serve_only_keys=SERVE_ONLY_OPERATIONS,
+        # Hidden (CI-only) leaf commands are not documented here but keep their key.
+        serve_only_keys=SERVE_ONLY_OPERATIONS | frozenset(hidden_leaf_keys()),
         claude_text=CLAUDE_MD.read_text(encoding="utf-8"),
         context_text=AGENT_CONTEXT,
         reference_text=COMMANDS_REFERENCE_MD.read_text(encoding="utf-8"),

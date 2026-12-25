@@ -5312,6 +5312,152 @@ class TestE2ESyncWorkflow:
     def _run_ok(self, *args: str) -> dict[str, Any]:
         return _json_ok(self._run(*args))
 
+    def test_sync_report(self) -> None:
+        """sync report (#1065): git activity plus the project's failed jobs and flows."""
+        directory = str(self.project_dir)
+        self._run_ok("sync", "pull", "--project", self.alias, "--directory", directory)
+        _git(self.project_dir, "add", "-A")
+        _git(self.project_dir, "commit", "--allow-empty", "-m", "pulled configs")
+
+        data = self._run_ok(
+            "sync", "report", "--project", self.alias, "--directory", directory,
+            "--days", "30", "--format", "markdown",
+        )  # fmt: skip
+        report = data["data"]
+        assert report["errors"] == [], report["errors"]
+        assert report["activity"]["git_available"] is True
+        assert report["failures"]["checked"] is True
+        assert report["unowned"]["triggers_checked"] is True
+        assert report["markdown"].startswith("# Sync report")
+        # The temp repo has no GitHub remote, so gh degrades to a warning.
+        assert "GH_UNAVAILABLE" in {w["code"] for w in data.get("warnings", [])}
+
+    def test_sync_owners_labels_and_digest(self) -> None:
+        """OWNERS.yml, CODEOWNERS, PR labels and the digest issue (#1065, W21/W25)."""
+        directory = str(self.project_dir)
+        _step(1, "sync pull + OWNERS.yml")
+        self._run_ok("sync", "pull", "--project", self.alias, "--directory", directory)
+        (self.project_dir / "OWNERS.yml").write_text(
+            'version: 1\nrules:\n  - path: "**"\n    team: data\n    github: ["@acme/data"]\n',
+            encoding="utf-8",
+        )
+
+        _step(2, "sync owners generate-codeowners")
+        data = self._run_ok(
+            "sync", "owners", "generate-codeowners", "--directory", directory, "--dry-run"
+        )["data"]
+        assert data["status"] == "would_change"
+        assert not (self.project_dir / ".github" / "CODEOWNERS").exists()
+        data = self._run_ok("sync", "owners", "generate-codeowners", "--directory", directory)
+        assert data["data"]["status"] == "written"
+        assert "@acme/data" in (self.project_dir / ".github" / "CODEOWNERS").read_text()
+
+        _step(3, "sync plan carries ownership")
+        plan = self._run_ok("sync", "plan", "--project", self.alias, "--directory", directory)
+        assert plan["data"]["ownership"]["checked"] is True
+
+        _step(4, "pr-labels and digest-publish degrade without a GitHub remote")
+        labels = self._run_ok(
+            "sync", "pr-labels", "--pr", "1", "--project", self.alias,
+            "--directory", directory, "--dry-run",
+        )  # fmt: skip
+        assert labels["data"]["applied"] is False
+        report = self._run(
+            "sync", "report", "--project", self.alias, "--directory", directory,
+            "--format", "markdown",
+        )  # fmt: skip
+        report_file = self.project_dir.parent / "report.json"
+        report_file.write_text(report.stdout, encoding="utf-8")
+        digest = self._run_ok(
+            "sync", "digest-publish", "--file", str(report_file), "--directory", directory
+        )
+        assert digest["data"]["published"] is False
+        assert "GH_UNAVAILABLE" in {w["code"] for w in digest.get("warnings", [])}
+
+    def test_sync_pr_mode_marker(self) -> None:
+        """sync init --pr-mode writes the project marker, --no-pr-mode removes it (#1065 W17)."""
+        directory = str(self.project_dir)
+        try:
+            _step(1, "sync init --pr-mode writes the marker")
+            data = self._run_ok(
+                "sync", "init", "--project", self.alias, "--directory", directory, "--pr-mode"
+            )["data"]
+            assert data["marker"]["status"] in ("written", "replaced", "unchanged"), data
+            status = self._run_ok(
+                "sync", "pr-mode-status", "--project", self.alias, "--directory", directory
+            )["data"]
+            assert status["pr_mode"] is True
+            assert status["tree"]["matches_marker"] is True
+        finally:
+            _step(2, "sync init --adopt-existing --no-pr-mode removes it")
+            data = self._run_ok(
+                "sync", "init", "--project", self.alias, "--directory", directory,
+                "--adopt-existing", "--no-pr-mode",
+            )["data"]  # fmt: skip
+        assert data["marker"]["status"] == "removed"
+        status = self._run_ok("sync", "pr-mode-status", "--project", self.alias)["data"]
+        assert status["pr_mode"] is False
+
+    def test_sync_ci_init(self) -> None:
+        """sync ci-init writes the PR-mode workflows into the git repo (#1065)."""
+        _step(1, "sync init")
+        self._run_ok("sync", "init", "--project", self.alias, "--directory", str(self.project_dir))
+
+        _step(2, "sync ci-init --dry-run writes nothing")
+        data = self._run_ok(
+            "sync",
+            "ci-init",
+            "--directory",
+            str(self.project_dir),
+            "--kbagent-version",
+            "1.5.0",
+            "--dry-run",
+        )["data"]
+        assert {f["status"] for f in data["files"]} == {"would_create"}
+        assert len(data["files"]) == 8
+        assert not (self.project_dir / ".github").exists()
+
+        _step(3, "sync ci-init writes both workflows")
+        args = ("--directory", str(self.project_dir), "--kbagent-version", "1.5.0")
+        data = self._run_ok("sync", "ci-init", *args)["data"]
+        assert data["directory"] == "."
+        for entry in data["files"]:
+            workflow = yaml.safe_load((self.project_dir / entry["path"]).read_text())
+            assert workflow["jobs"]
+
+        _step(4, "--runs-on sets the runner of every job; a re-run keeps it")
+        data = self._run_ok("sync", "ci-init", *args, "--runs-on", "kbc-runner", "--force")["data"]
+        assert data["runs_on"] == ["kbc-runner"]
+        data = self._run_ok("sync", "ci-init", *args)["data"]
+        assert (data["runs_on"], data["runs_on_source"]) == (["kbc-runner"], "workflows")
+
+        _step(5, "re-run is unchanged; another version is refused without --force")
+        data = self._run_ok("sync", "ci-init", *args)["data"]
+        assert {f["status"] for f in data["files"]} == {"unchanged"}
+        result = self._run(
+            "sync", "ci-init", "--directory", str(self.project_dir), "--kbagent-version", "1.5.1"
+        )
+        assert result.exit_code == 1
+        assert json.loads(result.output)["error"]["code"] == "ALREADY_EXISTS"
+
+    def test_sync_doctor(self) -> None:
+        """sync doctor (#1065): readiness of a PR-mode repo; this one has no GitHub origin."""
+        directory = str(self.project_dir)
+        _step(1, "sync init --pr-mode")
+        self._run_ok("sync", "init", "--project", self.alias, "--directory", directory, "--pr-mode")
+
+        _step(2, "sync doctor: token and marker read, workflows and GitHub missing")
+        result = self._run("sync", "doctor", "--project", self.alias, "--directory", directory)
+        assert result.exit_code == 1, result.output
+        data = json.loads(result.output)["data"]
+        checks = {c["check"]: c for c in data["checks"]}
+        assert checks["pr_mode"]["status"] == "pass"
+        assert checks["project"]["status"] == "pass", checks["project"]
+        assert checks["project_marker"]["status"] in ("pass", "warn")
+        assert checks["git_repository"]["status"] == "fail"
+        assert checks["workflows"]["status"] == "fail"
+        assert data["summary"]["failed"] >= 2
+
     def test_sync_workflow(self) -> None:
         """Full sync lifecycle: init, pull, status, diff, push --dry-run."""
 
@@ -5401,6 +5547,157 @@ class TestE2ESyncWorkflow:
         clone_result = data["data"]
         assert clone_result["status"] == "dry_run"
         assert clone_result["target_alias"] == self.alias
+
+    def test_sync_validate_and_plan(self) -> None:
+        """`sync validate` + `sync plan` (#1065): the read-only PR checks, end-to-end.
+
+        Pull, then both checks on the clean tree; then a plaintext `#` secret
+        is added to one local file (nothing is pushed): validate --changed
+        fails with SYNC_PLAINTEXT_SECRET and plan lists the update with its
+        risk class, as JSON and as the Markdown PR comment.
+        """
+        import yaml as _yaml
+
+        from keboola_agent_cli.constants import CONFIG_FILENAME
+        from keboola_agent_cli.sync.manifest import load_manifest
+
+        directory = str(self.project_dir)
+        self._run_ok("sync", "init", "--project", self.alias, "--directory", directory)
+        self._run_ok("sync", "pull", "--project", self.alias, "--directory", directory)
+
+        _step(1, "sync validate --changed on a clean tree")
+        data = self._run_ok(
+            "sync", "validate", "--project", self.alias, "--directory", directory, "--changed"
+        )
+        assert data["data"]["errors"] == []
+
+        _step(2, "sync plan on a clean tree")
+        data = self._run_ok("sync", "plan", "--project", self.alias, "--directory", directory)
+        assert data["data"]["changes"] == []
+
+        manifest = load_manifest(self.project_dir)
+        candidates = [
+            c
+            for c in manifest.configurations
+            if c.component_id not in ("keboola.flow", "keboola.scheduler")
+            and (self.project_dir / "main" / c.path / CONFIG_FILENAME).is_file()
+        ]
+        if not candidates:
+            pytest.skip("project has no configuration to edit locally")
+        config_file = self.project_dir / "main" / candidates[0].path / CONFIG_FILENAME
+        local = _yaml.safe_load(config_file.read_text(encoding="utf-8"))
+        local.setdefault("parameters", {})["#e2e_plain"] = "not-encrypted"
+        config_file.write_text(_yaml.safe_dump(local, sort_keys=False), encoding="utf-8")
+
+        _step(3, "sync validate --changed --offline finds the plaintext secret")
+        result = self._run("sync", "validate", "--directory", directory, "--changed", "--offline")
+        assert result.exit_code == 1, result.output
+        payload = _json(result)
+        codes = {e["code"] for e in payload["data"]["errors"]}
+        assert "SYNC_PLAINTEXT_SECRET" in codes
+        assert "not-encrypted" not in result.output
+
+        _step(4, "sync plan lists the update")
+        data = self._run_ok("sync", "plan", "--project", self.alias, "--directory", directory)
+        updates = [c for c in data["data"]["changes"] if c["action"] == "update"]
+        assert updates and updates[0]["risk"] == "write"
+
+        _step(5, "sync plan --format markdown")
+        result = _invoke(
+            self.config_dir,
+            ["sync", "plan", "--project", self.alias, "-d", directory, "--format", "markdown"],
+        )
+        assert result.exit_code == 0, result.output
+        assert result.stdout.splitlines()[0] == "<!-- kbagent-sync-plan -->"
+
+    def test_sync_receipt_and_recover(self) -> None:
+        """sync receipt prs / finalize and sync recover --dry-run (#1065, W14): no write."""
+        directory = str(self.project_dir)
+        # The PR-mode base branch (gitBranching.defaultBranch) is `main`.
+        _git(self.project_dir, "checkout", "-q", "-B", "main")
+        self._run_ok(
+            "sync", "init", "--project", self.alias, "--directory", directory, "--pr-mode"
+        )  # fmt: skip
+        _git(self.project_dir, "add", "-A")
+        _git(self.project_dir, "commit", "-m", "Init tree (#7)")
+
+        # No receipt yet: only HEAD is read; no GitHub remote, so gh degrades to a warning.
+        data = self._run_ok("sync", "receipt", "prs", "--directory", directory)["data"]
+        assert [p["number"] for p in data["prs"]] == [7]
+        assert data["change_description"].startswith("PR #7 ")
+
+        data = self._run_ok("sync", "receipt", "finalize", "--directory", directory)["data"]
+        assert data["status"] == "no_receipt"
+
+        # Reads the apply record (branch metadata); --dry-run writes nothing.
+        result = self._run("sync", "recover", "--project", self.alias, "-d", directory, "--dry-run")
+        assert result.exit_code in (0, 1), result.output
+        assert json.loads(result.output)["data"]["status"] in (
+            "nothing_to_recover",
+            "dry_run",
+        )
+
+    def test_sync_drift_reconcile_and_drift_merge(self) -> None:
+        """sync drift / reconcile --dry-run / drift-merge (#1065): read-only against the project."""
+        directory = str(self.project_dir)
+        self._run_ok("sync", "pull", "--project", self.alias, "--directory", directory)
+        _git(self.project_dir, "add", "-A")
+        _git(self.project_dir, "commit", "--allow-empty", "-m", "pulled configs")
+        # Reconcile reads the base branch from origin, never the working tree.
+        origin = self.project_dir.parent / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+        _git(self.project_dir, "remote", "add", "origin", str(origin))
+        branch = _git(self.project_dir, "branch", "--show-current").strip()
+        _git(self.project_dir, "push", "-q", "origin", branch)
+        manifest_path = self.project_dir / ".keboola" / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest.setdefault("gitBranching", {})["defaultBranch"] = branch
+        manifest_path.write_text(json.dumps(manifest, indent=2))
+        _git(self.project_dir, "commit", "-qam", "base branch")
+        _git(self.project_dir, "push", "-q", "origin", branch)
+
+        # Report only (no --open-pr): never writes. No GitHub remote, so gh degrades to a warning.
+        data = self._run_ok("sync", "drift", "--project", self.alias, "--directory", directory)
+        drift = data["data"]
+        assert drift["status"] == "checked"
+        assert drift["errors"] == []
+        assert isinstance(drift["cascades"], list)
+
+        # Reconcile plan for one tracked config: production still holds the version read now.
+        tracked = manifest.get("configurations") or []
+        if tracked:
+            component_id, config_id = tracked[0]["componentId"], tracked[0]["id"]
+            plan = self._run_ok(
+                "sync", "reconcile", "--project", self.alias, "--directory", directory,
+                "--component-id", component_id, "--config-id", config_id, "--dry-run",
+            )["data"]  # fmt: skip
+            assert plan["status"] == "dry_run"
+            assert plan["configs"][0]["action"] == "overwrite", plan
+
+        # drift-merge needs two different PRs: a usage error before any git or gh call.
+        result = self._run("sync", "drift-merge", "--directory", directory, "--pr", "1")
+        assert result.exit_code == 2, result.output
+
+    def test_sync_preview_and_preview_delete(self) -> None:
+        """sync preview / preview-delete (#1065 W24): only reads on an unchanged tree."""
+        directory = str(self.project_dir)
+        self._run_ok("sync", "pull", "--project", self.alias, "--directory", directory)
+        manifest_before = (self.project_dir / ".keboola" / "manifest.json").read_bytes()
+
+        # Nothing differs from the pull: no dev branch, no push, no job.
+        data = self._run_ok(
+            "sync", "preview", "--pr", "999999", "--project", self.alias, "--directory", directory,
+        )["data"]  # fmt: skip
+        assert data["status"] == "no_changes"
+        assert data["branch"]["id"] is None
+        assert (self.project_dir / ".keboola" / "manifest.json").read_bytes() == manifest_before
+
+        # No preview branch for that PR: a no-op, exit 0, safe to run on every close.
+        deleted = self._run_ok(
+            "sync", "preview-delete", "--pr", "999999", "--project", self.alias, "--yes",
+        )["data"]  # fmt: skip
+        assert deleted["status"] == "not_found"
+        assert deleted["branch_ids"] == []
 
     def test_sync_force_pull_conflict_aware(self) -> None:
         """`sync pull --force` is conflict-aware (0.53.0+), end-to-end.
@@ -14835,6 +15132,7 @@ class TestE2EDeviceEnrollmentPrimitives:
             f"{RUN_ID} e2e device-enrollment token",
             "--expires-in",
             str(expires_in),
+            "--can-manage-dev-branches",
         ]
         if bucket_id is not None:
             _step(
@@ -14875,6 +15173,7 @@ class TestE2EDeviceEnrollmentPrimitives:
         rows = {str(row.get("id")): row for row in listed.get("tokens") or []}
         assert token_id in rows, "the freshly minted token must appear in the listing"
         assert rows[token_id].get("description", "").endswith("e2e device-enrollment token")
+        assert rows[token_id].get("canManageDevBranches") is True
         # The whole point of the strip: `create` is the only reveal, so not one
         # row -- not even another project token's -- may carry a value.
         assert all("token" not in row for row in rows.values()), (
@@ -15947,3 +16246,79 @@ class TestE2EMergeRequestLifecycle:
         # The backend deletes the source branch asynchronously; nothing to assert
         # about its existence at this instant (the RFC's wording rule exists for
         # exactly this reason).
+
+
+# ---------------------------------------------------------------------------
+# PR-mode change lifecycle (#1065)
+# ---------------------------------------------------------------------------
+
+
+@skip_without_credentials
+@pytest.mark.e2e
+class TestE2EPrModeChange:
+    """`sync init --pr-mode`, `change create/detail/finish/delete` and the PR-mode refusal.
+
+    Nothing is written to Keboola: the change is pushed to a local bare
+    `origin`, `finish` runs with --no-pr, and the PR-mode `config update`
+    on the base branch is refused before any API write.
+    """
+
+    @pytest.fixture(autouse=True)
+    def setup(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        token = os.environ[ENV_TOKEN]
+        raw_url = os.environ.get(ENV_URL, "connection.keboola.com")
+        url = raw_url if raw_url.startswith("https://") else f"https://{raw_url}"
+        self.alias = f"{RUN_ID}-prmode"
+        self.config_dir = tmp_path / "config"
+        self.config_dir.mkdir()
+        self.repo = tmp_path / "repo"
+        self.repo.mkdir()
+        origin = tmp_path / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+        added = _invoke(
+            self.config_dir,
+            ["--json", "project", "add", "--alias", self.alias, "--url", url, "--token", token],
+        )
+        assert added.exit_code == 0, added.output
+        _git(self.repo, "init", "-q", "-b", "main")
+        _git(self.repo, "config", "user.email", "e2e@test.local")
+        _git(self.repo, "config", "user.name", "E2E Test")
+        _git(self.repo, "remote", "add", "origin", str(origin))
+        monkeypatch.chdir(self.repo)
+
+    def _run_ok(self, *args: str) -> dict[str, Any]:
+        return _json_ok(_invoke(self.config_dir, ["--json", *args]))["data"]
+
+    def test_change_lifecycle(self) -> None:
+        _step(1, "sync init --pr-mode")
+        init = self._run_ok("sync", "init", "--project", self.alias, "--pr-mode")
+        assert init["pr_mode"] is True
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "init")
+
+        _step(2, "PR-mode write refused on the base branch")
+        refused = _invoke(
+            self.config_dir,
+            ["--json", "config", "update", "--project", self.alias,
+             "--component-id", "keboola.flow", "--config-id", "0", "--name", "x"],
+        )  # fmt: skip
+        assert refused.exit_code == 2
+        assert _json(refused)["error"]["code"] == "USAGE_ERROR"
+
+        _step(3, "change create / status")
+        started = self._run_ok("change", "create", f"{RUN_ID} e2e change")
+        assert self._run_ok("change", "detail")["open"] is True
+        note = self.repo / "main" / "e2e-note" / "_config.yml"
+        note.parent.mkdir(parents=True)
+        note.write_text("version: 2\nname: note\n", encoding="utf-8")
+
+        _step(4, "change finish --no-pr (twice: idempotent)")
+        finished = self._run_ok("change", "finish", "--no-pr")
+        assert finished["committed"] is True
+        assert self._run_ok("change", "finish", "--no-pr")["committed"] is False
+        assert _git(self.repo, "ls-remote", "origin", started["branch"])
+
+        _step(5, "change delete")
+        aborted = self._run_ok("change", "delete", "--yes")
+        assert aborted["remote_branch_kept"] is True
+        assert _git(self.repo, "branch", "--show-current") == "main"

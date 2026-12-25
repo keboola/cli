@@ -2,6 +2,12 @@
 
 Sync lets you manage Keboola configurations as local files with full git integration.
 
+PR mode (changes only through reviewed PRs, Drift PRs, direct writes, and the
+`sync report` activity report) is in [pr-mode-workflow.md](pr-mode-workflow.md).
+
+PR mode (changes reach Keboola only through a reviewed pull request, applied by CI;
+`sync ci-init` writes the GitHub Actions workflows): see `pr-mode-workflow.md`.
+
 ## Variable values deployment
 
 `sync push` now deploys **config rows**, not just parent configs. This unlocks the
@@ -105,6 +111,10 @@ Related semantics (all since v0.72.0):
   push delete-planning and reported as `never_fetched`; pull heals it.
 - `sync status` is a LOCAL-only check (says so explicitly) -- use `sync diff`
   for a local-vs-production audit.
+
+In PR mode, drift (changes made in Keboola outside git) is turned into reviewed Drift PRs
+by `sync drift --open-pr` and rejected with `sync reconcile` -- see
+[pr-mode-workflow](pr-mode-workflow.md) "Drift" *(since vNEXT)*.
 
 ## Per-invocation dev-branch override
 
@@ -315,6 +325,90 @@ kbagent --json sync diff --project prod            # 3-way diff vs remote
 kbagent --json sync push --project prod --dry-run  # preview
 kbagent --json sync push --project prod            # apply
 ```
+
+## Pushing from CI: change description and schedules
+
+*(since vNEXT)*
+
+Two `sync push` options for a pipeline that applies a merged pull request
+(PR mode, #1065):
+
+```bash
+# Every config/row version this push writes carries the PR in its changeDescription,
+# so the version history (and `job detail` of the jobs that ran it) traces back to it.
+kbagent --json sync push --project prod \
+  --change-description "PR #42 abc1234 by jane: Move revenue to 06:00"
+# Long text: --change-description-file PR_BODY.txt (- reads stdin)
+
+# Register the tree's schedules with the Scheduler service after the push.
+kbagent --json sync push --project prod --activate-schedules
+kbagent --json sync push --project prod --activate-schedules --dry-run   # what it would do
+```
+
+- **`--change-description TEXT`** (or `--change-description-file PATH`): the
+  Storage changeDescription of every config and row create and update of this
+  push, including the link fixes push makes afterwards. Without it push keeps
+  its fixed texts ("Updated via kbagent sync push", ...) and creates send none.
+  One exception: a new data app's first version is made by the Data Science
+  API, which takes no change description; that version stays unlabeled (the
+  next one, with the full configuration, carries the text) and the result has a
+  `warnings[]` entry `change_description_first_version`.
+  More than 65,535 bytes (the Storage column) is cut, keeping the start. Blank
+  text, an empty file, both options together, or `@file` inline is
+  `INVALID_ARGUMENT` (exit 2).
+- **`--activate-schedules`**: a `keboola.scheduler` configuration written by
+  push does not fire until the Scheduler service is told about it. After the
+  writes, push activates the scheduler configs **this push created or updated**,
+  and those whose activation failed in an earlier push. Any other schedule of the
+  tree is left alone, also one that is not registered *(since vNEXT; BREAKING: the
+  1.5.0 betas re-applied every tracked schedule on every push)*. The service
+  applies the config's own `schedule.state`: `enabled` fires, `disabled` stays
+  registered but paused (the same pause as in the UI). A schedule that is
+  written but not activated (the activation failed, the run was cancelled) keeps the
+  manifest mark `schedule_activation_pending`; the next push with the option, also
+  one with nothing to write, activates it and removes the mark. A push WITHOUT the
+  option leaves no mark: a later push does not activate what it wrote.
+  The same holds for a tree made by `sync clone` and for schedules tracked before: to
+  register one, change its config (its description is enough) and push with the option.
+  Every push with the option, dry run too, warns once (`SCHEDULE_NOT_REGISTERED`, exit
+  code unchanged) about the tracked schedules it left alone that do not run as their
+  files say: an enabled one that is not registered, or one registered with another cron,
+  timezone or state. With
+  `--force`, a scheduler config push deletes is
+  deregistered **before** its delete; if that fails the config is not deleted.
+  A schedule whose target is a config created in the same push gets the new id
+  first; when that link could not be written (`schedule_target_link` error) the
+  schedule is not activated (it would run a config that does not exist), and
+  the next push links and activates it. Every failure is an `errors[]` item
+  (`change_type` `schedule_activation` or `deleted`), so the push exits 1. The
+  result lists `schedules_activated` (`{config_id, name, state, registration}`) and
+  `schedules_deregistered` (`{config_id, name, reason: deleted}`); `--dry-run`
+  lists the same from the local files and only reads `GET /schedules`.
+- **Production only.** The Scheduler service reads only the default branch, so
+  `--activate-schedules` on a dev branch (`--branch`, `branch use`, a linked git
+  branch) is `INVALID_ARGUMENT`, exit 2, before anything is written. A numeric
+  branch id is checked against the branch Storage marks `isDefault` (one call),
+  not the manifest -- a `sync clone --branch` tree lists its dev branch first.
+- **Ignored components**: when `keboola.scheduler` is in the manifest's
+  `ignoredComponents`, its schedules are out of scope like in diff and are
+  never activated or deregistered.
+- **New vs already registered.** Push reads `GET /schedules` once and marks
+  every activation `registration: new` (not registered before: an enabled one
+  starts to run), `existing` or `unknown` (the list could not be read, or came
+  back as a full 1,000-item page that may be cut; a `warnings[]` entry
+  `SCHEDULE_LIST_UNAVAILABLE` says so). `schedules_summary` counts `new`,
+  `already_registered` (updated), `unknown` and
+  `deregistered`, and the headline reads `Schedules: N new, M already registered
+  (updated), K deregistered`.
+- **Always explicit.** `prMode: true` in `.keboola/manifest.json` does not turn
+  it on (spec S8); the CI apply step passes `--activate-schedules`. `sync clone`
+  never activates schedules. A permission policy that denies `flow.schedule`
+  also blocks `--activate-schedules` (exit 6).
+- A failed activation is not repeated by the HTTP layer (spec R3: a POST is not
+  retried); the next push activates it again.
+- The token must be an admin token with the project role admin or share
+  (production manager in a project with a protected default branch). The Scheduler
+  service refuses every limited token with a 403 per schedule, reported in `errors[]`.
 
 ## File format
 
@@ -909,6 +1003,34 @@ sync skips `keboola.sandboxes` exactly as before.
   knows, so it removes `syncWorkspaces`. `kbc` itself always ignores
   `keboola.sandboxes`: it logs a warning for each workspace entry in the
   manifest and skips it.
+
+## Snapshots of triggers, notifications, tokens (read-only)
+
+*(since vNEXT)* Table triggers, notification subscriptions and Storage tokens
+are not configurations, so sync never pushes them. With the manifest key
+`syncSnapshots` (`sync init --with-snapshots`, or `--adopt-existing --with-snapshots` for
+an existing tree; `--no-with-snapshots` turns it off) every `sync pull` writes read-only JSON snapshots of them to
+`snapshots/table-triggers.json`, `snapshots/notifications.json` and `snapshots/tokens.json`
+at the tree root, next to `storage/`. Without the key nothing changes.
+
+- Push never applies them; while `syncSnapshots` is on, `sync status` /
+  `sync diff` list them under `not_via_pr` (`summary.not_via_pr` in diff).
+- No token value, no webhook URL (scheme + host + `url_sha256` fingerprint
+  instead); emails stay.
+- Byte-stable: volatile fields (`lastRun`, `lastUsed*`, `isExpired`) are left
+  out and an unchanged file is not rewritten (`snapshots.unchanged` in the pull
+  result, `snapshots.written` for the changed ones).
+- Triggers are production only (`"production_only": true`), also in a
+  dev-branch pull.
+- A failing or partial source (a token without `canManageTokens`, which the API answers
+  with only itself, not 403; a connection error; a payload that is not a list) keeps its
+  old file and is a
+  `SNAPSHOT_SKIPPED` warning (`file`, `reason`, `error_code`) in the
+  `--json` envelope's `warnings[]`; the pull still exits 0. `--no-snapshots` skips
+  the snapshots for one run.
+
+Full rules and the PR-mode context: `pr-mode-workflow.md` > "What git
+does not govern".
 
 ## `sync pull --force` is conflict-aware (since 0.53.0)
 

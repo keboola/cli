@@ -14,15 +14,19 @@ creates, updates nor deletes it, and the command exits 1.
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
 
-from ..constants import CONFIG_FILENAME
+from ..constants import CONFIG_FILENAME, DRIFT_MASK_PLACEHOLDER
 from ..errors import ErrorCode
+from ..sync.branch_scope import is_row_file
 from ..sync.config_format import unknown_local_keys
 from ..sync.manifest import ManifestConfiguration, PendingPaths, under_pending
 
@@ -85,12 +89,31 @@ class FileIdentity:
     config_id: str
 
 
+_PARSED: ContextVar[dict[str, dict[str, Any]] | None] = ContextVar("sync_check_yaml", default=None)
+
+
+@contextmanager
+def reuse_parsed_configs() -> Iterator[None]:
+    """Reuse identical YAML within one read-only check, never across projects or runs."""
+    token = _PARSED.set({})
+    try:
+        yield
+    finally:
+        _PARSED.reset(token)
+
+
 def load_config_yaml(config_file: Path) -> ConfigYaml:
     """Parse *config_file*; unusable: not UTF-8, not valid YAML, or not a mapping (empty too)."""
     try:
-        data = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+        raw = config_file.read_text(encoding="utf-8")
+        cache = _PARSED.get()
+        if cache is not None and raw in cache:
+            return ConfigYaml(deepcopy(cache[raw]))
+        data = yaml.safe_load(raw)
+        if cache is not None and isinstance(data, dict) and len(raw) <= 4096 and len(cache) < 2048:
+            cache[raw] = deepcopy(data)
     except (yaml.YAMLError, UnicodeDecodeError) as exc:
-        first = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+        first = type(exc).__name__
         return ConfigYaml(None, f"is not valid YAML ({first})")
     if not isinstance(data, dict):
         found = "an empty file" if data is None else f"a {type(data).__name__}"
@@ -98,19 +121,37 @@ def load_config_yaml(config_file: Path) -> ConfigYaml:
     return ConfigYaml(data)
 
 
-def _owner(branch_dir: Path, rel_parts: tuple[str, ...], tracked: set[str]) -> FileOwner:
-    """The config a ``_config.yml`` dir belongs to, decided by structure.
+def _tracked_row_dirs(configs: list[ManifestConfiguration]) -> dict[str, str]:
+    """Every row dir the manifest tracks (relative to the branch dir) -> its config's path."""
+    return {PurePosixPath(c.path, r.path).as_posix(): c.path for c in configs for r in c.rows}
 
-    A row dir is ``<config dir>/rows/<row>``: its grandparent is a config --
-    tracked, or holding a ``_config.yml``. A ``rows`` segment alone says
+
+def _owner(
+    branch_dir: Path, rel_parts: tuple[str, ...], tracked: set[str], row_dirs: dict[str, str]
+) -> FileOwner:
+    """The config a ``_config.yml`` dir belongs to: by the manifest, else by structure.
+
+    A row the manifest tracks is a row wherever its dir is: ``rows/`` itself
+    (an empty row name, pulled by an older kbagent), or ``values/<row>`` in a
+    tree ``kbc`` made. Reading it as a config made sync refuse an untouched
+    ``keboola.variables`` row for its ``values`` key. Else a row dir is
+    ``<config dir>/rows/<row>``: its grandparent is a config -- tracked, or
+    holding a ``_config.yml``. A ``rows`` segment alone says
     nothing: a config named "Rows" lives in ``.../rows`` (Devin 4416004404).
     """
     path = "/".join(rel_parts)
-    if path in tracked or len(rel_parts) < 3 or rel_parts[-2] != _ROWS_DIR:
+    if path in tracked:
         return FileOwner(path, is_row=False)
-    parent = "/".join(rel_parts[:-2])
-    if parent in tracked or (branch_dir / parent / CONFIG_FILENAME).is_file():
-        return FileOwner(parent, is_row=True)
+    if path in row_dirs:
+        return FileOwner(row_dirs[path], is_row=True)
+    # <config dir>/rows/<row>; then <config dir>/rows, an unnamed row the
+    # manifest no longer tracks.
+    for depth in (2, 1):
+        if len(rel_parts) <= depth or rel_parts[-depth] != _ROWS_DIR:
+            continue
+        parent = "/".join(rel_parts[:-depth])
+        if parent in tracked or (branch_dir / parent / CONFIG_FILENAME).is_file():
+            return FileOwner(parent, is_row=True)
     return FileOwner(path, is_row=False)
 
 
@@ -166,25 +207,35 @@ def check_local_files(
     if not branch_dir.is_dir():
         return check
     tracked = {c.path: c for c in configs}
+    row_dirs = _tracked_row_dirs(configs)
     for config_file in sorted(branch_dir.rglob(CONFIG_FILENAME)):
         rel_parts = config_file.parent.relative_to(branch_dir).parts
         if not rel_parts:
             continue  # the branch-level _config.yml
         if pending is not None and under_pending("/".join(rel_parts), pending):
             continue
-        owner = _owner(branch_dir, rel_parts, set(tracked))
+        owner = _owner(branch_dir, rel_parts, set(tracked), row_dirs)
         identity = _identity(branch_dir, owner.path, tracked)
         if _is_ignored(owner.path, identity, ignored):
             continue
         parsed = load_config_yaml(config_file)
         problem = parsed.problem
         if parsed.data is not None:
-            unknown = unknown_local_keys(parsed.data, identity.component_id, is_row=owner.is_row)
+            is_row = owner.is_row or is_row_file(parsed.data)
+            unknown = unknown_local_keys(parsed.data, identity.component_id, is_row=is_row)
             if unknown:
                 problem = (
                     f"has top-level key(s) sync does not know: {', '.join(unknown)}. "
                     f"Push would drop them. Put extra configuration keys under "
                     f"_configuration_extra, or remove them"
+                )
+        if not problem and parsed.data is not None:
+            masked = masked_secret_keys(parsed.data)
+            if masked:
+                problem = (
+                    f"holds the placeholder sync drift writes for a plaintext secret under "
+                    f"{', '.join(masked)}. Set the secret again as an encrypted value (in "
+                    f"Keboola, then `sync pull`, or with `kbagent encrypt values`) and commit it"
                 )
         if not problem:
             continue
@@ -205,6 +256,26 @@ def check_local_files(
         )
     check.held_keys = {f"{c.component_id}/{c.id}" for c in configs if c.path in check.held_paths}
     return check
+
+
+def masked_secret_keys(value: Any, path: str = "") -> list[str]:
+    """Key paths of ``#`` values that hold the Drift PR mask (``DRIFT_MASK_PLACEHOLDER``, #1065).
+
+    ``sync drift --open-pr`` masks a plaintext secret pulled from production; a
+    push of the masked text would overwrite the real secret.
+    """
+    if isinstance(value, dict):
+        found: list[str] = []
+        for key, item in value.items():
+            child = f"{path}.{key}" if path else str(key)
+            if str(key).startswith("#") and item == DRIFT_MASK_PLACEHOLDER:
+                found.append(child)
+            else:
+                found += masked_secret_keys(item, child)
+        return found
+    if isinstance(value, list):
+        return [k for i, v in enumerate(value) for k in masked_secret_keys(v, f"{path}[{i}]")]
+    return []
 
 
 def drop_held(changes: list[Any], held_keys: set[str]) -> list[Any]:

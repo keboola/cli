@@ -63,6 +63,8 @@ class ErrorCode(StrEnum):
 
     # Configuration
     CONFIG_ERROR = "CONFIG_ERROR"
+    # A command run inside a PR-mode tree named another project (#1065).
+    PROJECT_MISMATCH = "PROJECT_MISMATCH"
     NOT_INITIALIZED = "NOT_INITIALIZED"
     INIT_ERROR = "INIT_ERROR"
     # A conditional PUT of a Keboola component configuration answered 412: the
@@ -131,6 +133,38 @@ class ErrorCode(StrEnum):
     SYNC_LOCAL_FILE_CHANGED = "SYNC_LOCAL_FILE_CHANGED"
     # Another kbagent run holds the sync directory's lock (#827 follow-up).
     SYNC_DIRECTORY_BUSY = "SYNC_DIRECTORY_BUSY"
+    # `sync validate` findings (#1065): a `#` key holding a value that is not
+    # KBC:: ciphertext, a body the component schema rejects, a schedule whose
+    # cron, timezone or target is wrong, and a schema that could not be read
+    # (a warning, an error with --strict).
+    SYNC_PLAINTEXT_SECRET = "SYNC_PLAINTEXT_SECRET"
+    CONFIG_SCHEMA_INVALID = "CONFIG_SCHEMA_INVALID"
+    INVALID_SCHEDULE = "INVALID_SCHEDULE"
+    SCHEMA_UNAVAILABLE = "SCHEMA_UNAVAILABLE"
+    # `kbagent change` refused because of the git state (#1065).
+    CHANGE_REFUSED = "CHANGE_REFUSED"
+    # A git or gh command that `kbagent change` ran failed (#1065).
+    GIT_COMMAND_FAILED = "GIT_COMMAND_FAILED"
+    # A PR-mode write outside the PR-mode tree of a project whose marker
+    # (`sync init --pr-mode`) says it is in PR mode (#1065 W17).
+    PR_MODE_PROJECT = "PR_MODE_PROJECT"
+    # `sync drift` / `reconcile` / `drift-merge` (#1065): the GitHub CLI is missing or
+    # not signed in (a failed git / gh command is GIT_COMMAND_FAILED above).
+    GH_UNAVAILABLE = "GH_UNAVAILABLE"
+    # A new keboola.scheduler config for a flow the project already schedules.
+    DUPLICATE_SCHEDULE = "DUPLICATE_SCHEDULE"
+    # PR-mode apply integrity (#1065, W14/W15): the last apply's state did not
+    # reach git; a change touches a config an open Drift PR holds; a touched
+    # config changed in Keboola since the tree's baseline.
+    APPLY_RECOVERY_REQUIRED = "APPLY_RECOVERY_REQUIRED"
+    OVERLAPS_OPEN_DRIFT = "OVERLAPS_OPEN_DRIFT"
+    REMOTE_CHANGED_SINCE_BASE = "REMOTE_CHANGED_SINCE_BASE"
+    # `sync preview` / `preview-delete` (#1065 W24): the PR's preview dev branch
+    # still has jobs running, so kbagent neither deletes nor recreates it.
+    PREVIEW_BRANCH_BUSY = "PREVIEW_BRANCH_BUSY"
+    # A dev branch named kbagent-pr-<N> that kbagent did not stamp for this
+    # repository and PR: never deleted, never reused.
+    PREVIEW_BRANCH_FOREIGN = "PREVIEW_BRANCH_FOREIGN"
 
     # Encryption
     ENCRYPTION_FAILED = "ENCRYPTION_FAILED"
@@ -247,6 +281,7 @@ class KeboolaApiError(Exception):
         error_code: str | ErrorCode = ErrorCode.UNKNOWN_ERROR,
         retryable: bool = False,
         details: dict | None = None,
+        project: str = "",
     ) -> None:
         super().__init__(message)
         self.message = message
@@ -254,6 +289,9 @@ class KeboolaApiError(Exception):
         self.error_code = error_code
         self.retryable = retryable
         self.details: dict = details if details is not None else {}
+        # The project alias the error is about, for the CLI envelope's `project`
+        # when the command handler does not name one (#1065 E2E O5).
+        self.project = project
 
 
 def request_outcome_unknown(exc: KeboolaApiError) -> bool:
@@ -298,6 +336,19 @@ class FeatureNotEnabledError(ConfigError):
     def __init__(self, message: str) -> None:
         super().__init__(message)
         self.error_code = ErrorCode.FEATURE_NOT_ENABLED
+
+
+class ProjectMismatchError(ConfigError):
+    """A command run inside a PR-mode tree targets another project (#1065).
+
+    Inside such a tree the tree's project is the default of every command, and
+    a ``--project`` (or ``KBAGENT_PROJECT``) naming another project is refused
+    before the command runs, so a write never lands in the wrong project.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.error_code = ErrorCode.PROJECT_MISMATCH
 
 
 class SyncConflictError(Exception):
@@ -470,6 +521,7 @@ ERROR_CODE_TABLE: dict[str, ErrorClass] = {
     ErrorCode.INTERNAL_ERROR: ErrorClass("api", 1),
     # Configuration
     ErrorCode.CONFIG_ERROR: ErrorClass("configuration", 5),
+    ErrorCode.PROJECT_MISMATCH: ErrorClass("configuration", 5),
     ErrorCode.NOT_INITIALIZED: ErrorClass("api", 1),
     ErrorCode.INIT_ERROR: ErrorClass("api", 1),
     ErrorCode.CONFIG_CHANGED: ErrorClass("conflict", 1),
@@ -528,6 +580,20 @@ ERROR_CODE_TABLE: dict[str, ErrorClass] = {
     ErrorCode.SYNC_LOCAL_FILE_INVALID: ErrorClass("validation", 1),
     ErrorCode.SYNC_LOCAL_FILE_CHANGED: ErrorClass("conflict", 1),
     ErrorCode.SYNC_DIRECTORY_BUSY: ErrorClass("conflict", 1),
+    ErrorCode.SYNC_PLAINTEXT_SECRET: ErrorClass("validation", 1),
+    ErrorCode.CONFIG_SCHEMA_INVALID: ErrorClass("validation", 1),
+    ErrorCode.INVALID_SCHEDULE: ErrorClass("validation", 1),
+    ErrorCode.SCHEMA_UNAVAILABLE: ErrorClass("validation", 1),
+    ErrorCode.CHANGE_REFUSED: ErrorClass("conflict", 1),
+    ErrorCode.GIT_COMMAND_FAILED: ErrorClass("api", 1),
+    ErrorCode.PR_MODE_PROJECT: ErrorClass("conflict", 1),
+    ErrorCode.GH_UNAVAILABLE: ErrorClass("configuration", 5),
+    ErrorCode.DUPLICATE_SCHEDULE: ErrorClass("validation", 1),
+    ErrorCode.APPLY_RECOVERY_REQUIRED: ErrorClass("conflict", 1),
+    ErrorCode.OVERLAPS_OPEN_DRIFT: ErrorClass("conflict", 1),
+    ErrorCode.REMOTE_CHANGED_SINCE_BASE: ErrorClass("conflict", 1),
+    ErrorCode.PREVIEW_BRANCH_BUSY: ErrorClass("conflict", 1),
+    ErrorCode.PREVIEW_BRANCH_FOREIGN: ErrorClass("conflict", 1),
     # Encryption
     ErrorCode.ENCRYPTION_FAILED: ErrorClass("api", 1),
     # Job / queue: local --timeout elapsed and the remote job was cancelled.

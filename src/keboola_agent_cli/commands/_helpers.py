@@ -695,7 +695,7 @@ def emit_api_error(formatter: OutputFormatter, exc: KeboolaApiError, *, project:
     formatter.error(
         error_code=exc.error_code,
         message=exc.message,
-        project=project,
+        project=project or getattr(exc, "project", "") or "",
         retryable=exc.retryable,
         details=exc.details,
     )
@@ -759,6 +759,7 @@ def finish_items(
     noun: str,
     summary: str,
     render: Callable[[], object] | None = None,
+    headline_to_stderr: bool = False,
 ) -> None:
     """End a command that processes several items: output, one headline, exit code.
 
@@ -773,6 +774,8 @@ def finish_items(
     A dry run says ``would be <...>``.
     The fan-out reads end through ``_all_projects.finish_fanout``, which
     counts failed projects (E4: ``PAYG_NOT_AVAILABLE`` is not a failure).
+    ``headline_to_stderr`` is the HO2 exception for a command whose stdout is
+    a document another program reads (``sync plan --format markdown``).
     """
     code = item_failure_exit_code(failed)
     if formatter.json_mode:
@@ -780,7 +783,9 @@ def finish_items(
     else:
         if render is not None:
             render()
-        formatter.item_headline(failed=failed, total=total, noun=noun, summary=summary)
+        formatter.item_headline(
+            failed=failed, total=total, noun=noun, summary=summary, to_stderr=headline_to_stderr
+        )
     if code:
         raise typer.Exit(code=code)
 
@@ -1247,6 +1252,32 @@ DEPRECATIONS: dict[str, Deprecation] = {
             ("encrypt values", "--input", "--values", "JSON"),
         )
     },
+    # #1065: the 1.5.0 betas named PR mode "code-first" / "gitops". The
+    # renamed forms are refused (no alias), and the error names the new form.
+    "sync init --gitops": Deprecation(
+        message="sync init --gitops was renamed in 1.5.0. Use --pr-mode (PR mode).",
+        hint="--pr-mode",
+        replacement="--pr-mode",
+        removed_in="1.5.0",
+    ),
+    "sync init --no-gitops": Deprecation(
+        message="sync init --no-gitops was renamed in 1.5.0. Use --no-pr-mode.",
+        hint="--no-pr-mode",
+        replacement="--no-pr-mode",
+        removed_in="1.5.0",
+    ),
+    "sync gitops-status": Deprecation(
+        message="sync gitops-status was renamed in 1.5.0. Use 'kbagent sync pr-mode-status'.",
+        hint="sync pr-mode-status",
+        replacement="sync pr-mode-status",
+        removed_in="1.5.0",
+    ),
+    "sync reconcile --from-pr": Deprecation(
+        message="sync reconcile --from-pr was renamed in 1.5.0. Use --pr N.",
+        hint="--pr",
+        replacement="--pr",
+        removed_in="1.5.0",
+    ),
     "data-app secrets-set --secrets-file": Deprecation(
         message="--secrets-file was removed in 1.0.0. Use --secret-file PATH (- reads stdin).",
         hint="--secret-file",

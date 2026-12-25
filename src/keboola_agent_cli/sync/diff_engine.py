@@ -511,6 +511,7 @@ def compute_row_changeset(
     base_hashes: dict[str, str] | None = None,
     target_tracked_keys: set[str] | None = None,
     remote_deleted_parents: set[str] | None = None,
+    local_override_hashes: dict[str, str] | None = None,
 ) -> list[ConfigChange]:
     """3-way diff for configuration rows, parallel to :func:`compute_changeset`.
 
@@ -537,6 +538,9 @@ def compute_row_changeset(
             (``"{component_id}/{config_id}"``) classified ``"remote_deleted"``.
             Every local row under one is ``"remote_deleted"`` too, a new row
             included: push cannot create a row under a config that is gone.
+        local_override_hashes: Optional row_key -> hash used for the local
+            side instead of one computed from the data (``sync reconcile``
+            writes an encrypted-value-only difference, #1065 b5).
 
     Returns:
         List of :class:`ConfigChange` objects, each with ``is_row=True``.
@@ -586,7 +590,7 @@ def compute_row_changeset(
         seen_remote_keys.add(remote_key)
         remote_data: dict[str, Any] = remote_rows[remote_key]
 
-        local_h = config_hash(local_data)
+        local_h = (local_override_hashes or {}).get(remote_key) or config_hash(local_data)
         remote_h = config_hash(remote_data)
 
         if local_h == remote_h:

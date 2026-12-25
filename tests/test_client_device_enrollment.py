@@ -89,6 +89,8 @@ class TestCreateScopedToken:
         # Not requested => must be absent, not sent as a falsy value.
         assert "componentAccess[]" not in body
         assert "canReadAllFileUploads" not in body
+        assert "canManageBuckets" not in body
+        assert "canManageDevBranches" not in body
 
     def test_can_read_all_file_uploads_and_component_access(self, httpx_mock) -> None:
         """can_read_all_file_uploads=True adds canReadAllFileUploads=1 and a
@@ -106,6 +108,8 @@ class TestCreateScopedToken:
                 description="broad",
                 component_access=["keboola.ex-aws-s3", "keboola.wr-db-snowflake"],
                 can_read_all_file_uploads=True,
+                can_manage_buckets=True,
+                can_manage_dev_branches=True,
             )
         finally:
             client.close()
@@ -113,6 +117,8 @@ class TestCreateScopedToken:
         body = parse_qs(httpx_mock.get_requests()[0].read().decode())
         assert body["description"] == ["broad"]
         assert body["canReadAllFileUploads"] == ["1"]
+        assert body["canManageBuckets"] == ["1"]
+        assert body["canManageDevBranches"] == ["1"]
         # parse_qs collapses repeated keys into a list, preserving order.
         assert body["componentAccess[]"] == [
             "keboola.ex-aws-s3",

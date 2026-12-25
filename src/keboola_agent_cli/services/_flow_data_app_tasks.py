@@ -10,9 +10,9 @@ from ..errors import ErrorCode, KeboolaApiError
 from ._data_app_bodies import DATA_APP_COMPONENT_ID
 from ._flow_config_check import FLOW_COMPONENT_ID
 
-_CONTROL_COMPONENT_ID = "keboola.data-app-control"
+DATA_APP_CONTROL_COMPONENT_ID = "keboola.data-app-control"
 _APP_ID_HINT = (
-    f'Use "{_CONTROL_COMPONENT_ID}" with "configData.parameters.appId" set to '
+    f'Use "{DATA_APP_CONTROL_COMPONENT_ID}" with "configData.parameters.appId" set to '
     "the data app ID from `kbagent data-app list`."
 )
 
@@ -58,7 +58,7 @@ class DataAppTaskRewrite:
     def warning(self) -> str:
         return (
             f"Task '{self.task_id}': rewrote {DATA_APP_COMPONENT_ID} (configId {self.config_id}) "
-            f"to {_CONTROL_COMPONENT_ID} (appId {self.app_id})"
+            f"to {DATA_APP_CONTROL_COMPONENT_ID} (appId {self.app_id})"
         )
 
 
@@ -87,12 +87,12 @@ def normalize_data_app_tasks(
             app_id = _data_app_id(client, branch_id, task_id, config_id)
             task = dict(
                 task,
-                componentId=_CONTROL_COMPONENT_ID,
+                componentId=DATA_APP_CONTROL_COMPONENT_ID,
                 configData={"parameters": {"appId": app_id}},
             )
             task.pop("configId")
             result.rewrites.append(DataAppTaskRewrite(task_id, config_id, app_id))
-        elif component_id == _CONTROL_COMPONENT_ID:
+        elif component_id == DATA_APP_CONTROL_COMPONENT_ID:
             config_data = task.get("configData")
             parameters = config_data.get("parameters") if isinstance(config_data, dict) else None
             if isinstance(parameters, dict) and (app_id := parameters.get("appId")):
@@ -102,7 +102,7 @@ def normalize_data_app_tasks(
                 )
             elif not task.get("configId"):
                 raise _invalid_task(
-                    f'Task "{entry.get("id")}" uses "{_CONTROL_COMPONENT_ID}" without '
+                    f'Task "{entry.get("id")}" uses "{DATA_APP_CONTROL_COMPONENT_ID}" without '
                     f'"configData.parameters.appId". {_APP_ID_HINT}'
                 )
         result.tasks.append(dict(entry, task=task))

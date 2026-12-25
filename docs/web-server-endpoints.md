@@ -9,7 +9,7 @@ auth, and the concepts behind these routes live in
 [`web-server.md`](web-server.md); a running server serves the same spec
 interactively at `/docs` (Swagger) and `/openapi.json`.
 
-**282 operations** across **238 paths** and **34 routers**.
+**284 operations** across **240 paths** and **35 routers**.
 
 Paths are shown as the server registers them. Reaching them through the
 Node BFF (or single-process `--ui` mode) prefixes every path with `/api`.
@@ -526,6 +526,15 @@ Developer Portal app discovery -- list a vendor's apps, get one app's full entry
 |---|---|---|
 | `GET` | `/dev-portal/apps` | List Developer Portal apps for a vendor |
 | `GET` | `/dev-portal/apps/{app}` | Get one Developer Portal app |
+
+### `pr-mode` (2 operations)
+
+Team view of the PR-mode tree the server runs in (#1065): who works on what, apply outcomes, drift, direct writes and control health, plus a Markdown leadership report. Built from `sync report`, `sync doctor`, apply receipts and GitHub (`gh`). No CLI equivalent.
+
+| Method | Path | Summary |
+|---|---|---|
+| `GET` | `/pr-mode/overview` | Team view of the PR-mode tree |
+| `GET` | `/pr-mode/report` | Leadership report of the PR-mode tree (Markdown) |
 
 ## System
 

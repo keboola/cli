@@ -10,11 +10,10 @@ import json
 import logging
 import shutil
 import subprocess
+from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
-
-import yaml
 
 from ..config_store import ConfigStore
 from ..constants import (
@@ -27,7 +26,7 @@ from ..constants import (
     KEBOOLA_DIR_NAME,
     MANIFEST_VERSION,
 )
-from ..errors import ConfigError, KeboolaApiError, SyncConflictError
+from ..errors import ConfigError, SyncConflictError
 from ..sync.branch_registry import (
     ScaffoldPlacement,
     ensure_branch_registered,
@@ -35,14 +34,11 @@ from ..sync.branch_registry import (
     resolve_scaffold_placement,
 )
 from ..sync.branch_scope import (
-    UNKNOWN_BASE_HASH,
-    UNKNOWN_BASE_KEY,
     VERDICT_CREATE,
     VERDICT_ORPHAN,
     branch_tree_has_configs,
     branch_tree_path,
     classify_untracked,
-    entry_tree,
     find_untracked_configs,
     is_production,
     pending_removal_paths,
@@ -57,8 +53,6 @@ from ..sync.config_format import (
     api_row_to_local,
     classify_component_type,
     dump_config_yaml,
-    local_config_to_api,
-    local_row_to_api,
 )
 from ..sync.diff_engine import compute_changeset, compute_row_changeset, config_hash
 from ..sync.dir_lock import CREATE, REFUSE, UNLOCKED, locks_tree
@@ -75,15 +69,15 @@ from ..sync.manifest import (
 )
 from ..sync.naming import config_path
 from . import _sync_push_ops as push_ops
+from . import _sync_schedules as schedule_ops
 from . import _sync_workspace as sql_workspaces
 from ._encryption import (
     encrypt_secrets_in_config,
-    find_plaintext_secret_keys,
 )
+from ._sync_apply_receipt import ReceiptRequest, checked_push
 from ._sync_baseline import (
     adopted_skip_detail,
     detect_force_pull_conflicts,
-    effective_stored_hash,
 )
 from ._sync_bindings import resolve_run_target_bindings
 from ._sync_branch import (
@@ -95,6 +89,7 @@ from ._sync_branch import (
 from ._sync_branch import (
     branch_unlink as _branch_unlink,
 )
+from ._sync_branch_resolve import refuse_on_change_branch, resolve_sync_branch_id
 from ._sync_bulk import (
     diff_all as _bulk_diff_all,
 )
@@ -104,14 +99,13 @@ from ._sync_bulk import (
 from ._sync_bulk import (
     push_all as _bulk_push_all,
 )
+from ._sync_change_note import scoped_change_note
 from ._sync_clone import clone_project as _clone_project_impl
 from ._sync_companions import (
-    companion_conflict,
     companion_diagnostics,
     config_locally_modified,
     current_companions,
     kept_companion_warning,
-    local_unchanged,
     merge_with_remote,
     preserved_baseline,
     pulled_baseline,
@@ -124,14 +118,17 @@ from ._sync_data_app import (
     resolve_pull_type,
     type_needs_rewrite,
 )
-from ._sync_deletes import DeleteInputs, DeleteTarget, source_deletions, track_source_deletions
+from ._sync_deletes import DeleteInputs, DeleteTarget
+from ._sync_diff_local import add_tracked_rows, read_tracked_configs
 from ._sync_diff_report import DiffExtras, DiffSides, diff_report
 from ._sync_disabled import file_disables
+from ._sync_in_sync import config_matches_remote, refresh_baselines, stamp_as_is
 from ._sync_link_pending import link_pending_entries, planned_row_refs
 from ._sync_link_recovery import resolve_transformation_links
 from ._sync_local_files import check_local_files, drop_held, load_config_yaml
 from ._sync_models import LocalConfigHashes
-from ._sync_moves import move_fields, persist_moves, relocate, settle_moves, status_moves
+from ._sync_moves import move_fields, persist_moves, relocate, settle_moves
+from ._sync_owners import owners_next_step, write_example_owners_file
 from ._sync_pending_removals import RemovalJournal, recover_pending_removals, relocate_records
 from ._sync_project_guard import (
     adopt_existing_manifest,
@@ -162,16 +159,24 @@ from ._sync_push_create import (
     CreateTarget,
     checkpoint_manifest,
     is_fatal_push_error,
+    mark_pending_adoptions,
     record_created_config,
+    tally_create,
 )
-from ._sync_push_ops import detect_name_drift, plan_push, push_create
+from ._sync_push_ops import detect_name_drift, plan_push, push_create, record_push_error
 from ._sync_push_rows import RowPhase, push_rows
-from ._sync_push_update import ParentWrite, push_modified
+from ._sync_push_update import PUT_RESPONSE, ParentWrite, push_modified
+from ._sync_secret_edits import git_secret_updates
+from ._sync_snapshots import fetch_snapshots, with_not_via_pr
 from ._sync_stale import (
     apply_stale_sweep,
     find_stale_entries,
     remote_deleted_conflicts,
     reserved_paths,
+)
+from ._sync_status import (
+    local_status,
+    scan_synced_plaintext_secrets,  # noqa: F401  -- re-exported (doctor, tests)
 )
 from ._sync_storage import (
     fetch_jobs_per_config,
@@ -179,19 +184,21 @@ from ._sync_storage import (
     write_per_config_jobs,
     write_storage_metadata,
 )
+from ._sync_unapplied import note_secret_edits, unapplied_errors
 from ._sync_untracked import (
     UntrackedRows,
     collect_tracked_parent_rows,
     collect_untracked_rows,
-    component_change_problem,
     raise_on_component_change,
 )
+from ._sync_update_links import RowBatches, UpdateLinks
 from ._sync_writeback import reconcile_promote_links
 from .base import BaseService, ClientFactory, find_default_branch_id
 from .data_app_service import (
     DataScienceClientFactory,
     make_default_ds_client_factory,
 )
+from .pr_mode_marker import apply_marker, pr_mode_status
 
 logger = logging.getLogger(__name__)
 
@@ -236,97 +243,6 @@ def _ensure_within_branch(
         )
 
 
-def scan_synced_plaintext_secrets(
-    project_root: Path, manifest: Manifest | None = None
-) -> list[dict[str, Any]]:
-    """Find in-sync configs/rows whose local files still hold plaintext #-secrets.
-
-    Regression guard for issue #378. A config that is *in sync* with the remote
-    (local file hash == manifest ``pull_hash``) but whose ``#``-prefixed values
-    are NOT ``KBC::``-encrypted means the remote is holding that secret in
-    plaintext -- the value passed through the sync baseline unencrypted (written
-    by a pre-0.54.0 ``config``/``sync`` path, or pulled from an already-leaked
-    remote). Pending local edits (hash != ``pull_hash``) are deliberately
-    skipped: there a ``sync push`` on >=0.54.0 encrypts on write, so flagging
-    them would be noise.
-
-    Read-only -- filesystem + manifest only, no API client. Returns one entry
-    per affected config/row with the secret *key paths* (never the values).
-
-    Args:
-        project_root: Root of the sync working tree.
-        manifest: Already-loaded manifest to reuse (callers like
-            :meth:`SyncService.status` load it themselves). Loaded from
-            *project_root* when ``None``.
-
-    Raises:
-        FileNotFoundError: if *manifest* is ``None`` and *project_root* has no
-            ``.keboola/manifest.json``.
-    """
-    if manifest is None:
-        manifest = load_manifest(project_root)
-    warnings: list[dict[str, Any]] = []
-
-    def _branch_path(branch_id: int | None) -> str:
-        if branch_id is not None:
-            for b in manifest.branches:
-                if b.id == branch_id:
-                    return b.path
-        return manifest.branches[0].path if manifest.branches else "main"
-
-    def _read_yaml(path: Path) -> dict[str, Any] | None:
-        if not path.exists():
-            return None
-        try:
-            parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except yaml.YAMLError:
-            return None
-        return parsed if isinstance(parsed, dict) else None
-
-    def _in_sync(path: Path, pull_hash: str) -> bool:
-        if not pull_hash or not path.exists():
-            return False
-        return hashlib.sha256(path.read_bytes()).hexdigest() == pull_hash
-
-    for cfg in manifest.configurations:
-        config_dir = project_root / _branch_path(cfg.branch_id) / cfg.path
-        config_file = config_dir / CONFIG_FILENAME
-        data = _read_yaml(config_file)
-        if data is not None and _in_sync(config_file, cfg.metadata.get("pull_hash", "")):
-            _name, _desc, configuration = local_config_to_api(data)
-            keys = find_plaintext_secret_keys(configuration)
-            if keys:
-                warnings.append(
-                    {
-                        "component_id": cfg.component_id,
-                        "config_id": cfg.id,
-                        "path": str(cfg.path),
-                        "scope": "config",
-                        "secret_keys": keys,
-                    }
-                )
-
-        for row in cfg.rows:
-            row_file = config_dir / row.path / CONFIG_FILENAME
-            row_data = _read_yaml(row_file)
-            if row_data is not None and _in_sync(row_file, row.metadata.get("pull_hash", "")):
-                _name, _desc, row_cfg = local_row_to_api(row_data, cfg.component_id)
-                row_keys = find_plaintext_secret_keys(row_cfg)
-                if row_keys:
-                    warnings.append(
-                        {
-                            "component_id": cfg.component_id,
-                            "config_id": cfg.id,
-                            "row_id": row.id,
-                            "path": f"{cfg.path}/{row.path}",
-                            "scope": "row",
-                            "secret_keys": row_keys,
-                        }
-                    )
-
-    return warnings
-
-
 class SyncService(BaseService):
     """Business logic for project sync operations (init, pull, status).
 
@@ -339,12 +255,18 @@ class SyncService(BaseService):
         config_store: ConfigStore,
         client_factory: ClientFactory | None = None,
         ds_client_factory: DataScienceClientFactory | None = None,
+        scheduler_client_factory: schedule_ops.SchedulerClientFactory | None = None,
     ) -> None:
         # ``ds_client_factory`` builds a Data Science client. It is used only
         # for ``keboola.data-apps`` configs, whose runtime type lives on the DS
         # ``/apps`` record and would otherwise be lost by pull/clone (CLI-8).
         super().__init__(config_store=config_store, client_factory=client_factory)
         self._ds_client_factory = ds_client_factory or make_default_ds_client_factory(config_store)
+        # ``sync push --activate-schedules`` (#1065) registers keboola.scheduler
+        # configs with the Scheduler service.
+        self._scheduler_client_factory = scheduler_client_factory or schedule_ops.scheduler_factory(
+            config_store
+        )
 
     # ------------------------------------------------------------------
     # init
@@ -357,7 +279,9 @@ class SyncService(BaseService):
         project_root: Path,
         git_branching: bool = False,
         adopt_existing: bool = False,
-        sync_workspaces: bool = False,
+        sync_workspaces: bool | None = None,
+        sync_snapshots: bool | None = None,
+        pr_mode: bool | None = None,
     ) -> dict[str, Any]:
         """Initialize a sync working directory for a project.
 
@@ -372,8 +296,16 @@ class SyncService(BaseService):
                 against the alias's project_id and normalise it (idempotent
                 upgrade of a ``kbc``-written manifest) instead of refusing.
             sync_workspaces: Set the manifest key ``syncWorkspaces`` (CLI-25),
-                so pull/diff/push/clone also handle shared SQL workspaces. On
-                ``adopt_existing`` it only turns the key on, never off.
+                so pull/diff/push/clone also handle shared SQL workspaces.
+            sync_snapshots: Set the manifest key ``syncSnapshots`` (#1065): pull
+                then writes read-only snapshots under ``snapshots/``.
+            For both, on ``adopt_existing`` ``None`` keeps the manifest's value
+            and ``True`` / ``False`` turn the key on / off (spec A7).
+            pr_mode: Set the manifest key ``pr_mode`` (PR mode, #1065)
+                and enable git-branching; ``False`` turns PR mode off (git-branching
+                stays). ``True`` also writes the project marker (Storage branch
+                metadata ``KBC.kbagent.prMode``) and ``False`` removes it
+                (#1065 W17); the result's ``marker`` says what happened.
 
         Returns:
             Dict with initialization stats and created file paths.
@@ -392,7 +324,10 @@ class SyncService(BaseService):
         manifest_path = keboola_dir / "manifest.json"
         if manifest_path.exists():
             if adopt_existing:
-                return adopt_existing_manifest(self, alias, project_root, project, sync_workspaces)
+                adopted = adopt_existing_manifest(
+                    self, alias, project_root, project, sync_workspaces, sync_snapshots, pr_mode
+                )
+                return self._with_marker(adopted, project, project_root, pr_mode)
             raise FileExistsError(
                 f"Manifest already exists at {manifest_path}. "
                 "Use 'sync pull' to update, 'sync init --adopt-existing' to adopt a "
@@ -412,7 +347,8 @@ class SyncService(BaseService):
         default_branch_id = find_default_branch_id(branches)
         default_branch_name = "main"
 
-        # Git branching setup
+        # Git branching setup (PR mode needs it)
+        git_branching = git_branching or bool(pr_mode)
         git_branching_config = ManifestGitBranching(enabled=False)
         if git_branching:
             if not is_git_repo(project_root):
@@ -430,7 +366,9 @@ class SyncService(BaseService):
             allowTargetEnv=True,
             gitBranching=git_branching_config,
             naming=ManifestNaming(),
-            syncWorkspaces=sync_workspaces,
+            syncWorkspaces=bool(sync_workspaces),
+            syncSnapshots=bool(sync_snapshots),
+            prMode=bool(pr_mode),
             branches=[
                 ManifestBranch(
                     id=default_branch_id,
@@ -464,17 +402,36 @@ class SyncService(BaseService):
                 encoding="utf-8",
             )
             created_files.append(str(mapping_path))
+        if pr_mode:
+            created_files += write_example_owners_file(project_root)
 
-        return {
+        result = {
             "status": "initialized",
             "project_id": project_id,
             "project_alias": alias,
             "api_host": api_host,
             "git_branching": git_branching,
             "default_branch": default_branch_name,
-            "sync_workspaces": sync_workspaces,
+            "sync_workspaces": bool(sync_workspaces),
+            "sync_snapshots": bool(sync_snapshots),
+            "pr_mode": bool(pr_mode),
             "files_created": created_files,
         }
+        owners_next_step(result, created_files)
+        return self._with_marker(result, project, project_root, pr_mode)
+
+    def pr_mode_status(self, alias: str, directory: Path | None) -> dict[str, Any]:
+        """``sync pr-mode-status``: the project's PR-mode marker and the local tree (#1065)."""
+        project = self.resolve_projects([alias])[alias]
+        return pr_mode_status(project, alias, self._client_factory, directory)
+
+    def _with_marker(
+        self, result: dict[str, Any], project: Any, project_root: Path, pr_mode: bool | None
+    ) -> dict[str, Any]:
+        """Write or remove the PR-mode project marker after init (#1065 W17)."""
+        if pr_mode is not None:
+            result["marker"] = apply_marker(self._client_factory, project, project_root, pr_mode)
+        return result
 
     # ------------------------------------------------------------------
     # pull
@@ -496,6 +453,7 @@ class SyncService(BaseService):
         branch_override: int | None = None,
         theirs: bool = False,
         init_if_missing: bool = False,
+        no_snapshots: bool = False,
     ) -> dict[str, Any]:
         """Download all configurations from Keboola to local filesystem.
 
@@ -520,6 +478,8 @@ class SyncService(BaseService):
             init_if_missing: Initialize a directory with no manifest first,
                 under the same directory lock as the pull (L5); a failed
                 init raises :class:`SyncInitError`.
+            no_snapshots: Skip the ``snapshots/`` files of a ``syncSnapshots`` tree
+                for this run (``--no-snapshots``, #1065).
 
         Returns:
             Dict with pull statistics (configs, rows, files written).
@@ -531,6 +491,7 @@ class SyncService(BaseService):
 
         # Load or verify manifest exists
         manifest = load_project_manifest(self, alias, project, project_root)
+        refuse_on_change_branch(self, alias, project_root, branch_override, "sync pull")
         # Finish the directory removals an interrupted pull left, before any
         # path is allocated (#827, D11).
         recovered = recover_pending_removals(project_root, manifest, dry_run=dry_run)
@@ -551,6 +512,7 @@ class SyncService(BaseService):
             components = sql_workspaces.scope_listing(components, manifest)
             self._ensure_branch_registered(manifest, branch_id, client)
             folder_map = collect_config_folders(components)
+            snaps = fetch_snapshots(client, manifest, skip=no_snapshots or dry_run)
 
             if not no_storage:
                 try:
@@ -693,6 +655,7 @@ class SyncService(BaseService):
                 existing_paths=existing_paths,
                 existing_metadata=existing_metadata,
                 existing_rows=existing_rows,
+                row_naming=manifest.naming.config_row,
             ) + remote_deleted_conflicts(stale)
             if conflicts:
                 raise SyncConflictError(conflicts)
@@ -819,6 +782,13 @@ class SyncService(BaseService):
                     and not theirs
                     and config_locally_modified(self, config_dir, component_id, old_metadata)
                 )
+                # Files that already equal the remote are in sync, whatever the
+                # stored baseline says (after `sync reconcile`, #1065 b5 D1):
+                # stamped below without a write, never skipped.
+                in_sync = locally_modified and config_matches_remote(
+                    self, config_dir, component_id, local_data
+                )
+                locally_modified = locally_modified and not in_sync
 
                 file_hash = ""
                 if locally_modified:
@@ -848,15 +818,19 @@ class SyncService(BaseService):
                         and (config_dir / CONFIG_FILENAME).exists()
                         and not type_needs_rewrite(component_id, da_type, on_disk_da_type)
                     )
-                    pulled = write_pulled_config(
-                        self,
-                        config_dir,
-                        component_id,
-                        local_data,
-                        old_metadata,
-                        remote_unchanged=remote_unchanged,
-                        theirs=theirs,
-                        dry_run=dry_run,
+                    pulled = (
+                        stamp_as_is(self, config_dir, component_id)
+                        if in_sync
+                        else write_pulled_config(
+                            self,
+                            config_dir,
+                            component_id,
+                            local_data,
+                            old_metadata,
+                            remote_unchanged=remote_unchanged,
+                            theirs=theirs,
+                            dry_run=dry_run,
+                        )
                     )
                     file_hash = pulled.file_hash
                     companion_warnings.extend(
@@ -903,6 +877,14 @@ class SyncService(BaseService):
                     if locally_modified
                     else pulled_baseline(file_hash, pull_cfg_hash, pulled)
                 )
+                if manifest.pr_mode:
+                    observed = (
+                        old_metadata.get("observed_version")
+                        if locally_modified
+                        else cfg.get("version")
+                    )
+                    if type(observed) is int:
+                        cfg_metadata["observed_version"] = observed
                 # Keep the UI folder with the config. Pull dropped it before,
                 # so every pulled or cloned config landed in the root (CLI-9).
                 # The manifest stores it under the legacy metadata key name
@@ -967,6 +949,8 @@ class SyncService(BaseService):
                 manifest, [*manifest.pending_removals, *journal.retained]
             )
             save_manifest(project_root, manifest)
+        # After the manifest save: a failed snapshot write never loses it (#1065).
+        snapshot_keys = snaps.write(project_root)  # read-only, never pushed
 
         return {
             "status": "dry_run" if dry_run else "pulled",
@@ -985,7 +969,12 @@ class SyncService(BaseService):
             "folder_lookup_failed": folder_map is None,
             **({"warnings": pull_warnings} if pull_warnings else {}),
             **({"companion_warnings": companion_warnings} if companion_warnings else {}),
+            **snapshot_keys,
         }
+
+    # Stamp the production baseline of the configs whose files equal a listing
+    # read after a write: `sync reconcile` (#1065 b5 D1, :mod:`._sync_in_sync`).
+    refresh_baselines = locks_tree(outside=REFUSE)(refresh_baselines)
 
     # ------------------------------------------------------------------
     # status
@@ -1006,68 +995,7 @@ class SyncService(BaseService):
             unchanged, and ``plaintext_secret_warnings`` -- in-sync configs/rows
             whose ``#``-secrets are still plaintext on the remote (issue #378).
         """
-        manifest = load_manifest(project_root)
-        moves = status_moves(self, manifest, project_root)  # in memory only (#792 I)
-
-        modified: list[dict[str, str]] = []
-        deleted: list[dict[str, str]] = []
-        never_fetched: list[dict[str, str]] = []
-        unchanged = 0
-
-        # Check each manifest entry against local files
-        for cfg in manifest.configurations:
-            config_dir = project_root / entry_tree(manifest, cfg) / cfg.path
-            config_file = config_dir / CONFIG_FILENAME
-
-            if not config_file.exists():
-                entry = {
-                    "component_id": cfg.component_id,
-                    "config_id": cfg.id,
-                    "path": str(cfg.path),
-                }
-                # A missing file with an EMPTY pull_hash was never
-                # materialized (pre-0.72 phantom, issue #472) -- reporting it
-                # as "deleted" would suggest a push should delete the remote.
-                if cfg.metadata.get("pull_hash"):
-                    deleted.append(entry)
-                else:
-                    never_fetched.append(entry)
-                continue
-
-            # _config.yml AND the companion set, the same check diff() makes.
-            if local_unchanged(self, config_dir, cfg.component_id, cfg.metadata):
-                unchanged += 1
-            else:
-                modified.append(
-                    {
-                        "component_id": cfg.component_id,
-                        "config_id": cfg.id,
-                        "path": str(cfg.path),
-                    }
-                )
-
-        # Scan for added configs (local files without manifest entry)
-        added = self._find_untracked_configs(project_root, manifest)
-
-        # Flag in-sync configs whose secrets are still plaintext (issue #378).
-        # Best-effort: a file race during the scan must not crash `sync status`
-        # (mirrors the doctor sync_secrets check's defensive guard).
-        try:
-            plaintext_secret_warnings = scan_synced_plaintext_secrets(project_root, manifest)
-        except Exception:
-            logger.warning("Plaintext-secret scan failed; skipping", exc_info=True)
-            plaintext_secret_warnings = []
-
-        return {
-            "modified": modified,
-            "added": added,
-            "deleted": deleted,
-            "never_fetched": never_fetched,
-            "unchanged": unchanged,
-            "total_tracked": len(manifest.configurations),
-            "plaintext_secret_warnings": plaintext_secret_warnings,
-            "moves": moves,
-        }
+        return local_status(self, project_root)
 
     # ------------------------------------------------------------------
     # diff
@@ -1079,6 +1007,7 @@ class SyncService(BaseService):
         alias: str,
         project_root: Path,
         branch_override: int | None = None,
+        unlinked_production: bool = False,
     ) -> dict[str, Any]:
         """Compare local configs against the remote API state.
 
@@ -1099,7 +1028,7 @@ class SyncService(BaseService):
         manifest = load_project_manifest(self, alias, project, project_root)
 
         branch_id = self._resolve_branch_id(
-            alias, manifest, project_root, branch_override=branch_override
+            alias, manifest, project_root, branch_override, unlinked_production
         )
 
         # Fetch remote state
@@ -1174,67 +1103,20 @@ class SyncService(BaseService):
         tracked_keys = scope.tracked_keys
         orphaned: list[dict[str, Any]] = list(scope.orphaned)
 
-        # Build local configs list from the in-tree manifest entries.
-        # For files unchanged since pull, use the stored pull_config_hash
-        # directly (avoids lossy code extraction roundtrip).
-        # For locally modified files, merge code back for real comparison.
-        local_configs: list[dict[str, Any]] = []
-        file_unchanged: dict[str, bool] = {}
-        local_override_hashes: dict[str, str] = {}
-        stored_hashes: dict[str, str] = {}
-        diff_warnings: list[dict[str, str]] = []
-        relabelled: list[str] = []
+        # Build local configs list from the in-tree manifest entries
+        # (:func:`._sync_diff_local.read_tracked_configs`).
+        tracked = read_tracked_configs(
+            self,
+            scope.in_tree,
+            project_root / source_branch_path,
+            bad.held_paths,
+            remote_configs,
+            remote_raw,
+        )
+        local_configs, file_unchanged = tracked.local_configs, tracked.file_unchanged
+        local_override_hashes, stored_hashes = tracked.override_hashes, tracked.stored_hashes
+        diff_warnings, relabelled = tracked.warnings, tracked.relabelled
         untracked_rows = UntrackedRows()
-        for cfg in scope.in_tree:
-            config_dir = project_root / source_branch_path / cfg.path
-            key = f"{cfg.component_id}/{cfg.id}"
-            # Baseline hash, leniently upgraded for entries written before the
-            # script-shape change (issue #686). Strict for versioned entries.
-            # Read before the file: a local delete is three-way too (D1).
-            stored_hashes[key] = stored_cfg_hash = effective_stored_hash(
-                cfg.metadata,
-                component_id=cfg.component_id,
-                config_id=cfg.id,
-                raw_remote=remote_raw.get(key),
-                remote_local=remote_configs.get(key),
-            )
-            held = cfg.path in bad.held_paths
-            local_data = None if held else self._read_config_file(config_dir)
-            if local_data is None:
-                continue
-            problem = component_change_problem(cfg.component_id, local_data, cfg.path)
-            if problem:
-                relabelled.append(problem)
-            diff_warnings += companion_diagnostics(
-                config_dir, cfg.component_id, cfg.path, local_data
-            )
-
-            # Check if ANY file of this config changed since pull: _config.yml
-            # and the companion set -- a new, deleted or edited companion (D2).
-            is_unchanged = local_unchanged(self, config_dir, cfg.component_id, cfg.metadata)
-            file_unchanged[key] = is_unchanged
-
-            # A companion pull kept although the remote cleared it: no
-            # baseline says which side is right, so a difference is a conflict.
-            if companion_conflict(config_dir, cfg.metadata):
-                stored_cfg_hash = UNKNOWN_BASE_HASH
-            stored_hashes[key] = stored_cfg_hash
-
-            if is_unchanged and stored_cfg_hash:
-                # All files match pull state -- use stored API hash
-                local_override_hashes[key] = stored_cfg_hash
-            # Always merge for local_data (needed for deep_diff details)
-            merge_with_remote(cfg.component_id, local_data, config_dir, remote_configs.get(key))
-
-            local_configs.append(
-                {
-                    "component_id": cfg.component_id,
-                    "config_id": cfg.id,
-                    "config_name": local_data.get("name", ""),
-                    "path": cfg.path,
-                    "data": local_data,
-                }
-            )
 
         # Also add untracked local configs (new files). Scan ONLY the branch
         # subtree push reads from -- scanning another branch's tree (e.g.
@@ -1352,40 +1234,18 @@ class SyncService(BaseService):
         local_rows: list[dict[str, Any]] = untracked_rows.local_rows
         tracked_row_keys: set[str] = untracked_rows.tracked_row_keys
         row_base_hashes: dict[str, str] = untracked_rows.base_hashes
-        # ``scope.in_tree`` already drops never-fetched parents (whose rows were
-        # never materialized either, so tracking them would plan remote row
-        # deletes -- issue #472) and parents tracked on another branch's tree
-        # (whose rows belong to that branch -- issue #649).
-        for cfg in scope.in_tree:
-            parent_dir = project_root / source_branch_path / cfg.path
-            if source_branch_path != branch_tree_path(manifest, branch_id):  # promote (D7)
-                deleted = source_deletions(manifest, cfg, branch_id)
-                track_source_deletions(deleted, cfg, remote_rows, tracked_row_keys, row_base_hashes)
-            for row in cfg.rows:
-                row_key = f"{cfg.component_id}/{cfg.id}/rows/{row.id}"
-                tracked_row_keys.add(row_key)
-                # The base first: a local delete of an unknown-base row must be
-                # a conflict too, never a DELETE (D22).
-                pch = row.metadata.get("pull_config_hash") if row.metadata else ""
-                if pch:
-                    row_base_hashes[row_key] = pch
-                elif row.metadata.get(UNKNOWN_BASE_KEY):
-                    row_base_hashes[row_key] = UNKNOWN_BASE_HASH  # D22: a difference conflicts
-                row_dir = parent_dir / row.path
-                row_local = self._read_config_file(row_dir)
-                if row_local is None:
-                    # File missing -> "deleted" detected via tracked_row_keys.
-                    continue
-                local_rows.append(
-                    {
-                        "component_id": cfg.component_id,
-                        "parent_config_id": cfg.id,
-                        "row_id": row.id,
-                        "row_name": row_local.get("name", ""),
-                        "path": row.path,
-                        "data": row_local,
-                    }
-                )
+        # Rows of the in-tree manifest entries (:func:`._sync_diff_local.add_tracked_rows`).
+        add_tracked_rows(
+            self,
+            untracked_rows,
+            scope.in_tree,
+            manifest,
+            branch_id,
+            project_root / source_branch_path,
+            source_branch_path != branch_tree_path(manifest, branch_id),
+            remote_rows,
+            local_override_hashes,
+        )
 
         # Also add untracked local rows (new row dirs under a tracked config).
         ambiguous_rows = collect_tracked_parent_rows(
@@ -1411,20 +1271,29 @@ class SyncService(BaseService):
                 for c in changeset
                 if c.change_type == "remote_deleted"
             },
+            local_override_hashes,  # row keys: an encrypted-value-only reconcile write
         )
         changeset.extend(drop_held(row_changeset + ambiguous_rows, bad.held_keys))
         # Remote-only configs and rows, three-way local deletes, summary (D1-D5).
+        sides = DiffSides(
+            local_configs,
+            local_rows,
+            remote_configs,
+            remote_rows,
+            tracked_keys,
+            tracked_row_keys,
+            never_fetched_keys,
+        )
+        tree_dir = project_root / source_branch_path
+        # An edit of only encrypted values that is provably git's is pushed (#1065).
+        # Held like every other change of a config with an invalid file.
+        changeset += drop_held(
+            git_secret_updates(manifest, tree_dir, scope.in_tree, changeset, sides),
+            bad.held_keys,
+        )
         report = diff_report(
             changeset,
-            DiffSides(
-                local_configs=local_configs,
-                local_rows=local_rows,
-                remote_configs=remote_configs,
-                remote_rows=remote_rows,
-                tracked_keys=tracked_keys,
-                tracked_row_keys=tracked_row_keys,
-                never_fetched_keys=never_fetched_keys,
-            ),
+            sides,
             DeleteInputs(
                 config_bases=base_hashes,
                 row_bases=row_base_hashes,
@@ -1440,7 +1309,19 @@ class SyncService(BaseService):
             ),
             DiffExtras(never_fetched, orphaned, diff_warnings, bad.errors),
         )
-        return moves.report(report)
+        if manifest.pr_mode:
+            advances = {}
+            for entry in scope.in_tree:
+                key = f"{entry.component_id}/{entry.id}"
+                previous = entry.metadata.get("observed_version")
+                current = remote_raw.get(key, {}).get("version")
+                if type(previous) is int and type(current) is int and current > previous:
+                    advances[key] = {"previous": previous, "current": current, "path": entry.path}
+            if advances:
+                report["version_advances"] = advances
+        mark_pending_adoptions(report, manifest, branch_id, remote_raw)
+        note_secret_edits(report, self, manifest, tree_dir, scope.in_tree, changeset, sides)
+        return with_not_via_pr(moves.report(report), project_root, manifest)
 
     # ------------------------------------------------------------------
     # push
@@ -1456,6 +1337,53 @@ class SyncService(BaseService):
         allow_plaintext_fallback: bool = False,
         branch_override: int | None = None,
         no_name_drift_warnings: bool = False,
+        *,
+        change_description: str | None = None,
+        activate_schedules: bool = False,
+        included_prs: Sequence[int] = (),
+        guard_apply: bool = True,
+    ) -> dict[str, Any]:
+        """Push local changes to Keboola (see :meth:`_push`).
+
+        A production push in a PR-mode tree first passes the apply recovery
+        guard (``guard_apply=False``: `sync reconcile`, which creates nothing);
+        with ``change_description`` it also writes an apply receipt naming
+        ``included_prs`` (:mod:`._sync_apply_receipt`, #1065 W14).
+        """
+        log = schedule_ops.ActivationLog()
+        run = partial(
+            self._push,
+            alias,
+            project_root,
+            dry_run,
+            force,
+            allow_plaintext_fallback,
+            branch_override,
+            no_name_drift_warnings,
+            change_description=change_description,
+            activate_schedules=activate_schedules,
+            activation_log=log,
+        )
+        refuse_on_change_branch(self, alias, project_root, branch_override, "sync push")
+        request = ReceiptRequest(
+            alias, project_root, branch_override, change_description, included_prs, guard_apply, log
+        )
+        return checked_push(self, run, request, force=force, dry_run=dry_run)
+
+    @scoped_change_note
+    def _push(
+        self,
+        alias: str,
+        project_root: Path,
+        dry_run: bool = False,
+        force: bool = False,
+        allow_plaintext_fallback: bool = False,
+        branch_override: int | None = None,
+        no_name_drift_warnings: bool = False,
+        *,
+        change_description: str | None = None,
+        activate_schedules: bool = False,
+        activation_log: schedule_ops.ActivationLog | None = None,
     ) -> dict[str, Any]:
         """Push local changes to Keboola.
 
@@ -1482,6 +1410,13 @@ class SyncService(BaseService):
                 array from the result envelope (the underlying detection
                 still runs; only the report is suppressed). Used by the CLI
                 ``--no-name-drift-warnings`` flag.
+            change_description: The Storage changeDescription of every config
+                and row create and update this push makes (``None`` keeps the
+                fixed texts; see :mod:`._sync_change_note`).
+            activate_schedules: Activate the schedules this push writes (and
+                those an earlier push could not) with the Scheduler service
+                after the writes (see :mod:`._sync_schedules`).
+                Always explicit: the manifest's ``pr_mode`` flag does not set it.
 
         Returns:
             Dict with push results (created, updated, deleted, errors).
@@ -1495,12 +1430,13 @@ class SyncService(BaseService):
         companion_warnings = diff_result.get("companion_warnings") or []
         shown = {"companion_warnings": companion_warnings} if companion_warnings else {}
         shown.update(move_fields(diff_result))  # #792 I: in every push result
-        never_fetched = diff_result.get("never_fetched", [])
         # Configs held back by an unusable _config.yml: errors in every result.
         invalid_files: list[dict[str, str]] = diff_result.get("errors") or []
-        # Configs excluded from the changeset because they belong to another
-        # branch's tree (issue #649) -- reported, never pushed.
-        orphaned = diff_result.get("orphaned", [])
+        # Reported in every result, never pushed: configs no pull has fetched, and
+        # configs that belong to another branch's tree (issue #649).
+        shown.update(
+            {k: diff_result[k] for k in ("never_fetched", "orphaned") if diff_result.get(k)}
+        )
 
         # Push applies local-side changes only, and deletes only with --force.
         # What it holds back is listed in every result (issue #792 G, H).
@@ -1511,6 +1447,14 @@ class SyncService(BaseService):
         # again although nothing changed locally.
         stored = load_manifest(project_root)
         target_id = self._resolve_branch_id(alias, stored, project_root, branch_override)
+        # Refuses --activate-schedules for a dev branch before any write.
+        schedules = schedule_ops.prepare_schedule_sync(
+            self, alias, stored, target_id, activate_schedules
+        )
+        # In PR mode a merged change push holds back fails the apply (#1065).
+        invalid_files = invalid_files + unapplied_errors(
+            self, plan, diff_result, stored, project_root, target_id
+        )
         pending = pending_rebinds(stored, target_id) or link_pending_entries(stored, target_id)
         shown = push_ops.add_select_skips(self, stored, project_root, target_id, changes, shown)
         if not changes and not pending:
@@ -1525,10 +1469,10 @@ class SyncService(BaseService):
                 **plan.report(),
                 **shown,
             }
-            if never_fetched:
-                result["never_fetched"] = never_fetched
-            if orphaned:
-                result["orphaned"] = orphaned
+            # Also with nothing to write: retries an activation that failed.
+            schedule_ops.finish_schedules(
+                schedules, result, [], stored, project_root, diff_result, dry_run
+            )
             return result
 
         if dry_run:
@@ -1542,11 +1486,10 @@ class SyncService(BaseService):
                 "errors": invalid_files
                 + push_ops.create_refusals(self, changes, stored, project_root, target_id),
             }
-            if never_fetched:
-                dry_result["never_fetched"] = never_fetched
-            if orphaned:
-                dry_result["orphaned"] = orphaned
             sql_workspaces.preview_deletes(self, alias, project_root, branch_override, dry_result)
+            schedule_ops.finish_schedules(
+                schedules, dry_result, changes, stored, project_root, diff_result, True
+            )
             return dry_result
 
         projects = self.resolve_projects([alias])
@@ -1631,10 +1574,47 @@ class SyncService(BaseService):
                 remap.use_target(client, branch_id)
                 remap.hold = partial(hold_pending, client, manifest, target, checkpoint)
 
+            if schedules is not None:
+                schedules.begin(manifest, changes, project_root, activation_log)
             # A config whose update failed: no later phase writes it (#827 D4).
             held: set[tuple[str, str]] = set()
             # Configs Phase A updated: their version for the row precheck (R2).
             parent_writes: dict[tuple[str, str], ParentWrite] = {}
+            phase = RowPhase(
+                self,
+                client,
+                project_root,
+                manifest,
+                branch_id,
+                target,
+                ledger,
+                remap,
+                checkpoint,
+                held,
+                parent_writes,
+                allow_plaintext_fallback,
+                warnings,
+                known_secrets,
+                errors,
+                pushed_details,
+                created_row_id_map,
+                created_rows_by_parent,
+            )
+
+            def write_rows(batch: list[dict[str, Any]]) -> None:
+                nonlocal created, updated, deleted, manifest_dirty
+                rows = push_rows(phase, batch)
+                created += rows.created
+                updated += rows.updated
+                deleted += rows.deleted
+                manifest_dirty |= rows.manifest_dirty
+
+            # Same-tree updates must see the IDs assigned by creates. A modified
+            # parent's own rows still wait for its conditional PUT (R1-R4).
+            links = None
+            remaining_rows = row_changes
+            if not promoting:
+                config_changes.sort(key=lambda c: c["change_type"] != "added")
             # ---- Phase A: config creates / updates / deletes -------------
             for change in config_changes:
                 change_type = change["change_type"]
@@ -1643,6 +1623,12 @@ class SyncService(BaseService):
                 config_path_str = change.get("path", "")
                 if remap is not None:
                     remap.refresh(manifest, branch_id, ledger.created_id_map, created_row_id_map)
+
+                if change_type == "modified" and not promoting and links is None:
+                    batches = RowBatches.split(config_changes, row_changes)
+                    write_rows(batches.before_updates)
+                    remaining_rows = batches.after_updates
+                    links = UpdateLinks.from_phase(phase, row_changes)
 
                 try:
                     if change_type == "added":
@@ -1677,8 +1663,10 @@ class SyncService(BaseService):
                                 warnings=warnings,
                                 errors=errors,
                             )
-                            created += 1
-                            pushed_details.append(change)
+                            # #1065 E2E O3: a config found by its pending id is adopted.
+                            if manifest.pr_mode and result.result.get("version") == 1:
+                                change["written_version"] = 1
+                            created = tally_create(pushed_details, change, result, created)
 
                     elif change_type == "modified":
                         parent_writes[(component_id, config_id)] = push_modified(
@@ -1690,6 +1678,7 @@ class SyncService(BaseService):
                             manifest=manifest,
                             branch_id=branch_id,
                             held=held,
+                            links=links,
                             allow_plaintext_fallback=allow_plaintext_fallback,
                             warnings=warnings,
                             known_secrets=known_secrets,
@@ -1697,9 +1686,15 @@ class SyncService(BaseService):
                         )
                         manifest_dirty = True
                         updated += 1
+                        write = parent_writes[(component_id, config_id)]
+                        if write.provenance == PUT_RESPONSE and write.version is not None:
+                            change["written_version"] = write.version
                         pushed_details.append(change)
 
                     elif change_type == "deleted":
+                        # A schedule leaves the Scheduler service first (#1065).
+                        if schedules is not None:
+                            schedules.deregister_before_delete(change)
                         # A workspace's SQL editor sessions go first (CLI-25).
                         sql_workspaces.delete_remote_config(client, change, branch_id)
                         # Remove the target branch's entry only: another
@@ -1732,36 +1727,7 @@ class SyncService(BaseService):
                     if change_type == "added":  # its new rows carry this code (round 1, 5)
                         ledger.record_failed_create(component_id, config_path_str, config_id, exc)
 
-            # ---- Phase B: rows, behind the parent version check (R1-R4) --
-            rows = push_rows(
-                RowPhase(
-                    self,
-                    client,
-                    project_root,
-                    manifest,
-                    branch_id,
-                    target,
-                    ledger,
-                    remap,
-                    checkpoint,
-                    held,
-                    parent_writes,
-                    allow_plaintext_fallback,
-                    warnings,
-                    known_secrets,
-                    errors,
-                    pushed_details,
-                    created_row_id_map,
-                    created_rows_by_parent,
-                ),
-                row_changes,
-            )
-            created, updated, deleted = (
-                created + rows.created,
-                updated + rows.updated,
-                deleted + rows.deleted,
-            )
-            manifest_dirty |= rows.manifest_dirty
+            write_rows(remaining_rows)
 
             # ---- Promote path: references to configs created this push (D24)
             # Also after a pull moved promoted entries into their own tree.
@@ -1817,6 +1783,8 @@ class SyncService(BaseService):
             warnings.extend(flow_binding.warnings)
             manifest_dirty |= bool(flow_binding.configs_rewritten or flow_binding.pending_changed)
 
+        if schedules is not None:
+            manifest_dirty |= schedules.mark_written(manifest, pushed_details, errors)
         # Save manifest with updated hashes / new IDs / removed entries
         if manifest_dirty:
             save_manifest(project_root, manifest)
@@ -1824,6 +1792,7 @@ class SyncService(BaseService):
         result_data: dict[str, Any] = {
             "status": "pushed",
             "created": created,
+            "adopted": sum(1 for d in pushed_details if d.get("adopted_pending")),
             "updated": updated,
             "deleted": deleted,
             "errors": errors,
@@ -1836,10 +1805,7 @@ class SyncService(BaseService):
         result_data.update(flow_binding.push_fields(binding.shared_code_links))
         if name_drift_warnings and not no_name_drift_warnings:
             result_data["name_drift_warnings"] = name_drift_warnings
-        if never_fetched:
-            result_data["never_fetched"] = never_fetched
-        if orphaned:
-            result_data["orphaned"] = orphaned
+        schedule_ops.activate_written(schedules, result_data, manifest, project_root, all_changes)
         return result_data
 
     def clone_project(
@@ -1894,36 +1860,8 @@ class SyncService(BaseService):
             disabled=file_disables(local_data),
         )
 
-    def _record_push_error(
-        self,
-        errors: list[dict[str, str]],
-        change_type: str,
-        component_id: str,
-        config_id: str,
-        exc: Exception,
-    ) -> None:
-        """Log a non-fatal per-change push failure and accumulate it.
-
-        Callers must re-raise fail-closed encryption errors
-        (:data:`ErrorCode.ENCRYPTION_FAILED`) *before* delegating here so a
-        partial push never silently drops a secret-bearing change.
-        """
-        logger.warning(
-            "Failed to push %s %s/%s: %s",
-            change_type,
-            component_id,
-            config_id,
-            exc,
-        )
-        record: dict[str, str] = {
-            "change_type": change_type,
-            "component_id": component_id,
-            "config_id": config_id,
-            "message": str(exc),
-        }
-        if isinstance(exc, KeboolaApiError) and exc.error_code:
-            record["error_code"] = str(exc.error_code)
-        errors.append(record)
+    # The per-change push error recorder lives in _sync_push_ops (file-size budget).
+    _record_push_error = staticmethod(record_push_error)
 
     # ------------------------------------------------------------------
     # bulk operations (all projects)
@@ -1941,6 +1879,7 @@ class SyncService(BaseService):
         sample_limit: int = DEFAULT_SAMPLE_LIMIT,
         max_samples: int = DEFAULT_MAX_SAMPLES,
         theirs: bool = False,
+        no_snapshots: bool = False,
     ) -> dict[str, Any]:
         """Pull all registered projects in parallel (see ``_sync_bulk.pull_all``)."""
         return _bulk_pull_all(
@@ -1955,6 +1894,7 @@ class SyncService(BaseService):
             sample_limit=sample_limit,
             max_samples=max_samples,
             theirs=theirs,
+            no_snapshots=no_snapshots,
         )
 
     def diff_all(self, base_dir: Path) -> dict[str, Any]:
@@ -1967,6 +1907,8 @@ class SyncService(BaseService):
         dry_run: bool = False,
         force: bool = False,
         allow_plaintext_fallback: bool = False,
+        change_description: str | None = None,
+        activate_schedules: bool = False,
     ) -> dict[str, Any]:
         """Push all registered projects with a local manifest (see ``_sync_bulk.push_all``)."""
         return _bulk_push_all(
@@ -1975,6 +1917,8 @@ class SyncService(BaseService):
             dry_run=dry_run,
             force=force,
             allow_plaintext_fallback=allow_plaintext_fallback,
+            change_description=change_description,
+            activate_schedules=activate_schedules,
         )
 
     # ------------------------------------------------------------------
@@ -2012,6 +1956,7 @@ class SyncService(BaseService):
         manifest: "Manifest",
         project_root: Path,
         branch_override: int | None = None,
+        unlinked_production: bool = False,
     ) -> int | None:
         """Resolve the Keboola branch ID for sync operations.
 
@@ -2028,49 +1973,13 @@ class SyncService(BaseService):
         if ``branch-mapping.json`` is missing or has no entry for it. This
         guarantees there is always a recovery path when the mapping file is
         lost (issue #267, Bug E).
+
+        ``unlinked_production`` (``sync plan`` / ``validate``): in a PR-mode
+        tree an unlinked git branch targets production too, like a change branch.
         """
-        from ..effective_branch import record_branch, resolve_branch
-        from ..sync.branch_mapping import load_branch_mapping
-        from ..sync.git_utils import get_current_branch
-
-        # CLI override beats every persisted source so a user can target a
-        # dev branch from a clean git workspace without first running
-        # `branch use` or `branch-link`.
-        if branch_override is not None:
-            return record_branch(self._config_store, alias, branch_override, "explicit")
-
-        if manifest.git_branching.enabled:
-            git_branch = get_current_branch(project_root)
-            if git_branch:
-                default_branch = manifest.git_branching.default_branch
-                is_default = git_branch == default_branch
-                try:
-                    mapping = load_branch_mapping(project_root)
-                except FileNotFoundError:
-                    # Mapping missing -- auto-recover for the default branch
-                    # so the user is never locked out of production.
-                    if is_default:
-                        return record_branch(self._config_store, alias, None, "production")
-                    raise ConfigError(
-                        f"Git branch '{git_branch}' is not linked to a Keboola "
-                        f"branch (branch-mapping.json missing). "
-                        f"Run 'kbagent sync branch-link --project ALIAS' first."
-                    ) from None
-                entry = mapping.get(git_branch)
-                if entry is not None:
-                    # entry.keboola_id is None for production (default branch)
-                    return record_branch(self._config_store, alias, entry.keboola_id, "git_mapping")
-                # No entry for current branch -- default branch is always production
-                if is_default:
-                    return record_branch(self._config_store, alias, None, "production")
-                raise ConfigError(
-                    f"Git branch '{git_branch}' is not linked to a Keboola branch. "
-                    f"Run 'kbagent sync branch-link --project ALIAS' first."
-                )
-
-        # Non git-branching: use active_branch_id or manifest fallback
-        fallback = manifest.branches[0].id if manifest.branches else None
-        return resolve_branch(self._config_store, alias, None, manifest_branch_id=fallback)
+        return resolve_sync_branch_id(
+            self._config_store, alias, manifest, project_root, branch_override, unlinked_production
+        )
 
     # ------------------------------------------------------------------
     # Storage metadata / jobs / samples helpers

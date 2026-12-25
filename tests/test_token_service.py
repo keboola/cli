@@ -106,6 +106,8 @@ class TestCreateScopedToken:
             bucket_write=["out.c-b"],
             component_access=["keboola.ex-db-mysql"],
             can_read_all_file_uploads=True,
+            can_manage_buckets=True,
+            can_manage_dev_branches=True,
             expires_in=3600,
         )
         kwargs = mock.create_scoped_token.call_args.kwargs
@@ -113,6 +115,8 @@ class TestCreateScopedToken:
         assert kwargs["bucket_permissions"] == {"out.c-b": "write"}
         assert kwargs["component_access"] == ["keboola.ex-db-mysql"]
         assert kwargs["can_read_all_file_uploads"] is True
+        assert kwargs["can_manage_buckets"] is True
+        assert kwargs["can_manage_dev_branches"] is True
         assert kwargs["expires_in"] == 3600
 
     def test_unknown_alias_raises(self, store, client_factory) -> None:

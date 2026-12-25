@@ -128,3 +128,56 @@ remote-deleted config its first version used; since the F fix the aborted
 push creates nothing. J reproduces and is `xfail`. K is deliberate, documented behavior, so it is an ordinary
 (unmarked) regression guard instead. B is fixed: its marker was removed
 and the test is now an ordinary regression guard.
+
+## PR mode lifecycle (#1065)
+
+From `formal/sync/tla`, run `./run_all.sh pr` with the same TLC jar.
+Use `python3 trace.py plain_close.json` or `python3 trace.py accepted_edit.json`
+to inspect the two saved witnesses. Tests in `tests/test_pr_lifecycle.py`
+consume the action stream and replay the relevant service calls using
+real Git, fake GitHub and stateful fake Storage. Check and preview are
+abstract transitions, not Actions executions.
+
+| Slice | Distinct states | Bounds |
+|---|---:|---|
+| queue | 3,139 | Three ordered PRs, one active apply and one replaceable waiting run |
+| delete | 1,387 | Two PRs, separate deletion approval and forced run |
+| secret | 5,269 | Two PRs, one classified UI value, exclusion with a path |
+| ui | 156,249 | Two PRs, one drift cycle, one plain close, replacement, unchanged poll and one UI refresh |
+
+Each slice uses two configurations. One developer head may change once
+and needs fresh checks. One crash may interrupt admission, push (including
+between writes), receipt or state publication. No depth cutoff. Weak
+fairness of Next in this finite workflow assumes enabled work proceeds,
+including operator recovery. There is no wall-clock bound.
+
+All four slices pass. Convergence checks eventual equality or a visible
+exception once work drains, with equality still required for the other
+config. Reappears requires a scan of the same revision and a decision
+record with path, closure, link and options. SingleReplacement limits
+creates. Resolved checks removal. Liveness covers external edits, including
+refreshes. Recoverability requires return to idle with a published result.
+NoLostUpdate checks stale writes, NoDouble counts repeated effective
+writes of the same revision, Attribution checks owner or unknown, and
+Containment checks the payload shared by PR, comment, report and upload.
+
+These are checks of the abstraction. Conditional writes, unique recoverable
+identities, attribution lookup and common redaction are assumptions. The
+model does not verify actual rendering, ambiguous creates, arbitrary PR
+ordering, a second crash, identical-value ABA, jobs, rows or runner loss.
+
+### PR1 — Edit → Scan → CloseDrift
+
+Literal equality failed at e694123d. The real replay failed at d4403090
+with remote_modified. A plain close cannot authorize a production write.
+The revised contract requires rescan and a visible exception instead.
+At f543be63 the repeat scans and update passed but the report had no
+undecided_drift. The report now joins scoped closures to a fresh diff.
+test_plain_close_trace checks the replacement, update, report and removal.
+
+### PR2 — Edit → Scan → OpenPR → Accept → Check → Preview → Merge → apply
+
+Convergence failed at d3601d37 because the model still treated accepted
+UI content as an unreviewed conflict. test_accepted_edit_trace fast-forwards
+to the Drift PR and pushes a later reviewed description change. Production
+matches Git in the replay. Corrected the model's conflict predicate.

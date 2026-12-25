@@ -228,7 +228,7 @@ def skipped_select_warnings(
     return [
         {
             "code": SQL_SELECT_SKIPPED_CODE,
-            "message": select_skip_message(finding, f"{component_id}/{label}"),
+            "message": select_skip_message(finding, f"{component_id}/{label}", component_id),
             "component_id": component_id,
             **named,
             "statement": finding.to_dict(),
@@ -237,14 +237,15 @@ def skipped_select_warnings(
     ]
 
 
-def select_skip_message(finding: SkippedSelect, where: str) -> str:
-    """The human sentence for one finding."""
+def select_skip_message(finding: SkippedSelect, where: str, component_id: str) -> str:
+    """The human sentence for one finding, in the SQL dialect of *component_id*."""
+    condition = "IFF" if component_id == SNOWFLAKE_COMPONENT else "IF"
     return (
         f"{where}: block '{finding.block}', code '{finding.code}', statement "
         f"#{finding.index + 1} starts with SELECT, so the transformation runtime skips "
         f"it without running it (the job succeeds even if the SQL is invalid). A SELECT "
         f"has no effect in a transformation. To stop the job on purpose (a data check), "
-        f"use SET ABORT_TRANSFORMATION = (SELECT IFF(<ok>, '', '<message>') ...); to "
+        f"use SET ABORT_TRANSFORMATION = (SELECT {condition}(<ok>, '', '<message>') ...); to "
         f"keep a result, use CREATE TABLE ... AS SELECT. Statement: {finding.excerpt}"
     )
 

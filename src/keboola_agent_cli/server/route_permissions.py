@@ -101,6 +101,9 @@ ROUTE_OPERATIONS: dict[tuple[str, str], str] = {
     ("GET", "/changelog"): "changelog",
     ("GET", "/doctor"): "doctor",
     ("GET", "/permissions/show"): "permissions.show",
+    # ── PR-mode team view (#1065 D9; read-only, same data as sync report)
+    ("GET", "/pr-mode/overview"): "sync.report",
+    ("GET", "/pr-mode/report"): "sync.report",
     # ── projects ─────────────────────────────────────────────────────
     ("GET", "/projects"): "project.list",
     ("POST", "/projects"): "project.add",

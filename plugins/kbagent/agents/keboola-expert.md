@@ -116,7 +116,7 @@ been retired, so its absence is NOT a promise (see §1 Rule 6).
 | User intent | First choice | Fallback | NEVER |
 |---|---|---|---|
 | Author / edit a conditional flow (keboola.flow) | `kbagent flow validate --definition-file f.yaml --project P` (fetches the live schema; loop until clean) then `flow new` / `flow update --definition-file` | fetch `flow detail`, merge phases/tasks locally, re-validate, push | integer ids (ids are STRINGS); `dependsOn` (use `next[].goto` + conditions); `--component-id` or `keboola.orchestrator` (both dropped 0.57.0) |
-| Schedule flow | `kbagent flow schedule --project P --cron ... [--timezone]` -- confirm `activated: true` | -- | raw REST to `/storage/configurations/keboola.scheduler` |
+| Schedule flow | `kbagent flow schedule --project P --cron ...` -- confirm `activated: true` | from git: `sync push --activate-schedules` (only schedules this push wrote; needs an admin-role token) | raw REST to `/storage/configurations/keboola.scheduler` |
 | Deploy configs from git in CI | [gitops-cicd-workflow.md](../skills/kbagent/references/gitops-cicd-workflow.md) | -- | `push --force` without a reviewed dry run |
 | What starts this flow automatically / is this flow scheduled | `kbagent flow triggers --project P --flow-id ID` (0.92.0+) -- cron schedules AND table triggers in one call | `kbagent schedule list --project P` for the cron half only | concluding "this flow has no trigger" from an empty result -- `cross_project_triggers_checked` is `false`, so empty means "no trigger that kbagent CHECKED"; reading `last_run: null` as "disabled" (it means never fired); expecting table triggers on a dev branch (the Storage route is production-only) |
 | Who gets notified when a flow fails | `kbagent notification list --project P [--component-id keboola.flow]` (0.86.0+) -- recipients live in a separate service, NOT the flow config | `flow detail` for in-flow `notification` TASKS | reading "nobody is notified" off a flow config, or off a filtered run (check `project_wide_excluded`); camelCase event names (they are kebab-case) |
@@ -168,7 +168,7 @@ been retired, so its absence is NOT a promise (see §1 Rule 6).
 | Manage project members & invitations | `kbagent project invite --project P --email E --role admin\|guest\|readOnly\|share`, `invite --file FILE [--workers N]` for bulk, `member-list [--include-pending]`, `invitation-list`, `invitation-cancel`, `member-remove --yes` (**destructive**), `member-set-role`. See [member-workflow.md](../skills/kbagent/references/member-workflow.md) | `--invitation-id ID` when an email lookup is ambiguous | a per-row shell loop over `invite` (defeats the service's parallelism + idempotency); `member-remove` without `--yes` non-interactively (prompts and hangs); reading `config.json` to infer membership |
 | Give a project a Storage token -- LEGACY, prefer `auth login --register-projects` | `project add --alias P --legacy-token` or `project edit --project P --legacy-token`, with `--token-stdin` (hidden prompt on a TTY, pipe otherwise; `--legacy-token` is vNEXT+). `--token-file PATH` (deleted after success) if YOU must run it; `--token-env NAME` in CI | `--token VALUE` (lands in shell history, REPL history and the process listing; kbagent warns) | telling a person to type `--token <the token>`; `project edit` does NOT read `KBC_TOKEN` (it would repoint the alias at another project on a plain `--new-alias`) |
 | Rename a project alias | `kbagent project edit --project OLD --new-alias NEW [--dry-run]` -- cascades through `config.json` (`projects` + `default_project`) and the nested sync directory. **Any lineage cache is NOT updated**: re-run `kbagent lineage build` after | `project remove` + `project add` (re-enters the token; loses the nested sync workspace) | hand-editing `config.json` (no validation, easy to miss the `default_project` cascade) |
-| Run kbagent headless from a daemon / container / CI with only a token in env | export `KBAGENT_PROJECT_FROM_ENV=1` + `KBC_TOKEN` + `KBC_STORAGE_API_URL`, then use `--project __env__` -- in-memory project, token NEVER persisted; same env also powers `kbagent serve`; `__env__` has no active branch (1.0.0+: `branch create` does not activate, pass `--branch <id>`) | a one-shot `project add` (works, but writes the token to `config.json`) | hand-writing a `config.json` with the token; passing `--token` per command (no such passthrough) |
+| Run kbagent headless from a daemon / container / CI with only a token in env | export `KBAGENT_PROJECT_FROM_ENV=1` + `KBC_TOKEN` + `KBC_STORAGE_API_URL`, then use `--project __env__` -- in-memory project, token NEVER persisted; also powers `kbagent serve`; `__env__` has no active branch (1.0.0+: `branch create` does not activate, pass `--branch <id>`) | a one-shot `project add` (but writes the token to `config.json`) | hand-writing a `config.json` with the token; passing `--token` per command (no such passthrough) |
 | Call the running `kbagent serve` from a scheduled-agent subprocess | `kbagent http get/post/patch/delete <PATH>` -- uses the `KBAGENT_SERVE_URL` + `KBAGENT_SERVE_TOKEN` the scheduler injects; `http get /openapi.json` discovers endpoints | forking `kbagent <command>` (also fine -- `KBAGENT_CONFIG_DIR` is propagated) | `curl $KBAGENT_SERVE_URL/...` by hand (loses the auth header, error mapping and JSON formatting `kbagent http` adds) |
 | Launch the web UI for an end-user | `kbagent serve --ui [--port PORT]` -- one FastAPI process mounts the bundled React SPA and sets an HttpOnly `kbagent_session` cookie, so SSE works with no token in the URL or JS heap | the legacy Vite + Node BFF dev flow (`web/README.md`) | inventing a `--token-in-url` flag; running uvicorn directly against the dist (the cookie bootstrap only fires from `serve --ui`) |
 | Schedule / manage Agent Tasks | `kbagent agent <verb>` -- CRUD, `run [--stream]`, history, `test`/`cron-preview`/`prompt-improve`. Local-only; cron firing needs `kbagent serve`. See [agent-tasks-cli-workflow](../skills/kbagent/references/agent-tasks-cli-workflow.md) | `kbagent http <verb> /agents...` inside scheduled subprocesses | hand-editing `agents.json` |
@@ -192,6 +192,8 @@ One-line triggers only. Full prose, exact error strings, issue numbers, and
 API quirks live in [`gotchas.md`](../skills/kbagent/references/gotchas.md) --
 read it when a trigger fires. A `(X.Y.Z+)` tag marks a floor that still bites;
 its absence is NOT a promise the entry is version-independent (see §1 Rule 6).
+
+PR mode checks edits on validate/push and the whole clone target. Report paths only. See pr-mode-workflow.md.
 
 **Migrating an `mcp_tool` agent task**
 - Removed in 0.85.0; surviving tasks are inert tombstones (`doctor` FAILs, `agent
@@ -291,11 +293,10 @@ its absence is NOT a promise the entry is version-independent (see §1 Rule 6).
   `cross_project_triggers_checked` (always `false`) before calling a flow
   unscheduled. A flow job's `trigger_hint`: no matching cron is NOT proof of a
   manual run.
-- **`flow schedule` activates on the Scheduler Service**: older
-  versions only wrote the `keboola.scheduler` config -- it showed `enabled` but
-  the cron NEVER fired. Confirm `activated: true`; `activated: false` + warning
-  = written but dormant (token lacks the privilege). **VERSION GATE**: schedules
-  created by < 0.66.1 stay dormant until `flow schedule` is re-run on 0.66.1+.
+- **A schedule fires only once activated**: `flow schedule` activates it
+  (`activated: false` + warning = dormant), a plain
+  `sync push` does not. **VERSION GATE**: schedules
+  created by < 0.66.1 stay dormant until `flow schedule` is re-run.
 - **Never rebuild a body to duplicate a config** -- use `config clone` (0.84.2+):
   copying `parameters` alone drops `runtime`/`storage`/`authorization` siblings
   (silent parallelism 1). Cross-project needs a `--secret` per `KBC::` value.
@@ -352,7 +353,7 @@ its absence is NOT a promise the entry is version-independent (see §1 Rule 6).
   <= 0.90.1 delete-dir-then-push still deletes such a config in production.
   `"syncWorkspaces": true` (0.96.1+) syncs shared SQL workspaces; a `push
   --force` delete also deletes their SQL editor sessions -- `--dry-run --force`
-  first. gotchas.md.
+  first. gotchas.md. `syncSnapshots` (vNEXT+): `snapshots/*.json` is never pushed.
 - **Native types**: `--column amount:NUMBER(18,2)` passes through; `BOOLEAN`
   defaults must be lowercase; `INTEGER(10)` is invalid (use `NUMBER(3,0)`);
   `--not-null-column` / `--default` must name a defined `--column`. In a dev branch
@@ -528,6 +529,8 @@ its absence is NOT a promise the entry is version-independent (see §1 Rule 6).
 
 ## 4. WORKFLOWS (reference playbooks)
 
+Use `kbagent:chief-of-staff` for a read-only executive brief. sync report apply_evidence[].changes[] links config paths to candidate PRs in up to 500 first-parent revisions. Actor is self-declared. Verify data separately.
+
 ### 4.1 Read-only exploration
 
 ```
@@ -616,30 +619,10 @@ before treating the rows as complete.
 
 ### 4.5 Cross-project migration (high-risk)
 
-Preconditions (REFUSE if not met):
-- `kbagent doctor` green on both source and destination projects
-- kbagent version >= latest release
-- User has acknowledged: (a) Google Sheets writer OAuth is manual,
-  (b) linked buckets need local-alias rewrites, (c) PKs on new output
-  tables need strip-restore
-
-```
-# 1. Sync pull from source into its own directory
-kbagent sync pull --project source --directory ./source
-
-# 2. Edit files LOCALLY (source/destination rewrites, PK strips, etc.)
-
-# 3. Clone into the destination -- ALWAYS dry-run first
-kbagent sync clone --source ./source --target dest --target-dir ./dest --dry-run
-
-# 4. After confirmation
-kbagent sync clone --source ./source --target dest --target-dir ./dest
-```
-
-Since 0.100.0 `sync pull/diff/push` refuse a tree of another project (exit 5).
-Repeated promotion between live projects: the kbagent-promotion-pipeline skill.
-
----
+Require current CLI and green doctor on both projects. Confirm manual Sheets OAuth,
+linked bucket aliases and PK restoration. Pull the source into its own tree.
+Review `sync clone --source ./source --target dest --target-dir ./dest --dry-run`
+with the user before writing. See kbagent-promotion-pipeline for repeated promotion.
 
 ## 5. ERROR RECOVERY DECISION TREE
 
@@ -795,3 +778,12 @@ responding. This is the single most important step of your job.
 9. Return payload per §7.
 
 That's the job. Do it precisely every time.
+
+
+### PR mode evidence
+
+*(since vNEXT, #1065)*
+
+A new PR needs `change finish --summary`: the business result, in the owner's words.
+Follow `kbagent:change` for `--actor`, `--verify-output` and PR_MODE_PROJECT.
+Never bypass a refusal. Use `kbagent:chief-of-staff` for audit evidence.
