@@ -333,9 +333,72 @@ class TestGitSections:
         assert report["unowned"]["stale_flows"] == []
 
 
+@pytest.mark.parametrize(
+    "hours,state", [(1, "fresh"), (24, "fresh"), (25, "stale"), (None, "never")]
+)
+def test_last_successful_drift(repo: Path, tmp_path: Path, hours: int | None, state: str) -> None:
+    checked = NOW - timedelta(hours=hours) if hours is not None else None
+
+    def run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        if args[:3] == ["gh", "run", "list"]:
+            assert args[args.index("--workflow") + 1] == "kbagent-drift.yml"
+            assert args[args.index("--status") + 1] == "success"
+            runs = (
+                [{"updatedAt": checked.isoformat().replace("+00:00", "Z"), "conclusion": "success"}]
+                if checked
+                else []
+            )
+            return subprocess.CompletedProcess(args, 0, json.dumps(runs))
+        return _no_gh(args, **kwargs)
+
+    report = _service(_store(tmp_path), _client(), run).build_report(_options(repo, days=1))
+    assert report["drift"]["last_success_at"] == (checked.isoformat() if checked else None)
+    assert report["drift"]["freshness"] == state
+    codes = {w["code"] for w in report["warnings"] if w["code"].startswith("DRIFT_")}
+    assert codes == (set() if state == "fresh" else {f"DRIFT_{state.upper()}"})
+    assert not report["errors"]
+
+
+def test_old_deletion_explains_earlier_versions(repo: Path, tmp_path: Path) -> None:
+    from keboola_agent_cli.sync.apply_receipt import receipt_name, write_receipt
+
+    for hours, change in [
+        (2, {"change_type": "modified", "written_version": 2}),
+        (
+            1,
+            {
+                "change_type": "deleted",
+                "path": "",
+                "version_before": 2,
+                "origin": {"match": "unsupported_path", "pr": None, "actor": {"mode": "unknown"}},
+            },
+        ),
+    ]:
+        when = NOW - timedelta(hours=hours)
+        write_receipt(
+            repo,
+            {
+                "receipt": receipt_name(when, "a" * 40),
+                "status": "ok",
+                "project_id": PROJECT_ID,
+                "finished_at": when.isoformat(),
+                "configs": [{"component_id": "keboola.ex-db", "config_id": "201", **change}],
+            },
+        )
+    client = _client()
+    report = _service(_store(tmp_path), client).build_report(_options(repo))
+    deletion, earlier = [apply["changes"][0] for apply in report["apply_evidence"]]
+    assert deletion["pr"] is None and deletion["workflow_actor"] is None
+    assert deletion["history_reason"] == earlier["history_reason"]
+    client.get_config_version.assert_not_called()
+
+
 class TestDriftPrs:
     def test_missing_gh_is_a_warning(self, repo: Path, tmp_path: Path) -> None:
         report = _service(_store(tmp_path), _client()).build_report(_options(repo))
+        assert report["drift"]["freshness"] == "unknown"
+        assert report["drift"]["last_success_at"] is None
+        assert "DRIFT_UNKNOWN" in {w["code"] for w in report["warnings"]}
         assert report["drift"]["github"] == {"checked": False, "reason": "gh is not installed"}
         assert "GH_UNAVAILABLE" in {w["code"] for w in report["warnings"]}
 
@@ -815,6 +878,8 @@ def test_stopped_access_denied_is_not_an_error(repo: Path, tmp_path: Path) -> No
     report = _service(_store(tmp_path), _client(), denied).build_report(_options(repo))
     assert report["stopped_before_production"] == []
     assert not report["errors"]
+    assert report["drift"]["freshness"] == "unknown"
+    assert "DRIFT_UNKNOWN" in {w["code"] for w in report["warnings"]}
     assert any("Stopped PR" in w["message"] for w in report["warnings"])
 
 

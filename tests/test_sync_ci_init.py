@@ -394,8 +394,8 @@ class TestApplyWorkflow:
         args = push["run"].split()
         assert "--force" in args
         assert "--activate-schedules" in args
-        approval = _step(wf, "Describe the approval")
-        assert "deletions approved by ${GITHUB_ACTOR} in run ${RUN_URL}" in approval["run"]
+        approval = _step(wf, "Describe the deletion run")
+        assert "deletions started by ${GITHUB_ACTOR} in run ${RUN_URL}" in approval["run"]
 
     @pytest.mark.parametrize("name", ["apply", "apply-deletions"])
     def test_commit_back_stages_only_what_the_push_rewrote(self, name: str) -> None:
