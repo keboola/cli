@@ -350,7 +350,7 @@ def transformation_edit(
 
     In a PR-mode tree (manifest `prMode: true`) the edit is applied to
     the transformation's local files in the open change (`kbagent change
-    start`), not to Keboola; --direct --reason writes to Keboola instead.
+    create`), not to Keboola; --direct --reason writes to Keboola instead.
 
     \b
     Examples:

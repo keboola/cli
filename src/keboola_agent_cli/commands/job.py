@@ -449,16 +449,18 @@ def job_run(
             kill_on_timeout=contract is None,
         )
         if contract:
-            if (
-                result.get("idempotent_replay")
-                or str(result.get("config")) != str(config_id)
-                or (
-                    effective_branch is not None
-                    and str(result.get("branchId")) != str(effective_branch)
-                )
-            ):
-                raise failure("Cannot verify a replayed job or a different config or branch.")
             try:
+                if (
+                    result.get("idempotent_replay")
+                    or str(result.get("config")) != str(config_id)
+                    # 0 is production: the job carries the default branch's real ID.
+                    or (effective_branch and str(result.get("branchId")) != str(effective_branch))
+                ):
+                    raise failure(
+                        f"Job {result.get('id')} exists, but its output cannot be verified: it is a "
+                        "replayed job, or it ran another config or branch. Check that job "
+                        "before you run it again."
+                    )
                 result["verification"] = verify_output(
                     get_service(ctx, "storage_service"),
                     contract,
