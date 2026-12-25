@@ -2,12 +2,15 @@
 
 import json
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
+from typer.testing import CliRunner
 
+from keboola_agent_cli.cli import app
+from keboola_agent_cli.config_store import ConfigStore
 from keboola_agent_cli.errors import ErrorCode, KeboolaApiError
-from keboola_agent_cli.models import OutputContract
+from keboola_agent_cli.models import OutputContract, ProjectConfig
 from keboola_agent_cli.services._change_actor import (
     apply_attribution,
     attributed_title,
@@ -123,3 +126,42 @@ def test_output_timeout_does_not_invite_a_second_job() -> None:
     assert error.project == "test"
     assert error.details == {"job_id": "123", "verification": "unverified", "request_id": "abc"}
     storage.download_table.assert_called_once()
+
+
+@pytest.mark.parametrize(("requested", "verified"), [("0", True), ("789", False)])
+def test_job_run_verifies_production_named_as_branch_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requested: str, verified: bool
+) -> None:
+    """Branch 0 is production, whose job carries the default branch's real ID."""
+    store = ConfigStore(config_dir=tmp_path / "config")
+    store.add_project(
+        "prod",
+        ProjectConfig(stack_url="https://connection.keboola.com", token="901-1-fake", project_id=1),
+    )
+    contract = tmp_path / "contract.json"
+    contract.write_text('{"table_id":"out.c-a.t","columns":["zeme"],"rows":[["CZ"]]}')
+    jobs, storage = MagicMock(), MagicMock()
+    jobs.run_job.return_value = {
+        "id": "555",
+        "status": "success",
+        "config": "100",
+        "branchId": "1291862",
+        "result": {"output": {"tables": [{"id": "out.c-a.t"}]}},
+    }
+    storage.download_table.side_effect = lambda *_, output_path, **__: Path(output_path).write_text(
+        "zeme\nCZ\n"
+    )
+    monkeypatch.setattr("keboola_agent_cli.cli.JobService", lambda **_: jobs)
+    monkeypatch.setattr("keboola_agent_cli.cli.StorageService", lambda **_: storage)
+    args = ["--json", "--config-dir", str(store.config_dir), "job", "run", "--project", "prod"]
+    args += ["--component-id", "keboola.snowflake-transformation", "--config-id", "100", "--wait"]
+    result = CliRunner().invoke(
+        app, [*args, "--branch", requested, "--verify-output", str(contract)]
+    )
+    body = json.loads(result.stdout)
+    if verified:
+        assert result.exit_code == 0, result.output
+        assert body["data"]["verification"]["status"] == "passed"
+    else:  # the job ran, so the error must name it
+        assert result.exit_code == 2
+        assert body["error"]["details"]["job_id"] == "555"
