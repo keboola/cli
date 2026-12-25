@@ -873,7 +873,11 @@ class FakeSync:
         return {"status": "pulled"}
 
     def refresh_baselines(
-        self, project_root: Path, keys: list[str], components: list[dict[str, Any]]
+        self,
+        project_root: Path,
+        keys: list[str],
+        components: list[dict[str, Any]],
+        known: dict[str, set[int]] | None = None,
     ) -> RefreshedBaselines:
         self.refreshes.append((project_root, list(keys)))
         if self.refresh_error is not None:
