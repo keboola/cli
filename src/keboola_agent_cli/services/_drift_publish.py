@@ -16,9 +16,10 @@ from typing import Any
 
 import yaml
 
-from ..constants import CONFIG_FILENAME, DRIFT_MAX_ORPHAN_BRANCHES
+from ..constants import CONFIG_FILENAME, DRIFT_MAX_ORPHAN_BRANCHES, MANIFEST_FILENAME
 from ..errors import KeboolaApiError
 from ..sync.branch_scope import branch_tree_path, find_branch_entry
+from ..sync.code_extraction import DESCRIPTION_FILENAME
 from ..sync.manifest import load_manifest
 from ._drift_github import GitHub
 from ._drift_model import (
@@ -333,47 +334,73 @@ def _skipped(applied: AppliedConfigs) -> list[dict[str, str]]:
     ]
 
 
+def _shown(gh: GitHub, worktree: Path, ref: str) -> str | None:
+    """A file at a git revision, or None when it does not exist there."""
+    if not gh.ok(["git", "cat-file", "-e", ref], cwd=worktree):
+        return None
+    return gh.run(["git", "show", ref], cwd=worktree)
+
+
+def _small_fields(
+    gh: GitHub, worktree: Path, revision: str, folder: str
+) -> tuple[tuple[str, ...], dict[str, Any]] | None:
+    """The identity and the small fields of the config (or row) in *folder*, else None.
+
+    The description comes from ``_description.md`` when the tree keeps it there.
+    The identity pairs a config with itself when a new name moved its folder.
+    """
+    text = _shown(gh, worktree, f"{revision}:{folder}/{CONFIG_FILENAME}")
+    try:
+        data = yaml.safe_load(text) if text is not None else None
+    except yaml.YAMLError:
+        data = None
+    if not isinstance(data, dict):
+        return None
+    description = _shown(gh, worktree, f"{revision}:{folder}/{DESCRIPTION_FILENAME}")
+    ids = data.get("_keboola")
+    ids = ids if isinstance(ids, dict) else {}
+    # A row's own file can leave out its parent, which the folder then supplies.
+    identity = tuple(str(ids.get(k) or "") for k in ("component_id", "config_id", "row_id"))
+    if not identity[1]:
+        identity = (folder.split("/rows/")[0], *identity)
+    return identity if any(identity[1:]) else (folder,), {
+        "Name": data.get("name"),
+        "Description": (description or "").strip() or data.get("description"),
+        "Status": "disabled" if data.get("is_disabled") else "enabled",
+    }
+
+
 def drift_comparison(gh: GitHub, worktree: Path, base: str) -> list[str]:
     """Use the same merge base as GitHub's Files changed tab, including previous updates."""
-    fields = []
     files = []
+    folders: dict[str, None] = {}
     start = gh.run(
         ["git", "merge-base", f"refs/remotes/origin/{base}", "HEAD"], cwd=worktree
     ).strip()
     stats = gh.run(["git", "diff", "--no-renames", "--numstat", "-z", start, "HEAD"], cwd=worktree)
     for entry in stats.rstrip("\0").split("\0") if stats else []:
         added, removed, path = entry.split("\t", 2)
+        if Path(path).name == MANIFEST_FILENAME:
+            continue  # kbagent's own bookkeeping says nothing to the owner
         files.append(f"- {_cell(path)} — +{added} / -{removed} lines")
-        if Path(path).name != CONFIG_FILENAME:
-            continue
-        configs = []
-        for revision in (start, "HEAD"):
-            ref = f"{revision}:{path}"
-            if not gh.ok(["git", "cat-file", "-e", ref], cwd=worktree):
-                configs.append({})
-                continue
-            try:
-                data = yaml.safe_load(gh.run(["git", "show", ref], cwd=worktree))
-            except yaml.YAMLError:
-                data = None
-            if not isinstance(data, dict):
-                break
-            configs.append(
-                {
-                    "Name": data.get("name"),
-                    "Description": data.get("description"),
-                    "Status": "disabled" if data.get("is_disabled") else "enabled",
-                }
-            )
-        if len(configs) != 2:
-            continue
-        old, new = configs
-        name = _cell(new.get("Name") or old.get("Name") or path)
+        if Path(path).name in (CONFIG_FILENAME, DESCRIPTION_FILENAME):
+            folders[path.rpartition("/")[0]] = None
+    old, new = (
+        dict(
+            found
+            for folder in folders
+            if (found := _small_fields(gh, worktree, revision, folder)) is not None
+        )
+        for revision in (start, "HEAD")
+    )
+    fields = []
+    for identity in {**old, **new}:
+        before, after = old.get(identity, {}), new.get(identity, {})
+        name = _cell(after.get("Name") or before.get("Name") or identity[-1])
         for key in ("Name", "Description", "Status"):
-            if old.get(key) != new.get(key):
-                fields.append(
-                    f"| {name} | {key} | {_cell(old.get(key)) or '—'} | {_cell(new.get(key)) or '—'} |"
-                )
+            if before.get(key) != after.get(key):
+                shown = [_cell(side.get(key)) or "—" for side in (before, after)]
+                fields.append(f"| {name} | {key} | {shown[0]} | {shown[1]} |")
     lines = (
         ["| Configuration | Field | Before | After |", "|---|---|---|---|", *fields, ""]
         if fields
