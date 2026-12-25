@@ -252,6 +252,42 @@ class TestBlock:
         assert "&lt;orders&gt;" in visible and "kbagent-reject" in visible
         assert DriftBlock.parse(body) is not None
 
+    def test_owner_comparison_reads_the_description_file_and_follows_a_rename(
+        self, repo: Path
+    ) -> None:
+        from keboola_agent_cli.services._drift_publish import drift_comparison
+
+        folder = repo / "kbc" / "main" / ORDERS
+        data = _read(folder / "_config.yml")
+        data.pop("description", None)
+        (folder / "_config.yml").write_text(yaml.safe_dump(data))
+        (folder / "_description.md").write_text("Net sales")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "Description in its own file")
+        _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+        (folder / "_description.md").write_text("Gross sales")
+        manifest = repo / "kbc" / ".keboola" / "manifest.json"
+        manifest.write_text(manifest.read_text() + "\n")
+        _git(repo, "commit", "-qam", "Edited in Keboola")
+        text = "\n".join(drift_comparison(GitHub(repo), repo, "main"))
+        assert "| Description | Net sales | Gross sales |" in text
+        assert "manifest.json" not in text
+
+        (folder / "_config.yml").write_text(yaml.safe_dump({**data, "name": "Renamed"}))
+        folder.rename(folder.with_name("renamed"))
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "Renamed in Keboola")
+        rows = [
+            line
+            for line in drift_comparison(GitHub(repo), repo, "main")
+            if line.startswith("| Renamed")
+        ]
+        assert rows == [
+            f"| Renamed | Name | {data['name']} | Renamed |",
+            "| Renamed | Description | Net sales | Gross sales |",
+        ]
+
     def test_round_trip(self) -> None:
         block = _block(
             {EX: 4, TR: None},
