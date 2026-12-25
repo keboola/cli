@@ -17,7 +17,7 @@ Init == s = [main |-> Zero, prod |-> Zero, dev |-> "idle", p |-> 1,
    snap |-> Zero, cursor |-> 1, crash |-> "none", record |-> "none",
    persisted |-> 0, effective |-> {}, duplicate |-> FALSE, loss |-> FALSE,
    origin |-> Zero, writer |-> Zero, held |-> FALSE, force |-> FALSE,
-   edit |-> 0, drift |-> "none", observed |-> 0, captured |-> 0,
+   edit |-> 0, drift |-> "none", observed |-> 0, captured |-> 0, baseline |-> 0,
    surfaced |-> FALSE, exposed |-> {}, closed |-> 0, creates |-> 0, polled |-> FALSE, report |-> {}]
 
 \* change_service.finish, ci_templates.check and ci_templates_preview.
@@ -85,7 +85,8 @@ RefreshEdit == /\ s.drift="open" /\ s.edit=1
                /\ s'=[s EXCEPT !.edit=2,!.prod[1]=7,!.surfaced=FALSE]
 \* A report is projected from the closure and current diff, never PR prose.
 Decision == [path |-> 1, since |-> s.closed, link |-> 42, next |-> {"merge","reject"}]
-Scan == /\ s.edit>0 /\ ~s.surfaced
+\* The PR observes the edit. The manifest must also cover the restore write.
+Scan == /\ s.edit>0 /\ (~s.surfaced \/ (s.drift="done" /\ s.baseline<s.edit+1))
         /\ LET unsafe == s.prod[1]=5
                create == ~unsafe /\ s.drift \notin {"open","retry"}
                payload == IF unsafe THEN {} ELSE {s.prod[1]}
@@ -109,6 +110,7 @@ Reconcile == /\ s.drift="reject"
              /\ LET ok == s.observed=s.edit /\ s.main[1]=s.captured
                 IN s'=[s EXCEPT !.drift=IF ok THEN "done" ELSE "conflict",
                     !.prod[1]=IF ok THEN s.captured ELSE @,
+                    !.baseline=IF ok THEN s.observed+1 ELSE @,
                     !.report=IF ok THEN {} ELSE {"reconcile conflict 1"},
                     !.loss=@ \/ (ok /\ s.captured#s.main[1])]
 Next == OpenPR \/ UpdatePR \/ Check \/ Preview \/ Close \/ Merge \/
@@ -124,7 +126,8 @@ Visible == CASE s.drift="excluded" -> "credential path 1" \in s.report
 Convergence == Drained ~> (s.prod=s.main \/ (Visible /\ s.prod[2]=s.main[2]))
 Reappears == (s.drift="closed") ~> (s.drift="open" /\ s.observed=s.closed /\ Decision \in s.report)
 SingleReplacement == s.creates<=2 /\ (s.closed=0 => s.creates<=1)
-Resolved == s.drift \in {"done","accepted"} => s.report={}
+Resolved == /\ (s.drift \in {"done","accepted"} => s.report={})
+            /\ (s.drift="done" => s.baseline=s.edit+1)
 NoLostUpdate == ~s.loss
 NoDouble == ~s.duplicate
 Attribution == \A i \in C : s.origin[i] \in {0,s.writer[i]}

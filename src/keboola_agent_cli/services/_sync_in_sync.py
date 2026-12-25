@@ -152,7 +152,11 @@ class RefreshedBaselines:
 
 
 def refresh_baselines(
-    service: SyncService, project_root: Path, keys: list[str], components: list[dict[str, Any]]
+    service: SyncService,
+    project_root: Path,
+    keys: list[str],
+    components: list[dict[str, Any]],
+    known: dict[str, set[int]] | None = None,
 ) -> RefreshedBaselines:
     """Stamp a fresh production baseline for each of *keys* whose files equal Keboola's.
 
@@ -174,6 +178,19 @@ def refresh_baselines(
         entry = find_branch_entry(manifest, component_id, config_id, None)
         cfg = remote.get(key)
         if entry is not None and cfg is not None and _refresh(service, entry, tree, cfg):
+            previous = entry.metadata.get("observed_version")
+            current = cfg.get("version")
+            if (
+                manifest.pr_mode
+                and type(previous) is int
+                and type(current) is int
+                and current > previous
+            ):
+                # Count distinct versions in the interval without iterating a
+                # potentially unbounded range from the PR body.
+                covered = sum(previous < v <= current for v in (known or {}).get(key, ()))
+                if covered == current - previous:
+                    entry.metadata["observed_version"] = current
             result.refreshed.append(key)
         else:
             result.not_refreshed.append(key)

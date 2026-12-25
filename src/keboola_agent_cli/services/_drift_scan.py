@@ -34,7 +34,7 @@ DRIFT_REJECTED_PREFIX = "Drift rejected: "
 _LOCAL_CHANGES = frozenset({"modified", "added", "deleted", "conflict"})
 
 
-def git_originated(description: Any, legacy: bool = True) -> bool:
+def git_originated(description: Any, legacy: bool = True, *, trust_reconcile: bool = True) -> bool:
     """True for a change description a PR-mode workflow writes (not drift).
 
     With *legacy* off (a tree with apply receipts, W14) the apply form
@@ -44,14 +44,9 @@ def git_originated(description: Any, legacy: bool = True) -> bool:
     text = str(description or "").lstrip()
     if legacy and APPLY_DESCRIPTION.match(text):
         return True
-    return text.startswith(
-        (
-            DELETIONS_DESCRIPTION_PREFIX,
-            "deletions approved by ",
-            DRIFT_REJECTED_PREFIX,
-            RECONCILE_DESCRIPTION,
-        )
-    )
+    if trust_reconcile and text.startswith((DRIFT_REJECTED_PREFIX, RECONCILE_DESCRIPTION)):
+        return True
+    return text.startswith((DELETIONS_DESCRIPTION_PREFIX, "deletions approved by "))
 
 
 @dataclass
@@ -61,6 +56,7 @@ class DriftedConfig:
     kind: str
     name: str = ""
     path: str = ""
+    version_only: bool = False
 
 
 @dataclass
@@ -116,7 +112,9 @@ def drifted_configs(diff: dict[str, Any]) -> DriftedConfigs:
         key = f"{item.get('component_id')}/{item.get('parent_config_id')}"
         result.drifted.setdefault(key, DriftedConfig(kind="remote_modified"))
     for key, advance in (diff.get("version_advances") or {}).items():
-        result.drifted.setdefault(key, DriftedConfig(kind="remote_modified", path=advance["path"]))
+        result.drifted.setdefault(
+            key, DriftedConfig(kind="remote_modified", path=advance["path"], version_only=True)
+        )
     result.conflicts = [k for k in result.drifted if k in local]
     for key in result.conflicts:
         del result.drifted[key]
@@ -150,6 +148,7 @@ def pick_versions(
     since: datetime | None,
     applied: AppliedVersions | None = None,
     key: str = "",
+    rejected: set[int] | None = None,
 ) -> VersionPick:
     """Versions newer than the open PR's ``recorded`` one, else than git's last commit ``since``.
 
@@ -157,6 +156,7 @@ def pick_versions(
     PR-mode workflow wrote are never drift: with apply receipts
     (*applied* active) exactly the ``(key, version)`` pairs they record (NB-7),
     without them the legacy ``PR #N`` change description.
+    With a manifest version, only verified rejections in *rejected* count.
     """
     candidates: list[dict[str, Any]] = []
     for version in history:
@@ -176,7 +176,11 @@ def pick_versions(
     def from_git(version: dict[str, Any]) -> bool:
         if applied is not None and applied.holds(key, version.get("version")):
             return True
-        return git_originated(version.get("changeDescription"), legacy)
+        if rejected is not None and as_int(version.get("version")) in rejected:
+            return True
+        return git_originated(
+            version.get("changeDescription"), legacy, trust_reconcile=rejected is None
+        )
 
     picked = [v for v in candidates if not from_git(v)]
     return VersionPick(

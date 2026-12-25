@@ -370,6 +370,9 @@ def reconcile_tree(
         clone.metadata = _rebaseline(
             entry.metadata, config_hash(api_config_to_local(component_id, cfg, config_id))
         )
+        # Scratch only: row PUTs confirm the next parent version from this point.
+        if manifest.pr_mode and type(cfg.get("version")) is int:
+            clone.metadata["observed_version"] = cfg["version"]
         if cfg.get("isDisabled") and (target_dir / CONFIG_FILENAME).is_file():
             _enable_explicitly(target_dir / CONFIG_FILENAME)
         remote_rows = {str(r.get("id", "")): r for r in cfg.get("rows", []) or []}

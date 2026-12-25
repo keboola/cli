@@ -15,11 +15,13 @@ this project and sync directory.
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
@@ -194,6 +196,7 @@ class ReconcilePlan:
         errors: Configs refused.
         ready: Keys that pass every check.
         expected: Version each ready key must still have when push reads it.
+        reviewed: Versions explicitly covered by the decision, per configuration.
         components: The production listing the plan was checked against.
         removed_rows: Ready key -> rows added in Keboola that the push deletes.
         warnings: ``{code, message}`` the command reports (``BASE_NOT_FETCHED``).
@@ -207,6 +210,7 @@ class ReconcilePlan:
     errors: list[dict[str, Any]] = field(default_factory=list)
     ready: list[str] = field(default_factory=list)
     expected: dict[str, int] = field(default_factory=dict)
+    reviewed: dict[str, set[int]] = field(default_factory=dict)
     components: list[dict[str, Any]] = field(default_factory=list)
     removed_rows: dict[str, list[str]] = field(default_factory=dict)
     warnings: list[dict[str, str]] = field(default_factory=list)
@@ -349,6 +353,7 @@ class _Request:
     keys: list[str]
     expected: dict[str, int | None] = field(default_factory=dict)
     pr_files: list[str] | None = None
+    reviewed: dict[str, set[int]] = field(default_factory=dict)
 
 
 def _request(
@@ -365,25 +370,35 @@ def _request(
             raise invalid("Name the configs with --config COMPONENT_ID/CONFIG_ID or --pr N.")
         return _Request(keys)
     gh.check_gh()
-    data = gh.pr(options.pr)
-    _closed_unmerged(options.pr, data)
-    block = drift_pr_block(repo, scope, options.pr, data)
+    return _rejected_pr(repo, scope, options.pr, keys)
+
+
+def _rejected_pr(repo: RepoContext, scope: DriftScope, number: int, keys: list[str]) -> _Request:
+    data = repo.gh.pr(number)
+    _closed_unmerged(number, data)
+    block = drift_pr_block(repo, scope, number, data)
     if DRIFT_REJECT_LABEL not in _labels(data):
         # D6 = B (#1065 W16): a plain close (duplicate, superseded, abandoned)
         # changes nothing in production; only an explicit rejection does.
         raise invalid(
-            f"PR #{options.pr} was closed without the label {DRIFT_REJECT_LABEL}: a plain "
+            f"PR #{number} was closed without the label {DRIFT_REJECT_LABEL}: a plain "
             "close changes nothing in Keboola. Add the label to reject it (the reject "
             "workflow then reconciles after the environment approval)."
         )
     outside = [k for k in keys if k not in block.configs]
     if outside:
         raise invalid(
-            f"Not in Drift PR #{options.pr}: {', '.join(outside)}. "
+            f"Not in Drift PR #{number}: {', '.join(outside)}. "
             "Leave out --config to reconcile every config of the PR."
         )
     keys = keys or list(block.configs)
-    return _Request(keys, {k: block.base_versions.get(k) for k in keys}, _pr_files(data))
+    reviewed: dict[str, set[int]] = {}
+    for row in block.changes:
+        version = row.get("version")
+        key = row.get("config")
+        if type(version) is int and key in block.base_versions:
+            reviewed.setdefault(key, set()).add(version)
+    return _Request(keys, {k: block.base_versions.get(k) for k in keys}, _pr_files(data), reviewed)
 
 
 def _in_pr_diff(files: list[str], repo: RepoContext, manifest: Manifest, key: str) -> bool:
@@ -492,6 +507,8 @@ def _check(
     else:
         plan.ready.append(key)
         plan.expected[key] = want
+        # Manual reconcile decides only the version shown in the plan.
+        plan.reviewed[key] = {want} | {v for v in request.reviewed.get(key, set()) if v < want}
         item["action"] = "overwrite"
 
 
@@ -523,6 +540,43 @@ def reconcile_note(pr: int | None) -> str:
     if pr is not None:
         return f"Drift rejected: PR #{pr} (kbagent sync reconcile)"
     return "kbagent sync reconcile"
+
+
+def rejected_versions(
+    repo: RepoContext, manifest: Manifest, key: str, history: list[dict[str, Any]], baseline: int
+) -> set[int]:
+    """Verify legacy rejection pairs against the same PR checks as reconcile.
+
+    Called only for a version advance with no content difference. A note is
+    just a lookup hint: the scoped, explicitly rejected PR must have changed
+    this config at the immediately preceding version.
+    """
+    scope = DriftScope(manifest.project.id, repo.directory)
+    decided: set[int] = set()
+    for write, edit in pairwise(history):
+        version = write.get("version")
+        if (
+            type(version) is not int
+            or version <= baseline + 1
+            or edit.get("version") != version - 1
+        ):
+            continue
+        match = re.fullmatch(
+            r"Drift rejected: PR #([1-9][0-9]{0,9}) \(kbagent sync reconcile\)",
+            str(write.get("changeDescription")),
+        )
+        if not match:
+            continue
+        try:
+            request = _rejected_pr(repo, scope, int(match[1]), [key])
+        except KeboolaApiError:
+            continue
+        if request.expected[key] == version - 1 and _in_pr_diff(
+            request.pr_files or [], repo, manifest, key
+        ):
+            decided.update((version, version - 1))
+            decided.update(v for v in request.reviewed.get(key, set()) if v < version)
+    return decided
 
 
 def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str, Any]:
@@ -575,7 +629,16 @@ def apply_reconcile(service: SyncDriftService, plan: ReconcilePlan) -> dict[str,
     # R6: a run whose push changed nothing (a repeat) is `unchanged`, never `reconciled`.
     written = pushed.get("status") not in (None, "no_changes")
     done = [k for k in plan.ready if k not in failed] if written else []
-    refresh = refresh_after_reconcile(service, plan, done)
+    # Only confirmed writes, never the head of a later listing. Row mutations
+    # carry the confirmed parent version in pushed_details too.
+    known: dict[str, set[int]] = {}
+    for change in pushed.get("pushed_details") or []:
+        parent = change.get("parent_config_id") or change.get("config_id")
+        key = f"{change.get('component_id')}/{parent}"
+        version = change.get("written_version")
+        if key in done and type(version) is int and version > plan.expected[key]:
+            known.setdefault(key, plan.reviewed[key].copy()).add(version)
+    refresh = refresh_after_reconcile(service, plan, done, known)
 
     def action(item: dict[str, Any]) -> str:
         if item["config"] in failed:
@@ -617,7 +680,7 @@ class BaselineRefresh:
 
 
 def refresh_after_reconcile(
-    service: SyncDriftService, plan: ReconcilePlan, done: list[str]
+    service: SyncDriftService, plan: ReconcilePlan, done: list[str], known: dict[str, set[int]]
 ) -> BaselineRefresh:
     """Stamp the baseline of the configs reconcile wrote, in the directory it ran in (#1065 b5 D1).
 
@@ -637,7 +700,7 @@ def refresh_after_reconcile(
         client = service.client_factory(project.stack_url, project.token)
         with client:
             listing = client.list_components_with_configs(branch_id=plan.branch_id)
-        stamped = service.sync_service().refresh_baselines(root, done, listing)
+        stamped = service.sync_service().refresh_baselines(root, done, listing, known)
     except Exception as exc:  # after the production write nothing may crash
         reason = getattr(exc, "message", None) or str(exc) or type(exc).__name__
         why = f"it could not be refreshed: {reason}"

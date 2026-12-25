@@ -618,10 +618,11 @@ How changes become PRs:
   lasts); "No drift" is never printed next to one. Before, it was a warning that advised `sync
   push` and the run exited 0.
 - Each drifted config's version history gives the changes: version, author
-  (`creatorToken.description`), time and change description. Versions older than the last
-  commit of the config's directory are not drift; neither is a version a PR-mode workflow wrote
-  (change description starting `PR #N ` from the apply workflow or `deletions started by ` (formerly `deletions approved by `) from
-  the deletions workflow).
+  (`creatorToken.description`), time and change description. With no open Drift PR, drift uses
+  the manifest's `observed_version` when available and otherwise the directory's last commit
+  time. This catches edits even when someone restores the previous content. Apply receipts
+  identify Git writes. Without receipts, drift uses the legacy `PR #N ` description.
+  The deletions workflow uses `deletions started by ` (formerly `deletions approved by `).
 - Cascades: changes sorted by time; one 60 minutes or more (`--gap-minutes`) after the previous one
   starts a new cascade. One cascade = one Drift PR.
 - A config already in an OPEN Drift PR joins that PR whatever the gap (two PRs must not write one
@@ -699,8 +700,10 @@ Accept or reject:
   `config delete` / `config restore` or restore the row first. `reconcile` asks for confirmation
   unless `--yes` or `--json`. Name one config with `--component-id` and `--config-id`, or all of a
   PR with `--pr N`. Its writes carry the change description
-  `Drift rejected: PR #N (kbagent sync reconcile)` (or `kbagent sync reconcile` for one config),
-  which `sync drift` never counts as drift. A config deleted in Keboola gets its author and time from
+  `Drift rejected: PR #N (kbagent sync reconcile)` (or `kbagent sync reconcile` for one config).
+  *(since vNEXT)* Reconcile advances the manifest version only when the rejected PR and confirmed
+  writes account for every intervening version, including row writes. Manual reconcile covers
+  only the version shown in the plan and its own writes. A config deleted in Keboola gets its author and time from
   the trash (the version that deleted it). The result `status` is `reconciled` when it wrote, `unchanged` when it wrote
   nothing (a repeat, or every config refused); each `configs[]` item has `action` `overwritten`,
   `unchanged` or `refused`, and each `errors[]` item `retryable`.

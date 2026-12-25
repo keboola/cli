@@ -519,6 +519,7 @@ def push_modified(
         config_path_str=config_path_str,
         hashes=outcome.hashes,
         response=outcome.response,
+        verified_by_readback=outcome.verified_by_readback,
         warnings=warnings,
         source_tree=branch_path,
         config_dir=project_root / branch_path / config_path_str,

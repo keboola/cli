@@ -376,11 +376,17 @@ class SyncDriftService(BaseService):
             since = None
             if block is None and gh is not None and path:
                 since = parse_time(gh.last_commit_time(tree / path))
+            rejected = None
             if block is None and entry is not None:
                 baseline = entry.metadata.get("observed_version")
                 if type(baseline) is int:
                     recorded = baseline
-            pick = pick_versions(history, recorded, since, applied, key)
+                    rejected = set()
+                    if info.version_only and git.repo is not None:
+                        rejected = reconcile_ops.rejected_versions(
+                            git.repo, manifest, key, history, baseline
+                        )
+            pick = pick_versions(history, recorded, since, applied, key, rejected)
             reading.versions[key] = pick.newest
             if pick.git_only:
                 reading.git_only.append(key)

@@ -8528,10 +8528,11 @@ request and revision history; the result shape is the same; `serve`'s
   (the reject workflow commits it back; locally carry it in a change), or CI drift still calls the
   next Keboola edit a conflict. `REMOTE_CHANGED_SINCE_BASE` / `OVERLAPS_OPEN_DRIFT` count only
   configs the checked-out branch changed (git merge base), when git can tell.
-- Versions written by the PR-mode workflows (change description `PR #N `,
-  `deletions started by ` (formerly `deletions approved by `), or `sync reconcile`'s own `Drift rejected: PR #N (kbagent sync reconcile)` /
-  `kbagent sync reconcile`) and versions older than the config directory's last commit are not
-  drift. When the version history cannot be read, the run puts all drift into ONE Drift PR
+- (since vNEXT) A clean `sync diff` can still mean drift. With a recorded version, drift
+  checks newer versions even if the files match. Reconcile leaves gaps visible. For an older
+  manifest that missed a rejection, drift checks the immediately following reconcile note
+  against the closed, labelled Drift PR, its files and its recorded version. If GitHub cannot
+  verify the rejection, the edit stays visible. When the version history cannot be read, the run puts all drift into ONE Drift PR
   (`DRIFT_HISTORY_UNAVAILABLE`).
 - (since vNEXT) Drift excludes the whole configuration on any plaintext finding,
   even under a `#` key. Follow the `DRIFT_PLAINTEXT_SECRET` paths in Keboola,
