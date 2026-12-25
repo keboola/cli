@@ -9,7 +9,7 @@ auth, and the concepts behind these routes live in
 [`web-server.md`](web-server.md); a running server serves the same spec
 interactively at `/docs` (Swagger) and `/openapi.json`.
 
-**281 operations** across **238 paths** and **35 routers**.
+**284 operations** across **240 paths** and **35 routers**.
 
 Paths are shown as the server registers them. Reaching them through the
 Node BFF (or single-process `--ui` mode) prefixes every path with `/api`.
@@ -297,7 +297,7 @@ Flow Notifications-tab recipients (Notification Service subscriptions) -- audit 
 | `POST` | `/notifications/{project}/{subscription_id}/replace-recipient` | Replace a subscription's recipient |
 | `POST` | `/notifications/{project}/{subscription_id}/clone` | Create a subscription from an existing one |
 
-### `data-apps` (20 operations)
+### `data-apps` (23 operations)
 
 Python/JS (default), Streamlit and R data apps -- create, deploy, start/stop, manage secrets. Mirrors `kbagent data-app *`.
 
@@ -317,6 +317,9 @@ Python/JS (default), Streamlit and R data apps -- create, deploy, start/stop, ma
 | `PATCH` | `/data-apps/{project}/{app_id}/secrets` | Set data app secrets |
 | `GET` | `/data-apps/{project}/{app_id}/secrets/{key}` | Get a single data app secret |
 | `POST` | `/data-apps/{project}/{app_id}/secrets/remove` | Remove data app secrets |
+| `GET` | `/data-apps/{project}/{app_id}/writable-tables` | List data app writable tables |
+| `POST` | `/data-apps/{project}/{app_id}/writable-tables` | Add data app writable tables |
+| `POST` | `/data-apps/{project}/{app_id}/writable-tables/remove` | Remove data app writable tables |
 | `GET` | `/data-apps/{project}/{app_id}/git-repo` | Get a data app's git repository |
 | `GET` | `/data-apps/{project}/{app_id}/git-repo/credentials` | List managed git credentials |
 | `POST` | `/data-apps/{project}/{app_id}/git-repo/credentials` | Create a managed git credential |

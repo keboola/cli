@@ -9,6 +9,7 @@ exact point with a one-shot hook or a wrapped function.
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -152,6 +153,20 @@ def test_holds_sent_treats_an_empty_object_and_an_empty_list_alike() -> None:
     assert not holds_sent(
         {**remote, "isDisabled": True}, SentUpdate("n", "", sent.configuration, False)
     )
+
+
+@pytest.mark.parametrize(
+    ("configuration", "expected"),
+    [
+        (json.dumps({"parameters": {"a": 1}}), True),
+        (json.dumps({"parameters": {"a": 2}}), False),
+        ("not json", False),
+    ],
+    ids=["string-equal", "string-different", "string-not-json"],
+)
+def test_holds_sent_decodes_a_json_string_configuration(configuration: str, expected: bool) -> None:
+    sent = SentUpdate(configuration={"parameters": {"a": 1}})
+    assert holds_sent({"configuration": configuration}, sent) is expected
 
 
 # --------------------------------------------------------------------- D3, R4

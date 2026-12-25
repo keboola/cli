@@ -82,6 +82,7 @@ A command that fails with an error code exits with the code's `Exit` value below
 | `PROJECT_MISMATCH` | 5 | `configuration` | A write, destructive or admin command run inside a PR-mode tree names another project (`--project` or `KBAGENT_PROJECT`), or no registered project is the tree's project (a read only gets the `PROJECT_OUTSIDE_TREE` warning) |
 | `NOT_INITIALIZED` | 1 | `api` | `.keboola/manifest.json` not found; run `sync init` first |
 | `INIT_ERROR` | 1 | `api` | Error during `sync init` auto-init path |
+| `CONFIG_CHANGED` | 1 | `conflict` | A Keboola component configuration changed after the command read it (`data-app writable-tables-add` / `-remove`), so its conditional update answered 412 and nothing was written. `retryable: true`: run the command again, it reads the configuration again *(since vNEXT)* |
 | `FEATURE_NOT_ENABLED` | 5 | `configuration` | A client-side pre-flight found the project lacks a required feature flag (e.g. `branches-merge-requests` for `merge-request` writes); the server would answer an opaque 403/404 |
 
 ### Jobs

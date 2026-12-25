@@ -40,7 +40,6 @@ from __future__ import annotations
 import copy
 import logging
 from dataclasses import dataclass
-from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -51,6 +50,12 @@ from ..sync.code_extraction import PYPROJECT_FILENAME
 from ..sync.config_format import local_config_to_api
 from ..sync.manifest import Manifest, ManifestConfiguration
 from . import _sync_bindings
+from ._conditional_update import (
+    PutAnswer,
+    SentUpdate,
+    holds_sent,  # noqa: F401 -- tests import it from here
+    put_if_unchanged,
+)
 from ._encryption import SecretCache, collect_secrets, encrypt_secrets_in_config
 from ._sync_baseline import raise_on_legacy_boundary
 from ._sync_change_note import change_note
@@ -91,16 +96,6 @@ RESOLVE_STEPS = (
 
 
 @dataclass(frozen=True)
-class SentUpdate:
-    """The fields one config PUT sends; a 412 is verified against exactly these."""
-
-    name: str
-    description: str
-    configuration: dict[str, Any]
-    is_disabled: bool | None
-
-
-@dataclass(frozen=True)
 class UpdateOutcome:
     """A pushed update: the API's view of the config and the hashes to stamp.
 
@@ -129,62 +124,6 @@ class ParentWrite:
     provenance: str
 
 
-@dataclass(frozen=True)
-class PutAnswer:
-    """The config after a conditional PUT, and whether a 412 read verified it (R2)."""
-
-    response: dict[str, Any]
-    verified_by_readback: bool = False
-
-
-def _empty_container(value: Any) -> bool:
-    return isinstance(value, dict | list) and not value
-
-
-def same_json(a: Any, b: Any) -> bool:
-    """True iff *a* and *b* are the same JSON value, types included (F8).
-
-    ``true`` is not ``1`` and ``1`` is not ``1.0``, as JSON distinguishes
-    them. The one equivalence kept: an empty object equals an empty list
-    (the API returns ``[]`` for an empty ``{}``).
-    """
-    if _empty_container(a) and _empty_container(b):
-        return True
-    if isinstance(a, dict):
-        return (
-            isinstance(b, dict)
-            and a.keys() == b.keys()
-            and all(same_json(a[key], b[key]) for key in a)
-        )
-    if isinstance(a, list):
-        return (
-            isinstance(b, list)
-            and len(a) == len(b)
-            and all(same_json(x, y) for x, y in zip(a, b, strict=True))
-        )
-    if isinstance(a, bool | int | float) or isinstance(b, bool | int | float):
-        return type(a) is type(b) and a == b
-    return a == b
-
-
-def holds_sent(remote: dict[str, Any] | None, sent: SentUpdate) -> bool:
-    """True iff *remote* holds every field *sent* sets (R1, R2).
-
-    The exact outgoing configuration -- encrypted values compared as the
-    ciphertext sent, never through ``config_hash``'s placeholder -- plus name,
-    description, and the enabled state when the PUT sent one.
-    """
-    if not isinstance(remote, dict):
-        return False
-    if not same_json(remote.get("configuration") or {}, sent.configuration or {}):
-        return False
-    if (remote.get("name") or "") != sent.name:
-        return False
-    if (remote.get("description") or "") != sent.description:
-        return False
-    return sent.is_disabled is None or bool(remote.get("isDisabled")) == sent.is_disabled
-
-
 def update_if_unchanged(
     client: Any,
     *,
@@ -204,33 +143,9 @@ def update_if_unchanged(
     raised and nothing more is written. Without *expected_version* (the
     listing carried none) the PUT has no precondition, as before.
     """
-    precondition = {} if expected_version is None else {"expected_version": expected_version}
-    try:
-        result = client.update_config(
-            component_id=component_id,
-            config_id=config_id,
-            name=sent.name,
-            configuration=sent.configuration,
-            description=sent.description,
-            change_description=change_note("Updated via kbagent sync push"),
-            is_disabled=sent.is_disabled,
-            branch_id=branch_id,
-            **precondition,
-        )
-    except KeboolaApiError as exc:
-        if exc.status_code != HTTPStatus.PRECONDITION_FAILED:
-            raise
-        remote = client.get_config_detail(
-            component_id=component_id, config_id=config_id, branch_id=branch_id
-        )
-        if holds_sent(remote, sent):
-            logger.info(
-                "Update of %s/%s answered 412, and the config holds what push sent: verified",
-                component_id,
-                config_id,
-            )
-            return PutAnswer(remote, verified_by_readback=True)
-        raise KeboolaApiError(
+
+    def conflict(exc: KeboolaApiError) -> KeboolaApiError:
+        return KeboolaApiError(
             message=(
                 f"{component_id}/{config_id} was not updated: it changed in Keboola after this "
                 f"push read it at version {expected_version} (the config or one of its rows was "
@@ -239,8 +154,25 @@ def update_if_unchanged(
             status_code=exc.status_code,
             error_code=ErrorCode.SYNC_CONFLICT,
             retryable=False,
-        ) from exc
-    return PutAnswer(result if isinstance(result, dict) else {})
+        )
+
+    answer = put_if_unchanged(
+        client,
+        component_id=component_id,
+        config_id=config_id,
+        branch_id=branch_id,
+        expected_version=expected_version,
+        sent=sent,
+        change_description=change_note("Updated via kbagent sync push"),
+        conflict_error=conflict,
+    )
+    if answer.verified_by_readback:
+        logger.info(
+            "Update of %s/%s answered 412, and the config holds what push sent: verified",
+            component_id,
+            config_id,
+        )
+    return answer
 
 
 def config_error_code(errors: list[dict[str, Any]], component_id: str, config_id: str) -> str:

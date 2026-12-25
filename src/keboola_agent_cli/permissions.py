@@ -239,6 +239,11 @@ OPERATION_REGISTRY: dict[str, str] = {
     "data-app.secrets-list": "read",
     "data-app.secrets-get": "read",
     "data-app.secrets-remove": "destructive",
+    # Writable tables (storage.output.tables, direct-grant): removing takes away
+    # the app's write access at the next deploy, like secrets-remove.
+    "data-app.writable-tables-list": "read",
+    "data-app.writable-tables-add": "write",
+    "data-app.writable-tables-remove": "destructive",
     "data-app.validate-repo": "read",
     # Data apps - git-repo introspection + managed-repo credentials
     "data-app.git-repo": "read",

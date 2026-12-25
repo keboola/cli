@@ -373,8 +373,8 @@ Keboola data-app lifecycle (create, deploy, manage)
       [--git-auth AUTH] [--git-pat-env ENV] [--git-pat-file PATH]
       [--git-pat-encrypted ENCRYPTED] [--auth AUTH] [--size SIZE]
       [--auto-suspend N] [--type TYPE] [--workspace/--no-workspace]
-      [--branch N] [--no-deploy] [--wait] [--timeout N] [--keep-on-failure]
-      [--dry-run] [--copy] [--reveal]
+      [--writable-table TABLE ...] [--branch N] [--no-deploy] [--wait]
+      [--timeout N] [--keep-on-failure] [--dry-run] [--copy] [--reveal]
     Create a Keboola data app end-to-end (POST + encrypt + PUT + deploy).
 
   kbagent data-app delete [--project PROJECT] --app-id ID [--yes]
@@ -459,6 +459,20 @@ Keboola data-app lifecycle (create, deploy, manage)
       [--git-public/--no-git-public] [--git-pat-env ENV] [--git-pat-file PATH]
       [--type TYPE] [--strict]
     Pre-flight check that a git repo follows the Keboola data-app Golden Rule.
+
+  kbagent data-app writable-tables-add [--project PROJECT] --app-id ID
+      --table TABLE ... [--branch N] [--dry-run]
+    Add writable tables: the app may write to them after the next deploy
+    (dev-branch app: deploy --branch).
+
+  kbagent data-app writable-tables-list [--project PROJECT] --app-id ID
+      [--branch N] [--limit N]
+    List the writable tables of a data app, with whether each exists and can
+    be granted.
+
+  kbagent data-app writable-tables-remove [--project PROJECT] --app-id ID
+      --table TABLE ... [--branch N] [--dry-run] [--yes]
+    Remove writable tables: the app loses write access at the next deploy.
 """,
     "dev-portal": """\
 ### dev-portal

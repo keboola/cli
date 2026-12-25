@@ -852,6 +852,22 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     Destructive: a removal can break the running app at next deploy if it
     depends on the value. Confirmation prompt unless --yes or --json.
 
+  data-app writable-tables-list / writable-tables-add / writable-tables-remove
+    Writable Tables: the app writes back to Storage. Each is a
+    {"destination": TABLE_ID, "unload_strategy": "direct-grant"} entry of
+    storage.output.tables; at DEPLOY time the platform grants the app's
+    workspace write access to it (never auto-deployed: run `data-app deploy`).
+    Prerequisite: runtime.workspace.enabled=true (create --workspace, the
+    default) and an app that is NOT governed (rlsPolicies / clsPolicies: a
+    governed workspace refuses writes); both are warnings[], exit 0. The
+    platform never creates a table: add (and create --writable-table) refuse
+    a missing table or bucket, an alias table and a read-only, linked or
+    external-schema bucket (VALIDATION_ERROR, exit 2). remove checks only the ID format, so
+    it also drops a table that is gone. add/remove write only while the
+    config is at the version they read; else CONFIG_CHANGED (exit 1,
+    retryable, nothing written): run again. Never put a Storage API token into
+    app secrets to write to Storage; use writable tables.
+
   data-app validate-repo
     Pre-flight check that a git repo follows the Keboola data-app
     Golden Rule (https://help.keboola.com/data-apps/python-js/). Walks
