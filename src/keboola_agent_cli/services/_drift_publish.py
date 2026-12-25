@@ -363,11 +363,14 @@ def _small_fields(
     identity = tuple(str(ids.get(k) or "") for k in ("component_id", "config_id", "row_id"))
     if not identity[1]:
         identity = (folder.split("/rows/")[0], *identity)
-    return identity if any(identity[1:]) else (folder,), {
+    if not any(identity[1:]):
+        identity = (folder,)
+    fields = {
         "Name": data.get("name"),
         "Description": (description or "").strip() or data.get("description"),
         "Status": "disabled" if data.get("is_disabled") else "enabled",
     }
+    return identity, fields
 
 
 def drift_comparison(gh: GitHub, worktree: Path, base: str) -> list[str]:

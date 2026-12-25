@@ -260,6 +260,8 @@ class TestBlock:
         folder = repo / "kbc" / "main" / ORDERS
         data = _read(folder / "_config.yml")
         data.pop("description", None)
+        component_id, config_id = EX.split("/")
+        data["_keboola"] = {"component_id": component_id, "config_id": config_id}
         (folder / "_config.yml").write_text(yaml.safe_dump(data))
         (folder / "_description.md").write_text("Net sales")
         _git(repo, "add", "-A")
