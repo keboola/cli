@@ -1471,7 +1471,8 @@ kbagent sync doctor [--directory DIR] [--project ALIAS] [--environment NAME | --
 #   environment + concurrency group): sync push --force on the branch tip, approved by the environment
 #   reviewers. Both apply workflows ALWAYS commit back only what the push rewrote under the sync dir plus
 #   its .keboola/ with [skip ci]; optional deployment Environment secret KBAGENT_PUSH_TOKEN when branch protection blocks
-#   github-actions[bot]. kbagent-drift.yml (hourly + workflow_dispatch, own concurrency group per
+#   github-actions[bot]. kbagent-drift.yml is scheduled hourly. GitHub can delay runs by hours.
+#   Run manually for an immediate check (workflow_dispatch, own concurrency group per
 #   project): sync drift --open-pr with KBC_TOKEN_READONLY. kbagent-drift-reject.yml (pull_request
 #   closed only; runs only for an EXPLICIT rejection, D6 = B: closed, not merged, labels
 #   kbagent-drift AND kbagent-reject already set at the close, head ref kbagent-drift/..., not a
@@ -1934,7 +1935,7 @@ kbagent sync drift-merge --pr N --pr M [--pr ...] [--directory DIR] [--dry-run]
 #   drift. A config that also differs locally (config or any row) is DRIFT_CONFLICT, never in a PR:
 #   a conflicts[] item naming `sync reconcile --component-id C --config-id I`, exit 1 (b5 D3).
 #   History (list_config_versions, shared with #1068): versions newer than the open PR's recorded
-#   version, else than the last commit of the config dir; "PR #N " / "deletions approved by " versions
+#   version, else than the last commit of the config dir; "PR #N " / "deletions started by " (formerly "deletions approved by ") versions
 #   (#1069 / #1067 workflows) and reconcile's own "Drift rejected: PR #N (kbagent sync reconcile)" /
 #   "kbagent sync reconcile" are not drift (a deleted config's author/time come from the trash), and a config whose newer versions all are is skipped
 #   (summary.git_originated); a failed history read = one cascade (DRIFT_HISTORY_UNAVAILABLE).

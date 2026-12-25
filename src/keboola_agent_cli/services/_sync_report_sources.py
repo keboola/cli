@@ -277,6 +277,39 @@ class DriftPrCounts:
     records: list[dict[str, Any]] = field(default_factory=list, repr=False)
 
 
+def last_drift_success(root: Path, runner: Runner) -> datetime | None:
+    """Return None for an empty successful-run list. An unreadable list is unknown."""
+    result = _run(
+        runner,
+        [
+            "gh",
+            "run",
+            "list",
+            "--workflow",
+            "kbagent-drift.yml",
+            "--status",
+            "success",
+            "--limit",
+            "1",
+            "--json",
+            "updatedAt,conclusion",
+        ],
+        root,
+    )
+    result.check_returncode()
+    runs = json.loads(result.stdout)
+    if runs == []:
+        return None
+    if (
+        isinstance(runs, list)
+        and isinstance(runs[0], dict)
+        and runs[0].get("conclusion") == "success"
+        and (checked := parse_time(runs[0].get("updatedAt")))
+    ):
+        return checked
+    raise ValueError("Invalid drift run")
+
+
 def read_drift_prs(root: Path, since: datetime, runner: Runner = subprocess.run) -> DriftPrCounts:
     """Count the ``kbagent-drift`` PRs of the repository ``root`` is in, through ``gh``."""
     args = [

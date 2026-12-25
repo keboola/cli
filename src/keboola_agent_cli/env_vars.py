@@ -234,6 +234,12 @@ ENV_VARS: tuple[EnvVar, ...] = (
         added_in="0.80.0",
     ),
     EnvVar(
+        "GITHUB_ACTOR",
+        "GitHub login that started the deletion workflow, recorded in apply receipts.",
+        secret=False,
+        added_in="vNEXT",
+    ),
+    EnvVar(
         "GITHUB_ACTIONS",
         "'true' in GitHub Actions: an open Drift PR check of 'sync plan' / 'sync validate' "
         "that cannot run (gh or the API failed) fails instead of becoming a skipped_checks note.",

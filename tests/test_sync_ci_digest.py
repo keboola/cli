@@ -50,6 +50,7 @@ class TestDigestWorkflow:
         wf = _render("digest")
         assert wf["permissions"] == {
             "contents": "read",
+            "actions": "read",
             "issues": "write",
             "pull-requests": "read",
             # gh pr list --json statusCheckRollup reads both kinds of check.

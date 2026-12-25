@@ -129,6 +129,96 @@ class FakeClient:
         return json.loads(raw) if raw else None
 
 
+@needs_git
+@pytest.mark.parametrize("row,confirmed", [(False, True), (True, True), (False, False)])
+def test_dispatched_deletion_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: bool, confirmed: bool
+) -> None:
+    from keboola_agent_cli.services import _sync_report_evidence as evidence
+    from tests.pr_mode_repo import EXTRACTOR_DIR, git, make_repo
+
+    root = make_repo(tmp_path)
+    folder = EXTRACTOR_DIR + ("/rows/users" if row else "")
+    git(root, "rm", "-qr", folder)
+    git(root, "commit", "-qm", "Remove API data (#71)")
+    removal = git(root, "rev-parse", "HEAD")
+    git(root, "commit", "--allow-empty", "-qm", "Unrelated (#72)")
+    checkpoint = git(root, "rev-parse", "HEAD")
+    before = load_manifest(root)
+    client = FakeClient(
+        listing=[{"id": "keboola.ex-http", "configurations": [{"id": "321", "version": 2}]}]
+    )
+    monkeypatch.setenv("GITHUB_ACTOR", "operator")
+    request = ReceiptRequest(
+        "prod",
+        root,
+        None,
+        "deletions started by operator in run https://github.com/acme/demo/actions/runs/99",
+        deletion_branch="main",
+    )
+
+    def push() -> dict[str, Any]:
+        after = load_manifest(root)
+        cfg = next(c for c in after.configurations if c.id == "321")
+        change: dict[str, Any] = {
+            "change_type": "deleted",
+            "component_id": cfg.component_id,
+            "config_id": cfg.id,
+            "path": "",
+        }
+        if row:
+            change.update(
+                is_row=True, parent_config_id=cfg.id, config_id=cfg.rows.pop().id, written_version=3
+            )
+            client.listing[0]["configurations"][0]["version"] = 3
+        else:
+            after.configurations.remove(cfg)
+            client.listing = []
+        save_manifest(root, after)
+        return {"status": "ok", "pushed_details": [change]}
+
+    real_run = evidence._run
+
+    def answer(runner: Any, args: list[str], cwd: Path) -> subprocess.CompletedProcess:
+        if args[0] != "gh":
+            return real_run(runner, args, cwd)
+        assert args[:4] == ["gh", "pr", "view", "71"]
+        data = {
+            "mergedAt": "2026-12-01T10:00:00Z",
+            "mergeCommit": {"oid": removal if confirmed else checkpoint},
+            "title": "[human] Remove API data",
+            "author": {"login": "alice", "name": "Alice"},
+        }
+        return subprocess.CompletedProcess(args, 0, json.dumps(data))
+
+    monkeypatch.setattr(evidence, "_run", answer)
+    result = apply_ops._run_recorded(
+        client, push, request, before, None, ".", checkpoint=checkpoint
+    )
+    saved = json.loads((root / result["receipt"]["path"]).read_text())
+    assert saved["workflow_actor"] == "operator"
+    assert saved["included_prs"] == []
+    (item,) = saved["configs"]
+    assert item["path"] == folder.removeprefix("main/")
+    assert item["version_before"] == 2 and item["config_id"] == "321"
+    (reported,) = evidence.changes(saved, "main", [])
+    assert reported["workflow_actor"] == "operator"
+    if confirmed:
+        assert reported["pr"] == 71 and reported["pr_sha"] == removal
+        assert reported["pr_author"] == "alice"
+    else:
+        assert reported["pr"] is None and reported["pr_author"] is None
+        assert reported["match"] == "unconfirmed" and reported["reason"] == "merge_unverified"
+    if row:
+        assert reported["row_id"] == "r1" and reported["written_version"] == 3
+        assert "history_reason" not in reported
+    else:
+        assert (
+            reported["history_reason"]
+            == "Configuration deleted. Its Keboola version history cannot be read."
+        )
+
+
 class FakeService:
     """What push_with_receipt needs of SyncService."""
 

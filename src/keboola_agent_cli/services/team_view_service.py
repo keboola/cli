@@ -458,7 +458,7 @@ def _identities(merges: list[Any], prs: list[dict[str, Any]]) -> dict[str, str]:
 
 
 def _drift_hourly(git_root: Path | None) -> bool:
-    """True when ``kbagent-drift.yml`` runs every hour (its cron's hour field is ``*``)."""
+    """True when ``kbagent-drift.yml`` is scheduled hourly (its cron's hour field is ``*``)."""
     if git_root is None:
         return True
     try:

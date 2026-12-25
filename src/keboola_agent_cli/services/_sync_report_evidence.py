@@ -243,14 +243,99 @@ def _window(receipt: dict[str, Any], revisions: list[Revision]) -> list[Revision
     return []
 
 
-def _confirm(root: Path, runner: Runner, number: int, sha: str) -> dict[str, str] | None:
+def _deletion_origin(
+    root: Path,
+    runner: Runner,
+    tree: str,
+    source: str,
+    item: dict[str, Any],
+    cache: dict[tuple[int, str], dict[str, Any] | None],
+) -> dict[str, Any]:
+    """The manual push can follow a no-op apply that already advanced the checkpoint."""
+    origin = {
+        "match": "unconfirmed",
+        "reason": "missing_path",
+        "pr": None,
+        "actor": {"mode": "unknown"},
+    }
+    path = item["path"]
+    if not path or set(path.split("/")).intersection({"", ".", ".."}):
+        return origin
+    file = f"{tree}/{path}/_config.yml"
+    origin["reason"] = "removal_not_found"
+    if not re.fullmatch("[0-9a-f]{40}", source):
+        return origin
+    try:
+        # Inspect the latest change, not an older deletion before a path was reused.
+        result = _run(
+            runner,
+            [
+                "git",
+                "log",
+                "-1",
+                "--first-parent",
+                "--diff-merges=first-parent",
+                "--no-renames",
+                "--relative",
+                "--format=%H%x00%s",
+                "--name-status",
+                "-z",
+                source,
+                "--",
+                f":(literal){file}",
+            ],
+            root,
+        )
+        if result.returncode:
+            return origin
+        sha, subject, status, changed, _ = result.stdout.split("\0")
+        if status.strip() != "D" or changed != file:
+            return origin
+        origin["reason"] = "identity_unverified"
+        metadata = yaml.safe_load(_blob(root, runner, sha + "^1", file))["_keboola"]
+        field = "row_id" if item["is_row"] else "config_id"
+        if str(metadata[field]) != item[field] or metadata["component_id"] != item["component_id"]:
+            return origin
+        if item["is_row"]:
+            parent = file.rpartition("/rows/")[0] + "/_config.yml"
+            config = yaml.safe_load(_blob(root, runner, sha + "^1", parent))["_keboola"]
+            if (
+                str(config["config_id"]) != item["config_id"]
+                or config["component_id"] != item["component_id"]
+            ):
+                return origin
+    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError, subprocess.SubprocessError):
+        return origin
+    number = pr_number(subject)
+    if not number:
+        return {**origin, "reason": "no_pr_number", "direct_commits": [sha]}
+    if (number, sha) not in cache:
+        cache[number, sha] = _confirm(root, runner, number, sha)
+    confirmed = cache[number, sha]
+    if not confirmed:
+        return {**origin, "reason": "merge_unverified", "candidate_prs": [number]}
+    return {
+        "match": "confirmed_deletion",
+        "pr": number,
+        "pr_sha": sha,
+        "candidate_prs": [number],
+        **confirmed,
+    }
+
+
+def _confirm(root: Path, runner: Runner, number: int, sha: str) -> dict[str, Any] | None:
     try:
         result = _run(
-            runner, ["gh", "pr", "view", str(number), "--json", "mergeCommit,title,mergedAt"], root
+            runner,
+            ["gh", "pr", "view", str(number), "--json", "mergeCommit,title,mergedAt,author"],
+            root,
         )
         data = json.loads(result.stdout)
         if result.returncode == 0 and data.get("mergedAt") and data["mergeCommit"]["oid"] == sha:
-            return attribution(data["title"])
+            return {
+                "actor": attribution(data["title"]),
+                "pr_author": (data.get("author") or {}).get("login"),
+            }
     except (OSError, ValueError, KeyError, AttributeError, TypeError, subprocess.SubprocessError):
         pass
     return None
@@ -260,19 +345,30 @@ def record_origins(
     root: Path, receipt: dict[str, Any], tree: str, runner: Runner = subprocess.run
 ) -> None:
     """Persist only GitHub-confirmed origins. A PR-shaped subject is just a hint."""
+    cache: dict[tuple[int, str], dict[str, Any] | None] = {}
+    for item in receipt["configs"]:
+        if item.get("change_type") == "deleted":
+            item["origin"] = _deletion_origin(
+                root, runner, tree, receipt["source_sha"], item, cache
+            )
+    if not receipt.get("previous_source_sha") or all(
+        c.get("change_type") == "deleted" for c in receipt["configs"]
+    ):
+        return
     candidates = changes(receipt, tree, history(root, runner, receipt.get("previous_source_sha")))
-    cache: dict[int, dict[str, str] | None] = {}
     for item, row in zip(receipt["configs"], candidates, strict=True):
-        number = row["pr"]
-        if number and number not in cache:
-            cache[number] = _confirm(root, runner, number, row["pr_sha"])
-        actor = cache.get(number)
+        if item.get("change_type") == "deleted":
+            continue
+        number, sha = row["pr"], row["pr_sha"]
+        if number and (number, sha) not in cache:
+            cache[number, sha] = _confirm(root, runner, number, sha)
+        confirmed = cache.get((number, sha))
         item["origin"] = {
             k: row[k] for k in ("match", "candidate_prs", "direct_commits", "pr", "pr_sha")
         }
-        if actor is None and number:
+        if confirmed is None and number:
             item["origin"].update(match="unconfirmed", pr=None, pr_sha=None)
-        item["origin"]["actor"] = actor or {"mode": "unknown"}
+        item["origin"]["actor"] = confirmed["actor"] if confirmed else {"mode": "unknown"}
 
 
 def _verification(config: dict[str, Any]) -> dict[str, Any]:
@@ -343,9 +439,29 @@ def changes(receipt: dict[str, Any], tree: str, revisions: list[Revision]) -> li
                 "verification": verification,
             }
         )
+        if config.get("change_type") == "deleted":
+            rows[-1].update(
+                is_row=bool(config.get("is_row")),
+                row_id=config.get("row_id"),
+                workflow_actor=receipt.get("workflow_actor"),
+                pr_author=None,
+            )
+            if not config.get("is_row") and not config.get("error"):
+                rows[-1]["history_reason"] = (
+                    "Configuration deleted. Its Keboola version history cannot be read."
+                )
         origin = config.get("origin")
         if isinstance(origin, dict) and isinstance(origin.get("actor"), dict):
-            for key in ("match", "pr", "pr_sha", "candidate_prs", "actor", "direct_commits"):
+            for key in (
+                "match",
+                "pr",
+                "pr_sha",
+                "candidate_prs",
+                "actor",
+                "direct_commits",
+                "reason",
+                "pr_author",
+            ):
                 if key in origin:
                     rows[-1][key] = origin[key]
     return rows
@@ -359,7 +475,9 @@ def confirm_later(root: Path, tree: str, applies: list[dict[str, Any]], runner: 
         pending = [
             row
             for row in entry["changes"]
-            if row["match"] == "unconfirmed" and not row["direct_commits"]
+            if row["match"] == "unconfirmed"
+            and row.get("change_type") != "deleted"
+            and not row["direct_commits"]
         ]
         if not pending:
             continue

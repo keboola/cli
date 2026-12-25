@@ -47,6 +47,7 @@ from ._sync_report_sources import (
     Runner,
     is_shallow,
     last_commit_dates,
+    last_drift_success,
     parse_time,
     read_direct_writes,
     read_drift_prs,
@@ -191,6 +192,29 @@ class SyncReportService(BaseService):
                 "entries": direct_writes.entries,
             },
         }
+        try:
+            checked = last_drift_success(root, self._runner)
+        except (OSError, ValueError, subprocess.SubprocessError, OverflowError):
+            checked = None
+            freshness = "unknown"
+        else:
+            freshness = "never"
+            if checked is not None:
+                freshness = "stale" if now - checked > timedelta(hours=24) else "fresh"
+        report["drift"]["last_success_at"] = checked.isoformat() if checked else None
+        report["drift"]["freshness"] = freshness
+        if freshness != "fresh":
+            message = {
+                "never": "No successful drift check found.",
+                "unknown": "Last successful drift check unknown. Check gh and GitHub Actions access.",
+                "stale": "Last successful drift check is more than 24 hours old.",
+            }[freshness]
+            warnings.append(
+                {
+                    "code": f"DRIFT_{freshness.upper()}",
+                    "message": message + " Run kbagent-drift.yml manually for an immediate check.",
+                }
+            )
         report["activity"]["git_available"] = history.unavailable_reason is None
 
         def production_diff() -> dict[str, Any]:
@@ -510,7 +534,8 @@ class _VersionLookup:
             for row in receipt["changes"]:
                 number = row["written_version"]
                 if (
-                    type(number) is not int
+                    row.get("history_reason")
+                    or type(number) is not int
                     or number < 1
                     or row["has_error"]
                     or not row["component_id"]
@@ -583,15 +608,24 @@ def _apply_evidence(
     """One row per apply. A batched receipt does not establish a single actor."""
     project_id = manifest.project.id
     rows = []
+    # Newest receipts first. Earlier writes also lose their history on deletion.
+    deleted: dict[tuple[str, str], str] = {}
     for path, receipt in reversed(list_receipts(root)):
         when = parse_time(receipt.get("finished_at") or receipt.get("started_at"))
         if when is None or when < since or str(receipt.get("project_id")) != str(project_id):
             continue
         actor = receipt.get("actor")
+        changes = evidence.changes(receipt, str(branch_tree_path(manifest, None)), [])
+        for change in changes:
+            key = (str(change["component_id"]), str(change["config_id"]))
+            if change.get("history_reason"):
+                deleted[key] = change["history_reason"]
+            elif key in deleted and not change["has_error"]:
+                change["history_reason"] = deleted[key]
         rows.append(
             {
                 "receipt": path.name,
-                "changes": evidence.changes(receipt, str(branch_tree_path(manifest, None)), []),
+                "changes": changes,
                 "source_sha": receipt.get("source_sha"),
                 "previous_source_sha": receipt.get("previous_source_sha"),
                 "prs": receipt.get("included_prs"),

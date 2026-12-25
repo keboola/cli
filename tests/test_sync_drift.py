@@ -344,6 +344,7 @@ class TestScan:
         "description",
         [
             "PR #12 abc1234 by dev: add orders extractor",
+            "deletions started by octocat in run https://github.com/acme/kbc/actions/runs/1",
             "deletions approved by octocat in run https://github.com/acme/kbc/actions/runs/1",
         ],
     )

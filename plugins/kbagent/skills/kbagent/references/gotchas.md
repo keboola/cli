@@ -8529,7 +8529,7 @@ request and revision history; the result shape is the same; `serve`'s
   next Keboola edit a conflict. `REMOTE_CHANGED_SINCE_BASE` / `OVERLAPS_OPEN_DRIFT` count only
   configs the checked-out branch changed (git merge base), when git can tell.
 - Versions written by the PR-mode workflows (change description `PR #N `,
-  `deletions approved by `, or `sync reconcile`'s own `Drift rejected: PR #N (kbagent sync reconcile)` /
+  `deletions started by ` (formerly `deletions approved by `), or `sync reconcile`'s own `Drift rejected: PR #N (kbagent sync reconcile)` /
   `kbagent sync reconcile`) and versions older than the config directory's last commit are not
   drift. When the version history cannot be read, the run puts all drift into ONE Drift PR
   (`DRIFT_HISTORY_UNAVAILABLE`).
@@ -8609,12 +8609,20 @@ request and revision history; the result shape is the same; `serve`'s
   --help`, still runnable, documented in `kbagent context sync`.
 - `sync reconcile` and `sync drift-merge` are hidden from `kbagent sync --help` (CI-only) but work as
   before.
-- Coverage: say "auditable by convention", never "enforced"; a Drift PR arrives at the next
-  hourly drift run, typically within an hour, not guaranteed (GitHub runs schedules late and
-  disables them after 60 days without repository activity). Table data, jobs, tokens, table
+- Coverage: say "auditable by convention", never "enforced"; drift is scheduled hourly.
+  GitHub can delay it by hours. Run `kbagent-drift.yml` manually for an immediate check.
+  GitHub disables schedules after 60 days without repository activity. Table data, jobs, tokens, table
   triggers and notifications are not reviewed (snapshots only show them).
 
 ## PR-mode apply receipts, recovery and overlap checks
+
+- (since vNEXT) For deletions, distinguish the merged PR author from the person who
+  started the workflow. Neither proves who approved the environment. An unconfirmed
+  origin has a reason. Never treat a candidate number as a confirmed PR. Deleted
+  configurations have no readable version history. A row deletion leaves the parent history.
+- (since vNEXT) `sync report` warns when the last successful drift run is older than
+  24 hours, absent or unknown. Without `gh` or Actions read access, unknown does
+  not mean the workflow never ran. Give existing digest workflows `actions: read`.
 
 *(since vNEXT)*
 

@@ -115,6 +115,7 @@ def render_digest(params: CiTemplateParams) -> str:
         "  workflow_dispatch:\n"
         "permissions:\n"
         "  contents: read\n"
+        "  actions: read\n"
         "  issues: write\n"
         "  pull-requests: read\n"
         "  checks: read\n"
@@ -140,7 +141,7 @@ def render_digest(params: CiTemplateParams) -> str:
         "        id: report\n"
         "        env:\n"
         f"{_headless_env(READONLY_TOKEN_SECRET, '          ')}"
-        "          # Drift PR counts (gh pr list).\n"
+        "          # Drift PR counts and last successful drift run.\n"
         "          GH_TOKEN: ${{ github.token }}\n"
         "        run: |\n"
         + "".join(f"          {line}\n" for line in report.splitlines())

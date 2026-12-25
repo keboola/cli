@@ -40,6 +40,14 @@ class ReportFormat(StrEnum):
     markdown = "markdown"
 
 
+def _drift_check(drift: dict) -> str:
+    checked = drift["last_success_at"] or drift["freshness"]
+    warning = " (over 24 hours ago)" if drift["freshness"] == "stale" else ""
+    if drift["freshness"] != "fresh":
+        warning += ". Warning: run kbagent-drift.yml manually for an immediate check."
+    return f"Last successful drift check: {checked}{warning}"
+
+
 def _md(value: Any) -> str:
     """Text from git, GitHub or Keboola made safe for a markdown line or table cell.
 
@@ -152,6 +160,7 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines += [
         "## Drift",
         "",
+        f"- {_drift_check(drift)}",
         f"- Drift commits: {drift['commits']}",
         f"- Drift PRs merged: {len(drift['merged_prs'])}",
     ]
@@ -291,6 +300,7 @@ def _print_text(formatter: Any, report: dict[str, Any]) -> None:
         f"{len(drift['merged_prs'])} merged Drift PR(s)"
         + (f", {github['open']} open on GitHub" if github["checked"] else "")
     )
+    console.print(_drift_check(drift))
     glass = report["direct_writes"]
     console.print(f"\n[bold]Direct writes[/bold]  {glass['count']}")
     for entry in glass["entries"][:TOP]:
@@ -453,6 +463,23 @@ def _totals(items: list[dict]) -> str:
 def _change_label(change: dict) -> str:
     prs = ", ".join(f"#{pr}" for pr in change["candidate_prs"]) or "?"
     check = f"history {change['history_status']} · data {change['output_verification']}"
+    if change.get("history_reason"):
+        check = f"{change['history_reason']} · data {change['output_verification']}"
+    if change["change_type"] == "deleted":
+        prs = (
+            f"PR #{change['pr']}"
+            if change["pr"]
+            else f"PR unconfirmed ({change.get('reason') or change['match']})"
+        )
+        prs += f" · PR author {change.get('pr_author') or 'unknown'} · workflow started by {change.get('workflow_actor') or 'unknown'}"
+        target = f"config {change['config_id']}"
+        if change["is_row"]:
+            target += f" row {change['row_id'] or '?'}"
+        if change["has_error"]:
+            return f"{target} deletion failed · {prs}"
+        if not change["is_row"]:
+            return f"{target} v{change['version_before']} · {change['history_reason']} · {prs}"
+        return f"{target} deleted · parent v{change['version_before']} → {change['written_version'] or '?'} · {check} · {prs}"
     job = change["verification"].get("job_id")
     if job:
         check += f" job {job}"
