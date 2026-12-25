@@ -2124,6 +2124,35 @@ class TestCreateDevBranch:
             assert result["id"] == 555
 
 
+@pytest.mark.parametrize("operation", ["create", "delete"])
+def test_dev_branch_job_queued_for_three_minutes(
+    httpx_mock, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    """A branch job can wait in the Storage queue far beyond 60 s (171 s measured live)."""
+    base = "https://connection.keboola.com/v2/storage"
+    clock = [0.0]
+    monkeypatch.setattr("keboola_agent_cli.client._core.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        "keboola_agent_cli.client._core.time.sleep", lambda s: clock.__setitem__(0, clock[0] + s)
+    )
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        status = "success" if clock[0] >= 180 else "waiting"
+        return httpx.Response(200, json={"id": 7, "status": status, "results": {"id": 555}})
+
+    httpx_mock.add_callback(answer, url=f"{base}/jobs/7", is_reusable=True)
+    with KeboolaClient(
+        stack_url="https://connection.keboola.com", token="901-55555-fakeTestTokenDoNotUseXXXXXXXX"
+    ) as client:
+        if operation == "create":
+            httpx_mock.add_callback(answer, url=f"{base}/dev-branches", method="POST")
+            assert client.create_dev_branch("kbagent-pr-1")["id"] == 555
+        else:
+            httpx_mock.add_callback(answer, url=f"{base}/dev-branches/555", method="DELETE")
+            client.delete_dev_branch(555)
+    assert clock[0] >= 180
+
+
 class TestDeleteDevBranch:
     """Tests for delete_dev_branch() - async Storage API branch deletion."""
 
