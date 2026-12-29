@@ -598,12 +598,12 @@ KBC_LOGIN_EMAIL=... KBC_LOGIN_PASSWORD=... KBC_LOGIN_TOTP_SECRET=... \
 
 **c. Legacy static Storage token** -- always works, no browser and no account
 credentials; deprecated in favor of browser login (`a.` above), so pass
-`--legacy-token` (or set `KBAGENT_LEGACY_TOKEN=1` in CI) *(since vNEXT)*:
+`--legacy-token` (or set `KBAGENT_LEGACY_TOKEN=1` in CI) *(since 1.6.0)*:
 
 ```bash
 # Single project. The token goes in on stdin, never as a --token value (that lands in the
 # shell history). The person runs it and types the token at the hidden prompt; a script pipes it in.
-# `--legacy-token` needs vNEXT or later; drop it on an older build:
+# `--legacy-token` needs 1.6.0 or later; drop it on an older build:
 printf '%s' "$KBC_TOKEN" | kbagent --json project add --alias prod --url https://connection.keboola.com --legacy-token --token-stdin
 
 # Or bulk-onboard from organization (org admin)

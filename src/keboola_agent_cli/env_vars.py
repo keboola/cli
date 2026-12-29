@@ -82,7 +82,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "1 opts in to the legacy Storage API token input of 'project add' / 'project edit' "
         "without passing --legacy-token on every call; prefer 'auth login' instead.",
         secret=False,
-        added_in="vNEXT",
+        added_in="1.6.0",
         option="project add --legacy-token, project edit --legacy-token",
     ),
     EnvVar(
