@@ -445,7 +445,7 @@ are `--token-file PATH` (kbagent deletes the file once the edit succeeds) and
 `--token-env NAME` for CI. `--token VALUE` still works, but it puts the token
 in your shell history and in a process listing.
 
-(since vNEXT) Token input is the legacy path: without `--legacy-token` (or
+(since 1.6.0) Token input is the legacy path: without `--legacy-token` (or
 `KBAGENT_LEGACY_TOKEN=1`) the command still works but emits a
 `LEGACY_TOKEN_DEPRECATED` warning; a future release will require the flag.
 

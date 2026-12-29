@@ -28,6 +28,46 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
+    "1.6.0": [
+        "New (#1134): `data-app writable-tables-list`, `writable-tables-add` and "
+        "`writable-tables-remove` manage the Storage tables a data app may write to. "
+        "They are the Writable Tables of the Keboola UI: `storage.output.tables` entries with "
+        "`unload_strategy: direct-grant`, so the app writes back to Storage without a Storage "
+        "API token in its secrets. `list` is a read, `add` a write, `remove` is destructive "
+        "(`--dry-run`, confirmation unless `--yes`). Each change is one full-configuration PUT "
+        "that keeps every other key, and no PUT is sent when nothing changes. The commands work "
+        "in the app's own branch only. REST: `GET|POST /data-apps/{project}/{app_id}/"
+        "writable-tables` and `POST .../writable-tables/remove`.",
+        "New (#1134): `data-app create --writable-table TABLE_ID` (repeatable) creates the app "
+        "with its Writable Tables. "
+        "The tables are checked before the app is created; the option is refused with "
+        "`--no-workspace`. REST: a `writable_tables` field on `POST /data-apps/{project}`.",
+        "Note (#1134): a Writable Tables change applies at the next `data-app deploy`; kbagent "
+        "never deploys on its own. "
+        "The result carries `deploy_required` and `next_step`. `add` and `create` refuse a bad "
+        "table ID, a missing bucket or table, an alias table, and a read-only, linked or "
+        "external-schema bucket (`VALIDATION_ERROR`, exit 2, nothing written), because the "
+        "platform never creates a table. `remove` checks only the ID format, so it can also "
+        "remove a dropped table. `warnings[]` codes: `WORKSPACE_NOT_ENABLED` (with the fix "
+        "command), `GOVERNED_APP_REFUSES_WRITES`, `TABLE_ALREADY_MAPPED` (an output table with "
+        "another strategy, not added).",
+        "New (#1134): error code `CONFIG_CHANGED` (conflict, exit 1, retryable) when the "
+        "configuration changed between kbagent's read and its write. "
+        "`writable-tables-add` and `-remove` send the version they read; nothing is written "
+        "and running the command again is safe.",
+        "Change (#1130): browser login (`auth login`) is the primary way to connect a project; "
+        "the token options of `project add` and `project edit` are now legacy. "
+        '`--token`, `--token-stdin`, `--token-file` and `--token-env` move to a "Legacy" help '
+        "panel marked `[LEGACY]`, and the new flag `--legacy-token` (env `KBAGENT_LEGACY_TOKEN`) "
+        "opts in to them explicitly. Without the flag every token source still works but adds a "
+        "`LEGACY_TOKEN_DEPRECATED` warning (stderr in human mode, `warnings[]` with `--json`). "
+        "Existing projects and `KBAGENT_PROJECT_FROM_ENV` are untouched.",
+        "Note (#1130): a later release will require `--legacy-token` (or "
+        "`KBAGENT_LEGACY_TOKEN=1`) for token input to `project add` and `project edit`. "
+        "Add the flag to scripts and CI now. `project list` shows `static (legacy)` in the Auth "
+        "column (`--json` `auth_mode` stays `static`), and `doctor` adds a "
+        "`legacy_token_projects` check that warns about those projects.",
+    ],
     "1.5.0": [
         "New (#1113): `rls create` and `rls update` write typed range conditions: a "
         "`gt`/`gte`/`lt`/`lte` condition can say how the column is compared. "

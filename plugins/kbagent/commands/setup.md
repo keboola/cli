@@ -190,11 +190,11 @@ re-running this after a partial setup only fills the gaps.
    the smaller blast radius, which is exactly why it is the next rung.
 
    **3c. Legacy static token -- the last resort** (browser login is the primary
-   path; a token input is deprecated and needs `--legacy-token` since vNEXT).
+   path; a token input is deprecated and needs `--legacy-token` since 1.6.0).
    ```bash
    kbagent --json project add --alias '<ALIAS>' --url <STACK_URL> --legacy-token
    ```
-   `--alias` needs kbagent 0.100.3 or later, `--legacy-token` a vNEXT build or
+   `--alias` needs kbagent 0.100.3 or later, `--legacy-token` a 1.6.0 build or
    later. If step 1 reported an older version, ask the user to run
    `kbagent update` first.
    Never pass `--token` on the command line. Two safe routes:

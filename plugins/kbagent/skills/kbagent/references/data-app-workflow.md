@@ -126,7 +126,7 @@ container.
 
 ## Write back to Storage: Writable Tables
 
-*(since vNEXT)*
+*(since 1.6.0)*
 
 An app that writes results to Storage gets **Writable Tables**: entries of
 `storage.output.tables` in its `keboola.data-apps` config, each exactly
@@ -625,7 +625,7 @@ yours at runtime.
 | Inspect what's set (secrets + plain env vars) | `data-app secrets-list --app-id N` (metadata only, never decrypts) |
 | Read one key | `data-app secrets-get --app-id N --key KEY` (`#` optional; encrypted → metadata only, plain → value) |
 | Remove a key | `data-app secrets-remove --app-id N --key KEY --yes` (`#` optional; idempotent) |
-| Let the app write to Storage tables | `data-app writable-tables-add --app-id N --table TABLE_ID` (table must exist) then `data-app deploy --wait` (since vNEXT; `create --writable-table` at create time) |
+| Let the app write to Storage tables | `data-app writable-tables-add --app-id N --table TABLE_ID` (table must exist) then `data-app deploy --wait` (since 1.6.0; `create --writable-table` at create time) |
 | Pre-flight a repo before create | `data-app validate-repo --git-repo URL` (GitHub-only, python-js for now) |
 | Triage a stuck deploy or runtime crash | `data-app logs --app-id N [--lines N \| --since ISO8601]` (since 0.43.8; plain-text container log tail, default `--lines 500`, `--lines 0` for full buffer) |
 | Tear it all down | `data-app delete --app-id N` (Storage config goes to the trash) |

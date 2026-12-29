@@ -591,7 +591,7 @@ kbagent project create --url URL [--alias ALIAS] [--name NAME] [--backend snowfl
 kbagent project add --alias NAME --url URL [--legacy-token] [--token-stdin | --token-file PATH [--keep-token-file] | --token-env NAME | --token TOKEN]
 kbagent project list
 kbagent project remove [--project NAME] [--dry-run] [--yes]
-kbagent project edit [--project NAME] [--url URL] [--legacy-token] [--token-stdin | --token-file PATH [--keep-token-file] | --token-env NAME | --token TOKEN] [--new-alias NEW]
+kbagent project edit [--project NAME] [--url URL] [--legacy-token] [--token-stdin | --token-file PATH [--keep-token-file] | --token-env NAME | --token TOKEN] [--new-alias NEW] [--dry-run]
 kbagent project status [--project NAME | --all-projects]
 kbagent project refresh [--project ALIAS] [--dry-run] [--force] [--yes] [--token-description DESC] [--token-expires-in N]
 kbagent project refresh --all-projects [--dry-run] [--force] [--yes] [--token-description DESC] [--token-expires-in N]
