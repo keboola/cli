@@ -89,7 +89,9 @@ def branch_tree_path(manifest: Manifest, branch_id: int | None) -> str:
     production entries written by a git-branching pull, and any id that has not
     been through ``_ensure_branch_registered`` yet.
     """
-    if branch_id is None:
+    if not branch_id:
+        # ``None`` and ``0`` both spell production (:func:`is_production`); a
+        # git-branching pull writes ``branchId: 0``, so it is no unknown id.
         return manifest.branches[0].path if manifest.branches else _DEFAULT_TREE_FALLBACK
     for branch in manifest.branches:
         if branch.id == branch_id:

@@ -43,11 +43,13 @@ import typer
 from typer.core import TyperCommand, TyperGroup
 
 from . import telemetry
+from .commands._code_first import warn_not_governed
 from .commands._helpers import removed_argument, removed_form
 from .commands._project_ref import ProjectRefGroup, add_project_ref_callbacks, use_active_project
 from .errors import ErrorCode
 from .output import OutputFormatter
 from .permissions import OPERATION_REGISTRY
+from .sync.code_first import cli_invocation
 
 # The vendored Click of Typer >= 0.25 (`typer._click`), else the `click` package.
 _click: Any = getattr(typer.core, "_click", None) or getattr(typer.core, "click")  # noqa: B009
@@ -135,6 +137,16 @@ def protected_args(ctx: Any) -> list[str]:
     return list(ctx.protected_args)
 
 
+def is_governed_invocation(operation: str) -> bool:
+    """Whether code-first mode governs the run of *operation* (#1065).
+
+    Every CLI command but ``serve``: the server runs its routes inside the
+    ``serve`` command, and REST routes are never governed (D1) -- they write
+    to the API whatever the server's working directory is.
+    """
+    return operation != "serve"
+
+
 class LeafCommand(TyperCommand):
     """The class of every command: reports a repeated single-value option (A6).
 
@@ -172,12 +184,27 @@ class LeafCommand(TyperCommand):
             ) from None
 
     def invoke(self, ctx: Any) -> Any:
+        # Code-first mode (#1065) governs every CLI command but `serve` (D1).
+        if not is_governed_invocation(self.operation):
+            return self._invoke(ctx, governed=False)
+        with cli_invocation():
+            return self._invoke(ctx, governed=True)
+
+    def _invoke(self, ctx: Any, *, governed: bool) -> Any:
         # The formatter needs the category for the T12 warning in --json.
         root_obj = ctx.find_root().obj
         formatter = root_obj.get("formatter") if isinstance(root_obj, dict) else None
         if formatter is not None:
             formatter.command_category = OPERATION_REGISTRY.get(self.operation, "write")
             use_active_project(ctx, self)
+            if governed:  # a write that bypasses the change is visible
+                warn_not_governed(
+                    formatter,
+                    root_obj.get("config_store"),
+                    self.operation,
+                    formatter.command_category,
+                    ctx.params,
+                )
         return super().invoke(ctx)
 
 
@@ -313,6 +340,7 @@ COMMANDS: dict[str, tuple[str, str, dict[str, Any]]] = {
     "mr": ("merge_request:merge_request_app", _DEV, {"hidden": True}),
     "workspace": ("workspace:workspace_app", _DEV, {}),
     "sync": ("sync:sync_app", _DEV, {}),
+    "change": ("change:change_app", _DEV, {}),
     "encrypt": ("encrypt:encrypt_app", _DEV, {}),
     "semantic-layer": ("semantic_layer:semantic_layer_app", _DEV, {}),
     "sl": ("semantic_layer:semantic_layer_app", _DEV, {"hidden": True}),
