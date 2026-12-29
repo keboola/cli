@@ -106,6 +106,10 @@ Related semantics (all since v0.72.0):
 - `sync status` is a LOCAL-only check (says so explicitly) -- use `sync diff`
   for a local-vs-production audit.
 
+In code-first mode, drift (changes made in Keboola outside git) is turned into reviewed Drift PRs
+by `sync drift --open-pr` and rejected with `sync reconcile` -- see
+[code-first-workflow](code-first-workflow.md) "Drift" *(since vNEXT)*.
+
 ## Per-invocation dev-branch override
 
 `sync push`, `sync pull`, and `sync diff` accept `--branch <id>` to target a

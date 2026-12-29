@@ -433,6 +433,43 @@ class _ConfigsMixin(_CoreClient):
         )
         return resp.json()
 
+    def list_config_versions(
+        self,
+        component_id: str,
+        config_id: str,
+        branch_id: int | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """List the versions of a configuration, newest first.
+
+        ``GET /v2/storage/branch/{branchId}/components/{componentId}/configs/
+        {configId}/versions`` (Storage ``ConfigurationVersionListAction``; the
+        route without ``branch/`` is deprecated, so production is sent as
+        ``branch/default``). Each item carries ``version``, ``created``,
+        ``creatorToken {id, description}``, ``changeDescription``, ``isDeleted``,
+        ``name`` and ``description``; the configuration body is left out
+        (``include`` defaults to ``name,description``).
+
+        Args:
+            component_id: Component identifier.
+            config_id: Configuration ID.
+            branch_id: Branch ID; ``None`` or ``0`` means the default branch.
+            limit: Page size (the API default is 100).
+            offset: Number of newest versions to skip.
+
+        Returns:
+            One page of version dicts, newest first.
+        """
+        branch = str(branch_id) if branch_id else "default"
+        response = self._request(
+            "GET",
+            f"/v2/storage/branch/{branch}/components/{quote(component_id, safe='')}"
+            f"/configs/{quote(config_id, safe='')}/versions",
+            params={"limit": limit, "offset": offset},
+        )
+        return response.json()
+
     def create_config_copy(
         self,
         component_id: str,
