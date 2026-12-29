@@ -26,8 +26,8 @@ to a time; nothing here is paused by the skill:
   path C this window can take days (section 3).
 - **Reads** go on during the copy and the validation. A read fails only
   inside the swap, in the moment when no table has the name `T` (section 6).
-  The swap job of a 1.80 TiB table took 40 s on 2026-12-09; the part of it
-  without the name `T` was not measured.
+  Five swap jobs of a 1.80 TiB table took 40 to 90 s on 2026-12-09; the
+  part of a swap without the name `T` was not measured.
 - **A rollback** (section 8) is a second swap, with a second pause of the
   writers.
 
@@ -582,19 +582,29 @@ measures the table at hand; use the numbers above only where it says so.
 
 ### Measured on 2026-12-09
 
-A path A copy of a 1.80 TiB (1,982 GB), 8.06 billion-row table into DAY
-partitioning with one clustering column ran as one BigQuery job of 151 s and
-55.4 slot-hours: 100.6 slot-s per GB, at an average of about 1,320 slots.
-Connection's own conversion command started it; it runs the same Storage
-copy as `create-table --source-table-id`. The table held generated data, on
-another stack and another reservation than the 2026-11-25 table.
+A 1.80 TiB (1,982.56 GB), 8.06 billion-row table of generated data, not
+partitioned and without a primary key, was converted to DAY partitioning
+with one clustering column, on another stack than the 2026-11-25 table.
+`reservation` was empty in the job statistics.
 
-The rate is 3 times the 2026-11-25 rate, more than the factor 2 of the
-estimate below. The two runs differ in the table, the layout and the
-reservation, so the comparison does not show how the rate grows with the
-size. It does show that the rate of a 9 GB table is not the rate of every
-table: take the rate from the sample of the table at hand, never from this
-section.
+| Copy | `INSERT` job | Slot-seconds | Slot-s per GB | Average slots |
+|---|---|---|---|---|
+| Sample of section 2a, 54.32 GB | 17 s | 8,096 | 149.0 | 472 |
+| Path A, whole table | 139 s | 206,332 | 104.1 | 1,484 |
+| Path A, same table generated again, started by Connection's own conversion command (the same Storage copy) | 151 s | 199,440 | 100.6 | 1,320 |
+
+- The sample overstated the rate of the whole copy: real rate / sample rate
+  was 0.70. The estimate below gave `F` = 164 slot-hours with the factor 2;
+  the copy cost 57.3.
+- The whole copy got 3.1 times the slots of the sample, so `T_high` was
+  1,252 s against 139 s real.
+- The rate was 3 times the 2026-11-25 rate at both sizes. The difference
+  comes with the table, not with its size: take the rate from the sample of
+  the table at hand, never from this section.
+- A ranged copy (path C) of the same table in 3 yearly ranges cost 127.8
+  slot-hours against 58.6 for path A (all jobs of each): 2.2 times, not the
+  5 times of 2026-11-25. Each range scanned the whole source (1,918 GB) to
+  write about 640 GB, and took 162 to 227 s.
 
 ### Sample copy
 
@@ -623,6 +633,8 @@ dominated by fixed overhead.
    kbagent --json job run --project ALIAS --component-id keboola.google-bigquery-transformation --config-id CFG_ID
    kbagent --json job detail --project ALIAS --job-id JOB_ID | jq '.data | {id, status, isFinished, startTime, endTime, durationSeconds}'
    ```
+
+   Omit `primary_key` when the table has no primary key, as on path B.
 
    `PART_OLD` is the partition expression of section 5. Run `job run`
    without `--wait` and repeat `job detail` until `isFinished` is true (path
@@ -654,6 +666,12 @@ dominated by fixed overhead.
    sum. When `reservation` is empty the job ran on demand; when the operator
    cannot read the reservation, ask the person who administers it. When
    neither is possible, the estimate uses only the measured concurrency.
+
+   When the operator cannot read the jobs at all (no `bq` access, an expired
+   login), this section gives no estimate. Do not derive one from the
+   duration of the sample copy: on 2026-12-09 the duration per GB of the
+   sample was 6 times that of the whole copy. Have a person with access run
+   the first command and record its output, or stop.
 6. Drop the scratch tables and the sample configuration:
 
    ```bash
@@ -708,8 +726,8 @@ without it), `T_low` and `T_high`, and the path, and record them. Assumptions th
 
 - The time grows linearly with the bytes. The sample is about 1,000 times
   smaller than the table; the sort of a clustered multi-TiB copy can grow
-  faster than linearly. The only copy above 1 TiB measured so far cost 3
-  times the slot time per GB of the 9 GB table ("Measured on 2026-12-09").
+  faster than linearly. On 2026-12-09 a 54 GB sample overstated the rate
+  of a 1.80 TiB copy; no larger table was measured.
 - The reservation is shared, probably by other projects of the stack. A
   copy of several hours holds its slots for that time and slows the other
   projects on it; the owner agrees on the time.
@@ -1268,6 +1286,12 @@ merges on it. A row that is loaded twice is not duplicated. The load of a
 later range compares against the rows already in the copy, so later ranges
 may take longer than the sample: record the duration of each.
 
+A table without a primary key has no `primary_key` in the output mapping,
+and its incremental load appends. A range that is loaded twice then doubles
+its rows: never run a range of such a table again before its rows are
+deleted from the copy ("Resume after a failed range"). This case was read
+from the import, not tested; the per-range row count of step 5 shows it.
+
 #### Step 5. Sample range
 
 Run the first range and time it:
@@ -1403,6 +1427,9 @@ section 5 checks its result again on the full copy.
   written, against 32.7 for a path A copy. On 16 TiB that is 785-804
   slot-hours for path C against 160 for path A; 66 monthly ranges would scan
   1,056 TiB. Prefer few, large ranges.
+- Measured on 2026-12-09 (section 2a): 3 yearly ranges of a 1.80 TiB table
+  cost 2.2 times the slot time of its path A copy. The ratio depends on the
+  table and on the number of ranges; measure the sample range.
 - Each incremental load with a primary key merges into the copy, and its cost
   grows with the rows already in it.
 - The writers stay paused for the whole copy, the validation and the swap.
@@ -1758,6 +1785,11 @@ each one as in section 6, step 4. A person creates the search indexes again
 writers to STRING. The rows that were loaded after the first swap hold a
 DATE in `COL`: the owner formats them back with the format string
 (`FORMAT_DATE`) when loading them into `B.T` again.
+
+After a rollback `B.T_repart` is the converted copy, not the old table. It
+does not wait for day 7: drop it with the `delete-table` commands below as
+soon as the owner confirms that the rows loaded after the first swap are in
+`B.T` again. A second conversion starts at section 1.
 
 Time travel of the new table starts at the copy. A restore to an earlier
 point is possible only from the old table.
