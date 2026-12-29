@@ -25,6 +25,7 @@ from ._helpers import (
     resolve_project_alias,
 )
 from ._project_ref import PROJECT_HELP
+from ._sync_ci_init import register as _register_ci_init
 from ._sync_clone_render import clone_summary, clone_total, print_clone_result
 from ._sync_diff_render import covered_suffix, has_remote_only, print_moves, print_remote_only_rows
 from ._sync_errors import sync_errors
@@ -46,6 +47,10 @@ sync_app = typer.Typer(help="Sync project configurations with local filesystem")
 @sync_app.callback(invoke_without_command=True)
 def _sync_permission_check(ctx: typer.Context) -> None:
     check_cli_permission(ctx, "sync")
+
+
+# ci-init is declared in _sync_ci_init.py (file-size budget of this module).
+_register_ci_init(sync_app)
 
 
 KEBOOLA_DIR = ".keboola"

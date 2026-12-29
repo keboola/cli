@@ -117,6 +117,7 @@ FORCE_MEANINGS: dict[str, str] = {
     "storage delete-column": "the guard for a column that table aliases reference",
     "storage delete-table": "the guard for a table with aliases in other projects "
     "(deletes the aliases)",
+    "sync ci-init": "the guard that keeps existing workflow files with other content",
     "sync pull": "legacy meaning: pull again, keep local changes, abort on a conflict",
     "sync push": "the guard that holds back remote deletions of configs and rows",
     "workspace load": "the size guard that asks before a COPY larger than 1 GB",

@@ -2,6 +2,9 @@
 
 Sync lets you manage Keboola configurations as local files with full git integration.
 
+Code-first mode (changes reach Keboola only through a reviewed pull request, applied by CI;
+`sync ci-init` writes the GitHub Actions workflows): see `code-first-workflow.md`.
+
 ## Variable values deployment
 
 `sync push` now deploys **config rows**, not just parent configs. This unlocks the
