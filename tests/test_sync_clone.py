@@ -78,6 +78,24 @@ class TestCopyAndRepoint:
         assert (target / ".keboola" / "manifest.json").exists()
         assert (target / "main").is_dir()
 
+    def test_copy_skips_the_source_state_snapshots(self, tmp_path: Path) -> None:
+        """The source's snapshots/ (tokens, triggers, notifications) never reaches the target."""
+        source = tmp_path / "src"
+        (source / ".keboola").mkdir(parents=True)
+        (source / ".keboola" / "manifest.json").write_text("{}")
+        (source / "snapshots").mkdir()
+        (source / "snapshots" / "tokens.json").write_text('{"items": [{"id": "1"}]}')
+        # A config directory named "snapshots" deeper down is still copied.
+        (source / "main" / "extractor" / "snapshots").mkdir(parents=True)
+        (source / "main" / "extractor" / "snapshots" / "_config.yml").write_text("name: x\n")
+        target = tmp_path / "dst"
+
+        copy_reference_tree(source, target)
+
+        assert not (target / "snapshots").exists()
+        assert (target / "main" / "extractor" / "snapshots" / "_config.yml").is_file()
+        assert (target / ".keboola" / "manifest.json").is_file()
+
     def test_copy_refuses_existing_target(self, tmp_path: Path) -> None:
         source = tmp_path / "src"
         source.mkdir()

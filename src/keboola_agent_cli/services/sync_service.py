@@ -167,6 +167,7 @@ from ._sync_push_create import (
 from ._sync_push_ops import detect_name_drift, plan_push, push_create
 from ._sync_push_rows import RowPhase, push_rows
 from ._sync_push_update import ParentWrite, push_modified
+from ._sync_snapshots import fetch_snapshots, not_governed_keys, with_not_governed
 from ._sync_stale import (
     apply_stale_sweep,
     find_stale_entries,
@@ -357,7 +358,8 @@ class SyncService(BaseService):
         project_root: Path,
         git_branching: bool = False,
         adopt_existing: bool = False,
-        sync_workspaces: bool = False,
+        sync_workspaces: bool | None = None,
+        sync_snapshots: bool | None = None,
     ) -> dict[str, Any]:
         """Initialize a sync working directory for a project.
 
@@ -372,8 +374,11 @@ class SyncService(BaseService):
                 against the alias's project_id and normalise it (idempotent
                 upgrade of a ``kbc``-written manifest) instead of refusing.
             sync_workspaces: Set the manifest key ``syncWorkspaces`` (CLI-25),
-                so pull/diff/push/clone also handle shared SQL workspaces. On
-                ``adopt_existing`` it only turns the key on, never off.
+                so pull/diff/push/clone also handle shared SQL workspaces.
+            sync_snapshots: Set the manifest key ``syncSnapshots`` (#1065): pull
+                then writes read-only snapshots under ``snapshots/``.
+            For both, on ``adopt_existing`` ``None`` keeps the manifest's value
+            and ``True`` / ``False`` turn the key on / off (spec A7).
 
         Returns:
             Dict with initialization stats and created file paths.
@@ -392,7 +397,9 @@ class SyncService(BaseService):
         manifest_path = keboola_dir / "manifest.json"
         if manifest_path.exists():
             if adopt_existing:
-                return adopt_existing_manifest(self, alias, project_root, project, sync_workspaces)
+                return adopt_existing_manifest(
+                    self, alias, project_root, project, sync_workspaces, sync_snapshots
+                )
             raise FileExistsError(
                 f"Manifest already exists at {manifest_path}. "
                 "Use 'sync pull' to update, 'sync init --adopt-existing' to adopt a "
@@ -430,7 +437,8 @@ class SyncService(BaseService):
             allowTargetEnv=True,
             gitBranching=git_branching_config,
             naming=ManifestNaming(),
-            syncWorkspaces=sync_workspaces,
+            syncWorkspaces=bool(sync_workspaces),
+            syncSnapshots=bool(sync_snapshots),
             branches=[
                 ManifestBranch(
                     id=default_branch_id,
@@ -472,7 +480,8 @@ class SyncService(BaseService):
             "api_host": api_host,
             "git_branching": git_branching,
             "default_branch": default_branch_name,
-            "sync_workspaces": sync_workspaces,
+            "sync_workspaces": bool(sync_workspaces),
+            "sync_snapshots": bool(sync_snapshots),
             "files_created": created_files,
         }
 
@@ -496,6 +505,7 @@ class SyncService(BaseService):
         branch_override: int | None = None,
         theirs: bool = False,
         init_if_missing: bool = False,
+        no_snapshots: bool = False,
     ) -> dict[str, Any]:
         """Download all configurations from Keboola to local filesystem.
 
@@ -520,6 +530,8 @@ class SyncService(BaseService):
             init_if_missing: Initialize a directory with no manifest first,
                 under the same directory lock as the pull (L5); a failed
                 init raises :class:`SyncInitError`.
+            no_snapshots: Skip the ``snapshots/`` files of a ``syncSnapshots`` tree
+                for this run (``--no-snapshots``, #1065).
 
         Returns:
             Dict with pull statistics (configs, rows, files written).
@@ -551,6 +563,7 @@ class SyncService(BaseService):
             components = sql_workspaces.scope_listing(components, manifest)
             self._ensure_branch_registered(manifest, branch_id, client)
             folder_map = collect_config_folders(components)
+            snaps = fetch_snapshots(client, manifest, skip=no_snapshots or dry_run)
 
             if not no_storage:
                 try:
@@ -967,6 +980,8 @@ class SyncService(BaseService):
                 manifest, [*manifest.pending_removals, *journal.retained]
             )
             save_manifest(project_root, manifest)
+        # After the manifest save: a failed snapshot write never loses it (#1065).
+        snapshot_keys = snaps.write(project_root)  # read-only, never pushed
 
         return {
             "status": "dry_run" if dry_run else "pulled",
@@ -985,6 +1000,7 @@ class SyncService(BaseService):
             "folder_lookup_failed": folder_map is None,
             **({"warnings": pull_warnings} if pull_warnings else {}),
             **({"companion_warnings": companion_warnings} if companion_warnings else {}),
+            **snapshot_keys,
         }
 
     # ------------------------------------------------------------------
@@ -1067,6 +1083,7 @@ class SyncService(BaseService):
             "total_tracked": len(manifest.configurations),
             "plaintext_secret_warnings": plaintext_secret_warnings,
             "moves": moves,
+            **not_governed_keys(project_root, manifest),
         }
 
     # ------------------------------------------------------------------
@@ -1440,7 +1457,7 @@ class SyncService(BaseService):
             ),
             DiffExtras(never_fetched, orphaned, diff_warnings, bad.errors),
         )
-        return moves.report(report)
+        return with_not_governed(moves.report(report), project_root, manifest)
 
     # ------------------------------------------------------------------
     # push
@@ -1941,6 +1958,7 @@ class SyncService(BaseService):
         sample_limit: int = DEFAULT_SAMPLE_LIMIT,
         max_samples: int = DEFAULT_MAX_SAMPLES,
         theirs: bool = False,
+        no_snapshots: bool = False,
     ) -> dict[str, Any]:
         """Pull all registered projects in parallel (see ``_sync_bulk.pull_all``)."""
         return _bulk_pull_all(
@@ -1955,6 +1973,7 @@ class SyncService(BaseService):
             sample_limit=sample_limit,
             max_samples=max_samples,
             theirs=theirs,
+            no_snapshots=no_snapshots,
         )
 
     def diff_all(self, base_dir: Path) -> dict[str, Any]:

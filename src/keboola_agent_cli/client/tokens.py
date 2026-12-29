@@ -195,9 +195,17 @@ class _TokensMixin(_CoreClient):
         does. Anything past the documented array shape (an envelope object,
         say) degrades to an empty list rather than blowing up in the caller.
         """
-        response = self._request("GET", "/v2/storage/tokens")
-        payload = response.json()
+        payload = self.list_tokens_payload()
         return payload if isinstance(payload, list) else []
+
+    def list_tokens_payload(self) -> Any:
+        """``GET /v2/storage/tokens`` parsed but NOT coerced to a list.
+
+        For callers that must tell "no tokens" from "an unexpected payload"
+        (the sync token snapshot, #1065): :meth:`list_tokens` turns anything
+        that is not a list into ``[]``. Same secret caveat as there.
+        """
+        return self._request("GET", "/v2/storage/tokens").json()
 
     def list_token_events(self, token_id: str, *, limit: int = 1) -> list[dict[str, Any]]:
         """List the events a token PERFORMED (``GET /v2/storage/tokens/{id}/events``).
