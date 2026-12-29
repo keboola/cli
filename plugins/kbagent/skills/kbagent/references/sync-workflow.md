@@ -2,6 +2,9 @@
 
 Sync lets you manage Keboola configurations as local files with full git integration.
 
+Code-first mode (changes only through reviewed PRs, Drift PRs, break-glass writes, and the
+`sync report` activity report) is in [code-first-workflow.md](code-first-workflow.md).
+
 ## Variable values deployment
 
 `sync push` now deploys **config rows**, not just parent configs. This unlocks the
