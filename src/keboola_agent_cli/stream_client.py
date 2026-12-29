@@ -29,7 +29,7 @@ import httpx
 
 from .constants import (
     OTLP_BUCKET_PREFIX,
-    OTLP_SINK_COLUMNS,
+    OTLP_SINK_FIELDS,
     OTLP_SINK_SIGNALS,
     STREAM_API_TIMEOUT,
     STREAM_TASK_POLL_INTERVAL,
@@ -55,6 +55,20 @@ def stream_task_source_id(task: dict[str, Any]) -> str | None:
     return None
 
 
+def otlp_sink_columns(signal: str) -> list[dict[str, Any]]:
+    """Return the table mapping columns of one OTLP signal sink (see ``OTLP_SINK_FIELDS``)."""
+    fields = [
+        {
+            "type": "template",
+            "name": name,
+            "rawString": False,
+            "template": {"language": "jsonnet", "content": f"Body('{path}', null)"},
+        }
+        for name, path in OTLP_SINK_FIELDS[signal]
+    ]
+    return [{"type": "datetime", "name": "datetime"}, *fields, {"type": "body", "name": "raw"}]
+
+
 def provision_otlp_sinks(client: StreamClient, branch: str, source_id: str) -> None:
     """Create the standard logs/metrics/traces sinks for an OTLP source.
 
@@ -70,7 +84,6 @@ def provision_otlp_sinks(client: StreamClient, branch: str, source_id: str) -> N
     existing_signals: set[str] = set()
     for sink in client.list_sinks(branch, source_id).get("sinks", []):
         existing_signals.update(sink.get("allowedSignals") or [])
-    columns = [dict(col) for col in OTLP_SINK_COLUMNS]
     for signal in OTLP_SINK_SIGNALS:
         if signal in existing_signals:
             continue
@@ -80,7 +93,7 @@ def provision_otlp_sinks(client: StreamClient, branch: str, source_id: str) -> N
             source_id,
             name=signal.capitalize(),
             table_id=table_id,
-            columns=columns,
+            columns=otlp_sink_columns(signal),
             allowed_signals=[signal],
         )
         client.wait_for_task(task)

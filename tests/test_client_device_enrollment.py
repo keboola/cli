@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from keboola_agent_cli.client import KeboolaClient
+from keboola_agent_cli.stream_client import otlp_sink_columns
 
 STACK_URL = "https://connection.keboola.com"
 STREAM_BASE_URL = "https://stream.keboola.com"
@@ -281,6 +282,21 @@ class TestCreateStreamSource:
         assert len(sink_posts) == 3
         signals = sorted(json.loads(r.content)["allowedSignals"][0] for r in sink_posts)
         assert signals == ["logs", "metrics", "traces"]
+        # Each sink gets the column mapping of its own signal.
+        for r in sink_posts:
+            body = json.loads(r.content)
+            signal = body["allowedSignals"][0]
+            assert body["table"]["mapping"]["columns"] == otlp_sink_columns(signal)
+        names = {
+            json.loads(r.content)["allowedSignals"][0]: {
+                c["name"] for c in json.loads(r.content)["table"]["mapping"]["columns"]
+            }
+            for r in sink_posts
+        }
+        assert {"message", "attributes", "service_instance_id"} <= names["logs"]
+        assert {"span_id", "parent_span_id"} <= names["traces"]
+        assert "metric_name" in names["metrics"]
+        assert "message" not in names["traces"]
 
     def test_no_sinks_leaves_bucket_none(self, httpx_mock) -> None:
         """provision_sinks=False: no list_sinks / no create_sink calls, and

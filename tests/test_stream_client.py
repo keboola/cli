@@ -7,7 +7,7 @@ import json
 import pytest
 
 from keboola_agent_cli.errors import KeboolaApiError
-from keboola_agent_cli.stream_client import StreamClient
+from keboola_agent_cli.stream_client import StreamClient, otlp_sink_columns
 
 STACK_URL = "https://connection.keboola.com"
 STREAM_BASE_URL = "https://stream.keboola.com"
@@ -211,3 +211,81 @@ class TestWaitForTask:
             assert exc.value.error_code == "TIMEOUT"
         finally:
             client.close()
+
+
+# The column mapping the Keboola UI creates for an OTLP source. Read on 2026-11-30 from the sinks
+# of a source created in the UI on the europe-west3 GCP stack:
+# (column name, jsonnet template) for a template column, (column name, column type) otherwise.
+UI_OTLP_COLUMNS = {
+    "logs": [
+        ("datetime", "datetime"),
+        ("timestamp", "Body('timestamp', null)"),
+        ("severity", "Body('severity_text', null)"),
+        ("severity_number", "Body('severity_number', null)"),
+        ("message", "Body('body', null)"),
+        ("service", "Body('resource.service.name', null)"),
+        ("service_version", "Body('resource.service.version', null)"),
+        ("service_instance_id", "Body('resource.service.instance.id', null)"),
+        ("host_name", "Body('resource.host.name', null)"),
+        ("k8s_pod_name", "Body('resource.k8s.pod.name', null)"),
+        ("k8s_namespace", "Body('resource.k8s.namespace.name', null)"),
+        ("deployment_environment", "Body('resource.deployment.environment', null)"),
+        ("trace_id", "Body('trace_id', null)"),
+        ("span_id", "Body('span_id', null)"),
+        ("attributes", "Body('attributes', null)"),
+        ("resource", "Body('resource', null)"),
+        ("raw", "body"),
+    ],
+    "metrics": [
+        ("datetime", "datetime"),
+        ("timestamp", "Body('timestamp', null)"),
+        ("start_timestamp", "Body('start_timestamp', null)"),
+        ("metric_name", "Body('metric_name', null)"),
+        ("value", "Body('value', null)"),
+        ("service", "Body('resource.service.name', null)"),
+        ("service_version", "Body('resource.service.version', null)"),
+        ("service_instance_id", "Body('resource.service.instance.id', null)"),
+        ("host_name", "Body('resource.host.name', null)"),
+        ("k8s_pod_name", "Body('resource.k8s.pod.name', null)"),
+        ("k8s_namespace", "Body('resource.k8s.namespace.name', null)"),
+        ("deployment_environment", "Body('resource.deployment.environment', null)"),
+        ("attributes", "Body('attributes', null)"),
+        ("resource", "Body('resource', null)"),
+        ("raw", "body"),
+    ],
+    "traces": [
+        ("datetime", "datetime"),
+        ("timestamp", "Body('timestamp', null)"),
+        ("end_timestamp", "Body('end_timestamp', null)"),
+        ("trace_id", "Body('trace_id', null)"),
+        ("span_id", "Body('span_id', null)"),
+        ("parent_span_id", "Body('parent_span_id', null)"),
+        ("name", "Body('name', null)"),
+        ("service", "Body('resource.service.name', null)"),
+        ("service_version", "Body('resource.service.version', null)"),
+        ("service_instance_id", "Body('resource.service.instance.id', null)"),
+        ("host_name", "Body('resource.host.name', null)"),
+        ("k8s_pod_name", "Body('resource.k8s.pod.name', null)"),
+        ("k8s_namespace", "Body('resource.k8s.namespace.name', null)"),
+        ("deployment_environment", "Body('resource.deployment.environment', null)"),
+        ("attributes", "Body('attributes', null)"),
+        ("resource", "Body('resource', null)"),
+        ("raw", "body"),
+    ],
+}
+
+
+class TestOtlpSinkColumns:
+    """kbagent creates the same OTLP sink columns as the Keboola UI."""
+
+    @pytest.mark.parametrize("signal", sorted(UI_OTLP_COLUMNS))
+    def test_matches_ui_mapping(self, signal: str) -> None:
+        columns = otlp_sink_columns(signal)
+        got = [
+            (c["name"], c["template"]["content"] if c["type"] == "template" else c["type"])
+            for c in columns
+        ]
+        assert got == UI_OTLP_COLUMNS[signal]
+        templates = [c for c in columns if c["type"] == "template"]
+        assert all(c["rawString"] is False for c in templates)
+        assert all(c["template"]["language"] == "jsonnet" for c in templates)
