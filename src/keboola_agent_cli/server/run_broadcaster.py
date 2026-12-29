@@ -57,6 +57,7 @@ from typing import Any
 
 from ..constants import HTTP_DEFAULT_TIMEOUT
 from .agent_runner import (
+    _apply_cli_result,
     _now_utc,
     compute_next_run,
     stream_ai_agent_events,
@@ -129,17 +130,11 @@ class _ActiveRun:
                 if self.task.action.type in REMOVED_ACTION_TYPES:
                     raise ValueError(REMOVED_ACTION_MESSAGE)
                 output = await _run_cli(self.registry, self.task.action.params)
-                await self._publish(
-                    {
-                        "event": "done",
-                        "data": {
-                            "status": "ok",
-                            **output,
-                        },
-                    }
-                )
-                agent_run.status = "ok"
-                agent_run.output = output if isinstance(output, dict) else {"value": output}
+                _apply_cli_result(agent_run, output)
+                data = {"status": agent_run.status, **output}
+                if agent_run.error is not None:
+                    data["error"] = agent_run.error
+                await self._publish({"event": "done", "data": data})
                 return
             params = dict(self.task.action.params)
             params.setdefault("timeout", HTTP_DEFAULT_TIMEOUT * 10)  # ai agents can be long

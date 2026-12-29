@@ -35,6 +35,7 @@ from ..constants import (
     ENV_KBAGENT_UPSTREAM_STATUS,
     ENV_KBAGENT_UPSTREAM_TASK_ID,
 )
+from ._process_stream import iter_pipe_lines
 from .agents_store import (
     REMOVED_ACTION_MESSAGE,
     REMOVED_ACTION_TYPES,
@@ -737,6 +738,13 @@ async def _run_cli(
     }
 
 
+def _apply_cli_result(run: AgentRun, output: dict[str, Any]) -> None:
+    run.output = output
+    exit_code = output["exit_code"]
+    run.status = "ok" if exit_code == 0 else "error"
+    run.error = f"CLI command exited with code {exit_code}." if exit_code != 0 else None
+
+
 def _resolve_ai_extra_args(params: dict[str, Any]) -> list[str]:
     """Resolve an ai_agent task's ``extra_args``, gated behind an explicit opt-in.
 
@@ -958,11 +966,8 @@ async def stream_ai_agent_events(
     stderr_chunks: list[str] = []
 
     async def _consume(stream: asyncio.StreamReader, kind: str) -> None:
-        while True:
-            raw = await stream.readline()
-            if not raw:
-                break
-            line = raw.decode("utf-8", errors="replace").rstrip("\n")
+        async for raw in iter_pipe_lines(stream):
+            line = raw.decode("utf-8", errors="replace")
             if kind == "stdout" and jsonl:
                 try:
                     parsed = json.loads(line)
@@ -1130,8 +1135,7 @@ async def run_task_once(
                 upstream_run=upstream_run,
                 upstream_task=upstream_task,
             )
-            run.status = "ok"
-            run.output = output if isinstance(output, dict) else {"value": output}
+            _apply_cli_result(run, output)
         elif task.action.type == "ai_agent":
             # Stream events so we can persist the full timeline. The final
             # ``done`` event carries the same payload the legacy

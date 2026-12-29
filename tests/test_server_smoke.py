@@ -13,7 +13,9 @@ wiring. Real-API behavior is covered by `tests/test_e2e.py` separately.
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -541,6 +543,51 @@ def test_agents_test_route_rejects_mcp_tool(client: TestClient) -> None:
     )
     assert resp.status_code == 422, resp.text
     assert "REMOVED" in resp.text
+
+
+@pytest.mark.parametrize(("exit_code", "status"), [(0, "ok"), (5, "error")])
+def test_agents_run_stream_reports_cli_child_outcome(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, exit_code: int, status: str
+) -> None:
+    headers = {"Authorization": "Bearer test-token"}
+    output = {
+        "argv": ["kbagent", "version"],
+        "exit_code": exit_code,
+        "stdout": "out",
+        "stderr": "err",
+    }
+    monkeypatch.setattr(
+        "keboola_agent_cli.server.agent_runner._run_cli", AsyncMock(return_value=output)
+    )
+    created = client.post(
+        "/agents",
+        headers=headers,
+        json={
+            "name": "run now",
+            "action": {"type": "cli_command", "params": {"argv": ["version"]}},
+        },
+    )
+    assert created.status_code == 200, created.text
+    task_url = f"/agents/{created.json()['id']}"
+
+    streamed = client.post(f"{task_url}/run/stream", headers=headers)
+    assert streamed.status_code == 200, streamed.text
+    init, done = streamed.text.strip().split("\n\n")
+    assert init.startswith("event: init\n")
+    event, data = done.splitlines()
+    assert event == "event: done"
+    expected = {"status": status, **output}
+    error = f"CLI command exited with code {exit_code}." if exit_code else None
+    if error is not None:
+        expected["error"] = error
+    assert json.loads(data.removeprefix("data: ")) == expected
+
+    history = client.get(f"{task_url}/runs", headers=headers)
+    assert history.status_code == 200, history.text
+    (run,) = history.json()["runs"]
+    assert run["status"] == status
+    assert run["error"] == error
+    assert run["output"] == output
 
 
 def test_agents_test_stream_route_rejects_mcp_tool(client: TestClient) -> None:
