@@ -161,7 +161,7 @@ kbagent mr resolve --project P --component-id C --config-id I --resolved-file re
 | error | cause | do |
 |---|---|---|
 | `FEATURE_NOT_ENABLED` (exit 5) | project lacks `branches-merge-requests` -- surfaces from ANY command whose target was resolved implicitly, reads included; second wording = SOX project (`protected-default-branch`), which kbagent does not support | enable the feature / use the UI on SOX |
-| `ACCESS_DENIED` on everything but `list` | scoped Storage token; the detail/conflicts endpoints require an admin identity | use a master token |
+| `ACCESS_DENIED` on everything but `list` | scoped Storage token; the detail/conflicts endpoints require an admin identity | use the legacy Storage token of your own user account |
 | exit 2 `INVALID_ARGUMENT` | both `--merge-request-id` and `--branch`; unknown `--state`/`--take`/`--strategy`; `--json` destructive without a target; `update` with no fields; `--at` without `--strategy scheduled` | fix the flags |
 | `NOT_FOUND` from the resolver | the branch has no merge request | `mr create` |
 | `MR_NOT_READY_TO_MERGE` (retryable) | merge lock, wrong state, another MR merging | retry |

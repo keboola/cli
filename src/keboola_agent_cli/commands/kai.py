@@ -19,9 +19,10 @@ from ._project_ref import PROJECT_HELP
 kai_app = typer.Typer(
     help=(
         "(BETA) Keboola AI Assistant (Kai) — ask questions about your project.\n\n"
-        "Requires a master Storage API token (the auto-generated 'owner' token, "
-        "not a custom one) with the 'AI Agent Chat' feature flag enabled on the "
-        "project. Custom Storage API tokens cannot be used with Kai."
+        "Requires the legacy Storage token of your own user account (Settings -> "
+        "API tokens, the row with your email) and the 'AI Agent Chat' feature flag "
+        "enabled on the project. Browser-login (session) projects and custom "
+        "scoped tokens cannot be used with Kai."
     )
 )
 
@@ -148,7 +149,7 @@ def kai_preflight(
     ctx: typer.Context,
     project: str | None = typer.Option(None, "--project", "-p", help=PROJECT_HELP),
 ) -> None:
-    """Check whether the configured token can use Kai (master token + AI Agent Chat).
+    """Check whether the configured token can use Kai (own-account token + AI Agent Chat).
 
     Inspects /v2/storage/tokens/verify and returns a structured readiness
     payload WITHOUT raising on failure — unlike ``ping``/``ask``/``chat``
@@ -176,13 +177,13 @@ def kai_preflight(
             console.print(f"[bold green]Kai is ready[/bold green] ({data['project_alias']})")
         else:
             console.print(f"[bold red]Kai is NOT ready[/bold red] ({data['project_alias']})")
-        console.print(f"  Token:           {data['token_description'] or '—'}")
-        console.print(f"  Master token:    {'yes' if data['is_master_token'] else 'no'}")
+        console.print(f"  Token:             {data['token_description'] or '—'}")
+        console.print(f"  Own-account token: {'yes' if data['is_master_token'] else 'no'}")
         console.print(
-            f"  AI Agent Chat:   {'enabled' if data['has_agent_chat_feature'] else 'disabled'}"
+            f"  AI Agent Chat:     {'enabled' if data['has_agent_chat_feature'] else 'disabled'}"
         )
         if data["project_name"]:
-            console.print(f"  Project:         {data['project_name']} ({data['project_id']})")
+            console.print(f"  Project:           {data['project_name']} ({data['project_id']})")
         if data["error"]:
             console.print(f"  [red]Reason:[/red] {data['error']}")
 

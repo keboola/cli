@@ -251,10 +251,10 @@ def token_create(
 
     Grants only what you pass: bucket read/write, component access, expiry. A
     token with just --bucket-write on one bucket can upload Files and write that
-    bucket, nothing else -- the Keboola single-bucket-write pattern. Requires a
-    master (admin) project token -- canManageTokens alone is not enough (issue
-    #599); non-master tokens fail fast with MISSING_MASTER_TOKEN before any
-    write.
+    bucket, nothing else -- the Keboola single-bucket-write pattern. Requires the
+    legacy Storage token of your own user account -- canManageTokens alone is not
+    enough (issue #599); other tokens fail fast with MISSING_MASTER_TOKEN before
+    any write.
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "token_service")
@@ -296,7 +296,7 @@ def token_list(
     Answers "what already exists" and hands you the token id that `token delete`
     and `token refresh` require, without a detour through the web UI. The acting
     project token must carry canManageTokens -- unlike `token create` it does
-    NOT need to be a master token.
+    NOT need to be the legacy Storage token of your own user account.
 
     --with-last-used answers the follow-up question -- which of them are still
     in use -- by deriving each token's most recent activity from its event
@@ -358,7 +358,7 @@ def token_delete(
     token_id: str = typer.Option(..., "--token-id", help="ID of the token to revoke"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt"),
 ) -> None:
-    """Revoke a Storage API token immediately (destructive; only non-master tokens)."""
+    """Revoke a Storage API token immediately (destructive; not a user account's own token)."""
     formatter = get_formatter(ctx)
     _confirm_or_abort(
         formatter,
@@ -382,7 +382,7 @@ def token_refresh(
 ) -> None:
     """Rotate a token: generate a new value and invalidate the old one (secret shown once).
 
-    Needs canManageTokens, NOT a master token -- unlike `token create` (the API
+    Needs canManageTokens, NOT your own-account token -- unlike `token create` (the API
     defect behind that guard is create-only, issue #599). Note the new secret is
     printed but not stored: rotating the token this project alias itself uses
     leaves the alias holding a dead value until you run `project edit --token-stdin`.

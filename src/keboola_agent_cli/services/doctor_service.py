@@ -392,7 +392,7 @@ class DoctorService:
                 "check": "legacy_token_projects",
                 "name": "Legacy token projects",
                 "status": "pass",
-                "message": "No project uses a legacy Storage API token (all are browser-login sessions).",
+                "message": "No project uses a legacy Storage token (all are browser-login sessions).",
             }
 
         shown = ", ".join(legacy[:_MAX_LISTED_TASKS])
@@ -404,7 +404,7 @@ class DoctorService:
             "name": "Legacy token projects",
             "status": "warn",
             "message": (
-                f"{len(legacy)} project(s) still use a legacy Storage API token: {shown}{more}. "
+                f"{len(legacy)} project(s) still use a legacy Storage token: {shown}{more}. "
                 "Consider 'kbagent auth login --stack URL --register-projects' to re-register "
                 "them with a browser login; token input on 'project add' / 'project edit' "
                 "will require --legacy-token in a future release."

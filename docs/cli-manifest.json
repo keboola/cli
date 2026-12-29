@@ -686,7 +686,7 @@
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "Requires master token. Generate an OAuth authorization URL for a component configuration and open it in the default browser.",
+      "help": "Requires the legacy Storage token of your own user account. Generate an OAuth authorization URL for a component configuration and open it in the default browser.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "component_id", "opts": ["--component-id"], "type": "text", "required": true, "default": null, "help": "Component ID (e.g. keboola.ex-google-drive)"},
@@ -1959,7 +1959,7 @@
       "path": "kai",
       "kind": "group",
       "hidden": false,
-      "help": "(BETA) Keboola AI Assistant (Kai) — ask questions about your project.\n\nRequires a master Storage API token (the auto-generated 'owner' token, not a custom one) with the 'AI Agent Chat' feature flag enabled on the project. Custom Storage API tokens cannot be used with Kai."
+      "help": "(BETA) Keboola AI Assistant (Kai) — ask questions about your project.\n\nRequires the legacy Storage token of your own user account (Settings -> API tokens, the row with your email) and the 'AI Agent Chat' feature flag enabled on the project. Browser-login (session) projects and custom scoped tokens cannot be used with Kai."
     },
     {
       "path": "kai ask",
@@ -2021,7 +2021,7 @@
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "Check whether the configured token can use Kai (master token + AI Agent Chat).\n\nInspects /v2/storage/tokens/verify and returns a structured readiness\npayload WITHOUT raising on failure — unlike ``ping``/``ask``/``chat``\nwhich fail-fast with KAI_NOT_ENABLED. Useful for UIs and pre-flight\nautomation that need to render an informative warning instead of an\nerror cascade.",
+      "help": "Check whether the configured token can use Kai (own-account token + AI Agent Chat).\n\nInspects /v2/storage/tokens/verify and returns a structured readiness\npayload WITHOUT raising on failure — unlike ``ping``/``ask``/``chat``\nwhich fail-fast with KAI_NOT_ENABLED. Useful for UIs and pre-flight\nautomation that need to render an informative warning instead of an\nerror cascade.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"}
       ]
@@ -2445,7 +2445,7 @@
       "params": [
         {"kind": "option", "name": "alias", "opts": ["--alias"], "type": "text", "required": true, "default": null, "help": "Alias of the new project"},
         {"kind": "option", "name": "url", "opts": ["--url"], "type": "text", "envvar": "KBC_STORAGE_API_URL", "default": "https://connection.keboola.com", "help": "Keboola stack URL"},
-        {"kind": "option", "name": "legacy_token", "opts": ["--legacy-token"], "type": "boolean", "is_flag": true, "envvar": "KBAGENT_LEGACY_TOKEN", "default": false, "help": "[LEGACY] Acknowledge that this command takes a legacy Storage API token (--token / --token-stdin / --token-file / --token-env / KBC_TOKEN). Prefer 'kbagent auth login --stack URL --register-projects' (PKCE browser login, --device-code on a headless host) instead; set KBAGENT_LEGACY_TOKEN=1 to opt in once for CI. A future release will require this flag for token input."},
+        {"kind": "option", "name": "legacy_token", "opts": ["--legacy-token"], "type": "boolean", "is_flag": true, "envvar": "KBAGENT_LEGACY_TOKEN", "default": false, "help": "[LEGACY] Acknowledge that this command takes a legacy Storage token (--token / --token-stdin / --token-file / --token-env / KBC_TOKEN). Prefer 'kbagent auth login --stack URL --register-projects' (PKCE browser login, --device-code on a headless host) instead; set KBAGENT_LEGACY_TOKEN=1 to opt in once for CI. A future release will require this flag for token input."},
         {"kind": "option", "name": "token", "opts": ["--token"], "type": "text", "envvar": "KBC_TOKEN", "default": null, "help": "[LEGACY] Storage API token. Also settable via KBC_TOKEN. Prefer --token-stdin: a token passed here lands in your shell history and in a process listing."},
         {"kind": "option", "name": "token_stdin", "opts": ["--token-stdin"], "type": "boolean", "is_flag": true, "default": false, "help": "[LEGACY] Read the token from stdin instead of --token. On a TTY this is a hidden prompt (Enter to confirm); on a pipe it reads until EOF (e.g. `printf '%s' \"$TOKEN\" | kbagent project edit --project P --token-stdin`). The token stays out of your shell history and out of a process listing."},
         {"kind": "option", "name": "token_file", "opts": ["--token-file"], "type": "file", "default": null, "help": "[LEGACY] Read the token from this file. kbagent deletes the file after the command succeeds -- pass --keep-token-file to keep it. Deleting a file removes the directory entry, not the bytes on disk. Give the file mode 0600."},
@@ -2506,7 +2506,7 @@
       "params": [
         {"kind": "option", "name": "alias", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Alias or ID of the project to edit (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "url", "opts": ["--url"], "type": "text", "default": null, "help": "New Keboola stack URL"},
-        {"kind": "option", "name": "legacy_token", "opts": ["--legacy-token"], "type": "boolean", "is_flag": true, "envvar": "KBAGENT_LEGACY_TOKEN", "default": false, "help": "[LEGACY] Acknowledge that this command takes a legacy Storage API token (--token / --token-stdin / --token-file / --token-env / KBC_TOKEN). Prefer 'kbagent auth login --stack URL --register-projects' (PKCE browser login, --device-code on a headless host) instead; set KBAGENT_LEGACY_TOKEN=1 to opt in once for CI. A future release will require this flag for token input."},
+        {"kind": "option", "name": "legacy_token", "opts": ["--legacy-token"], "type": "boolean", "is_flag": true, "envvar": "KBAGENT_LEGACY_TOKEN", "default": false, "help": "[LEGACY] Acknowledge that this command takes a legacy Storage token (--token / --token-stdin / --token-file / --token-env / KBC_TOKEN). Prefer 'kbagent auth login --stack URL --register-projects' (PKCE browser login, --device-code on a headless host) instead; set KBAGENT_LEGACY_TOKEN=1 to opt in once for CI. A future release will require this flag for token input."},
         {"kind": "option", "name": "token", "opts": ["--token"], "type": "text", "default": null, "help": "[LEGACY] New Storage API token. On a project registered by 'kbagent auth login' this deliberately converts it to a static-token project, which 'kbagent auth logout --remove-projects' no longer cleans up; a warning says so. Prefer --token-stdin: a token passed here lands in your shell history and in a process listing."},
         {"kind": "option", "name": "token_stdin", "opts": ["--token-stdin"], "type": "boolean", "is_flag": true, "default": false, "help": "[LEGACY] Read the token from stdin instead of --token. On a TTY this is a hidden prompt (Enter to confirm); on a pipe it reads until EOF (e.g. `printf '%s' \"$TOKEN\" | kbagent project edit --project P --token-stdin`). The token stays out of your shell history and out of a process listing."},
         {"kind": "option", "name": "token_file", "opts": ["--token-file"], "type": "file", "default": null, "help": "[LEGACY] Read the token from this file. kbagent deletes the file after the command succeeds -- pass --keep-token-file to keep it. Deleting a file removes the directory entry, not the bytes on disk. Give the file mode 0600."},
@@ -3527,7 +3527,7 @@
       "path": "sharing",
       "kind": "group",
       "hidden": false,
-      "help": "Cross-project bucket sharing and linking.\n\nshare/unshare require a master token (org membership). Set via KBC_MASTER_TOKEN_{ALIAS} or KBC_MASTER_TOKEN env var.\n\nlist/link/unlink work with the regular project token."
+      "help": "Cross-project bucket sharing and linking.\n\nshare/unshare need your own user's privilege (org membership). A browser-login project carries it; otherwise set KBC_MASTER_TOKEN_{ALIAS} or KBC_MASTER_TOKEN to the legacy Storage token of your own user account.\n\nlist/link/unlink work with the regular project token."
     },
     {
       "path": "sharing edges",
@@ -3545,7 +3545,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Link a shared bucket into a project.\n\nCreates a read-only linked bucket in the target project that mirrors\nthe source bucket's tables. Uses the regular project token\n(no master token needed).\n\nThe linked bucket lands in the 'in' stage unless --stage says otherwise;\nthe source bucket's own stage is never inherited automatically, so an\nout.* source still links to in.* by default.\n\nUse 'sharing list' to discover available shared buckets.",
+      "help": "Link a shared bucket into a project.\n\nCreates a read-only linked bucket in the target project that mirrors\nthe source bucket's tables. Uses the regular project token\n(no extra privilege needed).\n\nThe linked bucket lands in the 'in' stage unless --stage says otherwise;\nthe source bucket's own stage is never inherited automatically, so an\nout.* source still links to in.* by default.\n\nUse 'sharing list' to discover available shared buckets.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Target project alias or ID where the linked bucket will be created (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "source_project_id", "opts": ["--source-project-id"], "type": "integer", "required": true, "default": null, "help": "ID of the project that owns the shared bucket."},
@@ -3570,7 +3570,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Enable sharing on a bucket.\n\nRequires a master token with organization membership. Set via env var:\n\n  KBC_MASTER_TOKEN_{ALIAS}  (project-specific, e.g. KBC_MASTER_TOKEN_PROD)\n  KBC_MASTER_TOKEN          (global fallback)\n\nFalls back to the project's configured token if no master token is set.",
+      "help": "Enable sharing on a bucket.\n\nNeeds your own user's privilege with organization membership. A browser-login\nproject carries it; otherwise set the legacy Storage token of your own user\naccount in an env var:\n\n  KBC_MASTER_TOKEN_{ALIAS}  (project-specific, e.g. KBC_MASTER_TOKEN_PROD)\n  KBC_MASTER_TOKEN          (global fallback)\n\nFalls back to the project's configured token if neither is set.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID that owns the bucket to share (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "bucket_id", "opts": ["--bucket-id"], "type": "text", "required": true, "default": null, "help": "Bucket ID to share (e.g. out.c-data)."},
@@ -3597,7 +3597,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Disable sharing on a bucket.\n\nFails if other projects still have linked buckets pointing to it.\n\nRequires a master token (see 'sharing share --help' for env var details).",
+      "help": "Disable sharing on a bucket.\n\nFails if other projects still have linked buckets pointing to it.\n\nNeeds the same privilege as 'sharing share' (see its --help for env var details).",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID that owns the shared bucket (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "bucket_id", "opts": ["--bucket-id"], "type": "text", "required": true, "default": null, "help": "Bucket ID to stop sharing (e.g. out.c-data)."}
@@ -4339,7 +4339,7 @@
       "kind": "command",
       "hidden": false,
       "category": "write",
-      "help": "Mint a scoped Storage API token (secret shown once).\n\nGrants only what you pass: bucket read/write, component access, expiry. A\ntoken with just --bucket-write on one bucket can upload Files and write that\nbucket, nothing else -- the Keboola single-bucket-write pattern. Requires a\nmaster (admin) project token -- canManageTokens alone is not enough (issue\n#599); non-master tokens fail fast with MISSING_MASTER_TOKEN before any\nwrite.",
+      "help": "Mint a scoped Storage API token (secret shown once).\n\nGrants only what you pass: bucket read/write, component access, expiry. A\ntoken with just --bucket-write on one bucket can upload Files and write that\nbucket, nothing else -- the Keboola single-bucket-write pattern. Requires the\nlegacy Storage token of your own user account -- canManageTokens alone is not\nenough (issue #599); other tokens fail fast with MISSING_MASTER_TOKEN before\nany write.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "description", "opts": ["--description"], "type": "text", "required": true, "default": null, "help": "Human-readable token label"},
@@ -4355,7 +4355,7 @@
       "kind": "command",
       "hidden": false,
       "category": "destructive",
-      "help": "Revoke a Storage API token immediately (destructive; only non-master tokens).",
+      "help": "Revoke a Storage API token immediately (destructive; not a user account's own token).",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "token_id", "opts": ["--token-id"], "type": "text", "required": true, "default": null, "help": "ID of the token to revoke"},
@@ -4367,7 +4367,7 @@
       "kind": "command",
       "hidden": false,
       "category": "read",
-      "help": "List the project's Storage API tokens (no secrets -- those are mint-only).\n\nAnswers \"what already exists\" and hands you the token id that `token delete`\nand `token refresh` require, without a detour through the web UI. The acting\nproject token must carry canManageTokens -- unlike `token create` it does\nNOT need to be a master token.\n\n--with-last-used answers the follow-up question -- which of them are still\nin use -- by deriving each token's most recent activity from its event\nfeed, and orders the table so reading order is cleanup order. It is opt-in\nbecause it costs one extra request per token. Two caveats it cannot work\naround: activity inside a development branch is invisible to that feed, and\nevents are only retained ~6 months, so a token older than that with no\nactivity reports \"unknown\" rather than claiming it was never used.",
+      "help": "List the project's Storage API tokens (no secrets -- those are mint-only).\n\nAnswers \"what already exists\" and hands you the token id that `token delete`\nand `token refresh` require, without a detour through the web UI. The acting\nproject token must carry canManageTokens -- unlike `token create` it does\nNOT need to be the legacy Storage token of your own user account.\n\n--with-last-used answers the follow-up question -- which of them are still\nin use -- by deriving each token's most recent activity from its event\nfeed, and orders the table so reading order is cleanup order. It is opt-in\nbecause it costs one extra request per token. Two caveats it cannot work\naround: activity inside a development branch is invisible to that feed, and\nevents are only retained ~6 months, so a token older than that with no\nactivity reports \"unknown\" rather than claiming it was never used.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "with_last_used", "opts": ["--with-last-used"], "type": "boolean", "is_flag": true, "default": false, "help": "Derive each token's last activity (one extra API call PER TOKEN) and sort dormant-first"},
@@ -4379,7 +4379,7 @@
       "kind": "command",
       "hidden": false,
       "category": "destructive",
-      "help": "Rotate a token: generate a new value and invalidate the old one (secret shown once).\n\nNeeds canManageTokens, NOT a master token -- unlike `token create` (the API\ndefect behind that guard is create-only, issue #599). Note the new secret is\nprinted but not stored: rotating the token this project alias itself uses\nleaves the alias holding a dead value until you run `project edit --token-stdin`.",
+      "help": "Rotate a token: generate a new value and invalidate the old one (secret shown once).\n\nNeeds canManageTokens, NOT your own-account token -- unlike `token create` (the API\ndefect behind that guard is create-only, issue #599). Note the new secret is\nprinted but not stored: rotating the token this project alias itself uses\nleaves the alias holding a dead value until you run `project edit --token-stdin`.",
       "params": [
         {"kind": "option", "name": "project", "opts": ["--project", "-p"], "type": "text", "default": null, "help": "Project alias or ID (default: KBAGENT_PROJECT, then the active project, then the sole project)"},
         {"kind": "option", "name": "token_id", "opts": ["--token-id"], "type": "text", "required": true, "default": null, "help": "ID of the token to rotate"},

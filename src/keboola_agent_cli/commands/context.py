@@ -335,7 +335,7 @@ GROUP_NOTES: dict[str, str] = {
   An older kbagent build has no
   sentinel-token support at all: it gets an opaque 401 on a plain
   `X-StorageApi-Token` call, or a different failure on a token-as-data path
-  (e.g. semantic-layer `token --encrypt`, kai, sharing's master-token
+  (e.g. semantic-layer `token --encrypt`, kai, sharing's own-account token
   fallback) -- upgrade first.
 
   New error codes: AUTH_NOT_SUPPORTED_ON_STACK, AUTH_FLOW_TIMEOUT,
@@ -1237,15 +1237,15 @@ To start or restart an app from a flow, add a `keboola.data-app-control` task
     "kai": """\
 #### Kai -- Keboola AI Assistant (BETA)
 
-  Requires the project to be added with its MASTER Storage API token (the
-  auto-generated 'owner' token, not a custom one) and the 'AI Agent Chat'
-  feature flag enabled on the project. Custom Storage API tokens cannot
-  access Kai -- all `kbagent kai *` calls will fail with KAI_NOT_ENABLED.
+  Requires the project to be added with the legacy Storage token of your own
+  user account (not a custom scoped one) and the 'AI Agent Chat' feature flag
+  enabled on the project. Custom scoped tokens and browser-login sessions
+  cannot access Kai -- all `kbagent kai *` calls will fail with KAI_NOT_ENABLED.
 
   kai ping
     Check Kai server health and MCP connection status.
     Fails with KAI_NOT_ENABLED if the project lacks the 'agent-chat' feature
-    or was added with a non-master token.
+    or was added with any other token.
 
   kai preflight
     Inspect the configured token's Kai readiness WITHOUT raising. Returns
@@ -2135,11 +2135,12 @@ kbagent to MISSING_MASTER_TOKEN (exit 3) with the remedy (#711). Pre-flight:
     List shared buckets available for linking. Multi-project, uses regular token.
 
   sharing share
-    Enable sharing on a bucket. Requires master token (KBC_MASTER_TOKEN_{ALIAS} or KBC_MASTER_TOKEN).
+    Enable sharing on a bucket. Needs your own user's privilege: a browser-login project, or
+    your own-account legacy Storage token in KBC_MASTER_TOKEN_{ALIAS} or KBC_MASTER_TOKEN.
     Types: organization, organization-project, selected-projects, selected-users.
 
   sharing unshare
-    Disable sharing. Fails if linked buckets exist. Requires master token.
+    Disable sharing. Fails if linked buckets exist. Same privilege as 'sharing share'.
 
   sharing link
     Link a shared bucket into a project (read-only). Uses regular token.
@@ -2720,9 +2721,9 @@ remain branch-aware because modifying a dev branch is the expected intent.
     Create a scoped Storage API token (Keboola single-bucket-write pattern). --bucket-write /
     --bucket-read (repeatable) grant per-bucket write/read; write wins when a bucket is on both.
     --component-access (repeatable) restricts to named components. The token secret is printed ONCE
-    in a Rich Panel -- store it now, it is never retrievable again. REQUIRES A MASTER (admin)
-    token -- canManageTokens alone gets MISSING_MASTER_TOKEN (pre-flight guard, exit 3; a
-    non-master token with that flag makes the API 500, issue #599).
+    in a Rich Panel -- store it now, it is never retrievable again. REQUIRES THE LEGACY
+    STORAGE TOKEN OF YOUR OWN USER ACCOUNT -- canManageTokens alone gets MISSING_MASTER_TOKEN
+    (pre-flight guard, exit 3; another token with that flag makes the API 500, issue #599).
   token delete
     Revoke a token by its numeric id (destructive; confirms unless --yes / --json).
   token refresh
@@ -3016,8 +3017,8 @@ _FOOTER = """\
                               Default-DENY since 0.29.0: pass --allow-env-manage-token
                               to opt in, otherwise this var is ignored and a TTY prompt
                               is required. Closes AI-exfiltration via subprocess env.
-     KBC_MASTER_TOKEN         Master token for sharing ops (global fallback)
-     KBC_MASTER_TOKEN_*       Per-project master token (e.g. KBC_MASTER_TOKEN_PROD)
+     KBC_MASTER_TOKEN         Your own-account legacy Storage token for sharing (global fallback)
+     KBC_MASTER_TOKEN_*       The same per project (e.g. KBC_MASTER_TOKEN_PROD)
      KBAGENT_CONFIG_DIR       Override config directory
      KBAGENT_PROJECT          Override the active project for this shell/session (alias or project ID, beats `project use`, loses to --project)
      KBAGENT_PROJECT_FROM_ENV Set to "1" (or true/yes/on) to synthesize an in-memory project under the

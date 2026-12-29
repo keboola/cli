@@ -42,7 +42,7 @@ A command that fails with an error code exits with the code's `Exit` value below
 | `INVALID_TOKEN` | 3 | `authentication` | Storage API token is invalid or expired |
 | `ACCESS_DENIED` | 1 | `api` | Token lacks the required permission for this API call |
 | `PERMISSION_DENIED` | 6 | `authorization` | Operation blocked by the active kbagent permission policy |
-| `MISSING_MASTER_TOKEN` | 3 | `authentication` | Operation requires a master (admin) Storage token (e.g. `token create`, `config oauth-url` pre-flight, and a `semantic-layer` WRITE against a non-admin token -- `semantic-layer` reads work with any valid token since PSGO-282; the Metastore's opaque 401 `Failed to create project scope` was its master-token gate pre-PSGO-282 and is reclassified to this code as a safety net); maps to exit 3 |
+| `MISSING_MASTER_TOKEN` | 3 | `authentication` | Operation requires the legacy Storage token of a user account with the needed role (e.g. `token create`, `config oauth-url` pre-flight, and a `semantic-layer` WRITE against a non-admin token -- `semantic-layer` reads work with any valid token since PSGO-282; the Metastore's opaque 401 `Failed to create project scope` was its master-token gate pre-PSGO-282 and is reclassified to this code as a safety net); maps to exit 3 |
 | `UNAUTHORIZED` | 1 | `api` | `kbagent serve` rejected the request's Bearer token |
 | `AUTH_REJECTED` | 3 | `authentication` | Upstream answered HTTP 401 but its own error text did not blame the credential. Same exit 3 as `INVALID_TOKEN`; rotating the token is not the fix. (The Metastore's `Failed to create project scope` 401 has a known cause and lands on `MISSING_MASTER_TOKEN` instead) |
 
