@@ -74,6 +74,15 @@ class SchedulerClient(BaseHttpClient):
         response = self._do_request("POST", "/schedules", json=payload)
         return response.json()
 
+    def list_schedules(self) -> list[dict[str, Any]]:
+        """List the schedules registered for the project (``GET /schedules``).
+
+        Each item names the ``configurationId`` it was activated from. The
+        endpoint has no paging and returns at most 1,000 items.
+        """
+        response = self._do_request("GET", "/schedules")
+        return response.json()
+
     def remove_schedule(self, configuration_id: str) -> None:
         """Deregister a schedule from the Scheduler Service.
 

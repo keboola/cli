@@ -391,6 +391,7 @@ class _ConfigsMixin(_CoreClient):
         is_disabled: bool = False,
         folder: str | None = None,
         configuration_id: str | None = None,
+        change_description: str | None = None,
     ) -> dict[str, Any]:
         """Create a new configuration for a component.
 
@@ -410,6 +411,8 @@ class _ConfigsMixin(_CoreClient):
                 unique in the component on this branch: the Storage API
                 answers 400 (``configurationAlreadyExists``) when a live
                 configuration has it. ``None`` lets the API generate one.
+            change_description: The version's change description. ``None``
+                or empty sends none (the API then leaves it empty).
 
         Returns:
             Created configuration dict including the assigned 'id'.
@@ -426,12 +429,83 @@ class _ConfigsMixin(_CoreClient):
             data["folder"] = folder
         if configuration_id is not None:
             data["configurationId"] = configuration_id
+        if change_description:
+            data["changeDescription"] = change_description
         resp = self._request(
             "POST",
             f"{prefix}/components/{quote(component_id)}/configs",
             data=data,
         )
         return resp.json()
+
+    def get_config_version(
+        self,
+        component_id: str,
+        config_id: str,
+        version: int,
+        branch_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Read one version of a configuration.
+
+        ``GET /v2/storage/branch/{branchId}/components/{componentId}/configs/
+        {configId}/versions/{version}`` (the route without ``branch/`` is
+        deprecated, so production is sent as ``branch/default``). The answer
+        carries ``version``, ``created``, ``creatorToken {id, description}``,
+        ``changeDescription`` and the configuration body.
+
+        Args:
+            component_id: Component identifier.
+            config_id: Configuration ID.
+            version: Version number.
+            branch_id: Branch ID; ``None`` or ``0`` means the default branch.
+
+        Returns:
+            The version dict.
+        """
+        branch = str(branch_id) if branch_id else "default"
+        response = self._request(
+            "GET",
+            f"/v2/storage/branch/{branch}/components/{quote(component_id, safe='')}"
+            f"/configs/{quote(config_id, safe='')}/versions/{int(version)}",
+        )
+        return response.json()
+
+    def list_config_versions(
+        self,
+        component_id: str,
+        config_id: str,
+        branch_id: int | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """List the versions of a configuration, newest first.
+
+        ``GET /v2/storage/branch/{branchId}/components/{componentId}/configs/
+        {configId}/versions`` (Storage ``ConfigurationVersionListAction``; the
+        route without ``branch/`` is deprecated, so production is sent as
+        ``branch/default``). Each item carries ``version``, ``created``,
+        ``creatorToken {id, description}``, ``changeDescription``, ``isDeleted``,
+        ``name`` and ``description``; the configuration body is left out
+        (``include`` defaults to ``name,description``).
+
+        Args:
+            component_id: Component identifier.
+            config_id: Configuration ID.
+            branch_id: Branch ID; ``None`` or ``0`` means the default branch.
+            limit: Page size (the API default is 100).
+            offset: Number of newest versions to skip.
+
+        Returns:
+            One page of version dicts, newest first.
+        """
+        branch = str(branch_id) if branch_id else "default"
+        response = self._request(
+            "GET",
+            f"/v2/storage/branch/{branch}/components/{quote(component_id, safe='')}"
+            f"/configs/{quote(config_id, safe='')}/versions",
+            params={"limit": limit, "offset": offset},
+        )
+        return response.json()
 
     def create_config_copy(
         self,
@@ -546,6 +620,7 @@ class _ConfigsMixin(_CoreClient):
         is_disabled: bool = False,
         branch_id: int | None = None,
         row_id: str | None = None,
+        change_description: str | None = None,
     ) -> dict[str, Any]:
         """Create a new configuration row.
 
@@ -564,6 +639,8 @@ class _ConfigsMixin(_CoreClient):
                 configuration: the Storage API answers 400
                 (``configurationRowAlreadyExists``) when a live row has it.
                 ``None`` lets the API generate one.
+            change_description: The row version's change description.
+                ``None`` or empty sends none.
 
         Returns:
             Created row dict including the assigned 'id'.
@@ -578,6 +655,8 @@ class _ConfigsMixin(_CoreClient):
             data["isDisabled"] = "1"
         if row_id is not None:
             data["rowId"] = row_id
+        if change_description:
+            data["changeDescription"] = change_description
         resp = self._request(
             "POST",
             f"{prefix}/components/{quote(component_id)}/configs/{quote(config_id)}/rows",

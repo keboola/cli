@@ -11,6 +11,8 @@ import re
 
 from ..constants import SANITIZE_NAME_MAX_LENGTH
 
+UNNAMED_ROW = "untitled"
+
 
 def config_path(
     naming_template: str,
@@ -38,9 +40,13 @@ def config_row_path(naming_template: str, row_name: str) -> str:
     """Apply *naming_template* to generate a path segment for a config row.
 
     Example template: ``"rows/{config_row_name}"``
+
+    A name with nothing left after sanitizing (empty, or no ASCII letter or
+    digit) becomes ``untitled``: an empty segment would put the row into
+    ``rows/`` itself, the folder of its sibling rows.
     """
     return naming_template.format(
-        config_row_name=sanitize_name(row_name),
+        config_row_name=sanitize_name(row_name) or UNNAMED_ROW,
     )
 
 

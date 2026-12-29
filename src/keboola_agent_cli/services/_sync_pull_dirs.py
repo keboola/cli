@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 import yaml
@@ -42,9 +42,11 @@ from ..sync.manifest import (
 )
 from ..sync.naming import config_row_path
 from ._sync_disabled import DISABLED_BASELINE_KEY, carry_disabled, file_disables, record_disabled
+from ._sync_in_sync import row_matches_remote
 from ._sync_local_files import UNREADABLE_SKIP_REASON
 from ._sync_models import (
     ADOPTED_ROW_IDS_KEY,
+    AMBIGUOUS_CONFIG_PLACEHOLDER_KEY,
     AMBIGUOUS_ROW_PLACEHOLDERS_KEY,
     AUTHORED_ROW_KEY,
     CREATED_FROM_KEY,
@@ -56,6 +58,7 @@ from ._sync_models import (
     REBIND_PENDING_KEY,
     RETIRED_DELETION_KEY,
     RETIRED_ROWS_KEY,
+    SCHEDULE_PENDING_KEY,
 )
 from ._sync_stale import sweep_stale_rows
 
@@ -441,27 +444,34 @@ def without_pending(
     return out
 
 
-def scan_row_dirs(service: SyncService, config_dir: Path) -> IdDirs:
-    """Row dirs of a config dir, by ``row_id``; ``paths`` holds every row dir.
+def _rows_parent(row_naming: str) -> str:
+    """The folder below a config that *row_naming* puts rows in (``rows``, ``values``, ``.``)."""
+    return PurePosixPath(f"{row_naming.split('{', 1)[0]}x").parent.as_posix()
 
-    Every existing row directory is reserved, with or without an id: a new
-    remote row named like a row authored locally (no id yet) must not be
-    written into it.
+
+def scan_row_dirs(service: SyncService, config_dir: Path, row_naming: str) -> IdDirs:
+    """Row dirs of a config dir, by ``row_id``; ``paths`` holds every directory there.
+
+    Read below ``rows/`` and below the folder the manifest's *row_naming*
+    uses (``values/`` in a tree ``kbc`` made). Every directory found is
+    reserved, with or without an id: a new remote row named like a row
+    authored locally (no id yet) must not be written into it.
     """
     found = IdDirs()
-    rows_dir = config_dir / "rows"
-    if not rows_dir.is_dir():
-        return found
-    for row_dir in sorted(rows_dir.iterdir()):
-        if not (row_dir / CONFIG_FILENAME).exists():
+    for parent in sorted({"rows", _rows_parent(row_naming)}):
+        parent_dir = config_dir / parent
+        if not parent_dir.is_dir():
             continue
-        rel = f"rows/{row_dir.name}"
-        meta = (service._read_config_file(row_dir) or {}).get("_keboola") or {}
-        row_id = str(meta.get("row_id") or "")
-        if row_id:
-            found.add(row_id, rel)
-        else:
-            found.paths.add(rel)
+        for row_dir in sorted(d for d in parent_dir.iterdir() if d.is_dir()):
+            rel = PurePosixPath(parent, row_dir.name).as_posix()
+            row_id = ""
+            if (row_dir / CONFIG_FILENAME).exists():
+                meta = (service._read_config_file(row_dir) or {}).get("_keboola") or {}
+                row_id = str(meta.get("row_id") or "")
+            if row_id:
+                found.add(row_id, rel)
+            else:
+                found.paths.add(rel)
     return found
 
 
@@ -516,7 +526,9 @@ def carry_promote_metadata(
         REBIND_PENDING_KEY,
         CREATED_FROM_KEY,
         LINK_PENDING_KEY,
+        SCHEDULE_PENDING_KEY,
         ADOPTED_ROW_IDS_KEY,
+        AMBIGUOUS_CONFIG_PLACEHOLDER_KEY,
         AMBIGUOUS_ROW_PLACEHOLDERS_KEY,
         FALLBACK_LINKS_KEY,
     ):
@@ -581,7 +593,7 @@ def pull_config_rows(
     manifest row then has no baseline, so diff reports it ``modified``.
     """
     result = RowPullResult(rows=[])
-    dirs = scan_row_dirs(service, ctx.config_dir)
+    dirs = scan_row_dirs(service, ctx.config_dir, ctx.row_naming)
     if ctx.journal is not None:  # a pending row dir is reserved, never adopted (F5)
         dirs = without_pending(
             dirs,
@@ -596,7 +608,9 @@ def pull_config_rows(
     carried = _follow_moved_rows(ctx.config_dir, existing_rows, prefix, dirs)
     owned = {v["path"] for k, v in existing_rows.items() if k.startswith(prefix)}
     adopted = {rid: path for rid, path in dirs.by_id.items() if path not in owned}
-    used: set[str] = set()
+    # A new row never lands in a tracked row's folder, also when the listing
+    # names the new row first or the tracked row's folder is gone on disk.
+    used = dirs.paths | {PurePosixPath(path).as_posix() for path in owned}
     for row in remote_rows:
         row_id = str(row.get("id", ""))
         row_name = row.get("name", "untitled")
@@ -606,9 +620,7 @@ def pull_config_rows(
         elif row_id in adopted:
             row_rel_path = adopted[row_id]
         else:
-            row_rel_path = free_path(
-                config_row_path(ctx.row_naming, row_name), row_id[:8], used | dirs.paths
-            )
+            row_rel_path = free_path(config_row_path(ctx.row_naming, row_name), row_id[:8], used)
         used.add(row_rel_path)
         row_dir = ctx.config_dir / row_rel_path
         result.rows.append(
@@ -707,6 +719,15 @@ def _pull_row(
     # ``--theirs`` disables the preserve: remote wins.
     if not ctx.theirs and row_file.exists():
         if old_file_hash and service._file_hash(row_file) != old_file_hash:
+            if row_matches_remote(service, row_dir, row_local):
+                # Already equal to the remote: in sync, a fresh baseline (#1065 b5 D1).
+                return _row_entry(
+                    row,
+                    row_rel_path,
+                    service._file_hash(row_file),
+                    row_api_cfg_hash,
+                    disabled=file_disables(service._read_config_file(row_dir)),
+                )
             pull_details.append({**detail, "reason": "row locally modified"})
             entry = _row_entry(row, row_rel_path, old_file_hash, old_cfg_hash)
             carry_disabled(existing, entry.metadata)  # with the preserved pull_hash

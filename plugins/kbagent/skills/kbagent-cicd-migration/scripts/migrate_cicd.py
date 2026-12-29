@@ -233,8 +233,10 @@ def gen_validate(projects: list[Project]) -> str:
         "      - uses: actions/checkout@v5\n"
         f"{_INSTALL_TOKEN}"
         "      # Show drift between the committed config files and each remote\n"
-        "      # project. `sync diff` is read-only. The push dry-run below also\n"
-        "      # surfaces secret-encryption problems before a real push.\n"
+        "      # project. `sync diff` is read-only. The push dry-run below shows\n"
+        "      # what a push would change; it does NOT encrypt, so it cannot catch an\n"
+        "      # encryption failure (the real push encrypts every secret before its\n"
+        "      # first write and stops with ENCRYPTION_FAILED, nothing pushed).\n"
         f"{diff_steps}"
         f"{dry_run_steps}"
     )

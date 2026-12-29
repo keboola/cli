@@ -706,6 +706,8 @@ CONFIRMING_COMMANDS: dict[str, str] = {
 # project), or whose --yes answers another question. The unit tests of each
 # command cover their prompt.
 YES_WITHOUT_OFFLINE_CASE: dict[str, str] = {
+    "change delete": "needs a PR-mode git tree with an open change first, then asks "
+    "(tests/test_change_cli.py::test_abort_without_terminal_needs_yes)",
     "auth register-projects": "non-safety question: register projects (S4 exception)",
     "flow schedule-remove": "lists the schedules first, then asks",
     "merge-request auto-merge": "resolves the merge request first, then asks",
@@ -725,6 +727,9 @@ YES_WITHOUT_OFFLINE_CASE: dict[str, str] = {
     "semantic-layer remove relationship": "reads the orphaned constraints first, then asks",
     "data-app git-change": "reads the app first, then asks",
     "storage describe-migrate": "scans the tables first, then asks",
+    "sync reconcile": "reads the git base branch, the Drift PR and production first, then asks",
+    "sync preview-delete": "resolves the registered project first, then asks "
+    "(tests/test_sync_preview.py::TestOutput::test_cli_delete_without_terminal_needs_yes)",
 }
 
 
@@ -740,7 +745,9 @@ def _leaves_with_yes() -> set[str]:
                 found.add(" ".join(path))
             return
         for name, child in children.items():
-            if not getattr(child, "hidden", False):
+            # A hidden alias group is skipped; a hidden (CI-only) leaf still confirms.
+            is_group = getattr(child, "commands", None) is not None
+            if not (is_group and getattr(child, "hidden", False)):
                 walk(child, [*path, name])
 
     walk(typer.main.get_command(app), [])
@@ -781,6 +788,7 @@ VERDICT_EXITS = {
     "data_app.py:data_app_validate_repo": "the repository check found a blocking problem",
     "flow.py:flow_validate": "the flow definition is not valid",
     "permissions.py:permissions_check": "the operation is denied",
+    "_sync_github_cmd.py:owners_generate_codeowners": "--check: CODEOWNERS is out of date",
 }
 
 

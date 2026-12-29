@@ -117,6 +117,7 @@ FORCE_MEANINGS: dict[str, str] = {
     "storage delete-column": "the guard for a column that table aliases reference",
     "storage delete-table": "the guard for a table with aliases in other projects "
     "(deletes the aliases)",
+    "sync ci-init": "the guard that keeps existing workflow files with other content",
     "sync pull": "legacy meaning: pull again, keep local changes, abort on a conflict",
     "sync push": "the guard that holds back remote deletions of configs and rows",
     "workspace load": "the size guard that asks before a COPY larger than 1 GB",
@@ -133,6 +134,17 @@ LOCAL_ONLY_COMMANDS: dict[str, str] = {
 
 # N4: hidden alias path -> canonical path. No hidden leaf exists yet.
 COMMAND_ALIASES: dict[str, str] = {}
+
+# Hidden commands that are no alias: CI-only steps of PR mode (#1065),
+# kept out of the default help and documented in `kbagent context sync`.
+# Reviewed list: one reason per command.
+CI_ONLY_COMMANDS: dict[str, str] = {
+    "sync reconcile": "run by the kbagent-drift-reject.yml workflow after an approval",
+    "sync drift-merge": "folds Drift PRs; a maintenance step of the drift workflow",
+    "sync receipt prs": "lists the PRs an apply includes; a step of the apply workflow",
+    "sync receipt finalize": "records the commit-back; a step of the apply workflow",
+    "sync recover": "the recovery step after APPLY_RECOVERY_REQUIRED, run by the apply workflow",
+}
 
 # V9: REST routes that change only the fields in the request (#791 comment),
 # and, by decision D10, the two routes that merge by default (variables, secrets).
@@ -654,7 +666,7 @@ def r_hidden_leaf_canonical(c: Context) -> Violations:
     return {
         lf.name: "hidden command without a COMMAND_ALIASES entry"
         for lf in c.tree.leaves
-        if lf.hidden and lf.name not in COMMAND_ALIASES
+        if lf.hidden and lf.name not in COMMAND_ALIASES and lf.name not in CI_ONLY_COMMANDS
     }
 
 

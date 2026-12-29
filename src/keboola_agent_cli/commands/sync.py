@@ -9,9 +9,8 @@ from typing import Any
 
 import typer
 
-from ..constants import SYNC_ORPHAN_PREVIEW_LIMIT
 from ..errors import ConfigError, ErrorCode, KeboolaApiError, SyncConflictError, SyncInitError
-from ..sync.branch_scope import REASON_PROMOTED
+from . import _sync_push_options as push_opts
 from ._all_projects import FANOUT_ONE_PROJECT_HELP
 from ._helpers import (
     BRANCH_ONE_PROJECT_MESSAGE,
@@ -25,9 +24,19 @@ from ._helpers import (
     resolve_project_alias,
 )
 from ._project_ref import PROJECT_HELP
-from ._sync_clone_render import clone_summary, clone_total, print_clone_result
-from ._sync_diff_render import covered_suffix, has_remote_only, print_moves, print_remote_only_rows
+from ._sync_ci_init import checked_runs_on
+from ._sync_ci_init import register as _register_ci_init
+from ._sync_diff_render import (
+    covered_suffix,
+    format_never_fetched,
+    format_orphaned,
+    has_remote_only,
+    print_moves,
+    print_remote_only_rows,
+)
 from ._sync_errors import sync_errors
+from ._sync_pr_mode import register as _register_pr_mode
+from ._sync_pr_mode import warn_marker as _warn_marker
 from ._sync_push_render import (
     REMOTE_CHANGE_LABELS,
     dry_run_line,
@@ -35,9 +44,15 @@ from ._sync_push_render import (
     emit_companion_warnings,
     print_dry_run_refusals,
     print_push_skips,
+    print_schedule_sync,
     push_skips_one_liner,
     push_summary,
     push_total,
+)
+from ._sync_snapshot_render import (
+    emit_snapshot_warnings,
+    print_not_via_pr,
+    print_snapshots_written,
 )
 
 sync_app = typer.Typer(help="Sync project configurations with local filesystem")
@@ -46,6 +61,11 @@ sync_app = typer.Typer(help="Sync project configurations with local filesystem")
 @sync_app.callback(invoke_without_command=True)
 def _sync_permission_check(ctx: typer.Context) -> None:
     check_cli_permission(ctx, "sync")
+
+
+# ci-init is declared in _sync_ci_init.py (file-size budget of this module).
+_register_ci_init(sync_app)
+_register_pr_mode(sync_app)
 
 
 KEBOOLA_DIR = ".keboola"
@@ -77,23 +97,15 @@ def _resolve_project_root(directory: Path, alias: str | None = None) -> Path:
     return root  # let caller handle the error
 
 
-def _load_override_file(path: Path) -> dict[str, str]:
-    """Load a clone override map (JSON or YAML) as a flat ``{str: str}`` dict.
-
-    Values must be scalars (bucket ids, variable values, and path prefixes are
-    all strings); a nested mapping or list raises instead of being silently
-    stringified into a bogus ID.
-    """
-    from ..yaml_input import load_flat_scalar_mapping
-
-    return load_flat_scalar_mapping(path, label="override file")
-
-
 def _change_label(change: dict) -> str:
     """Build a human-readable label for a config change entry."""
     path = change.get("path", "")
     name = change.get("config_name", "")
     component = change["component_id"]
+    pending = change.get("pending_create_id")
+    if pending and change.get("change_type") == "added":  # `sync recover` / a lost create
+        verb = "adopts existing" if change.get("adopt") else "creates it as"
+        return f"{component}/{path or name} ({verb} {pending})"
     if path:
         return f"{component}/{path}"
     if name:
@@ -124,8 +136,38 @@ def sync_init(
         "instead of failing. Validates the manifest's project_id against the alias "
         "and normalises the file. Idempotent.",
     ),
-    with_workspaces: bool = typer.Option(
-        False, "--with-workspaces", help="Also sync shared SQL workspaces (keboola.sandboxes)."
+    with_workspaces: bool | None = typer.Option(
+        None,
+        "--with-workspaces/--no-with-workspaces",
+        help="Also sync shared SQL workspaces (keboola.sandboxes). Omitted with "
+        "--adopt-existing: keep the manifest's value.",
+    ),
+    with_snapshots: bool | None = typer.Option(
+        None,
+        "--with-snapshots/--no-with-snapshots",
+        help="Pull also writes read-only snapshots of table triggers, notifications "
+        "and tokens under snapshots/ (never pushed). Omitted with --adopt-existing: "
+        "keep the manifest's value.",
+    ),
+    pr_mode: bool | None = typer.Option(
+        None,
+        "--pr-mode/--no-pr-mode",
+        help="PR mode: writes go through 'kbagent change' (implies --git-branching) "
+        "and the project gets the PR-mode marker. --no-pr-mode turns it off and removes "
+        "the marker.",
+    ),
+    ci: bool = typer.Option(
+        False,
+        "--ci",
+        help="With --pr-mode: then pull, write the GitHub workflows (sync ci-init) and run "
+        "sync doctor",
+    ),
+    runs_on: list[str] | None = typer.Option(
+        None,
+        "--runs-on",
+        metavar="LABEL",
+        help="With --ci: label of the GitHub runner every workflow job runs on (repeatable, "
+        "see sync ci-init)",
     ),
 ) -> None:
     """Initialize a sync working directory for a Keboola project.
@@ -139,11 +181,41 @@ def sync_init(
 
     Use --with-workspaces to set syncWorkspaces in the manifest: pull, diff,
     push and clone then also handle shared SQL workspaces. With --adopt-existing
-    it turns the key on in an existing manifest.
+    it turns the key on in an existing manifest, --no-with-workspaces turns it
+    off, and leaving both out keeps it.
+
+    Use --with-snapshots to set syncSnapshots in the manifest: every pull
+    then writes read-only JSON snapshots of table triggers (production only),
+    notification subscriptions and Storage tokens under snapshots/, so a
+    change made outside git shows up as a git diff. Push never applies them.
+    With --adopt-existing, --with-snapshots / --no-with-snapshots turn the key
+    on or off; leaving both out keeps it.
+
+    Use --pr-mode to turn PR mode on: the PR-mode write commands then write
+    this tree inside a 'kbagent change', and Keboola gets the change through
+    a reviewed pull request and 'sync push'. With --adopt-existing it turns
+    PR mode (and git-branching) on in an existing manifest. --pr-mode also
+    writes the project marker (Storage branch metadata KBC.kbagent.prMode:
+    repository, sync directory, who and when), which every kbagent write
+    outside this tree reads; --no-pr-mode turns PR mode off and
+    removes the marker. Both delete a leftover KBC.kbagent.codeFirst marker of
+    a 1.5.0 beta. --pr-mode --ci then also pulls, writes the GitHub workflows
+    and runs 'sync doctor'.
     """
     formatter = get_formatter(ctx)
+    if pr_mode is not None:
+        # The marker is a project write; removing it turns a guard rail off.
+        check_cli_operation(ctx, "sync.init --pr-mode" if pr_mode else "sync.init --no-pr-mode")
     service = get_service(ctx, "sync_service")
     project_root = directory.resolve()
+    if (ci and not pr_mode) or (runs_on and not ci):
+        message = "--ci goes with --pr-mode." if ci else "--runs-on goes with --ci."
+        formatter.error(message=message, error_code=ErrorCode.USAGE_ERROR)
+        raise typer.Exit(code=2)
+    runner = checked_runs_on(formatter, runs_on)  # before the first write
+    if ci:  # every step's permission before the first write (no half-done setup)
+        for operation in ("sync.pull", "sync.ci-init", "sync.doctor"):
+            check_cli_operation(ctx, operation)
 
     try:
         result = service.init_sync(
@@ -152,6 +224,8 @@ def sync_init(
             git_branching=git_branching,
             adopt_existing=adopt_existing,
             sync_workspaces=with_workspaces,
+            sync_snapshots=with_snapshots,
+            pr_mode=pr_mode,
         )
     except ConfigError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
@@ -163,6 +237,12 @@ def sync_init(
         emit_api_error(formatter, exc)
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
+    _warn_marker(formatter, result.get("marker"))
+    if ci:
+        from ._sync_init_ci import run_init_ci
+
+        run_init_ci(ctx, formatter, result, project_root, runner)
+        return
     if formatter.json_mode:
         formatter.output(result)
     else:
@@ -182,8 +262,20 @@ def sync_init(
             formatter.console.print(
                 f"  Git-branching: enabled (default branch: {result['default_branch']})"
             )
+        if result.get("sync_snapshots"):
+            formatter.console.print("  Snapshots: enabled (snapshots/, read-only)")
+        if result.get("pr_mode"):
+            formatter.console.print("  PR mode: on -- start with 'kbagent change create'")
+        marker = result.get("marker")
+        if marker and marker.get("status") != "failed":
+            formatter.console.print(f"  PR-mode project marker: {marker['status']}")
+            legacy = marker.get("legacy_marker") or {}
+            if legacy.get("status") == "removed":
+                formatter.console.print(f"  Old beta marker {legacy['key']}: removed")
         for f in result["files_created"]:
             formatter.console.print(f"  Created: {f}")
+        if result.get("next_step"):
+            formatter.console.print(f"  Next: {result['next_step']}")
 
 
 def _format_pull_result(formatter: Any, result: dict) -> None:
@@ -206,7 +298,10 @@ def _format_pull_result(formatter: Any, result: dict) -> None:
 
     storage = result.get("storage", {})
     jobs_written = result.get("jobs_written", 0)
-    has_extra = bool(storage.get("buckets") or storage.get("tables") or jobs_written)
+    snapshots_written = (result.get("snapshots") or {}).get("written")
+    has_extra = bool(
+        storage.get("buckets") or storage.get("tables") or jobs_written or snapshots_written
+    )
     # Row-only refetches (e.g. `pull --theirs` restoring an edited row file)
     # produce no config-level detail entries but DO write files -- do not
     # report "Already up to date" when anything was written.
@@ -239,6 +334,7 @@ def _format_pull_result(formatter: Any, result: dict) -> None:
             formatter.console.print(f"  Samples: {storage['samples']} tables")
         if jobs_written:
             formatter.console.print(f"  Jobs: {jobs_written} configs with job history")
+        print_snapshots_written(formatter, result)
 
     if renamed_cfgs:
         formatter.console.print(f"  [magenta]Renamed or moved ({len(renamed_cfgs)}):[/magenta]")
@@ -275,55 +371,6 @@ def _format_pull_result(formatter: Any, result: dict) -> None:
             formatter.console.print(f"    ! {d['component_id']}/{d['config_name']}")
 
 
-def _format_never_fetched(formatter: Any, never_fetched: list[dict]) -> None:
-    """Warn about manifest entries that were registered but never materialized."""
-    if not never_fetched:
-        return
-    formatter.console.print(
-        f"\n  [yellow]Warning: {len(never_fetched)} manifest entr"
-        f"{'y was' if len(never_fetched) == 1 else 'ies were'} registered but "
-        f"never fetched (no local files). They are excluded from push planning "
-        f"-- run 'kbagent sync pull' to materialize them:[/yellow]"
-    )
-    for item in never_fetched:
-        formatter.console.print(
-            f"    ? {item.get('component_id')}/{item.get('config_id')}  "
-            f"[dim]{item.get('path', '')}[/dim]"
-        )
-
-
-def _format_orphaned(formatter: Any, orphaned: list[dict]) -> None:
-    """Warn about configs excluded because they belong to another branch's tree.
-
-    ``sync pull --branch <dev>`` re-targets the whole manifest, so this list is
-    project-sized in the case that matters (issue #649) -- print a preview and
-    collapse the tail into a count.
-    """
-    promoted = [item for item in orphaned if item.get("reason") == REASON_PROMOTED]
-    if promoted:
-        formatter.console.print(
-            f"\n  [dim]{len(promoted)} config dir(s) of this tree are also tracked on the "
-            f"branch they were promoted to with 'sync push --branch'; nothing to do.[/dim]"
-        )
-    orphaned = [item for item in orphaned if item.get("reason") != REASON_PROMOTED]
-    if not orphaned:
-        return
-    formatter.console.print(
-        f"\n  [yellow]Warning: {len(orphaned)} config(s) belong to a different branch "
-        f"than the one being synced. They are excluded from the diff and from push "
-        f"planning -- run 'kbagent sync pull' to re-target the manifest to this "
-        f"branch, or remove the stale directory:[/yellow]"
-    )
-    for item in orphaned[:SYNC_ORPHAN_PREVIEW_LIMIT]:
-        formatter.console.print(
-            f"    ? {item.get('component_id')}/{item.get('config_id')}  "
-            f"[dim]{item.get('path', '')} -- {item.get('hint', '')}[/dim]"
-        )
-    remaining = len(orphaned) - SYNC_ORPHAN_PREVIEW_LIMIT
-    if remaining > 0:
-        formatter.console.print(f"    [dim]... and {remaining} more[/dim]")
-
-
 def _format_diff_result(formatter: Any, result: dict) -> None:
     """Format a single-project diff result for human output."""
     changes = result["changes"]
@@ -335,8 +382,8 @@ def _format_diff_result(formatter: Any, result: dict) -> None:
 
     if not changes and not has_remote_only(result):
         if never_fetched or orphaned:
-            _format_never_fetched(formatter, never_fetched)
-            _format_orphaned(formatter, orphaned)
+            format_never_fetched(formatter, never_fetched)
+            format_orphaned(formatter, orphaned)
         else:
             formatter.console.print("[green]No differences.[/green]")
         return
@@ -365,8 +412,8 @@ def _format_diff_result(formatter: Any, result: dict) -> None:
     if remote_only:
         formatter.console.print(f"  {len(remote_only)} new remote-only config(s)")
     print_remote_only_rows(formatter, result)
-    _format_never_fetched(formatter, never_fetched)
-    _format_orphaned(formatter, orphaned)
+    format_never_fetched(formatter, never_fetched)
+    format_orphaned(formatter, orphaned)
 
 
 def _format_conflict_list(formatter: Any, conflicts: list[dict[str, str]]) -> None:
@@ -390,18 +437,19 @@ def _format_push_result(formatter: Any, result: dict) -> None:
     """Format a single-project push result for human output."""
     status = result.get("status", "")
     print_moves(formatter, result)
+    print_schedule_sync(formatter, result)
     if status == "no_changes":
         formatter.console.print("  No changes to push.")
         print_push_skips(formatter, result)
-        _format_never_fetched(formatter, result.get("never_fetched", []))
-        _format_orphaned(formatter, result.get("orphaned", []))
+        format_never_fetched(formatter, result.get("never_fetched", []))
+        format_orphaned(formatter, result.get("orphaned", []))
         return
     if status == "dry_run":
         formatter.console.print(f"  {dry_run_line(result)}")
         print_dry_run_refusals(formatter, result)
         print_push_skips(formatter, result)
-        _format_never_fetched(formatter, result.get("never_fetched", []))
-        _format_orphaned(formatter, result.get("orphaned", []))
+        format_never_fetched(formatter, result.get("never_fetched", []))
+        format_orphaned(formatter, result.get("orphaned", []))
         return
     errors = result.get("errors", [])
     failed = f", [red]{len(errors)} failed[/red]" if errors else ""
@@ -415,8 +463,8 @@ def _format_push_result(formatter: Any, result: dict) -> None:
             f"{err['change_type']} {err['component_id']}/{err['config_id']}", err["message"]
         )
     print_push_skips(formatter, result)
-    _format_never_fetched(formatter, result.get("never_fetched", []))
-    _format_orphaned(formatter, result.get("orphaned", []))
+    format_never_fetched(formatter, result.get("never_fetched", []))
+    format_orphaned(formatter, result.get("orphaned", []))
     # Show name drift warnings
     drift_warnings = result.get("name_drift_warnings", [])
     if drift_warnings:
@@ -548,6 +596,7 @@ def _finish_all_projects(
 ) -> None:
     """End an ``--all-projects`` run: per-project lines, then one headline (HO2)."""
     emit_companion_warnings(formatter, data)
+    emit_snapshot_warnings(formatter, data)
     summary = data["summary"]
     finish_items(
         formatter,
@@ -617,6 +666,11 @@ def sync_pull(
         "--no-storage",
         help="Skip downloading storage bucket/table metadata",
     ),
+    no_snapshots: bool = typer.Option(
+        False,
+        "--no-snapshots",
+        help="Skip the snapshots/ files of a syncSnapshots tree for this run",
+    ),
     no_jobs: bool = typer.Option(
         False,
         "--no-jobs",
@@ -683,6 +737,7 @@ def sync_pull(
                 sample_limit=sample_limit,
                 max_samples=max_samples,
                 theirs=theirs,
+                no_snapshots=no_snapshots,
             )
         except ConfigError as exc:
             formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
@@ -710,6 +765,7 @@ def sync_pull(
             max_samples=max_samples,
             branch_override=branch,
             theirs=theirs,
+            no_snapshots=no_snapshots,
         )
     except SyncInitError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.INIT_ERROR)
@@ -735,6 +791,7 @@ def sync_pull(
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
     emit_companion_warnings(formatter, result)
+    emit_snapshot_warnings(formatter, result)
     if formatter.json_mode:
         formatter.output(result)
     else:
@@ -780,7 +837,7 @@ def sync_status(
                 f"[dim]Local check only -- run 'kbagent sync diff --project "
                 f"<alias>' to compare against the remote.[/dim]"
             )
-            _format_never_fetched(formatter, result.get("never_fetched", []))
+            format_never_fetched(formatter, result.get("never_fetched", []))
         else:
             if modified:
                 formatter.console.print(f"\n[yellow]Modified ({len(modified)}):[/yellow]")
@@ -797,13 +854,14 @@ def sync_status(
                 for d in deleted:
                     formatter.console.print(f"  D {d['path']}")
 
-            _format_never_fetched(formatter, result.get("never_fetched", []))
+            format_never_fetched(formatter, result.get("never_fetched", []))
 
             formatter.console.print(
                 f"\n{len(modified)} modified, {len(added)} added, "
                 f"{len(deleted)} deleted, {unchanged} unchanged"
             )
 
+        print_not_via_pr(formatter, result)
         # Plaintext secret warning -- independent of local change state (issue #378).
         if secret_warnings:
             formatter.console.print(
@@ -927,11 +985,12 @@ def _render_diff_result(formatter: Any, result: dict[str, Any]) -> None:
     summary = result["summary"]
     remote_only = result.get("remote_only", [])
     print_moves(formatter, result)  # before the clean-state return (#792 I)
+    print_not_via_pr(formatter, result)
 
     if not changes and not has_remote_only(result):
         if result.get("never_fetched") or result.get("orphaned"):
-            _format_never_fetched(formatter, result.get("never_fetched", []))
-            _format_orphaned(formatter, result.get("orphaned", []))
+            format_never_fetched(formatter, result.get("never_fetched", []))
+            format_orphaned(formatter, result.get("orphaned", []))
         elif not result.get("errors"):
             formatter.console.print(
                 "[green]No differences found.[/green] Local and remote are in sync."
@@ -1014,8 +1073,8 @@ def _render_diff_result(formatter: Any, result: dict[str, Any]) -> None:
             formatter.console.print(f"  [cyan]+ NEW {cfg['component_id']}/{name}[/cyan]")
 
     print_remote_only_rows(formatter, result)
-    _format_never_fetched(formatter, result.get("never_fetched", []))
-    _format_orphaned(formatter, result.get("orphaned", []))
+    format_never_fetched(formatter, result.get("never_fetched", []))
+    format_orphaned(formatter, result.get("orphaned", []))
 
 
 @sync_app.command("push")
@@ -1075,6 +1134,10 @@ def sync_push(
             "envelope (the underlying detection still runs)."
         ),
     ),
+    change_description: str | None = push_opts.CHANGE_DESCRIPTION_OPTION,
+    change_description_file: Path | None = push_opts.CHANGE_DESCRIPTION_FILE_OPTION,
+    activate_schedules: bool = push_opts.ACTIVATE_SCHEDULES_OPTION,
+    included_prs: list[int] | None = push_opts.INCLUDED_PR_OPTION,
 ) -> None:
     """Push local configuration changes to a Keboola project.
 
@@ -1083,11 +1146,24 @@ def sync_push(
 
     --force needs the destructive permission class: a forced delete of a SQL
     workspace also deletes its SQL editor sessions and their workspaces.
+
+    --activate-schedules registers the keboola.scheduler configs this push
+    created or updated with the Scheduler service after the push (a deleted one
+    is deregistered before its delete); a failure is an error, exits 1 and is
+    tried again by the next push. A tracked schedule that does not run as its
+    file says is named in a warning. In a PR-mode tree a push to production also
+    fails for a change it holds back because Keboola changed it too, and a push
+    on a 'kbagent change' branch is refused. --change-description stamps
+    every config and row version this push writes.
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "sync_service")
     if force:
         check_cli_operation(ctx, "sync.push --force")
+    change_description = push_opts.change_description_text(
+        change_description, change_description_file
+    )
+    push_opts.check_schedule_permission(ctx, activate_schedules)
 
     if all_projects and project:
         formatter.error(
@@ -1112,6 +1188,8 @@ def sync_push(
                 dry_run=dry_run,
                 force=force,
                 allow_plaintext_fallback=allow_plaintext,
+                change_description=change_description,
+                activate_schedules=activate_schedules,
             )
         except ConfigError as exc:
             formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
@@ -1132,6 +1210,9 @@ def sync_push(
             allow_plaintext_fallback=allow_plaintext,
             branch_override=branch,
             no_name_drift_warnings=no_name_drift_warnings,
+            change_description=change_description,
+            activate_schedules=activate_schedules,
+            included_prs=included_prs or (),
         )
     except FileNotFoundError as exc:
         formatter.error(message=str(exc), error_code=ErrorCode.NOT_INITIALIZED)
@@ -1161,11 +1242,12 @@ def _render_push_result(formatter: Any, result: dict[str, Any]) -> None:
     """Human-mode rendering for a single-project ``sync push``."""
     status = result.get("status", "")
 
+    print_schedule_sync(formatter, result)
     if status == "no_changes":
         print_dry_run_refusals(formatter, result)  # files held back (SYNC_LOCAL_FILE_INVALID)
         print_push_skips(formatter, result)
-        _format_never_fetched(formatter, result.get("never_fetched", []))
-        _format_orphaned(formatter, result.get("orphaned", []))
+        format_never_fetched(formatter, result.get("never_fetched", []))
+        format_orphaned(formatter, result.get("orphaned", []))
         return
 
     if status == "dry_run":
@@ -1177,15 +1259,15 @@ def _render_push_result(formatter: Any, result: dict[str, Any]) -> None:
             )
         print_dry_run_refusals(formatter, result)
         print_push_skips(formatter, result)
-        _format_never_fetched(formatter, result.get("never_fetched", []))
-        _format_orphaned(formatter, result.get("orphaned", []))
+        format_never_fetched(formatter, result.get("never_fetched", []))
+        format_orphaned(formatter, result.get("orphaned", []))
         return
 
     # The headline (`Success:` or `Failed: N of M`) follows these lines (HO2).
     errors = result.get("errors", [])
     print_push_skips(formatter, result)
-    _format_never_fetched(formatter, result.get("never_fetched", []))
-    _format_orphaned(formatter, result.get("orphaned", []))
+    format_never_fetched(formatter, result.get("never_fetched", []))
+    format_orphaned(formatter, result.get("orphaned", []))
     for change in result.get("pushed_details", []):
         label = _change_label(change)
         action = change["change_type"].upper()
@@ -1196,234 +1278,51 @@ def _render_push_result(formatter: Any, result: dict[str, Any]) -> None:
         )
 
 
-@sync_app.command("clone")
-def sync_clone(
-    ctx: typer.Context,
-    source: Path = typer.Option(
-        ...,
-        "--source",
-        help="Reference synced project directory (must contain .keboola/manifest.json)",
-    ),
-    target: str = typer.Option(
-        ...,
-        "--target",
-        help="Target project alias to clone INTO (a fresh/empty project on first clone)",
-    ),
-    target_dir: Path = typer.Option(
-        ...,
-        "--target-dir",
-        help="Directory to materialise the clone into (must not exist on first clone)",
-    ),
-    bucket_map: Path | None = typer.Option(
-        None,
-        "--bucket-map",
-        help="JSON/YAML file mapping {old_bucket_id: new_bucket_id} for input/output rewrites",
-    ),
-    variable_values: Path | None = typer.Option(
-        None,
-        "--variable-values",
-        help="JSON/YAML file mapping {variable_name: value} to override keboola.variables rows",
-    ),
-    instance_rename: Path | None = typer.Option(
-        None,
-        "--instance-rename",
-        help="JSON/YAML file mapping {old_path_prefix: new_path_prefix} to rename config dirs",
-    ),
-    dry_run: bool = typer.Option(
-        False,
-        "--dry-run",
-        help="Apply overrides and show the would-be diff without pushing",
-    ),
-    branch: int | None = typer.Option(
-        None,
-        "--branch",
-        help="Target dev branch id (default: the target's 'branch use' branch, else production)",
-    ),
-    create_buckets: bool = typer.Option(
-        True,
-        "--create-buckets/--no-create-buckets",
-        help="Create the reference tree's storage buckets in the target -- on by "
-        "default, --no-create-buckets skips it. Tables and their data are never copied.",
-    ),
-) -> None:
-    """Clone a reference project into a fresh target, parameterised by overrides.
+# `sync clone` and `sync branch-*` live in their own modules (this file is at
+# the commands hard ceiling). Registered here to keep `sync --help` order.
+from ._sync_branch_cmd import register as _register_branch_commands  # noqa: E402
+from ._sync_clone_cmd import register as _register_clone_command  # noqa: E402
 
-    Copies the reference tree, applies declarative overrides (bucket_map,
-    variable_values, instance_rename), and pushes so every config is CREATEd
-    fresh -- flow and orchestrator task configIds, schedule targets, and
-    transformation variable and shared-code links are remapped reference->ULID
-    automatically. Schedules are not activated and data apps are not deployed.
-    The warnings list these, encrypted values the target cannot decrypt, and
-    tasks that run a config not in the tree. Only the run that creates the
-    configs reports the warnings, so keep them. Idempotent: re-running with an
-    existing --target-dir just pushes and reports no_changes.
-    """
-    formatter = get_formatter(ctx)
-    service = get_service(ctx, "sync_service")
-
-    try:
-        overrides: dict[str, Any] = {}
-        if bucket_map is not None:
-            overrides["bucket_map"] = _load_override_file(bucket_map)
-        if variable_values is not None:
-            overrides["variable_values"] = _load_override_file(variable_values)
-        if instance_rename is not None:
-            overrides["instance_rename"] = _load_override_file(instance_rename)
-        overrides["create_buckets"] = create_buckets
-
-        result = service.clone_project(
-            source=source,
-            target_alias=target,
-            target_dir=target_dir,
-            overrides=overrides,
-            dry_run=dry_run,
-            branch_override=branch,
-        )
-    except FileNotFoundError as exc:
-        formatter.error(message=str(exc), error_code=ErrorCode.NOT_INITIALIZED)
-        raise typer.Exit(code=1) from None
-    except FileExistsError as exc:
-        formatter.error(message=str(exc), error_code=ErrorCode.CONFIG_ERROR)
-        raise typer.Exit(code=5) from None
-    except ConfigError as exc:
-        formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
-        raise typer.Exit(code=5) from None
-    except KeboolaApiError as exc:
-        emit_api_error(formatter, exc)
-        raise typer.Exit(code=map_error_to_exit_code(exc)) from None
-
-    # A clone where every config failed used to print "Success ... 0 created"
-    # and exit 0 -- the failures were warnings under a green line (#745). A
-    # bucket the clone could not create or link is a failed item too.
-    failed = len(result.get("errors", [])) + len(result.get("bucket_errors", []))
-    finish_items(
-        formatter,
-        result,
-        failed=failed,
-        total=clone_total(result, failed),
-        noun="items",
-        summary=clone_summary(result),
-        render=lambda: print_clone_result(formatter, result),
-    )
+_register_clone_command(sync_app)
+_register_branch_commands(sync_app)
 
 
-@sync_app.command("branch-link")
-def sync_branch_link(
-    ctx: typer.Context,
-    project: str = typer.Option(None, "--project", "-p", help=PROJECT_HELP),
-    directory: Path = typer.Option(Path("."), "--directory", "-d", help="Project root directory"),
-    branch_id: int | None = typer.Option(
-        None, "--branch-id", help="Link to existing Keboola branch by ID"
-    ),
-    branch_name: str | None = typer.Option(
-        None, "--branch-name", help="Create/find branch with this name"
-    ),
-) -> None:
-    """Link the current git branch to a Keboola development branch.
+# `sync validate` / `sync plan` (#1065) live in a private module -- this file is
+# near its size ceiling. Mounted here so they share the `sync.*` permission
+# namespace and appear in `kbagent sync --help`.
+from ._sync_check_cmd import register as _register_check_commands  # noqa: E402
 
-    Creates a new Keboola dev branch if one doesn't exist with the same name
-    as the current git branch.
-    """
-    formatter = get_formatter(ctx)
-    service = get_service(ctx, "sync_service")
-    project_root = directory.resolve()
-
-    try:
-        result = service.branch_link(
-            alias=project,
-            project_root=project_root,
-            branch_id=branch_id,
-            branch_name=branch_name,
-        )
-    except FileNotFoundError as exc:
-        formatter.error(message=str(exc), error_code=ErrorCode.NOT_INITIALIZED)
-        raise typer.Exit(code=1) from None
-    except ConfigError as exc:
-        formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
-        raise typer.Exit(code=5) from None
-    except KeboolaApiError as exc:
-        emit_api_error(formatter, exc)
-        raise typer.Exit(code=map_error_to_exit_code(exc)) from None
-
-    if formatter.json_mode:
-        formatter.output(result)
-    else:
-        status = result["status"]
-        if status == "already_linked":
-            formatter.console.print(
-                f"Already linked: {result['git_branch']} -> "
-                f"Keboola branch {result['keboola_branch_id']} ({result['keboola_branch_name']})"
-            )
-        else:
-            formatter.success(
-                f"Linked {result['git_branch']} -> "
-                f"Keboola branch {result['keboola_branch_id']} ({result['keboola_branch_name']})"
-            )
+_register_check_commands(sync_app)
 
 
-@sync_app.command("branch-unlink")
-def sync_branch_unlink(
-    ctx: typer.Context,
-    directory: Path = typer.Option(Path("."), "--directory", "-d", help="Project root directory"),
-) -> None:
-    """Remove the branch mapping for the current git branch.
+# `sync report` lives in its own module (this file is near the commands hard ceiling).
+from ._sync_report import register as _register_report_command  # noqa: E402
 
-    Does NOT delete the Keboola branch itself.
-    """
-    formatter = get_formatter(ctx)
-    service = get_service(ctx, "sync_service")
-    project_root = directory.resolve()
-
-    with sync_errors(formatter):
-        result = service.branch_unlink(project_root=project_root)
-
-    if formatter.json_mode:
-        formatter.output(result)
-    else:
-        if result["status"] == "not_linked":
-            formatter.console.print(f"Branch '{result['git_branch']}' is not linked.")
-        else:
-            formatter.success(
-                f"Unlinked {result['git_branch']} from Keboola branch {result['keboola_branch_id']}"
-            )
+_register_report_command(sync_app)
 
 
-@sync_app.command("branch-status")
-def sync_branch_status(
-    ctx: typer.Context,
-    directory: Path = typer.Option(Path("."), "--directory", "-d", help="Project root directory"),
-) -> None:
-    """Show the branch mapping status for the current git branch."""
-    formatter = get_formatter(ctx)
-    service = get_service(ctx, "sync_service")
-    project_root = directory.resolve()
+# `sync drift` / `reconcile` / `drift-merge` live in their own module (this file
+# is near the commands hard ceiling).
+from ._sync_drift import register as _register_drift_commands  # noqa: E402
+from ._sync_receipt_cmd import register as _register_receipt_commands  # noqa: E402
 
-    with sync_errors(formatter):
-        result = service.branch_status(project_root=project_root)
+_register_drift_commands(sync_app)
+_register_receipt_commands(sync_app)
 
-    if formatter.json_mode:
-        formatter.output(result)
-    else:
-        if not result.get("git_branching"):
-            formatter.console.print("Git-branching mode is not enabled.")
-            return
 
-        git_branch = result.get("git_branch", "unknown")
-        if result.get("linked"):
-            if result.get("is_production"):
-                formatter.console.print(
-                    f"Branch: {git_branch}\nKeboola: production\nStatus: [green]Linked[/green]"
-                )
-            else:
-                formatter.console.print(
-                    f"Branch: {git_branch}\n"
-                    f"Keboola: {result['keboola_branch_id']} ({result['keboola_branch_name']})\n"
-                    f"Status: [green]Linked[/green]"
-                )
-        else:
-            formatter.console.print(
-                f"Branch: {git_branch}\n"
-                f"Keboola: (none)\n"
-                f"Status: [red]Not linked[/red]\n\n"
-                f"Run 'kbagent sync branch-link --project ALIAS' to link."
-            )
+# `sync doctor` (#1065) lives in its own module (this file is near the commands hard ceiling).
+from ._sync_doctor import register as _register_doctor_command  # noqa: E402
+
+_register_doctor_command(sync_app)
+# `sync pr-labels` / `digest-publish` / `owners` (#1065, W21 + W25) live in their
+# own module (this file is near the commands hard ceiling).
+from ._sync_github_cmd import register as _register_github_commands  # noqa: E402
+
+_register_github_commands(sync_app)
+
+
+# `sync preview` / `preview-delete` (#1065 W24) live in their own module (this file
+# is near the commands hard ceiling).
+from ._sync_preview_cmd import register as _register_preview_commands  # noqa: E402
+
+_register_preview_commands(sync_app)

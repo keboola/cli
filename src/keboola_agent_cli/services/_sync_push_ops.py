@@ -39,8 +39,13 @@ from ._encryption import (
     is_already_encrypted,
 )
 from ._sync_baseline import apply_row_stamp, row_baseline
+from ._sync_change_note import change_note, create_note_kwargs
 from ._sync_companions import require_decided_packages
-from ._sync_data_app import create_synced_data_app, require_creatable_data_app_type
+from ._sync_data_app import (
+    create_synced_data_app,
+    first_version_note_warning,
+    require_creatable_data_app_type,
+)
 from ._sync_deletes import fold_covered_rows
 from ._sync_disabled import (
     file_disables,
@@ -49,6 +54,7 @@ from ._sync_disabled import (
 )
 from ._sync_local_snapshot import (
     RowInput,
+    capture_local_input,
     capture_row_input,
     local_edit_warning,
     row_file_unchanged,
@@ -119,6 +125,10 @@ class PushPlan:
         if self.skipped:
             report["skipped"] = len(self.skipped)
             report["skipped_reason"] = SKIPPED_REASON
+            # Local edits push holds back because Keboola changed them too.
+            conflicts = sum(1 for c in self.skipped if c.get("change_type") == "conflict")
+            if conflicts:
+                report["skipped_conflicts"] = conflicts
         # Each local delete push refuses, with its own reason and next step (D4).
         refused = [
             {
@@ -260,6 +270,11 @@ def create_refusals(
         manifest, project_root, branch_id
     )
     for change in creates:
+        conflict = change.get("pending_create_conflict")
+        if conflict:  # its pending id changed in Keboola: plan_create refuses it (#1081)
+            refusals.append(_refusal(change, str(conflict), ErrorCode.SYNC_CONFLICT.value))
+            refusals += _dependent_row_refusals(ErrorCode.SYNC_CONFLICT.value, change, changes)
+            continue
         config_dir = source_dir / change.get("path", "")
         local_data = service._read_config_file(config_dir)
         if not isinstance(local_data, dict):
@@ -278,17 +293,20 @@ def create_refusals(
                 change["component_id"], local_data, change.get("path", "")
             )
         except KeboolaApiError as exc:
-            refusals.append(
-                {
-                    "change_type": "added",
-                    "component_id": change["component_id"],
-                    "config_id": change.get("config_id", ""),
-                    "message": exc.message,
-                    "error_code": str(exc.error_code),
-                }
-            )
+            refusals.append(_refusal(change, exc.message, str(exc.error_code)))
             refusals += _dependent_row_refusals(str(exc.error_code), change, changes)
     return refusals
+
+
+def _refusal(change: dict[str, Any], message: str, code: str) -> dict[str, str]:
+    return {
+        "change_type": "added",
+        "component_id": change["component_id"],
+        "config_id": change.get("config_id", ""),
+        "path": change.get("path", ""),
+        "message": message,
+        "error_code": code,
+    }
 
 
 def _dependent_row_refusals(
@@ -306,6 +324,8 @@ def _dependent_row_refusals(
             "change_type": "added",
             "component_id": row["component_id"],
             "config_id": row.get("config_id", ""),
+            "path": row.get("path", ""),
+            "parent_ref": row.get("parent_path") or row.get("parent_config_id", ""),
             "message": (
                 f"Row {row.get('path', '')} would not be created: its config "
                 f"{parent['component_id']} at {path} is refused (see its error)."
@@ -408,24 +428,37 @@ def add_select_skips(
     branch_path = service._resolve_source_branch_path(manifest, project_root, branch_id)
     found: list[dict[str, Any]] = []
     for change in candidates:
-        config_dir = project_root / branch_path / change.get("path", "")
-        local_data = service._read_config_file(config_dir)
-        if local_data is None:
-            continue
-        merge_code_files(change["component_id"], local_data, config_dir)
-        # Scan the script[] push will send: guard_script_shape splits an inline
-        # string or a multi-statement element first, which can put a SELECT at
-        # the start of a statement of its own.
-        sent, _ = normalize_blocks_codes_script(change["component_id"], local_data)
-        found += skipped_select_warnings(
+        found += local_select_skips(
+            service,
             change["component_id"],
-            sent,
+            project_root / branch_path / change.get("path", ""),
             config_id=change.get("config_id", ""),
             path=change.get("path", ""),
         )
     if found:
         shown = {**shown, "companion_warnings": [*shown.get("companion_warnings", []), *found]}
     return shown
+
+
+def local_select_skips(
+    service: SyncService, component_id: str, config_dir: Path, *, config_id: str, path: str
+) -> list[dict[str, Any]]:
+    """The SQL_SELECT_SKIPPED_BY_RUNTIME entries of one local config, as push would send it.
+
+    Shared by ``sync push`` (:func:`add_select_skips`) and ``sync validate``.
+    Empty for a component the runtime does not skip SELECTs in.
+    """
+    if component_id not in SELECT_SKIPPING_COMPONENTS:
+        return []
+    local_data = service._read_config_file(config_dir)
+    if local_data is None:
+        return []
+    merge_code_files(component_id, local_data, config_dir)
+    # Scan the script[] push will send: guard_script_shape splits an inline
+    # string or a multi-statement element first, which can put a SELECT at
+    # the start of a statement of its own.
+    sent, _ = normalize_blocks_codes_script(component_id, local_data)
+    return skipped_select_warnings(component_id, sent, config_id=config_id, path=path)
 
 
 def guard_script_shape(
@@ -768,7 +801,7 @@ def _push_create_row(
                 name=name,
                 configuration=configuration,
                 description=description,
-                change_description="Updated via kbagent sync push",
+                change_description=change_note("Updated via kbagent sync push"),
                 is_disabled=is_disabled,
                 branch_id=branch_id,
             )
@@ -782,6 +815,7 @@ def _push_create_row(
             is_disabled=is_disabled,
             branch_id=branch_id,
             row_id=planned.object_id if planned is not None else None,
+            **create_note_kwargs(),
         )
     new_row_id = str(result.get("id", ""))
     logger.info("Created row %s/%s/%s", component_id, parent_config_id, new_row_id)
@@ -881,7 +915,7 @@ def push_update_row(
         name=name,
         configuration=configuration,
         description=description,
-        change_description="Updated via kbagent sync push",
+        change_description=change_note("Updated via kbagent sync push"),
         # Explicit key in the local YAML pushes the state; an absent key
         # leaves the remote state untouched (issue #467) unless the baseline
         # file had the line -- then deleting it re-enables.
@@ -1020,16 +1054,11 @@ def push_create(
     """
     branch_path = service._resolve_source_branch_path(manifest, project_root, branch_id)
     config_dir = project_root / branch_path / config_path_str
-    local_data = service._read_config_file(config_dir)
-    if local_data is None:
+    captured = capture_local_input(service, config_dir, component_id)
+    if captured is None:
         return None
-
-    # Preserve pristine data for writeback (merge_code_files mutates local_data
-    # by injecting parameters.blocks which should not end up in _config.yml).
-    pristine_data = copy.deepcopy(local_data)
-
-    # Merge code files (transform.sql, transform.py, code.py) back into config
-    merge_code_files(component_id, local_data, config_dir)
+    pristine_data = captured.data
+    local_data = captured.merged
     # A new config has no remote packages to keep (T1).
     require_decided_packages(
         client,
@@ -1092,6 +1121,9 @@ def push_create(
             is_disabled=bool(local_data.get("is_disabled", False)),
             folder=folder,
         )
+        note_warning = first_version_note_warning(config_path_str)
+        if note_warning is not None and warnings is not None:
+            warnings.append(note_warning)
         # create_synced_data_app set parameters.id on `configuration` to the new
         # app id. Persist it locally too, or the next push (an update) would send
         # the stale source id and revert the remote back-pointer.
@@ -1135,7 +1167,7 @@ def push_create(
                     name=name,
                     configuration=configuration,
                     description=description,
-                    change_description="Updated via kbagent sync push",
+                    change_description=change_note("Updated via kbagent sync push"),
                     is_disabled=is_disabled,
                     branch_id=branch_id,
                 )
@@ -1149,6 +1181,7 @@ def push_create(
                 is_disabled=is_disabled,
                 folder=folder,
                 configuration_id=planned.object_id if planned is not None else None,
+                **create_note_kwargs(),
             )
     new_config_id = result.get("id", "")
     logger.info("Created config %s/%s (ID: %s)", component_id, name, new_config_id)
@@ -1186,3 +1219,34 @@ def push_create(
         pending_refs=remap.pending_refs(component_id, original) if remap is not None else [],
         recovered=planned is not None and planned.existing is not None,
     )
+
+
+def record_push_error(
+    errors: list[dict[str, str]],
+    change_type: str,
+    component_id: str,
+    config_id: str,
+    exc: Exception,
+) -> None:
+    """Log a non-fatal per-change push failure and accumulate it (``SyncService._record_push_error``).
+
+    Callers must re-raise fail-closed encryption errors
+    (:data:`ErrorCode.ENCRYPTION_FAILED`) *before* delegating here so a
+    partial push never silently drops a secret-bearing change.
+    """
+    logger.warning(
+        "Failed to push %s %s/%s: %s",
+        change_type,
+        component_id,
+        config_id,
+        exc,
+    )
+    record: dict[str, str] = {
+        "change_type": change_type,
+        "component_id": component_id,
+        "config_id": config_id,
+        "message": str(exc),
+    }
+    if isinstance(exc, KeboolaApiError) and exc.error_code:
+        record["error_code"] = str(exc.error_code)
+    errors.append(record)

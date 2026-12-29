@@ -735,6 +735,8 @@ class Client:
         bucket_permissions: dict[str, str] | None = None,
         component_access: list[str] | None = None,
         can_read_all_file_uploads: bool = False,
+        can_manage_buckets: bool = False,
+        can_manage_dev_branches: bool = False,
         expires_in: int | None = None,
     ) -> ScopedTokenResult:
         """Mint a scoped Storage API token as a typed :class:`ScopedTokenResult`.
@@ -752,6 +754,8 @@ class Client:
                 bucket_permissions=bucket_permissions,
                 component_access=component_access,
                 can_read_all_file_uploads=can_read_all_file_uploads,
+                can_manage_buckets=can_manage_buckets,
+                can_manage_dev_branches=can_manage_dev_branches,
                 expires_in=expires_in,
             )
         )

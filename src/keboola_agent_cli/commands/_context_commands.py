@@ -138,6 +138,29 @@ Manage development branches
   kbagent branch use [--project PROJECT] --branch BRANCH
     Set an existing development branch as active.
 """,
+    "change": """\
+### change
+
+Work on a PR-mode tree through reviewed changes (git branch + pull request).
+
+  kbagent change create TITLE [--directory PATH] [--actor ACTOR]
+      [--with-dev-branch] [--project PROJECT] [--dry-run]
+    Create a change: a git branch from the base branch, checked out.
+
+  kbagent change delete [--directory PATH] [--yes] [--dry-run]
+    Abort the open change: return to the base branch and delete the change
+    branch.
+
+  kbagent change detail [--directory PATH]
+    Show the open change: its files, last checks, pull request, Drift PRs and
+    next step.
+
+  kbagent change finish [--directory PATH] [--summary SUMMARY]
+      [--summary-file PATH] [--draft] [--no-pr] [--project PROJECT]
+      [--dry-run] [--skip-checks] [--return-to-base]
+    Finish the change: check, encrypt secrets, commit the sync tree, push,
+    open the PR.
+""",
     "changelog": """\
 ### changelog
 
@@ -261,10 +284,12 @@ Browse and inspect configurations
       --config-id ID --name NAME [--description DESCRIPTION]
       [--configuration CONFIGURATION] [--configuration-file PATH]
       [--is-disabled] [--branch N] [--allow-plaintext-on-encrypt-failure]
+      [--direct] [--reason REASON] [--reason-file PATH]
     Create a new configuration row.
 
   kbagent config row-delete [--project PROJECT] --component-id ID
-      --config-id ID --row-id ID [--branch N] [--yes]
+      --config-id ID --row-id ID [--branch N] [--yes] [--direct]
+      [--reason REASON] [--reason-file PATH]
     Delete a configuration row.
 
   kbagent config row-update [--project PROJECT] --component-id ID
@@ -272,7 +297,8 @@ Browse and inspect configurations
       [--configuration CONFIGURATION] [--configuration-file PATH]
       [--set SET ...] [--merge] [--change-description DESCRIPTION] [--dry-run]
       [--is-disabled] [--is-enabled] [--branch N]
-      [--allow-plaintext-on-encrypt-failure]
+      [--allow-plaintext-on-encrypt-failure] [--direct] [--reason REASON]
+      [--reason-file PATH]
     Update an existing configuration row.
 
   kbagent config search --query QUERY [--project PROJECT ...] [--all-projects]
@@ -310,7 +336,8 @@ Browse and inspect configurations
       [--name NAME] [--description DESCRIPTION]
       [--configuration CONFIGURATION] [--configuration-file PATH]
       [--set SET ...] [--merge] [--change-description DESCRIPTION] [--dry-run]
-      [--branch N] [--allow-plaintext-on-encrypt-failure]
+      [--branch N] [--allow-plaintext-on-encrypt-failure] [--direct]
+      [--reason REASON] [--reason-file PATH]
     Update a configuration's metadata and/or content.
 
   kbagent config variables-clear [--project PROJECT] --component-id ID
@@ -591,6 +618,7 @@ Manage conditional flows (keboola.flow)
 
   kbagent flow schedule [--project PROJECT] --flow-id ID --cron CRON
       [--timezone TIMEZONE] [--enabled/--disabled] [--name NAME] [--branch N]
+      [--direct] [--reason REASON] [--reason-file PATH]
     Bind a cron schedule to a flow (upsert: creates or updates).
 
   kbagent flow schedule-remove [--project PROJECT] --flow-id ID [--branch N]
@@ -605,7 +633,8 @@ Manage conditional flows (keboola.flow)
 
   kbagent flow update [--project PROJECT] --flow-id ID [--name NAME]
       [--description DESCRIPTION] [--definition DEFINITION]
-      [--definition-file PATH] [--branch N]
+      [--definition-file PATH] [--branch N] [--direct] [--reason REASON]
+      [--reason-file PATH]
     Update a flow's name, description, or phases/tasks.
 
   kbagent flow validate [--definition DEFINITION] [--definition-file PATH]
@@ -653,7 +682,7 @@ Browse job history and run jobs
       [--row-id ID ...] [--wait] [--timeout N] [--branch N] [--mode run|debug]
       [--variable-values-id ID] [--no-variables]
       [--poll-strategy exponential|fixed] [--log-tail-lines N]
-      [--idempotency-key KEY] [--force-rerun]
+      [--idempotency-key KEY] [--verify-output PATH] [--force-rerun]
     Run a job for a component configuration.
 
   kbagent job terminate [--project PROJECT] [--job-id ID ...]
@@ -1426,6 +1455,11 @@ Sync project configurations with local filesystem
   kbagent sync branch-unlink [--directory PATH]
     Remove the branch mapping for the current git branch.
 
+  kbagent sync ci-init [--directory PATH] [--kbagent-version VERSION]
+      [--environment ENVIRONMENT] [--runs-on ON ...] [--force] [--dry-run]
+      [--verify] [--project PROJECT] [--plan-comment/--no-plan-comment]
+    Write GitHub Actions workflows that check pull requests and apply merges.
+
   kbagent sync clone --source PATH --target TARGET --target-dir PATH
       [--bucket-map PATH] [--variable-values PATH] [--instance-rename PATH]
       [--dry-run] [--branch N] [--create-buckets/--no-create-buckets]
@@ -1435,23 +1469,74 @@ Sync project configurations with local filesystem
       [--branch N]
     Show detailed diff between local and remote configurations.
 
+  kbagent sync digest-publish --file PATH [--directory PATH] [--allow-public]
+      [--dry-run]
+    Create or update the pinned 'kbagent weekly digest' issue from a report.
+
+  kbagent sync doctor [--directory PATH] [--project PROJECT]
+      [--workflow check|drift|digest|preview|apply|apply-deletions|drift-reject]
+      [--environment ENVIRONMENT]
+    Check that a PR-mode repository is ready: GitHub settings, workflows,
+    project.
+
+  kbagent sync drift [--project PROJECT] [--directory PATH] [--gap-minutes N]
+      [--open-pr] [--dry-run]
+    Find changes made in Keboola outside git and group them into Drift PRs.
+
   kbagent sync init [--project PROJECT] [--directory PATH] [--git-branching]
-      [--adopt-existing] [--with-workspaces]
+      [--adopt-existing] [--with-workspaces/--no-with-workspaces]
+      [--with-snapshots/--no-with-snapshots] [--pr-mode/--no-pr-mode] [--ci]
+      [--runs-on ON ...]
     Initialize a sync working directory for a Keboola project.
+
+  kbagent sync owners generate-codeowners [--directory PATH] [--dry-run]
+      [--check]
+    Write the GitHub CODEOWNERS block of this sync tree from its OWNERS.yml.
+
+  kbagent sync plan [--project PROJECT] [--directory PATH] [--branch N]
+      [--format text|markdown]
+    Show what 'sync push' would do, with the risk of each change.
+
+  kbagent sync pr-labels --pr N [--project PROJECT] [--directory PATH]
+      [--file PATH] [--dry-run]
+    Label a pull request from its plan: kbagent-change, risk:*, area:*.
+
+  kbagent sync pr-mode-status [--project PROJECT] [--directory PATH]
+    Show whether a project is in PR mode: its marker, and whether this tree is
+    the one.
+
+  kbagent sync preview --pr N [--project PROJECT] [--directory PATH]
+      [--repo REPO] [--values] [--verify-output PATH] [--run-flows]
+      [--timeout N] [--dry-run] [--format text|markdown]
+    Run a pull request's changed transformations in a Keboola dev branch.
+
+  kbagent sync preview-delete --pr N [--project PROJECT] [--repo REPO]
+      [--directory PATH] [--dry-run] [--yes]
+    Delete the preview dev branch kbagent-pr-<N> of a closed pull request.
 
   kbagent sync pull [--project PROJECT] [--all-projects] [--directory PATH]
       [--force] [--theirs] [--dry-run] [--job-limit N] [--no-storage]
-      [--no-jobs] [--with-samples] [--sample-limit N] [--max-samples N]
-      [--branch N]
+      [--no-snapshots] [--no-jobs] [--with-samples] [--sample-limit N]
+      [--max-samples N] [--branch N]
     Download configurations from a Keboola project to local files.
 
   kbagent sync push [--project PROJECT] [--all-projects] [--directory PATH]
       [--dry-run] [--force] [--allow-plaintext-on-encrypt-failure]
       [--branch N] [--no-name-drift-warnings]
+      [--change-description DESCRIPTION] [--change-description-file PATH]
+      [--activate-schedules] [--included-pr N ...]
     Push local configuration changes to a Keboola project.
+
+  kbagent sync report [--directory PATH] [--project PROJECT] [--days N]
+      [--stale-days N] [--format text|markdown]
+    Report who changes what, how often, and what breaks in a sync tree.
 
   kbagent sync status [--directory PATH]
     Show which local configurations have been modified, added, or deleted.
+
+  kbagent sync validate [--project PROJECT] [--directory PATH] [--branch N]
+      [--changed] [--strict] [--offline]
+    Validate the local files of a synced tree before they are pushed.
 """,
     "token": """\
 ### token
@@ -1461,7 +1546,7 @@ Storage API token management (scoped mint / revoke / rotate)
   kbagent token create [--project PROJECT] --description DESCRIPTION
       [--bucket-write WRITE ...] [--bucket-read READ ...]
       [--component-access ACCESS ...] [--can-read-all-file-uploads]
-      [--expires-in N]
+      [--can-manage-buckets] [--can-manage-dev-branches] [--expires-in N]
     Mint a scoped Storage API token (secret shown once).
 
   kbagent token delete [--project PROJECT] --token-id ID [--yes]
@@ -1489,7 +1574,7 @@ SQL transformations - create, inspect, and edit blocks/codes
   kbagent transformation edit [--project PROJECT] --config-id ID
       [--component-id ID] [--branch N] --change-description DESCRIPTION
       [--op OP ...] [--op-file PATH] [--storage STORAGE] [--storage-file PATH]
-      [--dry-run]
+      [--dry-run] [--direct] [--reason REASON] [--reason-file PATH]
     Edit a SQL transformation's blocks/codes with positional operations.
 
   kbagent transformation show [--project PROJECT] --config-id ID

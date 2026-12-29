@@ -429,14 +429,53 @@ OPERATION_REGISTRY: dict[str, str] = {
     "http.delete": "destructive",
     # Sync / git workflow
     "sync.init": "read",
+    "sync.ci-init": "read",
     "sync.pull": "read",
     "sync.status": "read",
     "sync.diff": "read",
+    # The PR checks of a PR-mode tree (#1065): plan computes what push would
+    # do without writing, so it needs no write permission (push --dry-run does).
+    "sync.validate": "read",
+    "sync.plan": "read",
     "sync.push": "write",
     "sync.clone": "write",
     "sync.branch-link": "write",
     "sync.branch-unlink": "write",
     "sync.branch-status": "read",
+    "sync.report": "read",
+    # Reads git, GitHub (gh) and the project; writes nothing (#1065).
+    "sync.doctor": "read",
+    "sync.pr-mode-status": "read",
+    # PR-mode changes (#1065): local git only (finish pushes to git, not Keboola).
+    "change.create": "write",
+    "change.detail": "read",
+    "change.finish": "write",
+    "change.delete": "destructive",
+    # PR-mode drift (#1065). Classes describe the effect on Keboola (spec S1):
+    # `drift` (also with --open-pr) and `drift-merge` change only git and GitHub,
+    # so they are `read`; `reconcile` overwrites production configs.
+    "sync.drift": "read",
+    "sync.reconcile": "destructive",
+    "sync.drift-merge": "read",
+    # Apply receipts (#1065, W14): `receipt prs` reads git and gh; `receipt
+    # finalize` writes a local receipt file only, but is write-class so
+    # --deny-writes stops it; `recover` writes the local manifest and the
+    # apply record (branch metadata) in Keboola.
+    "sync.receipt": "read",
+    "sync.receipt.prs": "read",
+    "sync.receipt.finalize": "write",
+    "sync.recover": "write",
+    # Leadership visibility and ownership (#1065, W21/W25): GitHub labels, the
+    # digest issue and the CODEOWNERS file only -- never Keboola, so `read`.
+    "sync.pr-labels": "read",
+    "sync.digest-publish": "read",
+    "sync.owners": "read",
+    "sync.owners.generate-codeowners": "read",
+    # PR preview (#1065 W24): writes a dev branch (configs, jobs), never production.
+    # `preview` also deletes the PR's earlier preview branch before recreating it,
+    # so it implies branch.delete (IMPLIED_OPERATIONS); `preview-delete` deletes it.
+    "sync.preview": "write",
+    "sync.preview-delete": "destructive",
     # Flow operations
     "flow.list": "read",
     "flow.detail": "read",
@@ -520,6 +559,19 @@ FLAG_ESCALATIONS: dict[str, str] = {
     "cls.create --scope organization": "destructive",
     # Deletes every orphaned policy binding it finds.
     "rls.bindings-sweep --yes": "destructive",
+    # PR mode (#1065 W17): `sync init --pr-mode` writes the project marker
+    # (Storage branch metadata); `--no-pr-mode` removes it, turning the guard
+    # rail off for every kbagent outside the tree.
+    "sync.init --pr-mode": "write",
+    "sync.init --no-pr-mode": "destructive",
+    # PR mode (#1065): `--direct` writes to production without review.
+    "config.update --direct": "destructive",
+    "flow.update --direct": "destructive",
+    "flow.schedule --direct": "destructive",
+    "transformation.edit --direct": "destructive",
+    "config.row-create --direct": "destructive",
+    "config.row-update --direct": "destructive",
+    "config.row-delete --direct": "destructive",
 }
 
 # Operations that also need ANOTHER operation's permission, because they do
@@ -531,6 +583,8 @@ FLAG_ESCALATIONS: dict[str, str] = {
 # therefore allow both keys.
 IMPLIED_OPERATIONS: dict[str, tuple[str, ...]] = {
     "flow.run": ("job.run",),
+    "sync.preview": ("sync.push", "job.run", "branch.create", "branch.delete"),
+    "sync.preview-delete": ("branch.delete",),
 }
 
 # Operations that exist ONLY on the `kbagent serve` REST surface. They are real
@@ -624,6 +678,27 @@ def apply_firewall_flags(
     )
 
 
+# Operation names of the 1.5.0 betas, before PR mode was renamed (#1065). A
+# persisted policy may still carry them: they keep matching the renamed
+# operation (a deny must not silently stop applying), and `permissions show`
+# and `kbagent doctor` name the new spelling.
+LEGACY_PATTERN_ALIASES: dict[str, str] = {
+    "sync.init --gitops": "sync.init --pr-mode",
+    "sync.init --no-gitops": "sync.init --no-pr-mode",
+}
+
+
+def find_legacy_patterns(policy: PermissionPolicy | None) -> dict[str, str]:
+    """``{old: new}`` for each 1.5.0 beta operation name in a persisted policy."""
+    if policy is None:
+        return {}
+    return {
+        p: LEGACY_PATTERN_ALIASES[p]
+        for p in [*policy.allow, *policy.deny]
+        if p in LEGACY_PATTERN_ALIASES
+    }
+
+
 def pattern_matches_known_operation(pattern: str) -> bool:
     """True if the pattern is a cli:* category or matches >=1 known operation.
 
@@ -637,6 +712,7 @@ def pattern_matches_known_operation(pattern: str) -> bool:
     and to flag ones already on disk (``find_inert_patterns``) -- kept as a
     single source of truth so the two checks cannot drift apart.
     """
+    pattern = LEGACY_PATTERN_ALIASES.get(pattern, pattern)
     if pattern in CLI_CATEGORY_PATTERNS:
         return True
     return bool(fnmatch.filter([*OPERATION_REGISTRY, *FLAG_ESCALATIONS], pattern))
@@ -683,6 +759,7 @@ def _matches_pattern(operation: str, pattern: str) -> bool:
     starts with `tool:`, so they fall through to the plain fnmatch below,
     match nothing, and stay inert instead of raising.
     """
+    pattern = LEGACY_PATTERN_ALIASES.get(pattern, pattern)
     # Category patterns: cli:read, cli:write, cli:destructive, cli:admin
     if pattern in CLI_CATEGORY_PATTERNS:
         target_category = pattern.split(":")[1]

@@ -43,6 +43,7 @@ export const PAGE_IDS = [
   "tokens-all",
   "doctor",
   "changelog",
+  "team",
 ] as const;
 
 export type PageId = (typeof PAGE_IDS)[number];

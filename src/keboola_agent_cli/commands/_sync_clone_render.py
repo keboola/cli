@@ -44,6 +44,8 @@ def clone_summary(result: dict[str, Any]) -> str:
     """The headline text of ``sync clone`` (HO2); the command adds ``Success:`` or ``Failed:``."""
     status = result.get("status", "")
     target = escape(str(result.get("target_alias")))
+    if result.get("credential_preflight_failed"):
+        return "Clone preflight failed. No buckets or configurations would be written."
     if status == "dry_run":
         added = result.get("summary", {}).get("added", 0)
         refused = len(result.get("errors", []))
@@ -85,6 +87,9 @@ def _format_clone_result(formatter: Any, result: dict[str, Any]) -> None:
 
 def _print_errors(formatter: Any, result: dict[str, Any]) -> None:
     for err in result.get("errors", []):
+        if result.get("credential_preflight_failed"):
+            formatter.item_error("clone", err["message"])
+            continue
         formatter.item_error(
             f"{err.get('change_type')} {err.get('component_id')}/{err.get('config_id')}",
             err.get("message") or "",
@@ -93,6 +98,8 @@ def _print_errors(formatter: Any, result: dict[str, Any]) -> None:
 
 def clone_total(result: dict[str, Any], failed: int) -> int:
     """The items a clone headline counts: planned on a dry run, else done plus failed."""
+    if result.get("credential_preflight_failed"):
+        return failed
     if result.get("status") == "dry_run":
         return result.get("summary", {}).get("added", 0) + len(result.get("bucket_errors", []))
     return result.get("created", 0) + failed

@@ -5,6 +5,7 @@ No business logic belongs here.
 """
 
 from enum import StrEnum
+from pathlib import Path
 
 import typer
 from rich.markup import escape
@@ -28,6 +29,8 @@ from ..constants import (
 from ..effective_branch import resolve_branch
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..output import OutputFormatter, format_job_detail, format_jobs_table
+from ..services._sync_preview_jobs import job_output_tables
+from ..services._verify_output import failure, load_contract, verify_output
 from ._all_projects import (
     FANOUT_PROJECT_HELP,
     AllProjectsOption,
@@ -343,6 +346,11 @@ def job_run(
             "config-dir; reusing a key for a different component/config errors."
         ),
     ),
+    verify_output_file: Path | None = typer.Option(
+        None,
+        "--verify-output",
+        help="Check one small output against a trusted JSON contract (table_id, columns, rows).",
+    ),
     force_rerun: bool = typer.Option(
         False,
         "--force-rerun",
@@ -363,7 +371,7 @@ def job_run(
     with --no-variables.
 
     Queue polling uses an exponential curve by default (2s x 30 -> 5s x 48
-    -> 15s, total 5min before the 15s tail). If --timeout expires, kbagent
+    -> 15s, total 5min before the 15s tail). With --verify-output a timeout leaves the job running and reports its ID. Otherwise, on timeout kbagent
     issues kill_job on the remote and exits 7 (JOB_TIMEOUT_TERMINATED) with
     the cancelled job + log tail attached. If the kill itself fails, exits
     4 (QUEUE_JOB_TIMEOUT, retryable) so scripts can tell "we killed it"
@@ -416,6 +424,13 @@ def job_run(
             formatter.console.print("[dim]Skipping variable-values resolution.[/dim]")
 
     try:
+        contract = load_contract(verify_output_file, wait=wait) if verify_output_file else None
+        if (
+            contract
+            and contract.config_id
+            and (contract.config_id != config_id or contract.component_id != component_id)
+        ):
+            raise failure("The output contract belongs to another configuration.")
         result = service.run_job(
             alias=project,
             component_id=component_id,
@@ -431,7 +446,40 @@ def job_run(
             mode=mode,
             idempotency_key=idempotency_key,
             force_rerun=force_rerun,
+            kill_on_timeout=contract is None,
         )
+        if contract:
+            try:
+                if (
+                    result.get("idempotent_replay")
+                    or str(result.get("config")) != str(config_id)
+                    # 0 is production: the job carries the default branch's real ID.
+                    or (effective_branch and str(result.get("branchId")) != str(effective_branch))
+                ):
+                    raise failure(
+                        f"Job {result.get('id')} exists, but its output cannot be verified: it is a "
+                        "replayed job, or it ran another config or branch. Check that job "
+                        "before you run it again."
+                    )
+                result["verification"] = verify_output(
+                    get_service(ctx, "storage_service"),
+                    contract,
+                    alias=project,
+                    branch_id=effective_branch,
+                    job_id=str(result.get("id") or ""),
+                    status=result.get("status", ""),
+                    tables=job_output_tables(result),
+                )
+            except KeboolaApiError as exc:
+                exc.details = {
+                    **(exc.details or {}),
+                    "job_id": result.get("id"),
+                    "config_version": (result.get("result") or {}).get("configVersion"),
+                    "branch_id": result.get("branchId"),
+                }
+                raise
+            if not formatter.json_mode:
+                formatter.success("Output matches the contract.")
     except ConfigError as exc:
         formatter.error(message=exc.message, error_code=ErrorCode.CONFIG_ERROR)
         raise typer.Exit(code=5) from None

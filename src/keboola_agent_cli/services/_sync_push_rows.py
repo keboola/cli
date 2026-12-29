@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..errors import ErrorCode, KeboolaApiError
+from ..sync.branch_scope import find_branch_entry
 from ..sync.manifest import Manifest
 from ._encryption import SecretCache
 from ._sync_push_create import (
@@ -229,6 +230,39 @@ def _row_error(change: dict[str, Any], template: dict[str, str], parent_id: str)
     return entry
 
 
+def _confirm_row_version(phase: RowPhase, change: dict[str, Any], parent_id: str) -> None:
+    """A successful row mutation increments its parent exactly once.
+
+    Do not adopt a later read as our write if another version intervened.
+    The row API's own version describes the row, not its parent.
+    """
+    if not phase.manifest.pr_mode:
+        return
+    component = change["component_id"]
+    change["parent_config_id"] = parent_id
+    parent = find_branch_entry(phase.manifest, component, parent_id, phase.branch_id)
+    if parent is None:
+        return
+    previous = parent.metadata.get("observed_version")
+    if type(previous) is not int:
+        return
+    try:
+        current = phase.client.get_config_detail(
+            component_id=component, config_id=parent_id, branch_id=phase.branch_id
+        )
+    except KeboolaApiError:
+        logger.warning(
+            "Cannot confirm row write for %s/%s. Leaving the baseline unchanged.",
+            component,
+            parent_id,
+        )
+        return
+    version = current.get("version") if isinstance(current, dict) else None
+    if type(version) is int and version == previous + 1:
+        parent.metadata["observed_version"] = version
+        change["written_version"] = version
+
+
 def push_rows(phase: RowPhase, row_changes: list[dict[str, Any]]) -> RowTotals:
     """Run Phase B over *row_changes* (moved from ``SyncService.push``)."""
     totals = RowTotals()
@@ -308,6 +342,7 @@ def push_rows(phase: RowPhase, row_changes: list[dict[str, Any]]) -> RowTotals:
                 totals.updated += 1
             elif change_type == "deleted":
                 totals.deleted += 1
+            _confirm_row_version(phase, change, effective_parent_id)
             phase.pushed_details.append(change)
 
         except Exception as exc:

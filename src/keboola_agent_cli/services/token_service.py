@@ -78,6 +78,8 @@ class TokenService(BaseService):
         bucket_read: list[str] | None = None,
         component_access: list[str] | None = None,
         can_read_all_file_uploads: bool = False,
+        can_manage_buckets: bool = False,
+        can_manage_dev_branches: bool = False,
         expires_in: int | None = None,
     ) -> dict[str, Any]:
         """Mint a scoped token in ``alias``'s project.
@@ -102,6 +104,8 @@ class TokenService(BaseService):
                 bucket_permissions=bucket_permissions or None,
                 component_access=component_access or None,
                 can_read_all_file_uploads=can_read_all_file_uploads,
+                can_manage_buckets=can_manage_buckets,
+                can_manage_dev_branches=can_manage_dev_branches,
                 expires_in=expires_in,
             )
             return {"alias": alias, **result}

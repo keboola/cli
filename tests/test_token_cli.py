@@ -75,6 +75,8 @@ class TestCreate:
                 "--component-access",
                 "keboola.ex-db-mysql",
                 "--can-read-all-file-uploads",
+                "--can-manage-buckets",
+                "--can-manage-dev-branches",
                 "--expires-in",
                 "3600",
             ],
@@ -89,6 +91,8 @@ class TestCreate:
             bucket_read=["in.c-a"],
             component_access=["keboola.ex-db-mysql"],
             can_read_all_file_uploads=True,
+            can_manage_buckets=True,
+            can_manage_dev_branches=True,
             expires_in=3600,
         )
 
@@ -118,6 +122,8 @@ class TestCreate:
             bucket_read=None,
             component_access=None,
             can_read_all_file_uploads=False,
+            can_manage_buckets=False,
+            can_manage_dev_branches=False,
             expires_in=None,
         )
 

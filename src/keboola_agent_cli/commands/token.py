@@ -243,6 +243,16 @@ def token_create(
         "--can-read-all-file-uploads",
         help="Allow reading files uploaded by OTHER tokens (default: only its own)",
     ),
+    can_manage_buckets: bool = typer.Option(
+        False,
+        "--can-manage-buckets",
+        help="Full access to all buckets and every component's configurations",
+    ),
+    can_manage_dev_branches: bool = typer.Option(
+        False,
+        "--can-manage-dev-branches",
+        help="Allow creating, changing and deleting dev branches and writing branch metadata",
+    ),
     expires_in: int | None = typer.Option(
         None, "--expires-in", help="Lifetime in seconds (omit = never expires)"
     ),
@@ -251,7 +261,9 @@ def token_create(
 
     Grants only what you pass: bucket read/write, component access, expiry. A
     token with just --bucket-write on one bucket can upload Files and write that
-    bucket, nothing else -- the Keboola single-bucket-write pattern. Requires a
+    bucket, nothing else -- the Keboola single-bucket-write pattern. The apply
+    workflow of a PR-mode repository needs --can-manage-buckets and
+    --can-manage-dev-branches. Requires a
     master (admin) project token -- canManageTokens alone is not enough (issue
     #599); non-master tokens fail fast with MISSING_MASTER_TOKEN before any
     write.
@@ -266,6 +278,8 @@ def token_create(
             bucket_read=bucket_read,
             component_access=component_access,
             can_read_all_file_uploads=can_read_all_file_uploads,
+            can_manage_buckets=can_manage_buckets,
+            can_manage_dev_branches=can_manage_dev_branches,
             expires_in=expires_in,
         )
     except (ConfigError, KeboolaApiError) as exc:

@@ -24,6 +24,7 @@ from ..permissions import (
     UNMATCHED_PATTERN_HINT,
     PermissionEngine,
     find_inert_patterns,
+    find_legacy_patterns,
     pattern_matches_known_operation,
 )
 from ._helpers import get_formatter, get_service, require_random_code_confirmation
@@ -184,6 +185,10 @@ def permissions_show(
     inert_patterns = find_inert_patterns(persisted)
     if inert_patterns:
         policy_data["inert_patterns"] = inert_patterns
+    # 1.5.0 beta names (#1065): still applied, under the new name.
+    legacy_patterns = find_legacy_patterns(persisted)
+    if legacy_patterns:
+        policy_data["legacy_patterns"] = legacy_patterns
 
     if formatter.json_mode:
         formatter.output(policy_data)
@@ -205,6 +210,11 @@ def permissions_show(
             formatter.console.print(
                 f"[yellow]{len(inert_patterns)} inert pattern(s) match no known operation: "
                 f"{', '.join(inert_patterns)}. {UNMATCHED_PATTERN_HINT}[/yellow]"
+            )
+        for old, new in legacy_patterns.items():
+            formatter.console.print(
+                f"[yellow]Pattern '{old}' is the 1.5.0 beta name of '{new}'; it applies as "
+                f"'{new}'. Set the policy again with the new name.[/yellow]"
             )
     else:
         formatter.console.print("[dim]No persisted permission policy (config.json is clean).[/dim]")

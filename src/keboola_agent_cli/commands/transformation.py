@@ -32,6 +32,14 @@ from ._helpers import (
     resolve_project_alias,
     structured_input,
 )
+from ._pr_mode import (
+    DIRECT_HELP,
+    REASON_CALLBACK,
+    REASON_FILE_HELP,
+    REASON_HELP,
+    direct_reason,
+    report_pr_mode,
+)
 from ._project_ref import PROJECT_HELP
 
 # Max characters of SQL shown per code in human mode (MCP structure_summary parity).
@@ -327,6 +335,11 @@ def transformation_edit(
         "--dry-run",
         help="Apply ops locally and print the resulting tree without writing",
     ),
+    direct: bool = typer.Option(False, "--direct", help=DIRECT_HELP),
+    reason: str | None = typer.Option(None, "--reason", help=REASON_HELP, callback=REASON_CALLBACK),
+    reason_file: Path | None = typer.Option(
+        None, "--reason-file", help=REASON_FILE_HELP, allow_dash=True
+    ),
 ) -> None:
     """Edit a SQL transformation's blocks/codes with positional operations.
 
@@ -334,6 +347,10 @@ def transformation_edit(
     (b0, b0.c0, ...) refer to positions at the start of the batch, and
     elements added within the batch are not addressable until the next
     invocation. Run 'kbagent transformation show' first to get IDs.
+
+    In a PR-mode tree (manifest `prMode: true`) the edit is applied to
+    the transformation's local files in the open change (`kbagent change
+    create`), not to Keboola; --direct --reason writes to Keboola instead.
 
     \b
     Examples:
@@ -387,6 +404,7 @@ def transformation_edit(
             storage=storage_payload,
             branch_id=branch_id,
             dry_run=dry_run,
+            direct_reason=direct_reason(ctx, "transformation.edit", direct, reason, reason_file),
         )
     except ValueError as exc:
         formatter.error(message=str(exc), error_code=ErrorCode.VALIDATION_ERROR)
@@ -399,6 +417,8 @@ def transformation_edit(
         raise typer.Exit(code=map_error_to_exit_code(exc)) from None
 
     emit_result_warnings(formatter, result)
+    if report_pr_mode(formatter, result, change_description_given=True):
+        return
 
     def _human(console: Console, data: dict[str, Any]) -> None:
         if data.get("dry_run"):

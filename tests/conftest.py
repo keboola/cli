@@ -188,3 +188,24 @@ def json_formatter() -> OutputFormatter:
 def human_formatter() -> OutputFormatter:
     """Provide an OutputFormatter in human (Rich) mode."""
     return OutputFormatter(json_mode=False, no_color=True)
+
+
+@pytest.fixture(autouse=True)
+def _no_pr_mode_marker(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No test reads a real PR-mode project marker (#1065 W17).
+
+    Every write command outside a PR-mode tree (and every ``kbagent serve``
+    write route) reads the project's Storage branch metadata. Without this, a
+    CLI test of a write command would send that GET to the fake stack of its
+    registered project. The marker tests replace ``_fetch`` themselves.
+    """
+    from keboola_agent_cli.services import pr_mode_marker
+
+    pr_mode_marker.clear_marker_cache()
+    monkeypatch.setattr(
+        pr_mode_marker,
+        "_fetch",
+        lambda project, client_factory: pr_mode_marker.MarkerLookup(marker=None),
+    )
+    yield
+    pr_mode_marker.clear_marker_cache()

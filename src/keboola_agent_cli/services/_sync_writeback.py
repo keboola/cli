@@ -186,6 +186,7 @@ def stamp_updated_config(
     warnings: list[dict[str, str]],
     source_tree: str,
     config_dir: Path | None = None,
+    verified_by_readback: bool = False,
 ) -> None:
     """Refresh a pushed config's manifest bookkeeping from the API state (#686).
 
@@ -228,6 +229,16 @@ def stamp_updated_config(
         response=response,
     )
     if target is not None:
+        previous = target.metadata.get("observed_version")
+        version = response.get("version") if isinstance(response, dict) else None
+        # A 412 read-back proves content only. Never skip an intervening UI edit.
+        if (
+            manifest.pr_mode
+            and not verified_by_readback
+            and type(version) is int
+            and (previous is None or (type(previous) is int and version == previous + 1))
+        ):
+            target.metadata["observed_version"] = version
         target.metadata["pull_hash"] = hashes.file_hash
         record_companions(target.metadata, hashes.extra_hashes)
         record_disabled(target.metadata, disabled=hashes.disabled)

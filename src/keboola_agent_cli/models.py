@@ -5,7 +5,18 @@ from enum import StrEnum
 from typing import Any
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class OutputContract(BaseModel):
+    """Expected full CSV contents of one small, isolated job output."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    component_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
+    config_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
+    table_id: str = Field(pattern=r"^(in|out)\.c-[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
+    columns: list[str] = Field(min_length=1, max_length=100)
+    rows: list[list[str]] = Field(max_length=1000)
 
 
 class ImportMethod(StrEnum):
