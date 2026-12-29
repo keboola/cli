@@ -262,13 +262,16 @@ jobs:
         run: uv build --wheel
 
       # --extra server bundles FastAPI and uvicorn. Without it `serve --ui` exits
-      # with "missing: uvicorn" (#1018).
+      # with "missing: uvicorn" (#1018). --collect-data tzdata: `sync validate`
+      # reads the IANA zone list from the tzdata package by resource lookup, which
+      # PyInstaller cannot see as an import (#1065).
       - name: Freeze with PyInstaller
         shell: bash
         run: |
           uv run --extra server --with "pyinstaller==6.11.1" pyinstaller --onefile \
             --name "$BIN_NAME" \
             --collect-all keboola_agent_cli \
+            --collect-data tzdata \
             --distpath dist \
             build/package/entry.py
 

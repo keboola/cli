@@ -1,0 +1,1404 @@
+"""`sync validate` and `sync plan` (#1065): the read-only PR checks of a synced tree.
+
+Every test pulls a real tree with ``SyncService`` and a mocked Storage client,
+edits local files the way a person does, then runs the check through
+``SyncCheckService`` or the CLI.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from helpers import setup_single_project
+from keboola_agent_cli.cli import app
+from keboola_agent_cli.commands._sync_check_render import PLAN_MARKER, plan_markdown
+from keboola_agent_cli.config_store import ConfigStore
+from keboola_agent_cli.constants import CONFIG_FILENAME
+from keboola_agent_cli.errors import KeboolaApiError
+from keboola_agent_cli.models import TokenVerifyResponse
+from keboola_agent_cli.permissions import OPERATION_REGISTRY
+from keboola_agent_cli.services import _scheduler_rules, _sync_validate
+from keboola_agent_cli.services._component_schema import validate_body_against_schema
+from keboola_agent_cli.services._sync_risk import RISK_DESTRUCTIVE, RISK_WRITE
+from keboola_agent_cli.services.project_service import ProjectService
+from keboola_agent_cli.services.sync_check_service import SyncCheckService
+from keboola_agent_cli.services.sync_service import SyncService
+from keboola_agent_cli.sync.manifest import load_manifest
+
+runner = CliRunner()
+VERIFY = TokenVerifyResponse(
+    token_id="tok-001",
+    token_description="kbagent-cli",
+    project_id=258,
+    project_name="Production",
+    owner_name="My Org",
+)
+EXTRACTOR = "keboola.ex-db-snowflake"
+FLOW = "keboola.flow"
+SCHEDULER = "keboola.scheduler"
+SNOWFLAKE_TR = "keboola.snowflake-transformation"
+SECRET_VALUE = "hunter2-plaintext"
+
+
+def _flow_body(goto: str | None = None) -> dict[str, Any]:
+    phase: dict[str, Any] = {"id": "p1", "name": "Extract", "next": []}
+    if goto:
+        phase["next"] = [{"id": "t", "goto": goto}]
+    return {
+        "phases": [phase],
+        "tasks": [
+            {
+                "id": "t1",
+                "name": "Run extractor",
+                "phase": "p1",
+                "enabled": True,
+                "task": {"type": "job", "componentId": EXTRACTOR, "configId": "cfg-1"},
+            }
+        ],
+    }
+
+
+def _schedule_body(cron: str = "0 6 * * *", target: str = "flow-1") -> dict[str, Any]:
+    return {
+        "schedule": {"cronTab": cron, "timezone": "Europe/Prague", "state": "enabled"},
+        "target": {"componentId": FLOW, "configurationId": target, "mode": "run"},
+    }
+
+
+def _components() -> list[dict[str, Any]]:
+    def one(component: str, ctype: str, config_id: str, name: str, body: dict[str, Any]) -> dict:
+        return {
+            "id": component,
+            "type": ctype,
+            "configurations": [
+                {
+                    "id": config_id,
+                    "name": name,
+                    "description": "",
+                    "configuration": body,
+                    "rows": [],
+                }
+            ],
+        }
+
+    return [
+        one(
+            EXTRACTOR,
+            "extractor",
+            "cfg-1",
+            "Orders",
+            {"parameters": {"db": "x", "#password": "KBC::ProjectSecure::abc"}},
+        ),
+        one(FLOW, "other", "flow-1", "Daily", _flow_body()),
+        one(SCHEDULER, "other", "sch-1", "Nightly", _schedule_body()),
+    ]
+
+
+def _client(components: list[dict[str, Any]]) -> MagicMock:
+    client = MagicMock()
+    client.__enter__ = MagicMock(return_value=client)
+    client.__exit__ = MagicMock(return_value=False)
+    client.verify_token.return_value = VERIFY
+    client.list_dev_branches.return_value = [{"id": 12345, "name": "Main", "isDefault": True}]
+    client.list_components_with_configs.return_value = components
+    client.list_buckets_with_metadata.return_value = []
+    client.list_tables_with_metadata.return_value = []
+    client.list_jobs_grouped.return_value = []
+    client.list_config_metadata.return_value = []
+    client.list_component_configs.return_value = []
+    return client
+
+
+def _ai(
+    schema: dict[str, Any] | None = None,
+    error: Exception | None = None,
+    row_schema: dict[str, Any] | None = None,
+) -> MagicMock:
+    ai = MagicMock()
+    if error is not None:
+        ai.get_component_detail.side_effect = error
+    else:
+        ai.get_component_detail.return_value = {
+            "component_id": "x",
+            "component_name": "x",
+            "component_type": "extractor",
+            "configuration_schema": schema or {},
+            "configuration_row_schema": row_schema or {},
+        }
+    return ai
+
+
+class Tree:
+    """A pulled sync tree plus the services that check it."""
+
+    def __init__(self, tmp_path: Path, components: list[dict[str, Any]] | None = None) -> None:
+        self.root = tmp_path / "project"
+        self.root.mkdir()
+        (tmp_path / "cfg").mkdir()
+        self.store: ConfigStore = setup_single_project(tmp_path / "cfg")
+        self.components = components or _components()
+        self.client = _client(self.components)
+        self.sync = SyncService(config_store=self.store, client_factory=self._factory)
+        self.sync.init_sync(alias="prod", project_root=self.root)
+        self.sync.pull(alias="prod", project_root=self.root)
+        self.client.reset_mock()
+        self.ai = _ai({"type": "object"})
+        self.client_calls = 0
+
+    def _factory(self, url: str, token: str) -> MagicMock:
+        return self.client
+
+    def checker(self, ai: MagicMock | None = None) -> SyncCheckService:
+        if ai is not None:
+            self.ai = ai
+        return SyncCheckService(
+            config_store=self.store,
+            client_factory=self._factory,
+            ai_client_factory=lambda url, token: self.ai,
+            sync_service=self.sync,
+        )
+
+    def config_file(self, config_id: str) -> Path:
+        entry = next(c for c in load_manifest(self.root).configurations if c.id == config_id)
+        return self.root / "main" / entry.path / CONFIG_FILENAME
+
+    def edit(self, config_id: str, edit: Any) -> None:
+        path = self.config_file(config_id)
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        edit(data)
+        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+    def invoke(self, args: list[str], ai: MagicMock | None = None) -> Any:
+        checker = self.checker(ai)
+        with (
+            patch("keboola_agent_cli.cli.ConfigStore") as store_cls,
+            patch("keboola_agent_cli.cli.ProjectService") as project_cls,
+            patch("keboola_agent_cli.cli.SyncCheckService") as check_cls,
+        ):
+            store_cls.return_value = self.store
+            project_cls.return_value = ProjectService(config_store=self.store)
+            check_cls.return_value = checker
+            return runner.invoke(app, args)
+
+
+def _codes(entries: list[dict[str, Any]]) -> list[str]:
+    return [e["code"] for e in entries]
+
+
+# ---------------------------------------------------------------------------
+# sync validate
+# ---------------------------------------------------------------------------
+
+
+class TestValidate:
+    def test_clean_tree_offline_passes_and_lists_skipped_checks(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        result = tree.checker().validate(tree.root, offline=True)
+
+        assert result["errors"] == []
+        assert result["summary"]["configs"] == 3
+        assert {s["check"] for s in result["skipped_checks"]} == set(_sync_validate.NETWORK_CHECKS)
+        # Offline means offline: no Storage and no AI Service call at all.
+        assert tree.client.method_calls == []
+        tree.ai.get_component_detail.assert_not_called()
+
+    def test_plaintext_secret_is_an_error_and_never_echoed(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"#api_key": SECRET_VALUE}))
+
+        result = tree.checker().validate(tree.root, offline=True)
+
+        (error,) = result["errors"]
+        assert error["code"] == "SYNC_PLAINTEXT_SECRET"
+        assert error["secret_keys"] == ["parameters.#api_key"]
+        assert SECRET_VALUE not in json.dumps(result)
+
+    def test_encrypted_and_empty_secret_values_pass(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"#empty": "", "#blank": "  "}))
+
+        assert tree.checker().validate(tree.root, offline=True)["errors"] == []
+
+    def test_plaintext_secret_in_a_row_file(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        row_dir = tree.config_file("cfg-1").parent / "rows" / "new-row"
+        row_dir.mkdir(parents=True)
+        (row_dir / CONFIG_FILENAME).write_text(
+            yaml.safe_dump({"name": "New", "parameters": {"#token": SECRET_VALUE}}),
+            encoding="utf-8",
+        )
+
+        result = tree.checker().validate(tree.root, offline=True)
+
+        (error,) = result["errors"]
+        assert error["code"] == "SYNC_PLAINTEXT_SECRET"
+        assert error["file"].endswith("rows/new-row/_config.yml")
+
+    def test_invalid_yaml_is_the_strict_reader_error(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.config_file("cfg-1").write_text("parameters: [unclosed", encoding="utf-8")
+
+        result = tree.checker().validate(tree.root, offline=True)
+
+        assert _codes(result["errors"]) == ["SYNC_LOCAL_FILE_INVALID"]
+        assert result["errors"][0]["check"] == "local_file"
+
+    def test_unknown_top_level_key_is_the_strict_reader_error(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", lambda d: d.update({"runtime": {"parallelism": 2}}))
+
+        result = tree.checker().validate(tree.root, offline=True)
+
+        assert _codes(result["errors"]) == ["SYNC_LOCAL_FILE_INVALID"]
+
+    def test_broken_flow_fails_offline_with_the_flow_checks(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit(
+            "flow-1",
+            lambda d: d["_configuration_extra"]["phases"][0].update(
+                {"next": [{"id": "t", "goto": "nowhere"}]}
+            ),
+        )
+
+        result = tree.checker().validate(tree.root, offline=True)
+
+        (error,) = result["errors"]
+        assert error["code"] == "INVALID_FLOW_DEFINITION"
+        assert "nowhere" in error["message"]
+
+    def test_bad_cron_and_timezone(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+
+        def edit(d: dict[str, Any]) -> None:
+            d["_configuration_extra"]["schedule"].update(
+                {"cronTab": "61 * * * *", "timezone": "Mars/Olympus"}
+            )
+
+        tree.edit("sch-1", edit)
+
+        result = tree.checker().validate(tree.root, offline=True)
+
+        messages = " ".join(e["message"] for e in result["errors"])
+        assert _codes(result["errors"]) == ["INVALID_SCHEDULE", "INVALID_SCHEDULE"]
+        assert "cronTab" in messages and "Mars/Olympus" in messages
+
+    @pytest.mark.parametrize(
+        ("name", "known"),
+        [
+            ("Europe/Prague", True),
+            ("europe/prague", True),  # PHP DateTimeZone ignores case
+            ("US/Pacific", True),  # a backward link, missing without tzdata-legacy
+            ("Asia/Calcutta", True),
+            ("UTC", True),
+            ("+01:00", True),
+            ("Mars/Olympus", False),
+        ],
+    )
+    def test_timezone_from_the_bundled_list(self, name: str, known: bool) -> None:
+        """The bundled tzdata list decides, never the host tz database."""
+        with patch("zoneinfo.ZoneInfo", side_effect=AssertionError("host tz database read")):
+            assert _scheduler_rules.timezone_known(name) is known
+
+    def test_schedule_target_deleted_locally(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        flow_file = tree.config_file("flow-1")
+        flow_file.unlink()
+
+        result = tree.checker().validate(tree.root, offline=True)
+
+        (error,) = result["errors"]
+        assert error["code"] == "INVALID_SCHEDULE"
+        assert "deleted in the local tree" in error["message"]
+
+    def test_schedule_target_missing_remotely(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit(
+            "sch-1",
+            lambda d: d["_configuration_extra"]["target"].update({"configurationId": "flow-gone"}),
+        )
+        tree.client.list_component_configs.return_value = [{"id": "flow-1"}]
+
+        result = tree.checker().validate(tree.root, alias="prod")
+
+        assert _codes(result["errors"]) == ["INVALID_SCHEDULE"]
+        assert "flow-gone" in result["errors"][0]["message"]
+        tree.client.list_component_configs.assert_called_once()
+
+    def test_schedule_target_found_remotely_passes(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit(
+            "sch-1",
+            lambda d: d["_configuration_extra"]["target"].update(
+                {"configurationId": "flow-remote"}
+            ),
+        )
+        tree.client.list_component_configs.return_value = [{"id": "flow-remote"}]
+
+        assert tree.checker().validate(tree.root, alias="prod")["errors"] == []
+
+    def test_remote_target_lookup_failure_is_a_warning(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit(
+            "sch-1",
+            lambda d: d["_configuration_extra"]["target"].update(
+                {"configurationId": "flow-remote"}
+            ),
+        )
+        tree.client.list_component_configs.side_effect = KeboolaApiError(
+            message="boom", status_code=500, error_code="API_ERROR"
+        )
+
+        result = tree.checker().validate(tree.root, alias="prod")
+
+        assert result["errors"] == []
+        assert any(w["check"] == "schedule_target_remote" for w in result["warnings"])
+
+    def test_schema_violation_is_a_warning_and_strict_makes_it_an_error(
+        self, tmp_path: Path
+    ) -> None:
+        tree = Tree(tmp_path)
+        schema = {"type": "object", "required": ["db", "port"]}
+
+        lenient = tree.checker(_ai(schema)).validate(tree.root, alias="prod")
+        strict = tree.checker(_ai(schema)).validate(tree.root, alias="prod", strict=True)
+
+        def extractor(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [e for e in entries if e["component_id"] == EXTRACTOR]
+
+        assert extractor(lenient["errors"]) == []
+        assert _codes(extractor(lenient["warnings"])) == ["CONFIG_SCHEMA_INVALID"]
+        assert _codes(extractor(strict["errors"])) == ["CONFIG_SCHEMA_INVALID"]
+        assert (
+            "parameters: 'port' is a required property" in extractor(strict["errors"])[0]["details"]
+        )
+
+    def test_empty_enum_is_skipped(self, tmp_path: Path) -> None:
+        """A UI dropdown filled by a sync action (``enum: []``) says nothing about the value."""
+        tree = Tree(tmp_path)
+        schema = {"type": "object", "properties": {"db": {"type": "string", "enum": []}}}
+
+        result = tree.checker(_ai(schema)).validate(tree.root, alias="prod", strict=True)
+
+        assert [e for e in result["errors"] if e["component_id"] == EXTRACTOR] == []
+        assert [w for w in result["warnings"] if w["component_id"] == EXTRACTOR] == []
+
+    def test_component_without_a_published_schema_is_a_note_also_with_strict(
+        self, tmp_path: Path
+    ) -> None:
+        tree = Tree(tmp_path)
+        missing = KeboolaApiError(
+            message="Component not found", status_code=404, error_code="NOT_FOUND"
+        )
+
+        result = tree.checker(_ai(error=missing)).validate(tree.root, alias="prod", strict=True)
+
+        assert result["errors"] == []
+        notes = {s.get("component_id") for s in result["skipped_checks"]}
+        assert {EXTRACTOR, FLOW, SCHEDULER} <= notes
+
+    def test_schema_fetched_once_per_component(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.checker(_ai({"type": "object"})).validate(tree.root, alias="prod")
+
+        fetched = [c.args[0] for c in tree.ai.get_component_detail.call_args_list]
+        assert sorted(fetched) == sorted(set(fetched))
+
+    def test_unavailable_schema_is_a_warning_and_strict_makes_it_an_error(
+        self, tmp_path: Path
+    ) -> None:
+        tree = Tree(tmp_path)
+        down = KeboolaApiError(message="AI down", status_code=503, error_code="API_ERROR")
+
+        lenient = tree.checker(_ai(error=down)).validate(tree.root, alias="prod")
+        strict = tree.checker(_ai(error=down)).validate(tree.root, alias="prod", strict=True)
+
+        assert lenient["errors"] == []
+        assert "SCHEMA_UNAVAILABLE" in _codes(lenient["warnings"])
+        assert "SCHEMA_UNAVAILABLE" in _codes(strict["errors"])
+
+    def test_transport_error_on_schema_fetch_does_not_crash(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        result = tree.checker(_ai(error=OSError("reset"))).validate(tree.root, alias="prod")
+
+        assert "SCHEMA_UNAVAILABLE" in _codes(result["warnings"])
+
+    def test_changed_limits_to_edited_and_new_configs(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", lambda d: d.update({"description": "edited"}))
+        new_dir = tree.root / "main" / "extractor" / EXTRACTOR / "brand-new"
+        new_dir.mkdir(parents=True)
+        (new_dir / CONFIG_FILENAME).write_text(
+            yaml.safe_dump({"name": "New", "parameters": {"db": "y"}}), encoding="utf-8"
+        )
+
+        result = tree.checker().validate(tree.root, offline=True, changed_only=True)
+
+        paths = {i["path"] for i in result["items"]}
+        assert len(paths) == 2
+        assert any(p.endswith("brand-new") for p in paths)
+        assert not any("flow" in p or "scheduler" in p for p in paths)
+
+    def test_changed_counts_an_invalid_file_as_changed(self, tmp_path: Path) -> None:
+        """A file broken after the pull differs from its pull hash: --changed still checks it."""
+        tree = Tree(tmp_path)
+        tree.config_file("cfg-1").write_text("not: [valid", encoding="utf-8")
+
+        changed = tree.checker().validate(tree.root, offline=True, changed_only=True)
+
+        # The broken file differs from its pull hash, so it IS a changed config.
+        assert _codes(changed["errors"]) == ["SYNC_LOCAL_FILE_INVALID"]
+
+    def test_sql_select_is_a_warning(self, tmp_path: Path) -> None:
+        components = [
+            *_components(),
+            {
+                "id": SNOWFLAKE_TR,
+                "type": "transformation",
+                "configurations": [
+                    {
+                        "id": "tr-1",
+                        "name": "Check",
+                        "description": "",
+                        "configuration": {
+                            "parameters": {
+                                "blocks": [
+                                    {
+                                        "name": "B",
+                                        "codes": [{"name": "C", "script": ["SELECT 1 / 0;"]}],
+                                    }
+                                ]
+                            }
+                        },
+                        "rows": [],
+                    }
+                ],
+            },
+        ]
+        tree = Tree(tmp_path, components)
+
+        result = tree.checker().validate(tree.root, offline=True)
+
+        assert result["errors"] == []
+        assert "SQL_SELECT_SKIPPED_BY_RUNTIME" in _codes(result["warnings"])
+
+    def test_validate_writes_nothing(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        before = (tree.root / ".keboola" / "manifest.json").read_bytes()
+        tree.checker().validate(tree.root, alias="prod")
+
+        assert (tree.root / ".keboola" / "manifest.json").read_bytes() == before
+        for write in ("create_config", "update_config", "delete_config"):
+            getattr(tree.client, write).assert_not_called()
+
+
+class TestValidateCli:
+    def test_errors_exit_1_with_error_lines(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"#api_key": SECRET_VALUE}))
+
+        result = tree.invoke(["sync", "validate", "-d", str(tree.root), "--offline"])
+
+        assert result.exit_code == 1
+        assert "Error:" in result.stdout and "SYNC_PLAINTEXT_SECRET" in result.stdout
+        assert "Failed: 1 of 3 configs." in result.stdout
+        assert SECRET_VALUE not in result.output
+
+    def test_json_clean_tree(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+
+        result = tree.invoke(["--json", "sync", "validate", "-d", str(tree.root), "--offline"])
+
+        assert result.exit_code == 0
+        payload = json.loads(result.stdout)
+        assert payload["data"]["status"] == "ok"
+        assert payload["exit_code"] == 0
+
+    def test_runs_without_any_registered_project(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.store.remove_project("prod")
+
+        result = tree.invoke(["--json", "sync", "validate", "-d", str(tree.root)])
+
+        assert result.exit_code == 0, result.output
+        skipped = json.loads(result.stdout)["data"]["skipped_checks"]
+        assert skipped and "no project" in skipped[0]["reason"]
+
+    def test_is_allowed_under_deny_writes(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+
+        result = tree.invoke(
+            ["--json", "--deny-writes", "sync", "validate", "-d", str(tree.root), "--offline"]
+        )
+
+        assert result.exit_code == 0, result.output
+
+
+# ---------------------------------------------------------------------------
+# sync plan
+# ---------------------------------------------------------------------------
+
+
+class TestPlan:
+    def test_update_carries_risk_and_run_impact(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
+
+        result = tree.checker().plan("prod", tree.root)
+
+        (change,) = result["changes"]
+        assert change["action"] == "update"
+        assert change["risk"] == RISK_WRITE == OPERATION_REGISTRY["sync.push"]
+        assert change["changes_what_runs"] is False
+        (flow,) = result["impact"]["flows"]
+        assert flow["config_id"] == "flow-1"
+        assert flow["runs_changed"] == [f"{EXTRACTOR}/cfg-1"]
+        (schedule,) = result["impact"]["schedules"]
+        assert schedule["config_id"] == "sch-1"
+        assert schedule["target_is"] == "runs a changed config"
+
+    def test_flow_change_changes_what_runs(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("flow-1", lambda d: d["_configuration_extra"]["tasks"][0].update({"name": "X"}))
+
+        result = tree.checker().plan("prod", tree.root)
+
+        (change,) = result["changes"]
+        assert change["changes_what_runs"] is True
+        assert result["summary"]["changes_what_runs"] == 1
+        assert result["impact"]["schedules"][0]["target_is"] == "changed"
+
+    def test_local_delete_is_held_back_as_destructive(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        cfg_dir = tree.config_file("cfg-1").parent
+        for path in sorted(cfg_dir.rglob("*"), reverse=True):
+            path.unlink() if path.is_file() else path.rmdir()
+        cfg_dir.rmdir()
+
+        result = tree.checker().plan("prod", tree.root)
+
+        assert result["changes"] == []
+        (held,) = result["skipped_deletions"]
+        assert held["risk"] == RISK_DESTRUCTIVE == "destructive"
+        assert result["summary"]["skipped_deletions"] == 1
+        # The flow that runs the deleted config is impacted.
+        assert result["impact"]["flows"][0]["runs_changed"] == [f"{EXTRACTOR}/cfg-1"]
+
+    def test_conflict_is_listed_not_planned(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "local"}))
+        tree.components[0]["configurations"][0]["configuration"]["parameters"]["db"] = "remote"
+
+        result = tree.checker().plan("prod", tree.root)
+
+        assert result["changes"] == []
+        assert [c["config_id"] for c in result["conflicts"]] == ["cfg-1"]
+
+    def test_invalid_local_file_is_an_error(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.config_file("cfg-1").write_text("[broken", encoding="utf-8")
+
+        result = tree.checker().plan("prod", tree.root)
+
+        assert [e["error_code"] for e in result["errors"]] == ["SYNC_LOCAL_FILE_INVALID"]
+
+    def test_plan_writes_nothing(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
+        before = (tree.root / ".keboola" / "manifest.json").read_bytes()
+
+        tree.checker().plan("prod", tree.root)
+
+        assert (tree.root / ".keboola" / "manifest.json").read_bytes() == before
+        for write in ("create_config", "update_config", "delete_config", "encrypt_values"):
+            getattr(tree.client, write).assert_not_called()
+
+
+class TestPlanCli:
+    def test_markdown_starts_with_marker(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
+
+        result = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"])
+
+        assert result.exit_code == 0, result.output
+        lines = result.stdout.splitlines()
+        assert lines[0] == PLAN_MARKER
+        assert "| Config | Change | Risk |" in lines
+        assert "#### Impact" in lines
+
+    def test_json_is_structured(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
+
+        result = tree.invoke(["--json", "sync", "plan", "-d", str(tree.root)])
+
+        data = json.loads(result.stdout)["data"]
+        assert data["summary"]["update"] == 1
+        assert data["changes"][0]["risk"] == "write"
+
+    def test_is_read_class_unlike_push_dry_run(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+
+        plan = tree.invoke(["--json", "--deny-writes", "sync", "plan", "-d", str(tree.root)])
+        push = tree.invoke(
+            ["--json", "--deny-writes", "sync", "push", "-d", str(tree.root), "--dry-run"]
+        )
+
+        assert plan.exit_code == 0, plan.output
+        assert push.exit_code == 6
+
+    def test_invalid_file_exits_1(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.config_file("cfg-1").write_text("[broken", encoding="utf-8")
+
+        result = tree.invoke(["sync", "plan", "-d", str(tree.root)])
+
+        assert result.exit_code == 1
+        assert "Failed:" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("a|b", "a\\|b"), ("line\nbreak", "line break")],
+)
+def test_markdown_table_cells_cannot_break_the_table(name: str, expected: str) -> None:
+    result = {
+        "branch_path": "main",
+        "changes": [
+            {
+                "action": "update",
+                "change_type": "modified",
+                "component_id": EXTRACTOR,
+                "config_id": "1",
+                "config_name": name,
+                "path": "extractor/x",
+                "risk": "write",
+                "changes_what_runs": False,
+            }
+        ],
+        "skipped_deletions": [],
+        "conflicts": [],
+        "remote_changes": [],
+        "impact": {"flows": [], "schedules": []},
+        "errors": [],
+        "warnings": [],
+        "summary": {
+            "create": 0,
+            "update": 1,
+            "skipped_deletions": 0,
+            "conflicts": 0,
+            "remote_changes": 0,
+            "changes_what_runs": 0,
+            "errors": 0,
+        },
+    }
+    row = next(line for line in plan_markdown(result).splitlines() if f"`{EXTRACTOR}/1`" in line)
+    assert expected in row
+    assert row.count(" | ") == 2
+
+
+# ---------------------------------------------------------------------------
+# Review round 1 (PR #1070): secrets in schema messages, Scheduler rules, rows,
+# transitive impact, coverage notes, Markdown safety, read-only plan
+# ---------------------------------------------------------------------------
+
+SECRET_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "#password": {"type": "string", "minLength": 64},
+        "#token": {"type": "string", "enum": ["only-this"]},
+        "auth": {
+            "oneOf": [
+                {"type": "object", "required": ["kind"]},
+                {"type": "string"},
+            ]
+        },
+    },
+}
+
+
+def _leaky_extractor(data: dict[str, Any]) -> None:
+    data["parameters"].update(
+        {
+            "#password": SECRET_VALUE,
+            "#token": SECRET_VALUE + "-tok",
+            "auth": {"#key": SECRET_VALUE + "-nested"},
+        }
+    )
+
+
+class TestSchemaMessagesNeverQuoteValues:
+    def test_validator_messages_name_constraints_only(self) -> None:
+        body = {
+            "parameters": {
+                "#password": SECRET_VALUE,
+                "#token": SECRET_VALUE + "-tok",
+                "auth": {"#key": SECRET_VALUE + "-nested"},
+            }
+        }
+
+        check = validate_body_against_schema(EXTRACTOR, SECRET_SCHEMA, body)
+
+        assert check.status == "failed"
+        text = " ".join(check.errors)
+        assert "minLength" in text and "enum" in text and "oneOf" in text
+        assert SECRET_VALUE not in text
+
+    def test_required_message_is_unchanged(self) -> None:
+        check = validate_body_against_schema(
+            EXTRACTOR, {"type": "object", "required": ["table"]}, {"parameters": {}}
+        )
+        assert check.errors == ["parameters: 'table' is a required property"]
+
+    def test_validate_never_prints_a_secret_that_breaks_its_schema(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", _leaky_extractor)
+
+        human = tree.invoke(
+            ["sync", "validate", "-d", str(tree.root), "--strict"], ai=_ai(SECRET_SCHEMA)
+        )
+        as_json = tree.invoke(
+            ["--json", "sync", "validate", "-d", str(tree.root), "--strict"], ai=_ai(SECRET_SCHEMA)
+        )
+
+        assert human.exit_code == 1 and as_json.exit_code == 1
+        payload = json.loads(as_json.stdout)
+        assert "CONFIG_SCHEMA_INVALID" in _codes(payload["data"]["errors"])
+        for output in (human.stdout, human.stderr, as_json.stdout, as_json.stderr):
+            assert SECRET_VALUE not in output
+
+
+class TestSchedulerRules:
+    @pytest.mark.parametrize(
+        ("cron", "ok"),
+        [
+            ("0 6 * * *", True),
+            ("@daily", True),
+            ("0 12 ? * MON", True),
+            ("*/15 * * * *", True),
+            ("0 0 6 * * *", False),  # six fields: the Scheduler library refuses them
+            ("0 6 * *", False),
+            ("@every_minute", False),
+            ("61 * * * *", False),
+        ],
+    )
+    def test_cron_like_the_scheduler(self, cron: str, ok: bool) -> None:
+        assert (_scheduler_rules.cron_problem(cron) == "") is ok
+
+    def test_missing_timezone_mode_and_unknown_keys(self) -> None:
+        problems = _scheduler_rules.schedule_problems(
+            {
+                "schedule": {"cronTab": "0 6 * * *", "state": "paused", "extra": 1},
+                "target": {"componentId": FLOW, "configurationId": "1"},
+            }
+        )
+        text = " ".join(problems)
+        assert "schedule.timezone is required" in text
+        assert "target.mode is required" in text
+        assert "schedule.state 'paused'" in text
+        assert "extra" in text
+
+    def test_a_pulled_schedule_passes(self) -> None:
+        assert _scheduler_rules.schedule_problems(_schedule_body()) == []
+
+
+class TestRowSchema:
+    @staticmethod
+    def _with_row() -> list[dict[str, Any]]:
+        components = _components()
+        components[0]["configurations"][0]["rows"] = [
+            {
+                "id": "row-1",
+                "name": "Orders",
+                "description": "",
+                "configuration": {"parameters": {"table": "orders"}},
+                "isDisabled": False,
+            }
+        ]
+        return components
+
+    def test_row_against_the_row_schema(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path, self._with_row())
+        row_schema = {"type": "object", "required": ["table", "incremental"]}
+
+        result = tree.checker(_ai({"type": "object"}, row_schema=row_schema)).validate(
+            tree.root, alias="prod", strict=True
+        )
+
+        (error,) = [e for e in result["errors"] if e["check"] == "row_schema"]
+        assert error["code"] == "CONFIG_SCHEMA_INVALID"
+        assert "parameters: 'incremental' is a required property" in error["details"]
+
+    def test_rows_without_a_row_schema_are_noted(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path, self._with_row())
+
+        result = tree.checker(_ai({"type": "object"})).validate(tree.root, alias="prod")
+
+        assert result["errors"] == []
+        notes = [s for s in result["skipped_checks"] if s["check"] == "row_schema"]
+        assert [n["component_id"] for n in notes] == [EXTRACTOR]
+
+
+class TestCoverageAndPaths:
+    def test_unknown_component_is_noted(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        loose = tree.root / "main" / "extractor" / "somewhere" / "loose"
+        loose.mkdir(parents=True)
+        (loose / CONFIG_FILENAME).write_text(
+            yaml.safe_dump({"name": "Loose", "parameters": {}}), encoding="utf-8"
+        )
+
+        result = tree.checker().validate(tree.root, offline=True)
+
+        notes = [s for s in result["skipped_checks"] if s.get("path", "").endswith("loose")]
+        assert notes and "unknown" in notes[0]["reason"]
+
+    def test_secret_paths_read_as_written(self) -> None:
+        data = {
+            "parameters": {"#a.b": "plain", "list": [{"name": "#x", "value": "plain"}]},
+            "values": [{"name": "#y", "value": "KBC::ProjectSecure::z"}],
+        }
+        assert _sync_validate.plaintext_secret_keys(data) == [
+            "parameters.#a.b",
+            "parameters.list[0].#x",
+        ]
+
+
+class TestImpactAndMarkdown:
+    def test_impact_is_transitive_over_flows_that_run_flows(self, tmp_path: Path) -> None:
+        components = _components()
+        parent = {
+            "id": "flow-2",
+            "name": "Parent",
+            "description": "",
+            "configuration": {
+                "phases": [{"id": "p1", "name": "P", "next": []}],
+                "tasks": [
+                    {
+                        "id": "t1",
+                        "name": "Run Daily",
+                        "phase": "p1",
+                        "enabled": True,
+                        "task": {"type": "job", "componentId": FLOW, "configId": "flow-1"},
+                    }
+                ],
+            },
+            "rows": [],
+        }
+        components[1]["configurations"].append(parent)
+        components[2]["configurations"][0]["configuration"] = _schedule_body(target="flow-2")
+        tree = Tree(tmp_path, components)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
+
+        impact = tree.checker().plan("prod", tree.root)["impact"]
+
+        assert impact["scope"] == "local_tree"
+        assert {f["config_id"] for f in impact["flows"]} == {"flow-1", "flow-2"}
+        (schedule,) = impact["schedules"]
+        assert schedule["target"] == f"{FLOW}/flow-2"
+
+    def test_markdown_cannot_mention_or_hide(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit(
+            "cfg-1",
+            lambda d: d.update({"name": "@keboola/everyone <!-- kbagent-sync-plan -->"}),
+        )
+
+        result = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"])
+
+        body = result.stdout
+        assert "@keboola" not in body
+        assert body.count("<!--") == 1  # only the marker line
+
+    def test_markdown_stdout_holds_only_the_document(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
+
+        result = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"])
+
+        assert result.exit_code == 0
+        assert result.stdout.splitlines()[0] == PLAN_MARKER
+        assert "Success:" not in result.stdout
+        assert "Success:" in result.stderr
+
+    def test_markdown_with_an_error_exits_1_and_keeps_stdout_clean(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.config_file("cfg-1").write_text("[broken", encoding="utf-8")
+
+        result = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"])
+
+        assert result.exit_code == 1
+        assert "#### Errors" in result.stdout
+        assert "Failed:" not in result.stdout and "Failed:" in result.stderr
+
+    def test_json_wins_over_markdown(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+
+        result = tree.invoke(
+            ["--json", "sync", "plan", "-d", str(tree.root), "--format", "markdown"]
+        )
+
+        assert json.loads(result.stdout)["status"] == "ok"
+
+
+READ_METHODS = frozenset(
+    {
+        "__enter__",
+        "__exit__",
+        "list_components_with_configs",
+        "list_dev_branches",
+        "verify_token",
+        "list_component_configs",
+    }
+)
+
+
+def test_plan_makes_no_write_and_no_encrypt_call(tmp_path: Path) -> None:
+    """A plan with a create, an update with a plaintext secret and a delete calls reads only.
+
+    `sync push` encrypts every '#' value before its first write; plan must not,
+    and must send no create / update / delete either.
+    """
+    tree = Tree(tmp_path)
+    tree.edit("cfg-1", lambda d: d["parameters"].update({"#api_key": SECRET_VALUE}))
+    new_dir = tree.root / "main" / "extractor" / EXTRACTOR / "brand-new"
+    new_dir.mkdir(parents=True)
+    (new_dir / CONFIG_FILENAME).write_text(
+        yaml.safe_dump(
+            {
+                "name": "New",
+                "parameters": {"#pw": SECRET_VALUE},
+                "_keboola": {"component_id": EXTRACTOR},
+            }
+        ),
+        encoding="utf-8",
+    )
+    tree.config_file("sch-1").unlink()
+    ai = _ai({"type": "object"})
+
+    result = tree.checker(ai).plan("prod", tree.root)
+
+    assert {c["action"] for c in result["changes"]} == {"create", "update"}
+    assert result["skipped_deletions"]
+    called = {name.split(".")[0] for name, _args, _kwargs in tree.client.mock_calls if name}
+    assert called <= READ_METHODS, called - READ_METHODS
+    tree.client.encrypt_values.assert_not_called()
+    ai.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Review round 2 (Devin on PR #1070)
+# ---------------------------------------------------------------------------
+
+
+class TestDevinFindings:
+    def test_offline_keeps_the_resolved_project(self, tmp_path: Path) -> None:
+        """--offline still resolves the project (local), so its branch picks the tree."""
+        tree = Tree(tmp_path)
+
+        result = tree.invoke(["--json", "sync", "validate", "-d", str(tree.root), "--offline"])
+
+        payload = json.loads(result.stdout)
+        assert [t["project_alias"] for t in payload["targets"]] == ["prod"]
+        assert {s["reason"] for s in payload["data"]["skipped_checks"]} == {"--offline"}
+        assert tree.client.method_calls == []
+
+    def test_no_project_follows_the_git_branch_mapping(self, tmp_path: Path) -> None:
+        from keboola_agent_cli.services import sync_check_service as module
+
+        tree = Tree(tmp_path)
+        manifest = load_manifest(tree.root)
+        manifest.git_branching.enabled = True
+        mapping = MagicMock()
+        mapping.get.return_value = MagicMock(keboola_id=777)
+        with (
+            patch.object(module, "get_current_branch", return_value="feature-x"),
+            patch.object(module, "load_branch_mapping", return_value=mapping),
+        ):
+            choice = tree.checker()._branch_id(None, manifest, tree.root, None)
+
+        assert choice.branch_id == 777
+        assert choice.chosen_by == "git branch 'feature-x' mapping"
+        mapping.get.assert_called_once_with("feature-x")
+
+    def test_blank_configuration_extra_is_one_invalid_item(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("flow-1", lambda d: d.update({"_configuration_extra": None}))
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"#api_key": SECRET_VALUE}))
+
+        result = tree.checker().validate(tree.root, offline=True)
+
+        by_code = {e["code"]: e for e in result["errors"]}
+        assert by_code["SYNC_LOCAL_FILE_INVALID"]["config_id"] == "flow-1"
+        assert "_configuration_extra" in by_code["SYNC_LOCAL_FILE_INVALID"]["message"]
+        assert "SYNC_PLAINTEXT_SECRET" in by_code  # the other configs were still checked
+
+    def test_invalid_file_in_a_rows_named_config_dir_fails_the_run(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        rows_dir = tree.root / "main" / "extractor" / EXTRACTOR / "rows"
+        rows_dir.mkdir(parents=True)
+        (rows_dir / CONFIG_FILENAME).write_text("[broken", encoding="utf-8")
+
+        result = tree.invoke(["--json", "sync", "validate", "-d", str(tree.root), "--offline"])
+
+        assert result.exit_code == 1
+        summary = json.loads(result.stdout)["data"]["summary"]
+        assert summary["failed"] == 1
+
+    def test_moved_flow_keeps_its_schedule_valid(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        flow_dir = tree.config_file("flow-1").parent
+        flow_dir.rename(flow_dir.parent / "daily-moved")
+
+        result = tree.checker().validate(tree.root, offline=True)
+
+        assert "INVALID_SCHEDULE" not in _codes(result["errors"])
+
+    def test_refused_create_is_not_planned(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        app_dir = tree.root / "main" / "other" / "keboola.data-apps" / "new-app"
+        app_dir.mkdir(parents=True)
+        (app_dir / CONFIG_FILENAME).write_text(
+            yaml.safe_dump(
+                {
+                    "name": "New app",
+                    "parameters": {},
+                    "_keboola": {"component_id": "keboola.data-apps", "data_app_type": "bogus"},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        row_dir = app_dir / "rows" / "r1"
+        row_dir.mkdir(parents=True)
+        (row_dir / CONFIG_FILENAME).write_text(
+            yaml.safe_dump({"name": "Row", "parameters": {}}), encoding="utf-8"
+        )
+
+        result = tree.checker().plan("prod", tree.root)
+
+        assert result["changes"] == []
+        refused = {(c["path"], bool(c.get("is_row"))) for c in result["refused_creates"]}
+        assert refused == {("other/keboola.data-apps/new-app", False), ("rows/r1", True)}
+        assert {e["error_code"] for e in result["errors"]} == {"VALIDATION_ERROR"}
+        assert result["summary"]["refused_creates"] == 2
+
+    def test_impact_sees_a_new_config_by_its_placeholder(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        new_dir = tree.root / "main" / "extractor" / EXTRACTOR / "fresh"
+        new_dir.mkdir(parents=True)
+        (new_dir / CONFIG_FILENAME).write_text(
+            yaml.safe_dump(
+                {
+                    "name": "Fresh",
+                    "parameters": {"db": "y"},
+                    "_keboola": {"component_id": EXTRACTOR, "config_id": "ph-1"},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        def point_task(d: dict[str, Any]) -> None:
+            d["_configuration_extra"]["tasks"][0]["task"]["configId"] = "ph-1"
+
+        tree.edit("flow-1", point_task)
+
+        result = tree.checker().plan("prod", tree.root)
+
+        create = next(c for c in result["changes"] if c["action"] == "create")
+        assert create["placeholder_id"] == "ph-1"
+        (flow,) = result["impact"]["flows"]
+        assert f"{EXTRACTOR}/ph-1" in flow["runs_changed"]
+
+    def test_malformed_schema_is_unavailable_and_strict_fails(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        broken = {"type": "no-such-type"}
+
+        lenient = tree.checker(_ai(broken)).validate(tree.root, alias="prod")
+        strict = tree.checker(_ai(broken)).validate(tree.root, alias="prod", strict=True)
+
+        assert "SCHEMA_UNAVAILABLE" in _codes(lenient["warnings"])
+        assert "SCHEMA_UNAVAILABLE" in _codes(strict["errors"])
+
+    def test_empty_flow_schema_is_unavailable_under_strict(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+
+        result = tree.checker(_ai({})).validate(tree.root, alias="prod", strict=True)
+
+        flow_errors = [e for e in result["errors"] if e["component_id"] == FLOW]
+        assert _codes(flow_errors) == ["SCHEMA_UNAVAILABLE"]
+
+    def test_markdown_names_cannot_add_links_or_images(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit(
+            "cfg-1",
+            lambda d: d.update({"name": "[click](https://evil.example) ![x](https://img) **b**"}),
+        )
+
+        body = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"]).stdout
+
+        assert "[click](" not in body and "![x](" not in body and "**b**" not in body
+
+
+# ---------------------------------------------------------------------------
+# Live-test review (soustruh) on PR #1070
+# ---------------------------------------------------------------------------
+
+
+class TestLiveReview:
+    def test_no_project_says_what_did_not_run(self, tmp_path: Path) -> None:
+        """No project: the missing target is a note, the result warns, the headline says so."""
+        tree = Tree(tmp_path)
+        tree.edit(
+            "sch-1",
+            lambda d: d["_configuration_extra"]["target"].update({"configurationId": "gone"}),
+        )
+        tree.store.remove_project("prod")
+
+        human = tree.invoke(["sync", "validate", "-d", str(tree.root)])
+        as_json = tree.invoke(["--json", "sync", "validate", "-d", str(tree.root)])
+
+        data = json.loads(as_json.stdout)["data"]
+        notes = [s for s in data["skipped_checks"] if s.get("target") == f"{FLOW}/gone"]
+        assert notes and notes[0]["path"].endswith("nightly")
+        assert "CHECKS_SKIPPED" in _codes(data["warnings"])
+        assert data["tree"]["chosen_by"] == "the default tree, no project"
+        assert "check(s) not run" in human.stdout
+        assert "Checked tree: main/" in human.stderr
+
+    def test_offline_notes_the_unchecked_target_without_the_no_project_warning(
+        self, tmp_path: Path
+    ) -> None:
+        tree = Tree(tmp_path)
+        tree.edit(
+            "sch-1",
+            lambda d: d["_configuration_extra"]["target"].update({"configurationId": "gone"}),
+        )
+
+        result = tree.checker().validate(tree.root, alias="prod", offline=True)
+
+        assert any(s.get("target") == f"{FLOW}/gone" for s in result["skipped_checks"])
+        assert "CHECKS_SKIPPED" not in _codes(result["warnings"])
+
+    def test_untyped_flow_task_counts_in_the_impact(self, tmp_path: Path) -> None:
+        components = _components()
+        task = components[1]["configurations"][0]["configuration"]["tasks"][0]["task"]
+        del task["type"]  # the UI saves job tasks without a type
+        tree = Tree(tmp_path, components)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
+
+        impact = tree.checker().plan("prod", tree.root)["impact"]
+
+        assert [f["config_id"] for f in impact["flows"]] == ["flow-1"]
+        assert [s["config_id"] for s in impact["schedules"]] == ["sch-1"]
+
+    def test_non_job_flow_task_runs_nothing(self) -> None:
+        from keboola_agent_cli.services._sync_risk import flow_task_target
+
+        notify = {"task": {"type": "notification", "componentId": EXTRACTOR, "configId": "1"}}
+        assert flow_task_target(notify) is None
+        assert flow_task_target({"task": {"componentId": EXTRACTOR, "configId": 7}}) == (
+            EXTRACTOR,
+            "7",
+        )
+
+    def test_new_schedule_is_named_by_its_path(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        new_dir = tree.root / "main" / "other" / SCHEDULER / "new-schedule"
+        new_dir.mkdir(parents=True)
+        (new_dir / CONFIG_FILENAME).write_text(
+            yaml.safe_dump(
+                {
+                    "name": "New schedule",
+                    "_configuration_extra": _schedule_body(),
+                    "_keboola": {"component_id": SCHEDULER},
+                }
+            ),
+            encoding="utf-8",
+        )
+        tree.edit("flow-1", lambda d: d["_configuration_extra"]["tasks"][0].update({"name": "X"}))
+
+        result = tree.invoke(["sync", "plan", "-d", str(tree.root)])
+
+        assert f"({SCHEDULER}/other/{SCHEDULER}/new-schedule)" in result.stdout
+        assert f"({SCHEDULER}/)" not in result.stdout
+
+    def test_remote_only_configs_are_listed(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.components[0]["configurations"].append(
+            {
+                "id": "cfg-remote",
+                "name": "Made in the UI",
+                "description": "",
+                "configuration": {"parameters": {"db": "z"}},
+                "rows": [],
+            }
+        )
+
+        result = tree.checker().plan("prod", tree.root)
+        markdown = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"])
+
+        assert [c["config_id"] for c in result["remote_only"]] == ["cfg-remote"]
+        assert result["summary"]["remote_only"] == 1
+        assert "New in Keboola, not in the tree" in markdown.stdout
+
+    def test_markdown_code_spans_are_not_escaped_twice(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", lambda d: d["parameters"].update({"db": "changed"}))
+
+        body = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"]).stdout
+
+        row = next(line for line in body.splitlines() if line.startswith(f"| `{EXTRACTOR}"))
+        assert "\\`" not in row
+
+    def test_headline_counts_items_not_changes(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.config_file("cfg-1").write_text("[broken", encoding="utf-8")
+
+        result = tree.invoke(["sync", "plan", "-d", str(tree.root)])
+
+        assert "Failed: 1 of 1 items." in result.stdout
+
+    def test_a_broken_schema_logs_no_warning_traceback(self) -> None:
+        from keboola_agent_cli.services import _component_schema
+
+        with patch.object(_component_schema.logger, "warning") as warning:
+            check = validate_body_against_schema(
+                EXTRACTOR, {"type": "no-such-type"}, {"parameters": {}}
+            )
+
+        assert check.status == "skipped"
+        warning.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Live GitHub E2E (padak/kbagent-code-first-e2e PR #2): the plan comment
+# ---------------------------------------------------------------------------
+
+
+class TestPlanCommentReadsWell:
+    def test_config_column_is_component_and_id_plus_name(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("cfg-1", lambda d: d.update({"name": "Orders (Daily)"}))
+
+        body = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"]).stdout
+
+        assert f"| `{EXTRACTOR}/cfg-1` Orders (Daily) | update |" in body
+
+    def test_new_config_is_named_by_its_path(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        new_dir = tree.root / "main" / "extractor" / EXTRACTOR / "fresh"
+        new_dir.mkdir(parents=True)
+        (new_dir / CONFIG_FILENAME).write_text(
+            yaml.safe_dump(
+                {
+                    "name": "Fresh",
+                    "parameters": {"db": "y"},
+                    "_keboola": {"component_id": EXTRACTOR},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        body = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"]).stdout
+
+        assert f"| `{EXTRACTOR}/extractor/{EXTRACTOR}/fresh` Fresh | create |" in body
+
+    def test_summary_says_how_many_change_what_runs(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        tree.edit("flow-1", lambda d: d["_configuration_extra"]["tasks"][0].update({"name": "X"}))
+
+        body = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"]).stdout
+
+        assert "1 change(s) planned: 0 create, 1 update (1 of them changes what runs)." in body
+
+
+# ---------------------------------------------------------------------------
+# Real-user finding (padak/kbagent-code-first-e2e PR #12): a second schedule
+# ---------------------------------------------------------------------------
+
+EXISTING_SCHEDULE = {
+    "id": "sch-prod",
+    "name": "Nightly in production",
+    "configuration": _schedule_body(target="flow-1"),
+}
+
+
+def _new_schedule_dir(tree: Tree, config_id: str = "") -> None:
+    new_dir = tree.root / "main" / "other" / SCHEDULER / "second"
+    new_dir.mkdir(parents=True)
+    keboola = {"component_id": SCHEDULER, **({"config_id": config_id} if config_id else {})}
+    (new_dir / CONFIG_FILENAME).write_text(
+        yaml.safe_dump(
+            {
+                "name": "Second",
+                "_configuration_extra": _schedule_body(target="flow-1"),
+                "_keboola": keboola,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+class TestSecondSchedule:
+    def test_plan_warns_about_a_second_schedule(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        _new_schedule_dir(tree)
+        tree.client.list_component_configs.return_value = [EXISTING_SCHEDULE]
+
+        result = tree.checker().plan("prod", tree.root)
+        body = tree.invoke(["sync", "plan", "-d", str(tree.root), "--format", "markdown"]).stdout
+
+        (warning,) = [w for w in result["warnings"] if w["code"] == "DUPLICATE_SCHEDULE"]
+        assert warning["existing_schedule_ids"] == ["sch-prod"]
+        assert warning["target"] == f"{FLOW}/flow-1"
+        assert "creates a second schedule for keboola.flow/flow-1" in body
+        tree.client.list_component_configs.assert_any_call(SCHEDULER, branch_id=12345)
+
+    def test_validate_warns_and_strict_fails(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        _new_schedule_dir(tree)
+        tree.client.list_component_configs.return_value = [EXISTING_SCHEDULE]
+
+        lenient = tree.checker().validate(tree.root, alias="prod")
+        strict = tree.checker().validate(tree.root, alias="prod", strict=True)
+
+        assert "DUPLICATE_SCHEDULE" in _codes(lenient["warnings"])
+        assert "DUPLICATE_SCHEDULE" not in _codes(lenient["errors"])
+        assert "DUPLICATE_SCHEDULE" in _codes(strict["errors"])
+
+    def test_the_schedule_itself_is_not_a_second_one(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        _new_schedule_dir(tree, config_id="sch-prod")  # an adopted file of the same schedule
+        tree.client.list_component_configs.return_value = [EXISTING_SCHEDULE]
+
+        result = tree.checker().validate(tree.root, alias="prod")
+
+        assert "DUPLICATE_SCHEDULE" not in _codes(result["warnings"])
+
+    def test_a_failed_listing_is_reported_not_silent(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        _new_schedule_dir(tree)
+        tree.client.list_component_configs.side_effect = KeboolaApiError(
+            message="boom", status_code=500, error_code="API_ERROR"
+        )
+
+        result = tree.checker().plan("prod", tree.root)
+
+        assert any("not checked" in w["message"] for w in result["warnings"])
+
+    def test_offline_lists_the_check_as_not_run(self, tmp_path: Path) -> None:
+        tree = Tree(tmp_path)
+        _new_schedule_dir(tree)
+
+        result = tree.checker().validate(tree.root, offline=True)
+
+        assert "duplicate_schedule" in {s["check"] for s in result["skipped_checks"]}
+        assert tree.client.method_calls == []

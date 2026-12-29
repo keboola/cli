@@ -24,6 +24,9 @@ dependencies = [
     "croniter>=2.0",
     "cryptography>=48.0.1",
     "filelock>=3.30",
+    # The IANA timezone list `sync validate` checks schedule timezones against,
+    # so the answer never depends on the host's tz database (#1065).
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]

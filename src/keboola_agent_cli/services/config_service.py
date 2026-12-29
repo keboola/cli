@@ -19,16 +19,16 @@ from ..config_store import ConfigStore
 from ..constants import (
     CONFIG_STATE_MAX_BYTES,
     KEBOOLA_DIR_NAME,
-    ROOT_LEVEL_CONFIG_COMPONENTS,
 )
 from ..effective_branch import record_branch, resolve_branch
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..json_utils import compute_diff, deep_merge, find_matches_in_json, set_nested_value
-from ..models import ComponentDetail, ProjectConfig
+from ..models import ProjectConfig
 from ..sync.branch_scope import entry_tree
 from ..sync.code_extraction import normalize_blocks_codes_script
 from ..sync.manifest import load_manifest, save_manifest
 from ..sync.naming import sanitize_name
+from ._component_schema import fetch_component_schema, validate_body_against_schema
 from ._config_clone import clone_config_method
 from ._config_folder import set_config_folder_method
 from ._config_set_guard import validate_set_paths
@@ -2026,98 +2026,16 @@ class ConfigService(BaseService):
             component or the lookup itself fails (graceful fallback so a
             missing schema does not block a create).
         """
-        # Local import to keep ``jsonschema`` out of the cold-start path of
-        # commands that never call ``create_config``.
-        import jsonschema
-
-        ai_client = self._ai_client_factory(project.stack_url, project.token)
-        try:
-            try:
-                raw = ai_client.get_component_detail(component_id)
-            except KeboolaApiError:
-                return ("skipped", [])
-        finally:
-            ai_client.close()
-
-        try:
-            detail = ComponentDetail(**raw)
-        except (TypeError, ValueError):
+        lookup = fetch_component_schema(self._ai_client_factory, project, component_id)
+        if lookup.schema is None:
             return ("skipped", [])
-
-        schema = detail.configuration_schema
-        if not schema:
-            return ("skipped", [])
-
-        # A component's ``configurationSchema`` describes the CONTENTS of the
-        # ``parameters`` key -- NOT the whole configuration object (issue #587).
-        # A writer schema says ``required: ["db"]`` while the configuration it
-        # describes is ``{"parameters": {"db": ...}, "runtime": {...}}``, so the
-        # body has to be unwrapped before it is validated. Validating the whole
-        # object inverted every outcome: a correct configuration was rejected
-        # ("<root>: 'db' is a required property") while a body missing the
-        # ``parameters`` wrapper validated clean.
-        #
-        # Two shapes are validated WHOLE instead, and both are decided on the
-        # COMPONENT and the SCHEMA -- never on the body, which is the very thing
-        # under test (issue #605):
-        #
-        # 1. The component's configuration root is what the schema describes.
-        #    For keboola.flow, ``phases`` / ``tasks`` ARE that root, so there is
-        #    nothing to unwrap.
-        # 2. The schema itself declares a top-level ``parameters`` property,
-        #    which means it describes the whole configuration object. Deciding
-        #    on the body alone would regress such a component: every body used
-        #    to be validated whole, so it worked before this fix. Whereas the
-        #    mirror case -- a parameters-level schema whose fields happen to
-        #    include one named ``parameters`` -- is misvalidated today too, so
-        #    preferring the schema signal here never trades a working case for
-        #    a broken one.
-        schema_is_whole_body = component_id in ROOT_LEVEL_CONFIG_COMPONENTS or "parameters" in (
-            schema.get("properties") or {}
+        check = validate_body_against_schema(
+            component_id,
+            lookup.schema,
+            body,
+            skip_hint="pass --no-validate to skip this check",
         )
-        unwrapped = not schema_is_whole_body
-        # A body with no ``parameters`` key has an EMPTY parameters section --
-        # it is not a licence to validate the body whole. Reading it the other
-        # way let a flattened body (the component's own fields sitting at the
-        # configuration root) match the parameters-level schema, pass, and be
-        # POSTed verbatim into a configuration the UI and the runtime both read
-        # as empty, with ``--push`` reporting success (issue #605).
-        target = body.get("parameters", {}) if unwrapped else body
-
-        try:
-            validator = jsonschema.Draft7Validator(schema)
-            errors: list[str] = []
-            for err in validator.iter_errors(target):
-                segments = ["parameters"] if unwrapped else []
-                segments.extend(str(p) for p in err.absolute_path)
-                path = ".".join(segments) or "<root>"
-                errors.append(f"{path}: {err.message}")
-        except jsonschema.SchemaError:
-            # Component schema itself is malformed -- don't block the create.
-            return ("skipped", [])
-        except Exception:
-            # iter_errors() can also raise late (e.g. ``UnknownType`` for an
-            # unknown ``type`` keyword) when the schema is invalid in a way
-            # the constructor accepted. Treat that as "skipped" too -- a
-            # broken component schema must not block a real create.
-            logger.warning(
-                "Schema validation for component %s raised during iter_errors; treating as skipped",
-                component_id,
-                exc_info=True,
-            )
-            return ("skipped", [])
-
-        if errors:
-            if unwrapped and "parameters" not in body:
-                # Otherwise the report reads "'db' is a required property" to a
-                # caller who DID supply ``db`` -- one level too high.
-                errors.append(
-                    "hint: the body has no 'parameters' key -- this component's schema "
-                    "describes the CONTENTS of configuration.parameters, so wrap it as "
-                    '{"parameters": {...}} (or pass --no-validate to skip this check)'
-                )
-            return ("failed", errors)
-        return ("ok", [])
+        return (check.status, check.errors)
 
     # ── config row-update ──────────────────────────────────────────────────────
 
