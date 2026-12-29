@@ -1491,7 +1491,7 @@ These lists keep `error`, because their entries are not failed items with an err
   session-registered project opened on an old CLI gets an opaque 401 on a
   plain `X-StorageApi-Token` call; a few consumers that treat the token as
   *data* rather than a header (`semantic-layer token --encrypt`, `kai`,
-  `sharing`'s master-token fallback) fail differently still. Upgrade first --
+  `sharing`'s own-account token fallback) fail differently still. Upgrade first --
   do not try to work around it.
 - **Tokens are plaintext in `auth.json` (0600), a sibling of `config.json`.**
   Deliberate RFC 8628 deviation, same posture as the static tokens already in
@@ -1707,7 +1707,7 @@ These lists keep `error`, because their entries are not failed items with an err
   document and reports `schema_version`).
 - **`docs query` vs `kai ask`**: `docs query` is documentation-only RAG (any
   token, no feature flag, no project data); `kai ask` sees project data but
-  needs the master token + `agent-chat` feature.
+  needs the legacy Storage token of your own user account + the `agent-chat` feature.
 
 ## `token` group mints/rotates/revokes SCOPED Storage tokens; secret shown ONCE
 
@@ -1718,19 +1718,19 @@ These lists keep `error`, because their entries are not failed items with an err
   --token-id ID` revokes. All three back the SDK facade
   (`Client.create_scoped_token` / `refresh_token` / `delete_token`) and the same
   service layer.
-- **`create` requires a MASTER (admin) token — `canManageTokens` alone is NOT
-  enough.** A non-master token carrying the flag is the Storage API's
+- **`create` requires the legacy Storage token of your own user account —
+  `canManageTokens` alone is NOT enough.** Another token carrying the flag is the Storage API's
   "impossible state" (`CreateTokenVoter` `LogicException` → generic 500, issue
   #599) — exactly the shape `org setup` / `project refresh` mint. Since v0.89.0
   `token create` pre-flights `isMasterToken` and fails fast with
   `MISSING_MASTER_TOKEN` (exit 3) naming the fix (`kbagent project edit
   --project ALIAS --legacy-token --token-stdin`; `--legacy-token` since vNEXT).
 - **That defect is CREATE-ONLY — `refresh` / `list` / `delete` are NOT
-  master-guarded.** `RefreshTokenVoter` lets any token rotate **itself** and a
+  guarded that way.** `RefreshTokenVoter` lets any token rotate **itself** and a
   `canManageTokens` token rotate another, so rotating a leaked device token
   from an `org setup` project token works and kbagent deliberately does not
   block it (the incident path is the last place to add a credential upgrade
-  step). Do not "fix" a failing `refresh` by hunting for a master token — read
+  step). Do not "fix" a failing `refresh` by hunting for a user's own token — read
   the actual error. A narrowly-scoped device token has neither privilege, so
   you still cannot bootstrap tokens from a token you just minted.
 - **`token refresh` does not write the new secret back to `config.json`.** The
@@ -3414,7 +3414,8 @@ when its bucket detail has a `sharing` value. Such a bucket gets a
 of the same call are still deleted, and the run exits 1. `--dry-run` reports
 the same `failed[]` entry. The REST route
 `DELETE /storage/buckets/{project}?force=true` follows the same rule.
-`sharing unshare` needs a master token in `KBC_MASTER_TOKEN_{ALIAS}` or
+`sharing unshare` needs your own user's privilege: a browser-login project, or
+your own-account legacy Storage token in `KBC_MASTER_TOKEN_{ALIAS}` or
 `KBC_MASTER_TOKEN` (see sharing-workflow.md).
 Before, `--force` also deleted a shared bucket, against the command help.
 
@@ -4384,7 +4385,7 @@ type inventory and examples.
 - Tokens are always masked in output (e.g. `901-...pt0k`) -- this is normal
 - Token can be passed via `--token-stdin` (preferred), `--token-file`, `--token-env` (all three since 0.99.0), `--token`, `KBC_TOKEN` env var (`project add` only), or interactive prompt (`project add` only) -- all legacy input, add `--legacy-token` (or `KBAGENT_LEGACY_TOKEN=1`) since vNEXT
 - Manage API token (since v0.29.0): default-deny on env -- via interactive hidden prompt; pass top-level `--allow-env-manage-token` to opt in to `KBC_MANAGE_API_TOKEN`. Never as CLI argument. See the `(since v0.29.0)` entry at the top of this file.
-- Master token for sharing: `KBC_MASTER_TOKEN_{ALIAS}` (e.g. `KBC_MASTER_TOKEN_PROD`) or `KBC_MASTER_TOKEN` as global fallback. Alias is uppercased, hyphens become underscores. Required for `sharing share` and `sharing unshare`; `sharing list/link/unlink` use regular project tokens.
+- Your own-account legacy Storage token for sharing: `KBC_MASTER_TOKEN_{ALIAS}` (e.g. `KBC_MASTER_TOKEN_PROD`) or `KBC_MASTER_TOKEN` as global fallback. Alias is uppercased, hyphens become underscores. Needed for `sharing share` and `sharing unshare` when the project token lacks the privilege; `sharing list/link/unlink` use regular project tokens.
 
 ## Branch scope on reads
 
@@ -5293,26 +5294,26 @@ projects. The web UI Projects table renders `#<org_id>` (e.g. `#73`) as a
 fallback when only the id is known, so any agent producing a human-readable
 project list should do the same — never render the bare null.
 
-## `config oauth-url` requires a master Storage API token
+## `config oauth-url` requires the legacy Storage token of your own user account
 
 The OAuth wizard URL embeds a short-lived **child** Storage API token scoped
 to the target component. Minting this child token via `POST /v2/storage/tokens`
-requires a **master (admin) token** — `canManageTokens` alone is not enough
-(issue #599: a non-master token carrying it makes the API 500 instead of 403).
+requires **the legacy Storage token of your own user account** — `canManageTokens` alone is not
+enough (issue #599: another token carrying it makes the API 500 instead of 403).
 
 - Pre-flight: `kbagent` calls `verify_token` first and refuses with
   `MISSING_MASTER_TOKEN` (exit 3) before any HTTP write happens. Without this
   guard the Storage API returns a vague 500 "Application error" that misleads
   operators into thinking the OAuth wizard is broken.
-- Fix path: re-add the project with a master token
+- Fix path: get your own token (Settings -> API tokens, the row with your email) and register it
   (`kbagent project edit --project <ALIAS> --legacy-token --token-stdin`; `--legacy-token` since vNEXT) or open
   the OAuth flow via the Keboola UI instead.
 - AI agents creating the project token via `kbagent project add` /
-  `kbagent project refresh` get a non-master token by default — they must
-  switch to a master token before calling `config oauth-url`. Granting the
+  `kbagent project refresh` get a scoped token by default — they must
+  switch to the user's own token before calling `config oauth-url`. Granting the
   minted token `canManageTokens` would NOT help: issue #599 established the
   Storage API rejects a non-admin token carrying that flag with a 500
-  (`CreateTokenVoter` "impossible state"), so a master token is the only
+  (`CreateTokenVoter` "impossible state"), so a user's own token is the only
   working credential here. `token create` carries the same guard since
   v0.89.0 (`token refresh` does not — that endpoint has no such defect).
 
@@ -6530,7 +6531,7 @@ the web UI.
 - **It needs `canManageTokens` — but unlike `create` it does NOT need a master
   token** (since v0.89.0 the mint is master-guarded, issue #599). A plain
   Storage token gets a 403 -> `ACCESS_DENIED`.
-- The master token appears in the listing with `isMasterToken: true` and cannot
+- A user account's own token appears in the listing with `isMasterToken: true` and cannot
   be deleted -- the API refuses.
 - SDK parity: `Client.list_tokens() -> list[TokenListEntryResult]`, secrets
   stripped there too.

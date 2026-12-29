@@ -680,7 +680,7 @@ class TestKaiPreflightCli:
             "token_description": "custom",
             "project_id": 258,
             "project_name": "Production",
-            "error": "the configured token is not the Legacy Storage token",
+            "error": "the configured token is not the legacy Storage token of your own user account",
         }
 
         with pytest.MonkeyPatch.context() as mp:
@@ -704,7 +704,7 @@ class TestKaiPreflightCli:
         assert result.exit_code == 0, f"Exit code {result.exit_code}: {result.output}"
         output = _strip_ansi(result.output)
         assert "Kai is NOT ready" in output
-        assert "not the Legacy Storage token" in output  # the reason
+        assert "not the legacy Storage token" in output  # the reason
 
     def test_kai_preflight_help(self) -> None:
         """kai preflight --help shows usage information."""

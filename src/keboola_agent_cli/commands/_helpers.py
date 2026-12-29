@@ -587,7 +587,7 @@ def resolve_storage_token_input(
         return _report(
             "--token-stdin",
             _require_single_line(
-                read_password_stdin(label="Legacy Storage token (CI and unattended runs): "),
+                read_password_stdin(label="Legacy Storage token (from Settings -> API tokens): "),
                 "--token-stdin",
             ),
         )
@@ -623,7 +623,7 @@ def resolve_storage_token_input(
     if hasattr(sys.stdin, "isatty") and sys.stdin.isatty():
         return _report(
             "interactive prompt",
-            typer.prompt("Legacy Storage token (CI and unattended runs)", hide_input=True),
+            typer.prompt("Legacy Storage token (from Settings -> API tokens)", hide_input=True),
         )
 
     typer.echo(

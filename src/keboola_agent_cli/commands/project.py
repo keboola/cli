@@ -845,7 +845,7 @@ def _format_info_table(console: Console, data: dict[str, Any]) -> None:
     table.add_row("Auth", _format_auth_mode(str(data.get("auth_mode", ""))))
     table.add_row("Token ID", str(data.get("token_id", "")))
     table.add_row("Token Description", escape(str(data.get("token_description", ""))))
-    table.add_row("Master Token", "Yes" if data.get("is_master_token") else "No")
+    table.add_row("Own-account token", "Yes" if data.get("is_master_token") else "No")
 
     expires = data.get("token_expires")
     table.add_row("Token Expires", str(expires) if expires else "[dim]never[/dim]")

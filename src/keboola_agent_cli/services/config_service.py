@@ -2412,17 +2412,16 @@ class ConfigService(BaseService):
                     status_code=403,
                     error_code=ErrorCode.MISSING_MASTER_TOKEN,
                     message=(
-                        f"`config oauth-url` requires the Legacy Storage token "
-                        f"on project '{alias}'. The current token "
+                        f"`config oauth-url` requires the legacy Storage token of your "
+                        f"own user account on project '{alias}'. The current token "
                         f"(id={info.get('id', '?')}, "
-                        f"description='{info.get('description', '?')}') is not one, "
+                        f"description='{info.get('description', '?')}') is not that token, "
                         f"so it cannot mint the short-lived "
                         f"component-scoped child token the OAuth wizard expects. "
-                        f"Get the Legacy Storage token in the Keboola UI (Settings -> API tokens, "
-                        f"the row with your email), or for CI and unattended runs re-add the "
-                        f"project with a legacy Storage token "
-                        f"(`kbagent project edit --project {alias} --legacy-token "
-                        f"--token-stdin`), or open the OAuth flow via the Keboola UI."
+                        f"Get your own token in the Keboola UI (Settings -> API tokens, "
+                        f"the row with your email) and run "
+                        f"`kbagent project edit --project {alias} --legacy-token "
+                        f"--token-stdin`, or open the OAuth flow via the Keboola UI."
                     ),
                 )
 

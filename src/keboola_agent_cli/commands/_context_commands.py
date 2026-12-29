@@ -245,8 +245,9 @@ Browse and inspect configurations
 
   kbagent config oauth-url [--project PROJECT] --component-id ID
       --config-id ID [--redirect-url URL] [--no-open]
-    Requires master token. Generate an OAuth authorization URL for a component
-    configuration and open it in the default browser.
+    Requires the legacy Storage token of your own user account. Generate an
+    OAuth authorization URL for a component configuration and open it in the
+    default browser.
 
   kbagent config rename [--project PROJECT] --component-id ID --config-id ID
       --name NAME [--branch N] [--directory PATH]
@@ -668,8 +669,8 @@ Browse job history and run jobs
     Check Kai server health and MCP connection status.
 
   kbagent kai preflight [--project PROJECT]
-    Check whether the configured token can use Kai (master token + AI Agent
-    Chat).
+    Check whether the configured token can use Kai (own-account token + AI
+    Agent Chat).
 """,
     "lineage": """\
 ### lineage
@@ -1451,8 +1452,8 @@ Storage API token management (scoped mint / revoke / rotate)
     Mint a scoped Storage API token (secret shown once).
 
   kbagent token delete [--project PROJECT] --token-id ID [--yes]
-    Revoke a Storage API token immediately (destructive; only non-master
-    tokens).
+    Revoke a Storage API token immediately (destructive; not a user account's
+    own token).
 
   kbagent token list [--project PROJECT] [--with-last-used]
       [--column COLUMN ...]

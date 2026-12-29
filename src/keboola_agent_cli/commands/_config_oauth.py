@@ -35,8 +35,9 @@ def register(app: typer.Typer) -> None:
         "oauth-url",
         rich_help_panel="OAuth",
         help=(
-            "Requires master token. Generate an OAuth authorization URL for a component "
-            "configuration and open it in the default browser."
+            "Requires the legacy Storage token of your own user account. Generate an "
+            "OAuth authorization URL for a component configuration and open it in "
+            "the default browser."
         ),
     )
     def config_oauth_url(

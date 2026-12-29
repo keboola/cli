@@ -1,7 +1,7 @@
 """Sharing commands - cross-project bucket sharing and linking.
 
 Enable data sharing between Keboola projects:
-- share/unshare: control bucket visibility (requires master token)
+- share/unshare: control bucket visibility (needs your own user's privilege)
 - link/unlink: create/remove linked buckets in target projects
 - list: browse available shared buckets
 """
@@ -33,8 +33,10 @@ from ._project_ref import PROJECT_DEFAULT
 sharing_app = typer.Typer(
     help=(
         "Cross-project bucket sharing and linking.\n\n"
-        "share/unshare require a master token (org membership). "
-        "Set via KBC_MASTER_TOKEN_{ALIAS} or KBC_MASTER_TOKEN env var.\n\n"
+        "share/unshare need your own user's privilege (org membership). A "
+        "browser-login project carries it; otherwise set KBC_MASTER_TOKEN_{ALIAS} "
+        "or KBC_MASTER_TOKEN to the legacy Storage token of your own user "
+        "account.\n\n"
         "list/link/unlink work with the regular project token."
     )
 )
@@ -143,12 +145,14 @@ def sharing_share(
 ) -> None:
     """Enable sharing on a bucket.
 
-    Requires a master token with organization membership. Set via env var:
+    Needs your own user's privilege with organization membership. A browser-login
+    project carries it; otherwise set the legacy Storage token of your own user
+    account in an env var:
 
       KBC_MASTER_TOKEN_{ALIAS}  (project-specific, e.g. KBC_MASTER_TOKEN_PROD)
       KBC_MASTER_TOKEN          (global fallback)
 
-    Falls back to the project's configured token if no master token is set.
+    Falls back to the project's configured token if neither is set.
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "sharing_service")
@@ -215,7 +219,7 @@ def sharing_unshare(
 
     Fails if other projects still have linked buckets pointing to it.
 
-    Requires a master token (see 'sharing share --help' for env var details).
+    Needs the same privilege as 'sharing share' (see its --help for env var details).
     """
     formatter = get_formatter(ctx)
     service = get_service(ctx, "sharing_service")
@@ -270,7 +274,7 @@ def sharing_link(
 
     Creates a read-only linked bucket in the target project that mirrors
     the source bucket's tables. Uses the regular project token
-    (no master token needed).
+    (no extra privilege needed).
 
     The linked bucket lands in the 'in' stage unless --stage says otherwise;
     the source bucket's own stage is never inherited automatically, so an

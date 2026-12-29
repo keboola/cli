@@ -105,14 +105,15 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     EnvVar(
         "KBC_MASTER_TOKEN",
-        "Legacy Storage token for the sharing commands when the project token lacks the "
-        "permission (get it from Settings -> API tokens in the project).",
+        "The legacy Storage token of your own user account, for the sharing commands "
+        "when the project token lacks the permission (Settings -> API tokens, the row "
+        "with your email).",
         secret=True,
         added_in="0.16.0",
     ),
     EnvVar(
         "KBC_MASTER_TOKEN_<ALIAS>",
-        "Legacy Storage token for the sharing commands of one project; wins over KBC_MASTER_TOKEN.",
+        "The same token for the sharing commands of one project; wins over KBC_MASTER_TOKEN.",
         secret=True,
         added_in="0.16.0",
     ),

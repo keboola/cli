@@ -16,10 +16,10 @@
 | `sharing list` | Regular project token | Already in config |
 | `sharing link` | Regular project token | Already in config |
 | `sharing unlink` | Regular project token | Already in config (destructive-class since 1.0.0: asks for confirmation; `--json` or `--yes` is consent, `--dry-run` deletes nothing) |
-| `sharing share` | **Master token** (org membership) | `KBC_MASTER_TOKEN_{ALIAS}` or `KBC_MASTER_TOKEN` env var |
-| `sharing unshare` | **Master token** (org membership) | Same as above |
+| `sharing share` | **Your own user's privilege** (org membership) | Browser-login project, or `KBC_MASTER_TOKEN_{ALIAS}` / `KBC_MASTER_TOKEN` env var |
+| `sharing unshare` | **Your own user's privilege** (org membership) | Same as above |
 
-Master token env var resolution order:
+The env vars hold the legacy Storage token of your own user account. Resolution order:
 1. `KBC_MASTER_TOKEN_{ALIAS}` -- project-specific (alias uppercased, hyphens to underscores)
 2. `KBC_MASTER_TOKEN` -- global fallback
 3. Project's configured token -- may lack permissions (403)
@@ -29,7 +29,7 @@ Example: for project alias `padak-2-0`, set `KBC_MASTER_TOKEN_PADAK_2_0`.
 ## Typical workflow: share data from project A to project B
 
 ```bash
-# Step 1: Share a bucket in project A (needs master token)
+# Step 1: Share a bucket in project A (needs your own user's privilege)
 KBC_MASTER_TOKEN_PROJ_A="..." kbagent --json sharing share \
   --project proj-a --bucket-id out.c-shared-data --type organization-project
 

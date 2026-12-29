@@ -107,7 +107,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Disable a feature flag on a user (destructive) | `kbagent feature user-remove --project PROJECT --email EMAIL --feature FEATURE` |
 | Mint a scoped Storage API token (secret shown once) | `kbagent token create --project PROJECT --description DESCRIPTION` |
 | List the project's Storage API tokens (no secrets -- those are mint-only) | `kbagent token list --project PROJECT` |
-| Revoke a Storage API token immediately (destructive; only non-master tokens) | `kbagent token delete --project PROJECT --token-id TOKEN-ID` |
+| Revoke a Storage API token immediately (destructive; not a user account's own token) | `kbagent token delete --project PROJECT --token-id TOKEN-ID` |
 | Rotate a token: generate a new value and invalidate the old one (secret shown once) | `kbagent token refresh --project PROJECT --token-id TOKEN-ID` |
 | Show the current PAYG credit balance for one or more projects | `kbagent billing credits --project PROJECT` |
 | List the components of the active project, the given projects, or all projects | `kbagent component list --project PROJECT` |
@@ -136,7 +136,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Read the runtime ``state`` dict of a configuration or one of its rows | `kbagent config state-get --project PROJECT --component-id COMPONENT-ID --config-id CONFIG-ID` |
 | Overwrite the runtime ``state`` dict of a configuration or one of its rows | `kbagent config state-set --project PROJECT --component-id COMPONENT-ID --config-id CONFIG-ID` |
 | Duplicate a configuration, whole -- including runtime, storage and authorization | `kbagent config clone --project PROJECT --component-id COMPONENT-ID --config-id CONFIG-ID --name NAME` |
-| Requires master token. | `kbagent config oauth-url --project PROJECT --component-id COMPONENT-ID --config-id CONFIG-ID` |
+| Requires the legacy Storage token of your own user account. | `kbagent config oauth-url --project PROJECT --component-id COMPONENT-ID --config-id CONFIG-ID` |
 | Restore a configuration from the trash (undo of 'config delete') | `kbagent config restore --project PROJECT --component-id COMPONENT-ID --config-id CONFIG-ID` |
 | List configurations in the trash (restorable via 'config restore') | `kbagent config trash-list --project PROJECT` |
 | List data apps across one or more registered projects | `kbagent data-app list --project PROJECT` |
@@ -215,7 +215,7 @@ When working inside a git repository or project directory, run `kbagent init` (o
 | Check Kai server health and MCP connection status | `kbagent kai ping --project PROJECT` |
 | Ask Kai a one-shot question and get the full response | `kbagent kai ask --message MESSAGE --project PROJECT` |
 | Send a message to Kai in a chat session | `kbagent kai chat --message MESSAGE --project PROJECT` |
-| Check whether the configured token can use Kai (master token + AI Agent Chat) | `kbagent kai preflight --project PROJECT` |
+| Check whether the configured token can use Kai (own-account token + AI Agent Chat) | `kbagent kai preflight --project PROJECT` |
 | Fetch the full message history of a single Kai chat | `kbagent kai chat-detail --chat-id CHAT-ID --project PROJECT` |
 | List recent Kai chat sessions | `kbagent kai history --project PROJECT` |
 | Ask the Keboola documentation a natural language question | `kbagent docs query <QUESTION> --project PROJECT` |
