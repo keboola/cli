@@ -1053,6 +1053,23 @@ To delete the shim later instead of keeping it pinned, also remove
 "SKILL.md + version drift" step of the release `gate`: both give the path to
 `git diff`, which fails on a path that does not exist.
 
+### Pulling back a bad release
+
+Nothing rolls a release back. A client never installs an older version
+(`_is_up_to_date` in `services/version_service.py`), so users already on the
+bad version leave it only with the next release.
+
+1. **Stop new auto-updates:** `gh release edit vX.Y.Z --prerelease`. The
+   startup hook ignores pre-releases
+   ([CLAUDE.md](CLAUDE.md#beta--pre-release-versions)); clients see the change
+   within the version cache TTL (`AUTO_UPDATE_CHECK_INTERVAL`, 1 hour).
+2. **Yank the version on PyPI**, so unpinned `pip` / `uv` installs skip it.
+3. **Ship the fix** as the next patch release with the checklist above.
+   Homebrew, Chocolatey, WinGet and apt/dnf have no pull-back step; their users
+   get the fix through the package manager.
+
+A user who needs the previous version before the fix pins it: [README](README.md).
+
 ## Running CI Locally
 
 ```bash
