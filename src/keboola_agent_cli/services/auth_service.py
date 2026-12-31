@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from time import sleep as _time_sleep
@@ -22,7 +23,13 @@ from typing import Any
 from ..auth.auth_client import AuthClient
 from ..auth.device import run_device_flow
 from ..auth.environment import BrowserEnvironment, detect_browser_environment, open_browser
-from ..auth.models import CliTokenResponse, DeviceAuthorization, MfaChallengeResult, StackSession
+from ..auth.models import (
+    AuthProject,
+    CliTokenResponse,
+    DeviceAuthorization,
+    MfaChallengeResult,
+    StackSession,
+)
 from ..auth.pkce import (
     PkceAuthorizationError,
     PkceCallbackServer,
@@ -32,10 +39,16 @@ from ..auth.pkce import (
 )
 from ..auth.sentinel import is_session_token
 from ..auth.state_store import AuthStateStore
-from ..auth.token_provider import SessionTokenProvider, reset_provider_registry
+from ..auth.token_provider import BearerAuth, SessionTokenProvider, reset_provider_registry
 from ..auth.totp import compute_totp_code
+from ..client import KeboolaClient
 from ..config_store import ConfigStore, validate_alias_format
-from ..constants import AUTH_CALLBACK_TIMEOUT, ENV_KBAGENT_PROJECT
+from ..constants import (
+    AUTH_CALLBACK_TIMEOUT,
+    DEFAULT_MAX_PARALLEL_WORKERS,
+    ENV_KBAGENT_PROJECT,
+    RLS_FEATURE,
+)
 from ..errors import ConfigError, ErrorCode, KeboolaApiError
 from ..models import normalize_stack_url
 from ._auth_registration import (
@@ -936,10 +949,7 @@ class AuthService:
 
         current = self._state_store.get_session(stack_url) or session
         rotated = current.access_token != access_token_before
-        accessible_projects = [
-            {"id": project.id, "name": project.name, "role": project.role}
-            for project in introspection.projects
-        ]
+        accessible_projects = self._status_projects(stack_url, provider, introspection.projects)
         return AuthStatusResult(
             status="refreshed" if rotated else "live",
             stack_url=stack_url,
@@ -953,6 +963,31 @@ class AuthService:
             detail="",
             agent_confirm_url=current.agent_confirm_url,
         )
+
+    @staticmethod
+    def _status_projects(
+        stack_url: str, provider: SessionTokenProvider, projects: Sequence[AuthProject]
+    ) -> list[dict[str, Any]]:
+        if not projects:
+            return []
+
+        def describe(project: AuthProject) -> dict[str, Any]:
+            try:
+                auth = BearerAuth(provider, project.id, refresh_on_401=False)
+                with KeboolaClient(stack_url, token="", http_auth=auth) as client:
+                    row_level_security = RLS_FEATURE in client.verify_token().features
+            except Exception:
+                # Project verification is advisory; an inaccessible project must not change session health.
+                row_level_security = None
+            return {
+                "id": project.id,
+                "name": project.name,
+                "role": project.role,
+                "row_level_security": row_level_security,
+            }
+
+        with ThreadPoolExecutor(max_workers=DEFAULT_MAX_PARALLEL_WORKERS) as executor:
+            return list(executor.map(describe, projects))
 
     # ------------------------------------------------------------------
     # logout

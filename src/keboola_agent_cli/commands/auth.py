@@ -155,7 +155,9 @@ def _render_session_restrictions(console: Console, features: Sequence[str]) -> N
     )
 
 
-def _render_accessible_projects_table(console: Console, projects: Sequence[dict[str, Any]]) -> None:
+def _render_accessible_projects_table(
+    console: Console, projects: Sequence[dict[str, Any]], *, show_rls: bool = False
+) -> None:
     """Render the shared "Accessible projects" table for login and status."""
     if not projects:
         return
@@ -163,12 +165,18 @@ def _render_accessible_projects_table(console: Console, projects: Sequence[dict[
     table.add_column("ID", justify="right")
     table.add_column("Name")
     table.add_column("Role")
+    if show_rls:
+        table.add_column("Row-level security")
     for project in projects:
-        table.add_row(
+        cells = [
             str(project.get("id", "")),
             escape(str(project.get("name", ""))),
             escape(str(project.get("role", ""))),
-        )
+        ]
+        if show_rls:
+            rls = project.get("row_level_security")
+            cells.append("Unknown" if rls is None else "Yes" if rls else "No")
+        table.add_row(*cells)
     console.print(table)
 
 
@@ -256,7 +264,7 @@ def _format_status_result(console: Console, result: AuthStatusResult) -> None:
         # to a string the user has to copy-paste verbatim.
         console.print(result.agent_confirm_url, markup=False, highlight=False, soft_wrap=True)
 
-    _render_accessible_projects_table(console, result.accessible_projects)
+    _render_accessible_projects_table(console, result.accessible_projects, show_rls=True)
 
 
 def _format_logout_result(console: Console, result: LogoutResult) -> None:
